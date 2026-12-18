@@ -1,581 +1,730 @@
 ---
 type: Architectural Specification
-title: "ARS-023 — Reported-recipient lookup from the persisted subagent tool part"
-description: "Exact contract for Dispatch A: which retained subagent calls are looked up, the read-only in-engine SQLite statements on session_part and session_v2 inside an ADR-011 snapshot, the guards, the only values that reach Loom, the binding rule against ADR-013's eligible family and BR-013 generations, the chain modes, the wire field and the fixture and stock evidence."
+title: "ARS-023 — Dispatch occurrences in the Timeline and the reported-recipient lookup from the persisted subagent tool part"
+description: "Part A, independently implementable now: which retained subagent calls become dispatch occurrences in the parent Timeline, their outcome enrichment, paging identity and wire, with no SQL and no recipient. Part B, blocked on a stated identity dependency: the read-only in-engine session_part check inside ADR-011 snapshots, its guards, the only values that reach Loom, per-key binding against ADR-013's eligible family, usable-link note suppression, optional-failure behavior, fanout strategy and evidence."
 tags: [loom, dashboard, sessions, dispatch, sqlite, opencode, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-# ARS-023 — Reported-recipient lookup from the persisted subagent tool part
+# ARS-023 — Dispatch occurrences and the reported-recipient lookup
 
-**Status:** Proposed contract (realizes [ADR-014](../decisions/adr-014-reported-dispatch-recipient-from-persisted-subagent-part.md)).
-Nothing is implemented, qualified, installed or activated. The two host
-facts it relies on were read in OpenCode source at both supported tags. They
-have not been observed on an installed host. That observation is the stock
-proof in "Conformance verification". Loom Action
+**Status:** Proposed contract, second revision. It answers the static
+critique of `6399a1c` (critic session `ses_d772a4144ffe4sbhpKSTjQ9VC1`, no
+result record). It realizes
+[ADR-015](../decisions/adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md).
+- **Part A** can be implemented now. It uses no SQL and releases no
+  recipient.
+- **Part B** is blocked until the identity dependency B0 is met. The
+  identity owner's ADR-014 is held (critic QA `b5a704d3`), and nothing in
+  this document assumes its rejected mechanism. In particular, there is no
+  stored recipient mapping and no presumed lifetime predicate.
+
+Nothing is implemented, qualified, installed or activated. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`. Grant: operator decision
 `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8` (Dispatch A), as written into BR-010
 at `93e7d77c`.
 
-**What the two sides agree on.** The dashboard owner has a retained
-`subagent` tool call of Session X: Loom's own finish row, with X's ID, the
-host message ID and the host call ID. OpenCode stored the same call as one
-row of its `session_part` table, and the call's result metadata in that row
-names the Session the call reported as its recipient. The owner asks SQLite,
-inside the read-only snapshot ADR-011 already uses, one question per call:
-"Is there exactly one such part, completed, naming an existing Session that
-was created as X's child and is not a fork?" SQLite evaluates the question
-inside the engine. Loom receives only a row count and, at most, that child's
-Session ID. Loom then links the call to the child only if the child is in
-the answer's eligible family (ADR-013) and the Session generations agree
-(BR-013). Every other outcome leaves the call **unbound**, with no reason
-shown.
+**What the sides agree on.**
+- **Part A.** Every retained `subagent` call start of Session X is shown as a
+  dispatch at its own time. It is enriched with its paired outcome. It never
+  carries a recipient.
+- **Part B**, once B0 is met. For a call whose start and finish are a unique
+  eligible pair, the owner asks SQLite, inside ADR-011's read-only snapshot,
+  whether exactly one persisted part has that call's key and names an
+  existing non-fork child of X. Loom receives at most that child's ID, and
+  only when the key is unique. The start occurrence shows **Reported
+  recipient** only if the child is in E(X), the identity dependency holds,
+  and the control is usable. Every other outcome leaves the call unbound,
+  with no reason shown.
 
-**Example (bound).** X has two retained `subagent` calls, `call_1` and
-`call_3`, separated by a `read` call. Each has one completed part naming
-`ses_C`; `ses_C.parent_id = X` and it is not a fork; `ses_C` is in E(X);
-the generation checks hold. Both calls show **Reported recipient** with
-`ses_C`'s handle and title, as two distinct occurrences. `ses_C` gets no
-family note.
+**Example (Part A).** X starts `subagent` at 10:02, `read` at 10:03, and
+`subagent` again at 10:05. The second subagent call ends in an error at
+10:06. The Timeline shows two dispatch occurrences, at 10:02 (outcome
+completed) and 10:05 (outcome error), plus each finish at its own time.
+Every eligible child of X has its family note.
 
-**Example (unbound).** A third call's part names `ses_S`, a Session created
-under another parent. The statement returns `recipient: null` for that key.
-The call shows no control and no hint. `ses_S` is not affected anywhere.
+**Example (Part B, bound).** In the same journal both starts' keys are
+unique, and each matches one part naming `ses_C`, a non-fork child of X in
+E(X). B0 holds for both. Both starts show **Reported recipient** with
+`ses_C`'s handle, and `ses_C` has no note.
+
+**Example (Part B, unbound).** A third call's part names `ses_S`, a child of
+X's parent: X's sibling, not X's child. The in-engine join returns `NULL`.
+The start shows no control and no hint.
 
 ## Purpose and scope
 
 In scope:
-- selecting retained calls to look up;
-- the SQLite statements and their guards;
-- what Loom may receive;
-- the binding rule;
-- the chain modes;
-- the one wire field;
-- the conformance evidence.
+- dispatch occurrences, their outcome and identity across pages (Part A);
+- lookup candidates, the SQL and its guards, what crosses into Loom,
+  binding, note suppression, failure classes, fanout strategy, the wire and
+  evidence (Part B).
 
 Out of scope, owned elsewhere:
 - family membership, notes, paging and handles (ADR-013);
-- generation identity (the Identity B owner; interface in "Generation
-  input");
-- presentation wording (DS-004, through the designer);
-- placement admission (ADR-011);
-- host profiles (ADR-012).
+- Session generations and journal attribution (identity owner, ADR-014,
+  held);
+- wording (DS-004);
+- placement (ADR-011);
+- profiles (ADR-012).
 
-This specification grants nothing beyond the Dispatch A grant: no prompt,
-result or other part content to Loom, no retained receipt, no native write,
-no raw original and no wider access.
+Grants nothing beyond Dispatch A: no part content, prompt or result to
+Loom, no retained receipt or recipient mapping, no native write and no
+wider access.
 
 ## Derived from
 
-- [ADR-014](../decisions/adr-014-reported-dispatch-recipient-from-persisted-subagent-part.md):
-  the decision and why the alternatives lost.
+- [ADR-015](../decisions/adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md).
 - [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
-  at `93e7d77c`: "Reported recipient (Dispatch A)", "Immediate family limit
-  (Family A)" and their verification paragraph.
+  at `93e7d77c`: "Dispatch in the Timeline", "Reported recipient (Dispatch
+  A)", "Immediate family limit (Family A)", "Specification choice" and their
+  verification paragraph.
 - [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
-  at `93e7d77c`: never redirect a reference to a replacement or combine
-  recipients across generations.
+  at `93e7d77c`.
+- DS-004 at `8cb7dcb7`: "Dispatch and family navigation".
 
 ## Depends on
 
-- [ADR-011](../decisions/adr-011-database-workspace-admission.md): bound
-  database, per-read order, finalization, latches, effects (sections 3–5).
-  This specification adds statements; nothing else in ADR-011 changes.
-- [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md):
-  the profile fields and capability gate added in its "Dispatch A amendment".
-- ADR-013 (branch `arch/adr-013-family-enumeration-e3d57090`, `a6a6af6`):
-  E(X), Family A limit, merged occurrence sequence, chain mode, handles.
 - [ADR-007](../decisions/adr-007-retained-session-journal-and-entry-evidence.md):
-  eligible retained facts, start and finish pairing, one Loom snapshot per
-  answer.
-- [ARS-022](ars-022-session-title-identity.md): the `{ handle, title }`
-  Session identity.
-- Identity B (owner: architecture session `ses_d77b96160ffemJ8mQpqeDIRwWg`):
-  the generation view in "Generation input". **Until it exists, every chain
-  is in `unsupported` mode.**
+  eligible retained facts, the full start-and-finish pairing predicate, one
+  Loom snapshot per answer. Pairing requires the same observer epoch
+  (`src/retained-journal.ts:193`; `src/store.ts:481–517` at `168b104d`).
+- ADR-013 (`arch/adr-013-family-enumeration-e3d57090`): E(X), the Family A
+  limit, the merged occurrence sequence, chain mode, handles.
+- [ADR-011](../decisions/adr-011-database-workspace-admission.md) and
+  [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md),
+  as amended by ADR-015 (Part B only).
+- [ARS-022](ars-022-session-title-identity.md): `{ handle, title }`.
+- **Identity owner** (architecture session `ses_d77b96160ffemJ8mQpqeDIRwWg`):
+  - the journal's generation-aware eligibility, which Part A and Part B
+    take as given;
+  - the dependency B0, which Part B needs.
 
 ## Host facts relied on
 
 Read at OpenCode `v2.5.1` (`d98c6c183c72d0f9aa66108721b2a27c04936df2`) and
-`v2.6.1` (`a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222`). Where only one line
-pair is given, the lines are the same at both tags.
+`v2.6.1` (`a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222`). Lines are `core/src/…`.
+None of these facts has been observed on an installed host; the stock proof
+in Part B does that.
 
 | # | Fact | 2.5.1 | 2.6.1 |
 | --- | --- | --- | --- |
-| H1 | Table `session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)`, primary key `(message_id, ordinal)`, index `session_part_session_message_idx (session_id, message_id, ordinal)`, foreign keys to `session_message` and `session_v2` with `ON DELETE CASCADE` | `core/src/session/sql.ts`; migration `20261029002625_session_part` | identical table definition; none of the three added migrations touches it |
-| H2 | `PRAGMA foreign_keys = ON` on the host connection, so deleting a Session deletes its parts | `core/src/database/database.ts:46` | file identical |
-| H3 | A part row is `{ message_id, session_id, ordinal, type: data.type, call_id: data.type === "tool" ? data.id : null, data }`, and `data` is the whole part (`type`, `id`, `name`, `time`, `state`, …) | `core/src/session/projector.ts:61–70` | `:62–71` |
-| H4 | A tool part's `state` becomes `{ status: "completed", input, content, metadata }` on `session.tool.success`, copying the event's metadata; a later success is ignored once the state is not `running` | `core/src/session/message-updater.ts:363–381` | `:365–381` |
-| H5 | The event's metadata is what remains after **every** plugin `execute.after` hook has run | `core/src/tool.ts:288–303` | `:289–304` |
-| H6 | The native `subagent` tool's own metadata is `{ sessionID: child.id, status: "running" }` | `core/src/tool/plugin/subagent.ts:188–194` | `:212–217` |
-| H7 | The hook event's `messageID` is the assistant message ID, and the call ID is the provider call ID, the same values the part row is keyed by | `runner/step.ts:137–142`; `tool.ts:250–255,699–706` | `runner/step.ts:134–136`; `tool.ts:705–707` |
-| H8 | A fork copies the parent's parts, with the same `call_id`, into the fork Session, and stores the fork with `parent_id: null` | `projector.ts:301–316`; ADR-005 B1 | `projector.ts:303–317`; 2.6.1 record A9 |
-| H9 | Parts are rewritten or deleted when a message's content is replaced (`projector.ts:544–559,788`) | yes | yes (`:548–559,789`) |
-| H10 | `subagent` is registered with `codemode: false`; nested calls get their own IDs and hooks (2.6.1: synthetic `call_<messageID>_…`) and have no part row of their own. Whether a nested call can reach `subagent` at all is unverified; a nested call with no part fails R4 | `subagent.ts:76`; `tool.ts:389–407` | `subagent.ts:88`; `tool.ts:829–841` |
-| H11 | `context.progress({ sessionID })` is published only as an ephemeral event, never persisted | `runner/publish-stream-event.ts:585–596`; `runner/live-tool-metadata.ts:8` | `:594–599` |
+| H1 | `session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)`, primary key `(message_id, ordinal)`, index `session_part_session_message_idx (session_id, message_id, ordinal)`, foreign keys `ON DELETE CASCADE` to `session_message` and `session_v2` | `session/sql.ts`; migration `20261029002625_session_part` | identical; none of the three added migrations touches it |
+| H2 | `PRAGMA foreign_keys = ON`: deleting a Session deletes its parts | `database/database.ts:46` | file identical |
+| H3 | Part row: `type = data.type`, `call_id = data.id` for tool parts, `data` is the whole part (`type`, `id`, `name`, `time`, `state`, …) | `session/projector.ts:61–70` | `:62–71` |
+| H4 | On `session.tool.success` the state becomes `completed`, copying the event metadata. On `session.tool.failed` it becomes `error`, copying the event metadata. Neither applies once the state has left `running` (or `streaming` for a failure) | `session/message-updater.ts:363–400` | `:365–400` |
+| H5 | **Success metadata** is what remains after every plugin `execute.after` hook | `tool.ts:288–303`; `runner/publish-stream-event.ts:599–616` | `tool.ts:289–304` |
+| H6 | The `subagent` tool's own success metadata is `{ sessionID: child.id, status: "running" }` | `tool/plugin/subagent.ts:188–194` | `:212–217` |
+| H7 | **Failure metadata** is `failureSnapshot(progress, error.metadata)`: the call's last progress value merged with the after-hook-visible error metadata, the latter winning per key | `runner/step.ts:172–173`; `runner/publish-stream-event.ts:121–125,385–401` | `runner/step.ts:168–179`; `:390–407` |
+| H8 | `subagent` publishes progress `{ sessionID: child.id, status: "running" }` only after: the depth limit, agent resolution, permission, and the existing-child parentage check (or child creation) | `subagent.ts:94–163` | `:≈118–187` (progress at `:187`) |
+| H9 | Progress is ephemeral and never persisted, except through H7 | `runner/publish-stream-event.ts:585–596`; `runner/live-tool-metadata.ts:8` | `:594–599` |
+| H10 | The hook's `messageID` is the assistant message ID and its call ID is the provider call ID, the part's key values | `runner/step.ts:137–142`; `tool.ts:250–255,699–706` | `runner/step.ts:134–136`; `tool.ts:705–707` |
+| H11 | A fork copies the parent's parts with the same `call_id` into the fork, which has `parent_id: null` | `projector.ts:301–316` | `:303–317` |
+| H12 | Parts are rewritten or deleted when message content is replaced | `projector.ts:544–559,788` | `:548–559,789` |
+| H13 | `subagent` has `codemode: false`. Nested calls get their own IDs (2.6.1: `call_<messageID>_…`) and no part row. Whether a nested call can reach `subagent` is unverified | `subagent.ts:76`; `tool.ts:389–407` | `:88`; `tool.ts:829–841` |
 
-H5 sets the ceiling of what this lookup can show. The persisted value is the
-recipient OpenCode **recorded as reported**, after any plugin's after-hook
-could have rewritten it. That is why the label is **Reported recipient** and
-why the binding guards below require more than the value alone.
+**Consequences used below.**
+- **Refusals carry no recipient.** By H7–H8, a refusal before progress has
+  no progress-derived `sessionID` and no child was created or selected.
+  This covers the depth limit (2.5.1 default depth 1, 2.6.1 default depth 2),
+  an unknown or primary agent, a permission denial, a missing session and a
+  session that is not X's child. Unless an after-hook adds one, its
+  persisted failure metadata has no `sessionID`.
+- **Later failures carry the progress value.** A failure after progress,
+  such as a prompt failure or an abort, persists the progress `sessionID`
+  unless an after-hook overrode it.
+- **Both are reported values.** Success metadata (H5) and failure metadata
+  (H7) can both be changed by plugins. The label stays **Reported
+  recipient**.
+- **Older messages may have no part.** Whether assistant messages written
+  before migration `20261029002625_session_part` have part rows is
+  unverified. Such calls fail Part B and stay unbound.
 
-Whether a part row exists for assistant messages written before migration
-`20261029002625_session_part` is **unverified**. Such calls fail the lookup
-and stay unbound, which is a safe outcome.
+## Part A — Dispatch occurrence projection (no SQL, no recipient)
 
-## Contract
+Part A depends only on ADR-007, ADR-013 and the journal's eligibility rule
+in force. It makes no database read and releases no recipient. It can ship
+while B0 is pending.
 
-### 1. Lookup candidates (Loom side)
+**A1. Input.** The answer's one Loom snapshot of X's eligible retained facts
+on the retained scope. The journal's generation-aware eligibility is applied
+by its owner. Part A does not re-derive it. The witness fallback (ADR-005 §B)
+has no Part A enrichment.
 
-Candidates come from the answer's one Loom snapshot (ADR-007) on the
-**retained** scope. The witness fallback (ADR-005 §B, O3) never looks up
-and never binds.
+**A2. Dispatch occurrence.** Every eligible **start** fact of X with
+`phase = "started"` and `tool = "subagent"` (exact, case-sensitive) is a
+dispatch occurrence. It is placed at the start fact's position in ADR-013's
+merged sequence. Its time is the start's recorded time.
+- A finish fact is never a dispatch occurrence. It stays its own occurrence
+  at its own time, as ADR-007 shows it ("a finish time alone dates only the
+  finish").
+- A finish with no eligible paired start never creates a dispatch
+  occurrence. **No start is invented.**
+- Failed calls are preserved as facts. Their start is a dispatch occurrence
+  like any other.
 
-A finish fact `f` of Session X is a candidate if and only if all of these
-hold:
-1. it is an eligible retained fact of X under ADR-007's fact rule in this
-   snapshot;
-2. `kind = observation`, `phase = "finished"`, `tool = "subagent"`
-   (exact, case-sensitive), `status = "completed"`, and
-   `finish_pairing = "paired"`;
-3. `message_id` and `call_id` are strings of 1 to 200 UTF-16 code units
-   containing no U+0000;
-4. no other eligible `phase = "finished"` fact of X in the snapshot has the
-   same (`message_id`, `call_id`). If another one does, every fact sharing
-   that key is excluded (**ambiguous**);
-5. the generation view (section 6) returns, for `f`, the same established
-   generation it returns as X's current generation in this answer.
+**A3. Outcome.** A dispatch occurrence's `outcome` is the host status
+(`"completed"` or `"error"`) of its finish, when ADR-007's full pairing
+predicate holds both ways in this snapshot. Otherwise it is `null`. `null`
+covers no finish yet, an unpaired finish and an ambiguous pair. Outcome says
+only what the host status says, never task or assignment success (ADR-007).
 
-A fact that is not a candidate is **unbound**. Failed calls
-(`status = "error"`) are not candidates in this contract; see "Coverage and
-failure behavior".
+**A4. Identity across pages.** A dispatch occurrence's identity in ADR-013
+rule 4 is the start fact's identity plus its `outcome` and `target`. In Part
+A `target` is always `unbound`. A change in outcome between pages, such as a
+finish arriving, changes a consumed identity. That is a changed read: the
+chain starts fresh, and a stale control is never replayed. The enrichment
+belongs to exactly that start occurrence on every page where the start
+appears. It is never moved to the finish, or to another call with the same
+child.
 
-**Bound D.** At most D = 500 candidates per Session per answer (proposed;
-S-D confirms or lowers it). D + 1 candidates puts the chain in `unsupported`
-mode (section 7). Candidates are X's own visible facts, so this count reveals
-nothing about Sessions the reader cannot see.
+**A5. Notes.** With no recipient, every member of E(X) gets ADR-013's family
+note.
 
-### 2. Reader operation and per-read order
+**A6. Wire (journal route only).** Every tool-call entry of the journal
+response carries exactly one added key:
 
-The placement reader gets one new operation, `recipients(X, keys)`, where
-`keys` is the ordered list of candidate (`message_id`, `call_id`) pairs.
-It runs ADR-011's per-read order unchanged:
+```text
+dispatch: null | { outcome: "completed" | "error" | null, reported_recipient: null }
+```
+
+- `dispatch` is non-null exactly on A2 occurrences, and `null` on every
+  other entry.
+- In Part A, `reported_recipient` is always `null`.
+- The **entry-detail route is unchanged**: it carries no `dispatch` key and
+  no recipient, and it never exposes a target.
+- Owner and page reject any other key (closed wire).
+
+**A7. Conformance (Part A).** Every case also asserts that no `session_part`
+or other host database statement was issued.
+- **P1.** Two `subagent` starts separated by `read`: two dispatch
+  occurrences at the start times, finishes at their own times.
+- **P2.** A start with an error finish: outcome `error`. A start with no
+  finish: outcome `null`.
+- **P3.** A finish with a missing or unpaired start: no dispatch occurrence.
+- **P4.** A finish arriving between page 1 and page 2: a changed read.
+- **P5.** The entry route for a dispatch start: no `dispatch` key.
+- **P6.** Every E(X) member has a note.
+- **P7.** The witness fallback: no `dispatch` enrichment.
+
+## Part B — Reported recipient (blocked until B0)
+
+### B0. Identity dependency (owner: identity architect)
+
+Part B releases nothing until the identity owner provides, by a mechanism
+of its choosing and within an accepted grant, an answer to **one question
+per candidate**. Neither a stored recipient mapping nor any particular
+predicate is assumed here.
+
+Let:
+- s and e be the candidate's paired start and finish, in Loom's recording
+  order;
+- c be the child ID returned by B4;
+- G(c) be c's generation as **admitted in this answer** for E(X).
+
+> **Q-B0.** Is G(c) the generation of ID c that existed when the call's
+> tool execution selected or created c?
+
+The selection or creation happens strictly between s and e (H8 and H5/H7),
+so equivalently:
+1. at most one generation of c began within [s, e];
+2. no generation of c ended within [s, now];
+3. G(c) is the generation alive at e.
+
+Q-B0 has two answers: `established` or `not-established`. Anything
+unavailable is `not-established`. It must be answered **without** the
+call's recipient as input.
+
+The answer must not rest on equal IDs, titles, parents or creation times
+(BR-013). The three cases the mechanism must decide correctly:
+
+| Case | What makes it hard | Required answer |
+| --- | --- | --- |
+| **First launch before the child writes** | c was created inside [s, e]. Loom holds no record of c at all; the only native evidence is c's row. A mechanism that opens a generation at c's first Loom record has nothing to open | `established` when c is unchanged since its creation inside [s, e]; otherwise `not-established` |
+| **Empty child** | c never writes. No later Loom evidence for c ever arises | Same as above, at any later answer |
+| **Delayed finish versus recreated ID** | e is recorded well after c was selected. c may be deleted and recreated, with the same ID and the same parent, inside (s, e) or after e. A rule anchored at e alone would accept a replacement created inside (s, e) | `not-established` whenever any boundary in conditions 1–3 occurred, or cannot be excluded |
+
+A finish recorded in another process is already excluded, because pairing
+requires the same observer epoch. That rule bounds [s, e] to one Loom
+process, but within that process the interval can still be long (H5 runs
+after hooks; prompt admission can wait).
+
+**The caller side is not a B0 question.** That s and e belong to X's
+admitted generation is the journal's eligibility rule (A1). The host fact
+that X's current row still has the part (H2 cascade) is a necessary
+condition (B7), never a sufficient one. Message-ID reuse by import is
+unverified.
+
+If the identity owner resolves BR-013 by a scoped revision instead of a
+mechanism, the requirement owner must state whether reported links are
+covered. Until then, Part B is blocked.
+
+### B1. Candidates
+
+A start `s` and finish `e` of X are a candidate pair if and only if all of
+these hold in the answer's full current Loom snapshot (all of X's facts, not
+only the page):
+1. both are eligible retained facts of X (A1), attributed to X's admitted
+   generation;
+2. `s.tool = e.tool = "subagent"`, `s.phase = "started"`,
+   `e.phase = "finished"`;
+3. ADR-007's full pairing predicate holds both ways: `e.start` is `s` and
+   `s.finish` is `e`;
+4. `e.status` is `"completed"` or `"error"`;
+5. `message_id` and `call_id` are strings of 1 to 200 UTF-16 code units, with
+   no U+0000;
+6. **the Loom key is unique**: exactly one eligible start and exactly one
+   eligible finish of X, of any tool, carry this (`message_id`, `call_id`).
+
+There is **no candidate-count cutoff**. Every candidate is looked up under
+B2.
+
+### B2. Reader operation and fanout strategy
+
+`recipients(X, keys)` runs ADR-011's per-read order unchanged for each
+**batch**. A batch is at most 50 (`message_id`, `call_id`, `status`) triples,
+in candidate order. The order for a batch is:
 1. the gate;
 2. the section 3 proof;
-3. steps 1–5 of section 4: open, `PERSIST_WAL`, pragmas, `BEGIN`, migration
-   inventory, `session_v2` columns;
-4. the steps R1–R4 below;
-5. section 4 steps 7–8: `journal_mode`, `COMMIT`, finalization, the post-close
-   proof, the release check and the latches.
+3. section 4 steps 1–5;
+4. steps R1–R4 below;
+5. section 4 steps 7–8: `journal_mode`, `COMMIT`, finalization, the
+   post-close proof, release check and latches.
 
-Everything happens in one synchronous turn, as in ADR-011. `recipients` with
-zero keys opens nothing; it still requires a reader that can answer, as
-ADR-011's empty catalog page does.
+**Batch rules.**
+- Each batch is one synchronous turn, as ADR-011 requires.
+- The owner yields to the event loop between batches, so the host's thread
+  is blocked for at most one batch at a time.
+- A page with N candidates makes ⌈N / 50⌉ snapshots.
+- Nothing is cached between batches, pages or answers.
+- Zero candidates means no snapshot.
 
-Steps R1–R3 are the **schema guard**. If any guard check fails, the read is
-unavailable for this read only, with reason code `dispatch-schema`. No
-statement touches `session_part` rows, and nothing latches.
+**Consistency.**
+- Each key's result comes from exactly one snapshot.
+- No atomicity is claimed across keys or batches, as with ADR-013's
+  placement batches.
+- A change between pages is caught by the occurrence identity (A4) as a
+  changed read.
 
-**R1. `session_part` shape.**
+The total cost is linear in N. Whether it is acceptable is S-D's question.
+A limit is an operator decision, not a default (see "Decision gaps" in
+ADR-015).
+
+### B3. Schema guard (R1–R3)
+
+These run once per snapshot, before R4. Any mismatch makes the read
+unavailable with reason `dispatch-schema`. No statement reads `session_part`
+rows, and nothing latches.
+
+- **R1:** `SELECT name, type, pk FROM pragma_table_info('session_part')`
+  must return exactly:
+  - `message_id TEXT 1`
+  - `session_id TEXT 0`
+  - `ordinal INTEGER 2`
+  - `type TEXT 0`
+  - `call_id TEXT 0`
+  - `time_created INTEGER 0`
+  - `time_updated INTEGER 0`
+  - `data TEXT 0`
+- **R2:** `SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx')`
+  must return exactly `(0, session_id)`, `(1, message_id)`, `(2, ordinal)`.
+- **R3:** `SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id')`
+  must return exactly `(parent_id, TEXT)` and `(fork_session_id, TEXT)`.
+
+**Virtual-table rationale.** The only virtual tables used are the built-in,
+eponymous pragma tables `pragma_table_info` (already used by ADR-011) and
+`pragma_index_info`. Both come from the same `pragma.c` virtual-table module.
+That module finalizes its internal statement when its cursor closes
+(`src/pragma.c:2939–2953` at SQLite 3.53.4, as ADR-011 cites). That cursor
+closes when the outer statement is finalized. So neither creates a statement
+outside Bun's tracking, and neither can leave the connection busy at
+`close(true)`.
+
+The earlier `json_each(?)` input is **removed**. Keys are passed as a fixed
+`VALUES` list (R4), so no table-valued function and no parsing of
+Loom-supplied JSON is involved.
+
+`PRAGMA trusted_schema = 0` restricts functions and virtual tables used
+inside schema objects (views, triggers, defaults, index expressions). It does
+not restrict them in a top-level statement. The host schema adds no view,
+trigger or expression index on these tables. Fixture D11 checks every
+statement under `trusted_schema = 0`.
+
+### B4. Lookup statement (R4)
+
+One fixed statement, one prepare site. Its text is generated once at build
+time from the fixed rows shown.
+
 ```sql
-SELECT name, type, pk FROM pragma_table_info('session_part')
-```
-The result must be exactly this set:
-
-| name | type | pk |
-| --- | --- | --- |
-| `message_id` | `TEXT` | 1 |
-| `session_id` | `TEXT` | 0 |
-| `ordinal` | `INTEGER` | 2 |
-| `type` | `TEXT` | 0 |
-| `call_id` | `TEXT` | 0 |
-| `time_created` | `INTEGER` | 0 |
-| `time_updated` | `INTEGER` | 0 |
-| `data` | `TEXT` | 0 |
-
-**R2. Index required for cost.**
-```sql
-SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx')
-```
-The result must be exactly `(0, session_id)`, `(1, message_id)`,
-`(2, ordinal)`.
-
-**R3. Family columns.**
-```sql
-SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id')
-```
-The result must be exactly `(parent_id, TEXT)` and `(fork_session_id, TEXT)`.
-
-**R4. Lookup.** Keys go in batches of at most 50, in candidate order. Each
-batch runs one execution of this fixed statement, from one prepare site:
-
-```sql
-SELECT k.key AS i,
-  (SELECT count(*) FROM session_part AS p
-     WHERE p.session_id = ?1
-       AND p.message_id = json_extract(k.value, '$[0]')
-       AND p.call_id = json_extract(k.value, '$[1]')) AS part_rows,
-  (SELECT c.id FROM session_part AS p
-     JOIN session_v2 AS c
-       ON c.id = json_extract(p.data, '$.state.metadata.sessionID')
-     WHERE p.session_id = ?1
-       AND p.message_id = json_extract(k.value, '$[0]')
-       AND p.call_id = json_extract(k.value, '$[1]')
-       AND p.type = 'tool'
-       AND json_type(p.data, '$.id') = 'text'
-       AND json_extract(p.data, '$.id') = json_extract(k.value, '$[1]')
-       AND json_type(p.data, '$.name') = 'text'
-       AND json_extract(p.data, '$.name') = 'subagent'
-       AND json_type(p.data, '$.state.status') = 'text'
-       AND json_extract(p.data, '$.state.status') = 'completed'
-       AND json_type(p.data, '$.state.metadata.sessionID') = 'text'
-       AND c.parent_id = ?1
-       AND c.fork_session_id IS NULL) AS recipient
-FROM json_each(?2) AS k
-ORDER BY k.key
+WITH k(i, mid, cid, st) AS (VALUES
+  (0, ?2, ?3, ?4), (1, ?5, ?6, ?7), … , (49, ?149, ?150, ?151)),
+n AS (
+  SELECT k.i, k.mid, k.cid, k.st,
+    (SELECT count(*) FROM session_part AS p
+       WHERE p.session_id = ?1 AND p.message_id = k.mid AND p.call_id = k.cid) AS part_rows
+  FROM k WHERE k.mid IS NOT NULL)
+SELECT n.i AS i, n.part_rows AS part_rows,
+  CASE WHEN n.part_rows = 1 THEN (
+    SELECT s.id FROM session_part AS p
+      JOIN session_v2 AS s ON s.id = json_extract(p.data, '$.state.metadata.sessionID')
+    WHERE p.session_id = ?1 AND p.message_id = n.mid AND p.call_id = n.cid
+      AND p.type = 'tool'
+      AND json_type(p.data, '$.id') = 'text' AND json_extract(p.data, '$.id') = n.cid
+      AND json_type(p.data, '$.name') = 'text' AND json_extract(p.data, '$.name') = 'subagent'
+      AND json_type(p.data, '$.state.status') = 'text' AND json_extract(p.data, '$.state.status') = n.st
+      AND json_type(p.data, '$.state.metadata.sessionID') = 'text'
+      AND s.parent_id = ?1 AND s.fork_session_id IS NULL)
+  END AS recipient
+FROM n ORDER BY n.i
 ```
 
 **Parameters.**
-- `?1` is X's Session ID.
-- `?2` is a JSON array that Loom serializes from the batch:
-  `[[message_id, call_id], …]`, at most 50 pairs.
+- `?1` is X's ID.
+- Each row binds `message_id`, `call_id` and the Loom finish status
+  (`completed` or `error`).
+- Unused rows bind `NULL` and are dropped by `WHERE k.mid IS NOT NULL`.
 
 **Statement rules.**
-- The statement text is fixed. Only the parameters vary.
-- No other column, table or JSON path is read. This includes `session_message`,
-  `$.state.input`, `$.state.content`, the part's `output`, `native`,
-  `executed` and `time` fields, and every other `session_v2` column.
-- `?1` is used in both the part key and `c.parent_id`. That is what makes a
-  fork's copied parts (H8), and parts belonging to any other Session, fail.
+- **A non-unique key returns `NULL` in-engine.** `recipient` is computed only
+  when exactly one part of X has the key, so an ambiguous key never yields an
+  ID.
+- **Status must agree.** The part's state status must equal the Loom finish
+  status. A disagreement is conflicting evidence and yields `NULL`.
+- **The relation is to X.** `s.parent_id = ?1 AND s.fork_session_id IS NULL`
+  selects a non-fork creation child of X.
+  - X itself, X's parent, X's **sibling** (another child of X's parent), a
+    grandchild, a fork and an unrelated Session all yield `NULL`.
+  - A fork's copied parts (H11) never match, because they belong to the
+    fork's ID and the fork's children are not named by them.
+  - An **eligible other child of X**, one that is not the child the call
+    actually used, is a valid match if a plugin rewrote the report. That is
+    the accepted "reported" limit.
+- **No other data is read.** No other column, table or JSON path is read,
+  including `session_message`, `$.state.input`, `$.state.content`,
+  `$.state.error` and `native`.
 
-**Result acceptance (Loom side, after close).** For each batch:
-1. exactly one row per input pair;
-2. `i` covers `0 … n−1` exactly once;
-3. `part_rows` is an integer ≥ 0;
-4. `recipient` is either `NULL` or a string of 1 to 200 code units.
+**Result acceptance (after close).**
+- Rows equal the bound non-null rows.
+- `i` covers them exactly once.
+- `part_rows` is an integer ≥ 0.
+- `recipient` is `NULL` or a string of 1 to 200 code units, and is `NULL`
+  whenever `part_rows ≠ 1`.
 
-Any violation makes the whole `recipients` read unavailable, with reason
-code `dispatch-result`. Nothing partial is used.
+Anything else makes the read unavailable with reason `dispatch-result`.
+Nothing partial is used.
 
-**What reaches Loom.** Only `i`, `part_rows` and `recipient`. `recipient` can
-only be the primary key of an existing `session_v2` row whose `parent_id` is
-X and whose `fork_session_id` is null. It is never text taken from a part,
-even when the part's metadata was rewritten into arbitrary text. The engine
-reads and parses the full `data` value of the matched rows inside SQLite's
-memory for the connection. That memory belongs to the connection and is
-released at close. No part content is returned, logged, stored or sent.
+**What reaches Loom.** Integers, and the primary key of an existing
+`session_v2` row that is a non-fork child of X. That key is never text taken
+from a part, even if a plugin rewrote the metadata into arbitrary text.
+SQLite reads and parses the matched rows' full `data` inside the
+connection's memory, which is released at close. Nothing from it is
+returned, logged, stored or sent.
 
-### 3. Engine effects
+### B5. Engine effects and latches (compound)
 
-The lookup adds only read statements to ADR-011's read transaction. Every
-effect in ADR-011 section 5 applies unchanged: no write, no WAL frames, no
-WAL or `-shm` deletion, no checkpoint, no sidecar creation. The JSON
-functions are built in, so `trusted_schema = 0` does not affect them. An
-SQLite error inside R4, such as malformed JSON in `data`, is an ordinary
-unavailable read with reason code `dispatch-error`. The SQLite message text
-is never read into a response or a log.
+R1–R4 are read statements in ADR-011's read transaction. ADR-011 section 5
+applies unchanged: no write, no WAL frames, no deletion, no checkpoint, no
+sidecar.
 
-### 4. Binding rule
+**Errors.** `dispatch-schema`, `dispatch-error` (any SQLite error, such as
+malformed JSON) and `dispatch-result` never latch. The SQLite message text
+is never read into a response or log.
 
-For candidate `f` with key index `i`, `f` is **bound** to Session `c` if and
-only if all of these hold:
-1. `part_rows = 1` and `recipient = c` (the report is unambiguous and names
-   an immediate creation child that is not a fork);
-2. `c ∈ E(X)` for this answer. E(X) is ADR-013's eligible family: the native
-   family read F within the Family A limit, `sessionIsLocal`, ADR-011
-   placement and B1. An X over the Family A limit has no E(X), so nothing is
-   bound (BR-010: "Do not restore them via dispatch links");
-3. the generation view (section 6) returns an established current generation
-   `g_c` for `c` equal to the generation of `c`'s E(X) member, and
-   `existedAt(g_c, f) = established`.
+**Compound latches.** A `recipients` batch shares ADR-011's reader. Every
+ADR-011 latch condition therefore applies to it **and latches the shared
+reader for the owner's lifetime**:
+- finalize, rollback or close throws;
+- a lost or changed host lock row;
+- `close-residue`;
+- `release-unverifiable`;
+- an engine-contract failure.
 
-Otherwise `f` is **unbound**. The rule is evaluated per key and nothing
-propagates:
-- a bound call never makes another call to the same child bound;
-- an unbound call never removes another call's binding;
-- two bound calls to one child are two occurrences.
+An optional dispatch read can therefore make placement, and so the catalog,
+journal admission, family and statistics, unavailable on every route. This
+is deliberate: those conditions mean Loom may be holding host locks or
+descriptors, whatever statement ran. They must stop all further opens.
 
-**Family notes.** An E(X) member that no candidate anywhere in the read is
-bound to gets ADR-013's family note. A member bound by at least one call gets
-no note. "Anywhere in the read" means the whole recomputed occurrence
-sequence (ADR-013 rule 4), not the current page.
+B2's batching multiplies the number of snapshots, and with it the exposure
+to such events, by ⌈N / 50⌉ per page. S5 must therefore run at concentrated
+fanout.
 
-### 5. Output to the Timeline sequence
+### B6. Binding rule
 
-For every tool-call finish fact in X's retained sequence, the dispatch step
-produces `target`:
-- `{ session: c }` when `f` is bound;
-- `unbound` for every other tool fact, `subagent` or not.
+A candidate (s, e) with result `(part_rows, recipient)` is **bound** to c if
+and only if all of these hold:
+1. `part_rows = 1` and `recipient = c`;
+2. c ∈ E(X) in this answer, under the Family A limit. Over the limit there
+   is no E(X) and nothing binds;
+3. Q-B0 is `established` for (s, e, c);
+4. a **usable control** exists: a Session handle for c is issued in this
+   answer (ADR-013 rule 8) with its ARS-022 title state.
 
-`target` is part of the fact's occurrence identity in ADR-013 rule 4, so the
-continuation hash covers it.
+Otherwise the candidate is unbound. The binding attaches to the **start
+occurrence** s only.
 
-### 6. Generation input (required interface; owned by Identity B)
+The rule is evaluated per key and nothing propagates:
+- a bound start never binds another start to the same child;
+- an unbound start never removes another start's binding;
+- two bound starts to one child are two occurrences.
 
-BR-013 requires that a reference never be redirected to a replacement
-Session and that recipients from two generations never be combined. The lookup does
-not derive generations. It consumes a per-answer **generation view** from the
-Identity B owner, which must provide three functions:
+**Failed calls.** A failed call (`error`) binds only through its own
+persisted failure metadata (H7). A refusal before progress (H8) has no
+child and normally no `sessionID`, so it stays unbound.
 
-| Function | Returns |
-| --- | --- |
-| `current(sessionID)` | The established current generation of that ID for this answer, or `unestablished` |
-| `factGeneration(f)` | The established generation a retained fact belongs to, or `unestablished` |
-| `existedAt(g, f)` | `established` only if generation `g` had begun and had not ended at the point fact `f` was recorded, in Loom's own recording order. Otherwise `not-established` |
+### B7. Note suppression only after a usable link
 
-Properties ARS-023 relies on. Identity B's contract must guarantee them:
-- **No proof by coincidence.** None of the functions treats an equal ID,
-  title, parent or creation time, or wall-clock order, as proof. BR-013
-  forbids it, and ADR-013 explains why such times prove nothing.
-- **Unmarked history.** For history that carries no generation marker, a
-  function returns `unestablished` unless Identity B's own accepted basis
-  establishes the generation. This lookup never upgrades a value.
-- **Consistency.** The view is consistent within one answer and is computed
-  without the call's recipient. Identity B records Session generations, never
-  call recipients. If it recorded recipients, it would become the forbidden
-  retained receipt.
-- **Availability.** If the view is unavailable, the chain is in `unsupported`
-  mode on its first page, and later pages are interrupted.
+An E(X) member c loses its family note only if at least one start occurrence
+in the whole recomputed sequence is **bound** to c under B6, including a
+usable control. A binding without a usable control, or any unestablished
+condition, keeps the note. The suppression decision is made after B6 and
+never on R4's result alone.
 
-**Consequence.** Historical calls are bound only where Identity B can
-establish both the caller's fact generation and the child generation at
-the call. Where it cannot, the call stays unbound and the child keeps its
-family note. See "Decision gaps" in ADR-014.
+The host part existing under X's current row (H2) is required by R4's key
+match. It does not substitute for B6.3.
 
-### 7. Chain modes
+### B8. Failure classes and chain modes
 
-The mode is fixed on a chain's first page, like ADR-013 rule 6.
+The mode is decided on a chain's first page.
 
-**`supported`.** All of these hold:
-- the profile of the exact host version lists `dashboard-dispatch-recipient`
-  (ADR-012);
-- the placement reader is bound;
-- the chain carries family notes (ADR-013);
-- the generation view is available;
-- the candidate count is at most D;
-- `recipients` succeeded.
+**Mandatory failures.** Failure of the Loom snapshot, or of the journal's
+generation-aware eligibility or attribution, follows the existing journal
+and ADR-013 rules: unavailable or witness fallback on a first page,
+interrupted with Retry on a later page. Dispatch adds nothing to these.
 
-**`unsupported`.** Anything else on the first page. No call in the chain is
-bound. If the chain carries family notes, every E(X) member gets one. No
-notice, label or reason distinguishes `unsupported` from "no call was bound".
+**Optional failures.** Each of these is an optional failure:
+- the capability is absent;
+- the reader is unbound or unavailable for a batch;
+- a non-latching dispatch error;
+- Q-B0 is unavailable;
+- a handle cannot be issued.
 
-**Later pages in `supported` mode.**
-- **Interrupted.** `recipients` is unavailable, the generation view is
-  unavailable, or the Loom snapshot fails. No page is served, rows already
-  shown stay, and Retry repeats the continuation.
-- **Changed read.** The candidate count now exceeds D, or any occurrence
-  identity in the consumed prefix changed, including a gained or lost binding
-  (H9 rewrites and deletions, eligibility, generations). The chain starts
-  fresh. A stale control is never replayed.
+They never make the journal unavailable or interrupted on their own.
+- **First page:** the chain runs as Part A only. No recipient appears
+  anywhere in the chain, and every E(X) member gets its note.
+- **Later page of a chain with recipients:** a consumed occurrence's target
+  can no longer be verified, so it is a **changed read**. The chain starts
+  fresh and its mode is decided again. A stale control is never replayed.
 
-### 8. Wire
+**Latching failures.** B5's latches are optional for dispatch. Their effect
+on placement is mandatory for every route, as ADR-011 states.
 
-Every tool-call entry in the journal response and in the entry response
-carries exactly one added key:
+### B9. Wire
+
+Part A's key, with `reported_recipient` filled:
 
 ```text
-reported_recipient: { handle: <ARS-022 handle>, title: <ARS-022 title or null> } | null
+dispatch: null | { outcome: "completed" | "error" | null,
+                   reported_recipient: null | { handle, title } }
 ```
 
-**Rules for the key.**
-- It is `null` for every unbound call and for every non-`subagent` tool. It
-  is never absent, so its presence reveals nothing.
+- `reported_recipient` is non-null only on a start occurrence bound under
+  B6. Its handle and title follow ARS-022 and ADR-013 rule 8, from the native
+  record that admitted c into E(X).
 - There is no reason, count, candidate flag or mode on the wire.
-- The handle and title follow ARS-022 and ADR-013 rule 8, using the native
-  record that admitted `c` into E(X).
-- Past the handle bound, ADR-013 rule 8 applies, and the call is unbound.
-
-**Page constants.**
-- The page labels the control **Reported recipient**.
-- The common coverage passage changes as specified in ADR-014. Its exact
-  words are the designer's (DS-004).
-
-Owner and page reject any other key, as the closed-wire tests do today.
+- The entry-detail route has no `dispatch` key. No route other than the
+  journal releases a target.
+- The page labels the control **Reported recipient**. Coverage wording
+  belongs to DS-004.
 
 ## Coverage and failure behavior
 
 | Situation | Outcome |
 | --- | --- |
-| Completed call; one part; names a non-fork child of X in E(X); generations established | Bound |
-| Same child named by two calls | Two bound occurrences |
-| Part missing (rewritten, deleted, message predates the table, caller deleted) | Unbound |
-| Two or more parts with the key, or two Loom finish facts with the key | Unbound (ambiguous) |
-| Part not `tool`, name not `subagent`, `$.id` ≠ key, status not `completed` | Unbound |
-| `metadata.sessionID` absent or not text (object, number, array) | Unbound; nothing from it reaches Loom |
-| Names a nonexistent Session, X itself, a sibling, a grandchild, a fork or a Session of another parent | Unbound |
-| Rewritten by another plugin's after-hook to a **different child of X** | Bound to that child. This is the accepted "reported" limit (H5); the label says what the call reported, not delivery |
-| Child not in E(X) (`sessionIsLocal`, placement, B1, other project, Family A over limit) | Unbound, and indistinguishable from "part missing" |
-| Generation of fact or child unestablished, or child recreated after the call | Unbound |
-| Failed call (`status = "error"`) | Unbound; not a candidate |
-| Witness fallback journal | Never looked up; unbound |
-| Schema guard fails; SQLite error; result malformed | Read unavailable (`dispatch-schema`, `dispatch-error`, `dispatch-result`). First page: `unsupported`. Later page: interrupted |
-| ADR-011 latch, envelope, binding or busy | As ADR-011: unavailable; first page `unsupported`, later page interrupted |
-| Over D candidates | `unsupported` on the first page; changed read later |
-
-The reason codes are internal and fixed, like ADR-011's. They are never sent
-to the page or logged with IDs.
+| Unique eligible pair, `completed`; one part, status `completed`, names a non-fork child of X in E(X); Q-B0 established; handle issued | Bound on the start |
+| Same as above, `error`; persisted failure metadata names such a child (H7) | Bound on the start |
+| Two calls name the same child | Two bound start occurrences |
+| Refusal before progress (depth limit, agent, permission, missing or foreign session) | Unbound; no child; outcome `error` shown (Part A) |
+| Start without finish, unpaired, or a pair of another observer epoch | Not a candidate; outcome `null` (Part A) |
+| Finish without an eligible start | No dispatch occurrence; the finish is shown as such |
+| Loom key not unique; part key not unique | Unbound; `recipient` is `NULL` in-engine for a non-unique part key |
+| Part missing (H12, cascade, older messages, nested call) | Unbound |
+| Status disagreement; name not `subagent`; `$.id` mismatch; not `tool` | Unbound |
+| `metadata.sessionID` absent or not text | Unbound; nothing reaches Loom |
+| Names X, X's parent, X's sibling, a grandchild, a fork or an unrelated Session | Unbound (`NULL` in-engine) |
+| Names an eligible other child of X (report rewritten) | Bound to that child: the accepted reported limit |
+| Child not in E(X) (any ADR-013 or B1 reason; Family A over the limit) | Unbound; indistinguishable from a missing part |
+| Q-B0 not established | Unbound; the note stays |
+| Handle bound reached | Unbound; the note stays per ADR-013 rule 8 |
+| Optional failure on the first page / a later page | Part A only / changed read |
+| Mandatory failure | Existing journal and ADR-013 rules |
+| ADR-011 latch during a batch | Reader latched for every route (B5) |
 
 ## Compatibility
 
-- **Versions.** The capability `dashboard-dispatch-recipient` is listed in
-  an ADR-012 profile only after that version's fixture and stock evidence
-  pass. H1–H11 are source-identical in the cited respects at 2.5.1 and 2.6.1.
-  Any other version, or a profile without the capability, is `unsupported`.
-  A new version needs its own source comparison of H1–H11. A changed fact
-  goes back to the architect (ADR-012 section 4).
-- **Schema drift.** R1–R3 refuse any change to the shape they check. A
-  migration inventory mismatch already makes placement unavailable (ADR-012
-  section 3).
-- **Wire.** The added key is required in both directions in one release. An
-  older page receiving it rejects the response, and the owner and page ship
-  together, as with ARS-022.
-- **Rollback.** Removing the capability gives `unsupported` everywhere. No
-  stored state exists to migrate.
+- **Qualification candidate versus release.** The
+  `dashboard-dispatch-recipient` capability (ADR-012 §6) may be listed in an
+  unreleased, non-activated **qualification candidate**, solely so the stock
+  proof can run. A **release** lists it for a build only together with the
+  record IDs of that build's passed D, S and S-D evidence. If the evidence
+  fails, the release omits it, and that build runs Part A only. Part A needs
+  no capability beyond the existing journal.
+- **Versions.** H1–H13 are source-identical in the cited respects at both
+  tags. A new version re-reads them (ADR-012 §4), and a changed fact returns
+  to the architect.
+- **Schema drift.** R1–R3 refuse it. A migration inventory mismatch already
+  makes placement unavailable.
+- **Wire.** `dispatch` is added in Part A, and `reported_recipient` stays
+  `null` until Part B. Owner and page ship together (closed wire).
+- **Rollback.** Removing the capability gives Part A only. There is no
+  stored state.
 
 ## Security
 
-**Trust boundary.** The host database belongs to the same account. Plugins
-running as the user are trusted with the native store (ADR-004, ADR-011
-section 2, ADR-012). A plugin can make a call report a different child of X
-(H5). The lookup cannot detect that, and the label limits the claim.
+**Trust.** Same-account plugins are trusted with the native store (ADR-004,
+ADR-011, ADR-012). A plugin can make a call report another child of X (H5,
+H7). This cannot be detected; the label limits the claim.
 
-**What crosses into Loom.** Integers and IDs of existing child Sessions of
-X, as listed in section 2. Prompt text, result text, other metadata, part
-content and message rows never reach Loom values.
+**What crosses into Loom.** Integers, and IDs of existing non-fork children
+of X, only for unique keys. No prompt, result, error text or other part
+content.
 
-**Retention.** None. No ledger row, column, cache or log entry is created
-for a lookup or a binding. Each answer reads again. Identity B's generation
-metadata is a separate grant (BR-013) and must not record recipients.
+**Retention.** None. No row, column, cache or log entry is written for a
+lookup or a binding. No recipient mapping is stored by any component for
+this feature.
 
-**Oracle risk.** The statement compares only Loom-supplied keys with host
-keys, and the answer is a Session ID that the family read already discloses
-to eligible readers through E(X). An eligible reader can learn that a
-visible call names a visible child. They learn nothing about an ineligible
-Session, because an ineligible child gives the same `null` as "part missing".
+**Oracle.** Keys are Loom's own. An ineligible child gives the same `NULL`
+or unbound result as a missing part, so nothing about an ineligible Session
+is revealed.
 
-**Disclosure added on the page.** The per-call binding and its timing. The
-tool ID `subagent` and the host status are already shown (ADR-007), and the
-family already is (B1, ADR-013).
+**Disclosure added.**
+- Part A: dispatch category (already implied by the visible tool ID) and the
+  outcome on the start.
+- Part B: the per-call reported binding.
 
 ## Conformance verification
 
-These are obligations; none has run. Records go to the Action's operational
-record, not here.
+These are obligations; none has run.
 
-### Fixture cases (implementer, then independent reviewer)
+### Part A
 
-**Setup.** Real SQLite under the pinned engine (Bun 1.4.4, SQLite 3.53.4),
-following the ADR-011 W7 rules. Each database is built from scratch with each
-profile's DDL, taken verbatim from the host migrations, plus synthetic rows.
-Run every case per profile (75- and 78-ID inventories).
+P1–P7 (A7).
 
-- **D1 exact.** Two completed calls to `ses_C`, separated by a `read` call;
-  both bound; two occurrences; no note for `ses_C`.
-- **D2 reuse.** A follow-up call reusing `ses_C` is bound; a third call to a
-  new child `ses_D` is bound; notes for neither.
-- **D3 failed.** An error part whose metadata names `ses_C` is unbound; with
-  no other call naming `ses_C`, it gets a note.
-- **D4 missing.** The part is deleted (as by H9) or the caller is deleted
-  (cascade, H2): unbound.
-- **D5 ambiguity.** Two part rows with the key: unbound. Two Loom finish
-  facts with the key: both unbound.
-- **D6 shape.** Name `task`; `$.id` mismatch; status `running`; `type` not
-  `tool`: unbound.
-- **D7 canary.** `metadata.sessionID` is an object, an array, a number, and
-  a string that is not a Session ID. Each `state.input`, `state.content` and
-  output carries a unique canary. Assert:
-  - unbound in every case;
-  - the canary is absent from every value returned by the statement
-    (captured by a test-only probe at the prepare site), from responses, the
-    ledger, logs and warnings.
-- **D8 relation.** Names X itself; a sibling (another parent); a grandchild;
-  a nonexistent ID; a fork with copied parts (H8). In the fork's own
-  Timeline, the copied part does not bind, because `parent_id` is not the
-  fork. All unbound.
-- **D9 eligibility equivalence (K1 style).** The named child is ineligible
-  in each of these ways in turn: placed in a workspace, other project, B1
-  fails, X over the Family A limit. Each response is byte-identical, after
-  token mapping, to the response where the part is missing.
-- **D10 generations.** Uses a fake generation view:
-  - the child was deleted and recreated with the same ID and parent after
-    the call: unbound;
-  - the fact's generation is unmarked and unestablished: unbound;
-  - all established: bound;
-  - view unavailable: `unsupported` on the first page, interrupted later.
-- **D11 guards.** Each changed independently: column type, missing index,
-  missing `fork_session_id`. Each gives `dispatch-schema`, and no statement
-  reads `session_part` rows (asserted by the prepare-site probe).
-- **D12 errors.** Malformed JSON in `data`: `dispatch-error`, no partial
-  binding, no message text anywhere. A result with a missing or duplicate
-  `i`: `dispatch-result`.
-- **D13 bounds.** Exactly D and D + 1 candidates: `supported` and
-  `unsupported`; no partial links in either.
-- **D14 chain.** A binding lost between pages gives a changed read. A
-  `recipients` failure on page two is interrupted, with Retry. Back returns
-  to the exact occurrence, or "This view changed" (ADR-013 K2–K4).
-- **D15 query plan (fixture only).** `EXPLAIN QUERY PLAN` shows a search of
-  `session_part` using `session_part_session_message_idx` for both
-  subqueries.
-- **D16 no effects.** ADR-011's fixture effect checks (database and WAL
-  bytes, no sidecar) hold with the lookup statements added.
-- **D17 static.**
-  - Exactly one prepare site holds each of R1–R4.
-  - The SQL allowlist test lists them.
-  - No source file selects `session_message` or `data` other than through
-    the four JSON paths in R4.
-  - The wire key set is closed.
+### Part B fixtures
 
-### Stock proof (reviewer; per build, 2.5.1 `68a16c6e…` and 2.6.1 `25c545e4…`)
+**Setup.** Real SQLite under Bun 1.4.4 and SQLite 3.53.4, following the
+ADR-011 W7 rules. The DDL is taken verbatim from each profile's migrations,
+with synthetic rows and a fake Q-B0. Run every case per profile.
+
+- **D1 exact.** Two completed calls to `ses_C`, separated by `read`: two
+  bound starts; no note for `ses_C`.
+- **D2 reuse and failure.**
+  - A follow-up to `ses_C`: bound.
+  - A failed call whose error metadata names `ses_D`, created by that call:
+    bound on its start.
+  - A depth-limit refusal (no `sessionID`): unbound.
+- **D3 status.** Loom `completed` with part `error`, and the reverse:
+  unbound.
+- **D4 missing.** Part deleted (H12); caller deleted (cascade): unbound.
+- **D5 uniqueness.**
+  - Two part rows with one key: `recipient` `NULL` in-engine (asserted on
+    the raw result) and unbound.
+  - Two Loom starts, or two finishes, with one key: unbound.
+- **D6 shape.** Name `task`; `$.id` mismatch; not `tool`: unbound.
+- **D7 canary.**
+  - `metadata.sessionID` as an object, array, number, non-ID string, and a
+    string equal to an ID that is not a child.
+  - Canaries in input, content, error and output.
+  - Assert unbound, and the canary absent from every raw result value
+    (prepare-site probe), response, ledger row, log and warning.
+- **D8 relation.**
+  - X; X's parent; X's sibling; a grandchild; nonexistent: `NULL`.
+  - Fork with copied parts: `NULL` in the fork's Timeline.
+  - Another eligible child of X: bound (the rewrite limit).
+- **D9 equivalence (K1).** The named child is ineligible in each way (placed,
+  other project, B1, Family A over the limit). Each response is
+  byte-identical, after token mapping, to the missing-part case.
+- **D10 Q-B0 cases with a fake identity answer.** Bound only when
+  established:
+  - first launch before the child writes;
+  - empty child;
+  - recreation inside (s, e) and after e;
+  - delayed finish.
+- **D11 guards and virtual tables.**
+  - Column type change, missing index, missing `fork_session_id`:
+    `dispatch-schema`, with no `session_part` row read (probe).
+  - All of R1–R4 run under `trusted_schema = 0`.
+  - The statement count Bun tracks returns to zero before `close(true)`.
+- **D12 errors.** Malformed JSON gives `dispatch-error`. A malformed result
+  gives `dispatch-result`. Neither latches; neither binds partially.
+- **D13 latch.** An injected close throw during a batch latches the reader;
+  the next catalog request is **Catalog unavailable**.
+- **D14 chain.**
+  - Binding lost between pages: changed read.
+  - Optional failure on page 2: changed read, fresh chain in Part A mode.
+  - Mandatory failure on page 2: interrupted, with Retry.
+  - Back returns to the exact start occurrence, or "This view changed".
+- **D15 note suppression.** Binding established but handle bound reached:
+  the note stays. Binding with Q-B0 not established: the note stays.
+- **D16 query plan (fixture only).** Both subqueries search `session_part`
+  using `session_part_session_message_idx`.
+- **D17 effects.** ADR-011's fixture effect checks hold with R1–R4.
+- **D18 static.**
+  - One prepare site per statement.
+  - The allowlist names R1–R4.
+  - There is no `json_each`, and no select of `data` beyond the R4 paths.
+  - Closed wire; the entry route has no `dispatch` key.
+
+### Part B stock proof (reviewer; per build `68a16c6e…` / `25c545e4…`)
 
 **Setup.** Isolated and synthetic, as in Q-W `955b4a80`: driver S,
-`--standalone`, disposable data directory, synthetic prompts carrying
-canaries, no credentials and no external requests. The reviewer may inspect
-only the disposable database, read-only, to build the oracle. That is not a
-read of the user's native data.
+`--standalone`, a disposable data directory, synthetic canaries, no
+credentials and no external requests. The qualification candidate lists
+the capability. The reviewer may read only the disposable database,
+read-only, to build the oracle.
 
-- **S1 hook = persisted.** For every genuine `subagent` call, the Loom finish
-  row's (`session_id`, `message_id`, `call_id`) matches exactly one
-  `session_part` row, and `recipients` returns `part_rows = 1`. Cover:
+- **S1 hook = persisted.** Each genuine `subagent` call's Loom pair key
+  matches exactly one part (`part_rows = 1`). Cover:
   - a new child;
-  - a follow-up reusing that child;
+  - a follow-up;
   - a follow-up to a running child;
-  - a depth-limit refusal (2.5.1 depth 1, 2.6.1 depth 2) as an error part;
-  - a Code Mode `execute` turn in the same message.
-- **S2 binding.** The page shows **Reported recipient** on each completed
-  call, distinct for repeated calls, and notes only for children no call
-  names. After a host and Loom restart the same bindings appear, with
-  generations established by Identity B for these new facts.
-- **S3 rewrite limit.** A second synthetic plugin's after-hook rewrites
-  `metadata.sessionID`:
-  - to a sibling child of X: bound to the sibling (the documented limit);
-  - to a non-child: unbound;
-  - to arbitrary text with a canary: unbound, and the canary absent
-    everywhere.
-- **S4 deletion and recreation.** Recreating a child ID after deletion, if a
-  supported flow can do it (ADR-013 W7), never binds an old call to the
-  replacement.
+  - a depth refusal (2.5.1 depth 1, 2.6.1 depth 2): an error part without a
+    `sessionID`;
+  - a prompt failure after progress: an error part with the progress
+    `sessionID` and a paired Loom `error` finish;
+  - an abort after progress: record whether a Loom finish exists. Without
+    one, the call is not a candidate and shows outcome `null`;
+  - Code Mode in the same message.
+- **S2 binding.** Distinct controls on repeated starts; notes only for
+  unbound children; the same after restart, where Q-B0 holds.
+- **S3 rewrite limit.** A second plugin rewrites the success metadata, and
+  separately the error metadata:
+  - to another child of X: bound to it;
+  - to X's sibling: unbound;
+  - to canary text: unbound, and the canary absent everywhere.
+- **S4 recreation.** If a supported flow recreates an ID (ADR-013 W7), an old
+  call never binds the replacement.
 - **S5 host safety.** ADR-011 W3 descriptor and lock comparisons in quiet
-  windows that include the lookup statements; no latch.
-- **S6 bytes.** Every response and log after S1–S4 is scanned for canaries
-  and part fields: none.
-- **S-D cost.** Snapshot duration with 50 and 500 candidates and part
-  `data` of 1 KiB and 256 KiB, on both builds. The proposed target is p99
-  ≤ 25 ms of synchronous turn per answer on the reference machine. A miss
-  lowers D, or returns a size guard to the architect for review. The
-  numbers are proposed, not measured.
+  windows that include concentrated `recipients` batches: no latch.
+- **S6 bytes.** A canary and part-field scan of every response and log: none.
+- **S-D concentrated fanout cost.**
+  - **Shape.** One X with N ∈ {50, 500, 2,000, 10,000} candidates:
+    - (a) all naming one child;
+    - (b) spread over 2,000 children (the Family A maximum).
+  - **Part sizes.** `data` of 1 KiB and 256 KiB.
+  - **Builds.** Both.
+  - **Measurements:**
+    - the longest single synchronous turn;
+    - snapshots per page;
+    - total `recipients` time per page;
+    - Loom memory delta;
+    - host request latency p99 while pages are read.
+  - **Proposed target:** a single turn at p99 ≤ 25 ms. The totals are
+    reported as measured.
+  - **On failure:** a missed per-turn target returns to the architect (batch
+    size). An unacceptable total goes to the operator for a limit decision.
+    No cutoff is assumed.
 
 ### Composition (independent reviewer)
 
-The real dashboard owner with the real reader, ADR-013's family read and the
-real Identity B view, against D1, D3, D9 and D10. A fake reader alone does not
-satisfy this.
+The real owner and reader, with ADR-013's family read and the identity
+owner's real Q-B0, against D1, D2, D9, D10 and D15. A fake reader or fake
+Q-B0 alone does not satisfy this.
 
 ## References
 
-- Operator grant `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`; feasibility handback
-  (this architect, same Action) on the persisted part as the exact recorded
-  receipt and its after-hook ceiling.
-- [ADR-008](../decisions/adr-008-assignment-prompt-launch-and-return-sources.md):
-  why the hook value was not the receipt; amended by ADR-014.
-- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md) at `8cb7dcb7`:
-  dispatch rows, family notes, return.
+- Operator grant `9d6784a9`. Identity owner's held ADR-014 and critic QA
+  `b5a704d3`: the reasons no stored mapping or first-fact generation is
+  assumed.
+- [ADR-008](../decisions/adr-008-assignment-prompt-launch-and-return-sources.md),
+  amended by ADR-015.
+- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md) at `8cb7dcb7`.

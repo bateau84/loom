@@ -7,7 +7,7 @@ timestamp: 2026-12-16T00:00:00Z
 ---
 
 **Status:** Accepted; launch-receipt and binding part superseded by
-[ADR-014](adr-014-reported-dispatch-recipient-from-persisted-subagent-part.md)
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
 (proposed) once that is accepted. As originally accepted, for the **static
 unavailable disposition only**: the
 dispatch prompt, the launch receipt and the subagent return are unavailable on
@@ -18,18 +18,24 @@ authorization. The outcome is within existing authority and needed no user
 answer. **No user choice is offered.** Static decision: no code, capture,
 persistence, configuration or runtime change.
 
-**Amendment (ADR-014; proposed, not implemented).** The operator granted
+**Amendment (ADR-015; proposed, not implemented).** The operator granted
 Dispatch A (`9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`; BR-010 at `93e7d77c`):
 a read-only, in-engine check of the persisted `session_part` and the parent
 and fork evidence for the match. Under
-[ADR-014](adr-014-reported-dispatch-recipient-from-persisted-subagent-part.md)
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
 and [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md),
 the **launch receipt** row below no longer means "unavailable" for this site.
 
-A retained completed `subagent` call can show **Reported recipient** when:
-- its persisted part names a non-fork creation child of the caller;
-- that child is in the eligible family;
-- the generations are established.
+Part A of ADR-015 (no database read) shows each retained `subagent` start
+as a dispatch with its outcome, and no recipient. Under Part B, which is
+blocked until the identity dependency Q-B0 is met, a retained `subagent`
+start, completed or failed, can show **Reported recipient** when all of
+these hold:
+- its unique eligible start/finish pair has exactly one persisted part;
+- that part names a non-fork creation child of the caller;
+- the child is in the eligible family;
+- Q-B0 is established;
+- a usable control exists.
 
 That realizes the receipt this decision's "future proposal" conditions
 described: the transcript call's own persisted receipt, wording limited to a
@@ -96,7 +102,7 @@ holds any of them exactly, attributably and eligibly for this site:
   native originals. Even that stored text is not the instructions the child
   actually worked from (see "Stored prompt is not the effective prompt").
 - **Launch receipt (the recipient a call reported): unavailable** *(at this
-  decision; now realized under ADR-014 from the persisted part, not the hook
+  decision; now realized under ADR-015 from the persisted part, not the hook
   value; see the amendment above)*. OpenCode's
   result names a recipient Session. Loom sees that value only inside a hook,
   where other hooks may already have changed it, and keeps only a digest. No
@@ -280,7 +286,7 @@ transcript call or adds a call ID to subagent reports, or the user changes the
 exclusion of raw native originals or the no-new-capture rule. Any such change
 needs its own decision and explicit user approval of the receipt exception
 described above. *(Exercised: the user approved Dispatch A,
-`9d6784a9`; see ADR-014. The prompt and return parts of this decision are
+`9d6784a9`; see ADR-015. The prompt and return parts of this decision are
 not affected.)*
 
 ## Confirmation
