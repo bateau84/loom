@@ -1,7 +1,7 @@
 /**
  * O2, owner side (ARS-024 sections 6 and 7, ADR-014 section 5, "Action ties: three separate bases"): the historical Action and Plan ties of
  * one Session, classified under the ISSUED REFERENCE a handle names. ISOLATED OWNER MODULE: no route, listener, startup step or page imports
- * it, and it writes nothing (neither the Store nor the registry).
+ * it (only `session-reference-actions.ts`, itself imported by nothing yet, composes it), and it writes nothing (neither the Store nor the registry).
  *
  * What it answers. For a handle the registry issued, the ties the Session shows in its reference's lifetime window W(G): each tie kept is
  * `attributed` (an independent mark inside the window equals the reference's fingerprint) or `qualified` ("Provisional · Session attribution
@@ -126,6 +126,13 @@ export interface SessionReferenceTies {
    * `classification: "not-admitted"`); when none survives the answer is `classified`, not `untied`, because an activity tie may exist.
    */
   tiesOf(input: { handle: unknown; actionId: string }): ReferenceTieAnswer
+  /**
+   * `tiesOf`'s answer for a caller that is already INSIDE its one owned read (ARS-025 section 11.3 step 7.2: the Plan answer's final
+   * `bridge.source.decide`), which a second outermost `ownerRead` would refuse (ADR-016). It opens no read of its own and reads the registry as
+   * it stands when it is called, so a reporter issuance made earlier in the same read has already closed a generation. Outside a transaction it
+   * answers `read-error`: the one snapshot cannot be had, and a partial one is never released.
+   */
+  tiesWithin(input: { handle: unknown; actionId: string }): ReferenceTieAnswer
 }
 
 /** `store` is the Store whose connection is `db` (and `history`'s): its `ownerRead` is the answer's one outermost read (ADR-016). */
@@ -144,6 +151,20 @@ export function createSessionReferenceTies(deps: { db: SQL; store: Pick<Store, "
     const byId = new Map<string, ActivityRow>()
     for (const rows of evidence.activity.values()) for (const row of rows) byId.set(row.id, row)
     return { id: reference.id, state: reference.state, snapshot, evidence, byId }
+  }
+
+  /** The classified ties of one Action, from the caller's snapshot. Throws only for a read failure. */
+  const tiesIn = (input: { handle: unknown; actionId: string }): ReferenceTieAnswer => {
+    const ready = prepare(input.handle)
+    if (typeof ready === "string") return { status: "unavailable", reason: ready }
+    if (!deps.db.prepare("SELECT 1 FROM actions WHERE id=?").get(input.actionId)) return { status: "unavailable", reason: "untied" }
+    const kinds = new Set<SessionActionTie>()
+    if (ready.evidence.activity.has(input.actionId)) kinds.add("activity")
+    if (ready.evidence.plans.has(input.actionId)) kinds.add("plan-save")
+    if (ready.evidence.focusAction === input.actionId) kinds.add("selection")
+    const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, input.actionId, kinds)
+    if (ties.length > 0) return { status: "available", reference: ready.state, attribution: bestOf(ties), ties, classification: ready.evidence.activityAdmitted ? "admitted" : "not-admitted" }
+    return { status: "unavailable", reason: ready.evidence.activityAdmitted ? "untied" : "classified" }
   }
 
   return {
@@ -178,20 +199,13 @@ export function createSessionReferenceTies(deps: { db: SQL; store: Pick<Store, "
     },
 
     tiesOf(input) {
-      try {
-        return deps.store.ownerRead((): ReferenceTieAnswer => {
-          const ready = prepare(input.handle)
-          if (typeof ready === "string") return { status: "unavailable", reason: ready }
-          if (!deps.db.prepare("SELECT 1 FROM actions WHERE id=?").get(input.actionId)) return { status: "unavailable", reason: "untied" }
-          const kinds = new Set<SessionActionTie>()
-          if (ready.evidence.activity.has(input.actionId)) kinds.add("activity")
-          if (ready.evidence.plans.has(input.actionId)) kinds.add("plan-save")
-          if (ready.evidence.focusAction === input.actionId) kinds.add("selection")
-          const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, input.actionId, kinds)
-          if (ties.length > 0) return { status: "available", reference: ready.state, attribution: bestOf(ties), ties, classification: ready.evidence.activityAdmitted ? "admitted" : "not-admitted" }
-          return { status: "unavailable", reason: ready.evidence.activityAdmitted ? "untied" : "classified" }
-        })
-      } catch { return { status: "unavailable", reason: "read-error" } }
+      try { return deps.store.ownerRead(() => tiesIn(input)) } catch { return { status: "unavailable", reason: "read-error" } }
+    },
+
+    tiesWithin(input) {
+      // The caller's owned read is the only snapshot there is; outside one, every statement below would be its own.
+      if (deps.db.inTransaction !== true) return { status: "unavailable", reason: "read-error" }
+      try { return tiesIn(input) } catch { return { status: "unavailable", reason: "read-error" } }
     },
   }
 }
