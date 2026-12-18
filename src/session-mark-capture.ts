@@ -47,11 +47,16 @@ export type FinishMarkCapture = Readonly<{ copy: true }>
 /** Fixed text appended to the existing scope error when an implicit selection was blocked (rule 3.3). It discloses no mark or reason. */
 export const SELECTION_NOT_APPLIED = "the saved selection was not applied; name action_id or select again"
 
-/** A failure of the mark step that the Store must not hide. Fixed message, no `cause`, no wrapped value. */
+/**
+ * A failure of the mark step that the Store must not hide. The message is fixed and there is no `cause` or wrapped value. It never says
+ * the write was rolled back: the Store's transaction does that after this is thrown, and `rollback-unconfirmed` is thrown instead when
+ * that rollback itself failed, so a caller never reads a rollback claim the Store could not make.
+ */
 export class SessionMarkWriteError extends Error {
-  readonly code = "SESSION_MARK_WRITE_FAILED"
-  constructor() {
-    super("Session mark cleanup failed; the write was rolled back")
+  readonly code: "SESSION_MARK_WRITE_FAILED" | "SESSION_MARK_ROLLBACK_UNCONFIRMED"
+  constructor(rollback: "none" | "rollback-unconfirmed" = "none") {
+    super(rollback === "none" ? "Session mark cleanup failed" : "Session mark cleanup failed and the rollback was not confirmed")
+    this.code = rollback === "none" ? "SESSION_MARK_WRITE_FAILED" : "SESSION_MARK_ROLLBACK_UNCONFIRMED"
     this.name = "SessionMarkWriteError"
   }
 }

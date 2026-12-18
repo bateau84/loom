@@ -201,9 +201,15 @@ export class Store {
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
     try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) {
-      // A mark step whose cleanup failed may have left the transaction already ended by SQLite: there is nothing to roll back, and a
-      // rollback error must not replace the fixed one. Every other failure rolls back exactly as before.
-      if (!(e instanceof SessionMarkWriteError && this.db.inTransaction === false)) this.db.exec("ROLLBACK")
+      // SQLite ends the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that
+      // would follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
+      if (this.db.inTransaction === false) throw e
+      try { this.db.exec("ROLLBACK") } catch (rollback) {
+        // The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. The fixed
+        // replacement says only that the rollback is unconfirmed. Any other failure keeps its rollback error, exactly as before.
+        if (e instanceof SessionMarkWriteError) throw new SessionMarkWriteError("rollback-unconfirmed")
+        throw rollback
+      }
       throw e
     }
   }

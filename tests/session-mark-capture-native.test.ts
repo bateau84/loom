@@ -232,7 +232,7 @@ test("a genuine mismatch blocks an implicit selection before validation: scoped 
     // Citing the selected Action's observation fails exactly as with no selection, plus the fixed cause and remedy.
     const failure = thrown(() => f.store.record(actor("A"), { action_id: action.id }, claim([scoped.id]), mismatch)) as Error
     expect(failure.message).toBe(`Evidence must reference an existing observation in this Session: ${scoped.id} (${SELECTION_NOT_APPLIED})`)
-    expect(failure.message).not.toContain(hex(1)); expect(failure.message).not.toContain("mismatch")
+    expect(failure.message).not.toContain("mismatch") // The exact text above is all that is said: no mark, key or reason.
     const noSelection = thrown(() => f.store.record(actor("A"), undefined, claim([scoped.id]))) as Error
     expect(failure.message.startsWith(noSelection.message)).toBe(true)
     expect(rows(f, "SELECT seq FROM ledger").length).toBe(before) // No record, no mark: the transaction was rolled back.
@@ -419,7 +419,8 @@ test("a failed savepoint cleanup rolls the whole write back and surfaces only a 
       const error = thrown(() => go(f)) as SessionMarkWriteError
       expect(error, `${label}/${unwind}`).toBeInstanceOf(SessionMarkWriteError)
       expect(error.code).toBe("SESSION_MARK_WRITE_FAILED")
-      expect(error.message).toBe("Session mark cleanup failed; the write was rolled back")
+      expect(error.message).toBe("Session mark cleanup failed")
+      expect(error.message).not.toMatch(/rolled back/) // The error is thrown before the Store's rollback; it makes no claim about it.
       expect("cause" in error, `${label}/${unwind}`).toBe(false)
       expect(Object.keys(error).sort()).toEqual(["code", "name"]) // No `original`, no wrapped value: the error owns nothing else.
       expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(secret)
@@ -443,12 +444,100 @@ test("a transaction that SQLite itself ended is not rolled back again: the fixed
     let real: SQL | undefined
     const f = open({ wrap: connection => { real = connection; return faulty({ insert: () => { real!.exec("ROLLBACK"); throw constraintFailure() } })(connection) } })
     try {
-      const error = thrown(() => go(f))
+      const error = thrown(() => go(f)) as SessionMarkWriteError
       expect(error, label).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, error.message], label).toEqual(["SESSION_MARK_WRITE_FAILED", "Session mark cleanup failed"]) // Not the unconfirmed-rollback error: nothing was left to roll back.
       expect(f.db.inTransaction, label).toBe(false)
       expect(rows(f, "SELECT 1 FROM ledger WHERE session_id='A'"), label).toEqual([])
     } finally { f.close() }
   }
+})
+
+// The four write paths, for the failure-combination tests below.
+const WRITE_PATHS: Array<[string, (f: Fixture) => unknown]> = [
+  ["start", f => f.store.startObservation(actor("A"), startData("c1"), { author: author(2) })],
+  ["record", f => f.store.record(actor("A"), undefined, { kind: "claim", statement: "claim" }, { author: author(2), provenance: "implicit" })],
+  ["selection", f => f.store.select("A", { action_id: f.store.create("Z", "goal", actor("Z")).id }, { author: author(2) })],
+  ["plan", f => f.store.savePlan(f.store.create("Z", "goal", actor("Z")).id, 0, NODES, actor("A"), { author: author(2) })],
+]
+
+test("a mandatory failure after which SQLite itself ended the transaction (FULL, IOERR) reaches the caller as the original error, not a rollback failure", () => {
+  for (const [label, go] of WRITE_PATHS) for (const failure of [fullFailure, ioFailure]) {
+    let real: SQL | undefined, original: Error | undefined
+    const f = open({ wrap: connection => {
+      real = connection
+      return faulty({ insert: () => { real!.exec("ROLLBACK"); original = failure(); throw original } })(connection) // What SQLite does on FULL or IOERR.
+    } })
+    try {
+      const before = { ledger: rows(f, "SELECT 1 FROM ledger").length, plans: rows(f, "SELECT 1 FROM plans").length }
+      const error = thrown(() => go(f))
+      expect(error, `${label}/${(original as { code?: string } | undefined)?.code}`).toBe(original) // The very error SQLite raised: not "no transaction is active".
+      expect(f.db.inTransaction, label).toBe(false)
+      expect(rows(f, "SELECT 1 FROM ledger WHERE session_id='A'").length, label).toBe(before.ledger)
+      expect(rows(f, "SELECT 1 FROM plans").length, label).toBe(before.plans)
+      expect(rows(f, "SELECT 1 FROM focus WHERE session_id='A'").length, label).toBe(0)
+      expect(marksOf(f), label).toEqual([])
+    } finally { f.close() }
+  }
+})
+
+test("a failed cleanup followed by a failed outer rollback throws a fixed error that neither claims the rollback nor carries any nested value", () => {
+  const secret = "ses_PRIVSENT_" + "y".repeat(20)
+  const nested = () => Object.assign(new Error(`${secret} hex ${hex(2)} key ${KEY_HEX}`), { code: "SQLITE_IOERR", errno: 10 })
+  for (const [label, go] of WRITE_PATHS) for (const unwind of ["ROLLBACK TO", "RELEASE"]) {
+    let armed = false
+    const f = open({ wrap: faulty({
+      insert: () => { armed = true; throw constraintFailure() },
+      exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) throw nested() },
+    }) })
+    try {
+      const error = thrown(() => go(f)) as SessionMarkWriteError
+      expect(error, `${label}/${unwind}`).toBeInstanceOf(SessionMarkWriteError)
+      expect(error.code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
+      expect(error.message).toBe("Session mark cleanup failed and the rollback was not confirmed")
+      expect(error.message).not.toMatch(/rolled back/)
+      expect("cause" in error, `${label}/${unwind}`).toBe(false)
+      expect(Object.keys(error).sort()).toEqual(["code", "name"])
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(secret)
+      expect(String(error.stack)).not.toContain(secret)
+      // The rollback really did not happen, so the Store reports the truth: the transaction is still open. Nothing is committed, and
+      // the caller's own rollback (here the test's, after the faults are spent) discards the uncommitted write.
+      expect(f.db.inTransaction, `${label}/${unwind}`).toBe(true)
+      armed = false
+      f.db.exec("ROLLBACK")
+      expect(rows(f, "SELECT 1 FROM ledger WHERE session_id='A'").length, label).toBe(0)
+      expect(rows(f, "SELECT 1 FROM plans").length, label).toBe(0)
+      expect(marksOf(f), label).toEqual([])
+    } finally { f.close() }
+  }
+})
+
+test("without marks the Store's failure flow is unchanged: an ordinary error rolls back and is rethrown, a failed rollback keeps its own error, an ended transaction keeps the original", () => {
+  const save = (f: Fixture, expected: number) => { const action = f.store.create("Z", "goal", actor("Z")); return () => f.store.savePlan(action.id, expected, NODES, actor("A")) }
+  const g = open()
+  try {
+    const error = thrown(save(g, 7)) as Error
+    expect(error.message).toMatch(/^Plan changed; read revision 0 before editing/)
+    expect(g.db.inTransaction).toBe(false)
+  } finally { g.close() }
+  // A failed rollback is the rollback's own error, as before this change (only the mark step's fixed error is protected).
+  const rollbackFailure = Object.assign(new Error("injected rollback"), { code: "SQLITE_IOERR", errno: 10 })
+  const h = open({ wrap: faulty({ exec: statement => { if (statement === "ROLLBACK") throw rollbackFailure } }) })
+  try {
+    expect(thrown(save(h, 7))).toBe(rollbackFailure)
+    h.db.exec("ROLLBACK")
+  } finally { h.close() }
+  // A transaction that SQLite ended (no marks involved) keeps the original error instead of "no transaction is active".
+  let real: SQL | undefined, original: Error | undefined
+  const k = open({ wrap: connection => {
+    real = connection
+    return { get inTransaction() { return connection.inTransaction }, exec: s => connection.exec(s),
+      prepare: sql => { const prepared = connection.prepare(sql); return !sql.startsWith("INSERT INTO plans") ? prepared : { get: prepared.get, all: prepared.all, run: () => { real!.exec("ROLLBACK"); original = fullFailure(); throw original } } } }
+  } })
+  try {
+    expect(thrown(save(k, 0))).toBe(original)
+    expect(k.db.inTransaction).toBe(false)
+  } finally { k.close() }
 })
 
 // ---- default off --------------------------------------------------------------------------------------------------------------------
