@@ -5,7 +5,9 @@ For Session names, late title changes and returning to the right link, see
 This design replaces the numbered names in the historical slices below.
 See also [root order and refresh](ds-004-loom-ltd-journal.md#root-order-and-refresh)
 and [moves versus replacements](ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced).
-For calls without recipients, see [isolated Part A](ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients).
+See [start-only and paired calls](ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients),
+[fixed coverage wording](ds-004-loom-ltd-journal.md#fixed-coverage-wording)
+and [family navigation and reported recipients](ds-004-loom-ltd-journal.md#family-path-and-reported-recipients).
 
 - [Understand a Session and its accumulated learning](ds-001-session-learning.md)
 - [DS-002 — Discover and reuse engineering knowledge (D01)](ds-002-semantic-knowledge-experience.md)

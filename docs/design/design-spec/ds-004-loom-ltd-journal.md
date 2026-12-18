@@ -79,15 +79,31 @@ enriched material. BR-010 and BR-013 bound the only additional permissions.
 
 ### When a Session moves or is replaced
 
-Treat one lifetime from creation to deletion as one Session. Keep new work
-separate across restart, even with identical identifiers, titles, parents
-and creation times. None of these proves continuity. Apply this to title
+Treat one lifetime from creation to deletion as one Session. Separate
+detected replacements even after restart. Tracking is best effort: even
+both private inputs can repeat. A match supports continuity within an
+otherwise eligible read, never an event or relationship by itself.
+Conflicting evidence wins. Apply this to title
 updates, delayed replies, journal and entry evidence, family and reported
-links, figures, Action ties, Plans and witnessed work. Never redirect an old
-reference to a replacement. Offer the replacement only on its own merits.
-Preserve supported historical reads without requiring a new witness.
-Withhold uncertain associations or affected answers without identifying
-the cause; new metadata cannot prove past identity.
+links, figures, Action ties, Plans and witnessed work. Never redirect an
+old reference to a detected replacement. An older reply cannot reverse
+known change, loss of access or conflict, even under the title rules.
+
+In the tracking presentation, show **Session attribution: best effort** beside a supported match and
+**Provisional · Session attribution not established** beside independently
+readable facts without comparable evidence. Use visible text in reading
+order, including on opened details and relevant Plan context, not colour
+or a tooltip. One shared label can qualify an unambiguous group. Provisional
+does not mean the work belongs to today's Session, or that it was replaced.
+Keep the record, including older activity, without guessing a link or
+reconstructing an earlier identity from today's data. Withhold the
+dependent association or answer without a reason. Do not annotate hidden
+rows or explain which private check failed.
+
+Distinguish the author from the origin of a referenced record, the owner
+of the work selected at the time and the child reported at finish. Show
+only supported original context, never a later selection or current holder
+by identifier. A qualified record is not itself authority for a new tie.
 
 A move alone is not replacement. Until restart, a valid issued reference
 can still show separately eligible Actions and Plans without a fresh
@@ -139,13 +155,12 @@ previous view.
 
 ### Root order and refresh
 
-Prefer newest creation first with stable supplied tie order. Renaming or
-resuming old work is not a new creation. Recent-update paging missed a root
-during renames (W5, `955b4a80`); retaining a list to freeze that order is
-not authorized. Preserve supplied order on bounded fallback. Keep the
-same rail copy in both cases: “This list may be incomplete. Refresh to
-check for changes.” No mode badge, threshold signal, universal sort claim
-or promise that the last page found every root. Reserve the empty
+Keep the current supplied recent-update order throughout. Creation order
+would reduce movement, but switching orders at a bound could reveal hidden
+membership. Do not switch, retain a frozen list or sort pages locally.
+Renames can move a root past the reader (W5, `955b4a80`). Keep the rail
+copy “This list may be incomplete. Refresh to check for changes.” No
+threshold signal or promise that the last page found every root. Reserve the empty
 message for a confirmed empty source read, not filtered or sparse results.
 
 **Refresh Sessions** starts at the first page of this project, not a
@@ -266,14 +281,17 @@ sequence does not absorb their entries.
 
 #### Isolated Part A · calls without recipients
 
-For the occurrence-only slice (ADR-015, ARS-023 A1–A7 at `baae9ad`),
-the reader can distinguish two attempts and their host outcomes, not
-which child received either. Apply these changes only to the retained
+For the occurrence-only slice (ADR-015, ARS-023 at `cfe81ad`), the
+reader can distinguish attempts, not which child received them. Apply
+the dispatch treatment only to the retained
 Timeline. Leave entry details, other tools and witness-only rows unchanged.
 
-- **Start:** Use **Tool call · Dispatch started** in place of **Tool started**
-  on each eligible `subagent` start. Keep **Tool: subagent**, attribution
-  and the start's recorded time. Add one visible line in that same row:
+- **A0 · Start only:** Use **Tool call · Dispatch started** in place of
+  **Tool started** only on eligible retained starts with the exact,
+  case-sensitive tool name `subagent`. Keep **Tool: subagent**, attribution
+  and the start's recorded time, even for provisional history. Keep existing
+  detail links. No outcome line on the start, not even “unknown”.
+- **A1 · Optional paired outcome:** Add one visible line in that same row:
   **Host outcome: completed**, **Host outcome: error** or **Host outcome:
   unknown**. Use the paired finish's status only when established in this
   read; unknown covers absent, unpaired and ambiguous evidence. Never infer
@@ -288,26 +306,61 @@ Timeline. Leave entry details, other tools and witness-only rows unchanged.
   doubled text and 320 CSS px; it adds no tab stop. If a previously shown
   outcome changes while paging, use “This view changed. Reload the current
   version.” Start fresh rather than appending or replaying a stale control.
-- **Coverage and limitations:** Keep the existing introduction. End it
-  with this fixed passage for every Session, including empty and witness
-  views: “Dispatch prompt unavailable. Return unavailable. Dispatch calls
-  aren’t linked to child Sessions. Host outcomes describe tool calls, not
-  whether the assigned work succeeded.”
+- **Coverage and limitations:** Use the fixed text below, not a per-call
+  notice. Neither A0 nor A1 implies that tracking or Part B is available.
 
 Keep existing Session list, family and skill-record navigation and exact
 returns until the replacement Timeline family path is usable. Do not
-remove access early or add a second set of destinations. When that path
-replaces the old one, each eligible child initially has one family note
-if no call links to it. Part A alone neither implements those notes nor
+remove access early or add a second set of destinations. Introduce the
+child-free rail, removal of the header grid and duplicate skill links,
+and usable immediate-parent Timeline navigation as one outcome. A family
+note needs no dispatch, tracking or Part B. Part A alone neither implements those notes nor
 satisfies the reported-recipient journey.
+
+#### Fixed coverage wording
+
+Keep the existing general introduction. With tracking, replace its opening
+“Shows what Loom recorded for this Session in this project:” with “Shows
+available Loom records in this project:” so it does not claim
+provisional activity as the current Session’s. Append the following in order in
+**Coverage and limitations**. Choose once for the supported presentation,
+not by Session, launch of a particular call, evidence, error or link count.
+Use the same passage in empty and witness views. Keep the separate witness
+scope notice. These sentences add no interactive controls.
+
+1. Always: “Dispatch prompt unavailable. Return unavailable.”
+2. With tracking support: “Loom tracks Session identity only in supported
+   standalone runs. Matches are best effort: a replacement Session can
+   have the same identifying details.
+   Provisional records may belong to an earlier Session.”
+3. Without Part B: “Dispatch calls aren't linked to child Sessions.”
+   With Part B instead: “Only calls finished in supported standalone runs
+   can show a reported recipient. The match is best effort. Plugins can
+   change the report. It does not prove delivery, execution or completion.”
+4. Always: “Host outcomes describe tool calls, not whether the assigned
+   work succeeded.”
+
+Join sentences with one space. Do not introduce tracking copy in an
+occurrence-only build without tracking, or vary the recipient-capable
+passage when an optional lookup cannot be used.
 
 #### Family path and reported recipients
 
 The call presentation above continues. Only Part B can add **Reported
 recipient**, on the start with an established match and usable control.
-An error can have a reported recipient; a refusal before progress cannot.
-Use the **Assignments** coverage passage below only in the recipient-capable
-presentation, consistently across Sessions, never based on an individual match.
+Require the unique eligible paired call, both author matches, the exact
+persisted native report, compatible reported-child evidence from that
+finish and independent current admission of the immediate non-fork child.
+An error can qualify only with the same support; refusal before progress
+cannot. A receipt, report or present identifier alone never suffices.
+Calls predating tracking and provisional starts stay visible and unlinked.
+Never backfill a finish observation. No receipt display or substitute link.
+
+Beside **every** recipient control, visibly and as its accessible
+description: “Best-effort match to the child reported at finish. Not proof
+of delivery or completion.” Keep this outside the title. A replacement can
+occur before finish or go undetected. A link establishes neither a new run
+nor who actually received instructions.
 
 Use the existing journal thread, time gutter, attribution and tool typography.
 No grid before the journal, child directory inside it, or duplicate destinations
@@ -317,10 +370,14 @@ reads remain separate; they are not a new family browsing path.
 | Evidence permitted for this read | What appears in the immediate parent’s Timeline |
 | --- | --- |
 | Dispatch established | Keep the start and finish treatment above, including failed attempts and reuse. Preserve separately eligible later reports at their own places, not as additional calls. Use the order rules below for ties and missing times. |
-| Historical or new persisted subagent report unambiguously matches this exact eligible retained call and eligible immediate creation child | Put **Reported recipient** directly before the child control under the call, outside disclosures. Include that label in its accessible name along with the title and link cue. Each match stands alone, even on reuse. Missing, ambiguous, conflicting or ineligible evidence leaves the call unlinked without a recipient hint or reason. |
+| Part B match as above | Put **Reported recipient** directly before the child control under the call, outside disclosures. Include that label in its accessible name along with the title and link cue. Each match stands alone, even on reuse. Missing, ambiguous, conflicting or ineligible evidence leaves the call unlinked without a recipient hint or reason. |
 | Eligible immediate child with no linked call anywhere in this read | One quiet **Child Session created** note with the control at proven creation time, labelled “Family relationship only.” Without a comparable creation time use **Child Session · placement unknown** under **Time unknown** outside the dated sequence. No tool styling, sender, portrait or artificial timestamp. Family notes do not count as entries. |
 
-Apply the same rule live and after restart. Require the established native
+Apply the same rule live and after restart. A recipient never establishes
+family membership. Suppress a redundant note only for an actually usable
+link to that same child in this read. Even after a detected replacement,
+judge the relationship independently: preserve supported historical
+navigation, never bridge an unsupported relationship. Require the established native
 creation relationship and independent eligibility of both journals (B1) at
 each step. Never infer from fork, Action, title, agent, proximity, first
 activity or update time. Never skip an inaccessible step or reveal a gap.
@@ -344,16 +401,18 @@ Session navigation unavailable** beside Timeline for unavailable family
 reads, regardless of cause, or the common coverage qualification if needed
 for disclosure. No inference of absence, omitted count, protected
 continuation hint or claim of exhaustion at 50. An interrupted continuation
-keeps still-admitted rows and offers Retry there; a changed read starts fresh.
+keeps still-admitted rows and offers Retry there; a completed read that
+changes prior outcomes, targets, attribution or access clears superseded
+material and starts fresh. Never append a different account to an old one.
 
 **Open and return.** Enter or tap opens the child's Timeline at its heading.
 Keep **Back to Session** with the parent title slot through view switches.
 Named return retraces to the originating Timeline without creating a bounce
 back to the child. Browser Back across that same step does likewise. Recheck
-applicable access and both lifetimes, restore eligible pages, disclosures
+applicable access and available evidence for both lifetimes, restore eligible pages, disclosures
 and reading position, then focus the exact invoking control in view,
 one level at a time. Distinguish repeated
-calls and family notes by occurrence, relationship and destination, never
+calls and family notes by occurrence at the restored position, relationship and destination, never
 by child alone. A new family note cannot replace a lost reported link or
 vice versa. Don't wait for statistics. While restoring, keep visible focus on the nearest restored
 entry or heading; cancel delayed focus and scroll if the reader interacts
@@ -388,11 +447,8 @@ visible focus. Never replay stale links or follow a substitute.
   not proof of the effective instructions received. A child ID, agent name,
   nearby time or matching text alone cannot attach an output to an assignment.
   Keep repeated assignments distinct even when they reuse one child. On the
-  local site these disclosures are not offered. Use common coverage text:
-  “Dispatch prompt unavailable. Return unavailable. A reported recipient
-  is the child named in a call’s report. This does not prove delivery,
-  execution or completion.” This replaces the historical ADR-008 denial of call
-  links in the amended experience. Reuse never changes creation parentage.
+  local site these disclosures are not offered. Use the fixed coverage
+  wording above. Reuse never changes creation parentage.
 - **Evidence.** A named disclosure opens the selected record, observation,
   skill load, tool execution or permitted ordinary original. Include actor,
   source kind, scope, time and revision when known. Render source text as
@@ -445,6 +501,23 @@ Session once and each fact once per applicable measure, not nested totals
 or separate visits. Two finished dispatch calls count twice as tools but
 their shared child's work counts once. Merge only established group
 identities. No dispatch totals, run counts, duration or file inference.
+
+**Scope and attribution answer different questions.** Keep **Subtotal ·
+counted Sessions only** beside combined results. Within that scope show
+**Attributed · best effort** and **Provisional · Session attribution not
+established** separately for each supported measure, team count and
+skill, agent, work and content breakdown. For example, “Skill loads
+recorded — Attributed · best effort: 2; Provisional · Session attribution
+not established: 1”, never “3 loads by this Session”. Keep both labels
+with their figures in closed summaries, speech and narrow layouts. Reconcile
+each breakdown within its own partition. Apply the same distinction to
+own-only results. Use the supported zero, not-counted and unavailable
+rules below, never fill an unknown split with zero.
+
+Do not transfer known mismatches, include a branch through an unsupported
+relationship or let a stale answer restore it. If a necessary association
+cannot be established, withhold the dependent tally. Tracking and recipient
+links contribute no entries, membership or loads.
 
 | Read state, separately for team and tool/load coverage | Visible answer |
 | --- | --- |
@@ -592,15 +665,18 @@ that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
 
-The target depends on safe root classification, generation separation,
+The target depends on safe root classification, best-effort attribution,
 family placement and return across pages, evidenced call timing and
 consistent family tallies. ADR-007’s bounded read cannot establish full
 discovery; summing ARS-020’s direct-child answers cannot meet BR-012.
 Dispatch A permits only the read-only in-engine check of a persisted
 `session_part` report and parent/fork evidence for the exact match. No
-prompt or result text passes to Loom through it. Identity B permits only
-additional persistent metadata for forward separation. Neither grants
-native writes, receipt capture, new content retention or wider admission.
+prompt or result text passes to Loom through it. OC-003 permits private
+keyed fingerprints from slug and creation time for the stated roles only.
+The exact call's reported-child fingerprint at finish is the sole receipt
+exception. Never expose raw tracking inputs, key or fingerprint in the
+interface, responses, browser state, logs or reports. No new raw retention,
+native writes, report copy, prompt or result retention or wider admission.
 Approval is not proof that the host can support these distinctions.
 
 **Historical slices follow.** These describe earlier delivery boundaries,
@@ -1163,7 +1239,11 @@ slice above changes what opening a Session shows. The first slice delivered:
 ## Derived from
 
 - [Session lifetimes and historical uncertainty (BR-013)](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md).
-  Operator acceptance of Family A, Dispatch A and Identity B: `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`. Root order decision: `2e97ff52`.
+  Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` supersedes
+  absolute Identity B and narrowly amends Dispatch A under the
+  [private fingerprint exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception).
+  Family A remains as accepted in `9d6784a9`. The earlier order preference
+  (`2e97ff52`) yields to the disclosure limit (ADR-013 §9 at `4a51f9e`).
 
 - [Consolidated Session statistics (BR-012)](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md) and the 18 December 2026 operator correction after `168b104d` to BR-010.
 

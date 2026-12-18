@@ -21,8 +21,8 @@ known; creation time is unknown. Follow an empty eligible child of that
 child. Return one step at a time. Back in the list, find an archived root
 and an independent top-level fork whose working directory is unknown.
 
-**Edge:** Rename an older investigation while paging. It is not a new
-creation. Refresh the list while reading a later Timeline entry. The entry
+**Edge:** Rename an older investigation while paging. Its position can
+change and a page can miss it. Refresh the list while reading a later Timeline entry. The entry
 stays in place; a new first page does not select a different Session.
 Revisit a partial list without treating its last page as proof of absence.
 A listed Session has no readable history. Another has no recorded

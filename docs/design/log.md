@@ -8,6 +8,15 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its
+  [index](design-spec/index.md) for best-effort tracking (`b5ac80ef`),
+  fixed coverage and separate A0, A1 and B presentations. Keep update
+  order throughout rather than expose a hidden threshold by switching.
+  Revised [paging](scenarios/sc-008-find-unplanned-session.md),
+  [unlinked older calls](scenarios/sc-009-inspect-parallel-assignments.md),
+  [detected replacements](scenarios/sc-011-recover-journal-access.md)
+  and [provisional figures](scenarios/sc-012-check-family-activity.md).
+
 - Separated [Part A call and coverage wording](design-spec/ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients)
   from the later recipient presentation in DS-004 and its
   [index](design-spec/index.md). Existing child navigation stays until the

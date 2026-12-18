@@ -23,11 +23,15 @@ Repeat the critical path with Tab, Shift+Tab, Enter, Space and browser Back.
 **Edge:** Repeat with two calls involving the same child, one failed launch
 that retained a child reference, an unavailable return and uncertain event
 order. A separate authored summary exists. Do not substitute it for the return.
-With an intervening tool and a page break, open the second call's
-**Reported recipient**. Both named return and Back reach that second
-control, not the first. Repeat for older and new persisted calls. Change
+With two reliably tracked calls, an intervening tool and a page break,
+open the second call's **Reported recipient**. The reviewer sees the
+best-effort warning before following it. Both named return and Back reach
+that second control, not the first. Repeat after restart. Change
 only the second report to be ambiguous: only the first link remains.
 With neither linked, find the independently browsable child once by family.
+Repeat with historical calls predating tracking: both starts remain
+unlinked even if the current child looks identical. The family note
+survives on its own evidence. No report or receipt stands in for the link.
 Neither label proves assignment text, delivery or a return.
 If the invoking link disappears, focus stays in the surviving context. A finish-only
 record dates no start. An unbound call beside a family link stays unbound.

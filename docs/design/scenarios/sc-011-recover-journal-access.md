@@ -25,11 +25,15 @@ address in a new tab and a reload.
 **Move versus replacement:** After a move, revisit a still-valid Plan and
 the serving instance's eligible witnessed entries without importing a
 Session title. Separately replace the Session with a namesake using the
-same identifier, parent and creation time. Return from a child while an
-old answer is pending. Neither Back nor the late answer opens, renames or
+same identifier and parent but a changed creation time or slug. Return
+from a child while an old answer is pending. Once the change is detected,
+neither Back nor the late answer opens, renames or
 counts the replacement as the original. Find the new work independently,
-including after restart. An uncertain older association stays unavailable
-without hiding unrelated supported history.
+including after restart. If both inputs repeat, a match remains explicitly
+best effort; contrary evidence still wins. When an older answer by B to A
+survives but the reference to A cannot be established, read the qualified
+answer without a guessed link. Changing the selected work during a call
+does not transfer the earlier work to the new selection.
 
 **Observable outcome:** The reader can tell whether Sessions are available
 and whether history is. A Session list alone displays no history. A reload or

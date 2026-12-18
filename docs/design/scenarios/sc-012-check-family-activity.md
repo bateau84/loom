@@ -27,6 +27,14 @@ tally leaves no five behind. The reviewer can still visit eligible journals,
 distinguish finished tools with no loads from no counted facts, and return
 without a delayed response changing the new view.
 
+**Attribution:** In a separate read, two loads have supported matches and
+one historical load is independently readable but cannot be attributed.
+The reviewer sees two best-effort matches and one provisional load, not
+three attributed loads. Both carry the counted-scope qualification. Check
+the same split in breakdowns and team entries using their respective facts.
+Tracking adds no entries or loads. If the branch itself cannot be established,
+no dependent figure survives, even if an old answer arrives later.
+
 **Family limits:** Compare a reachable nested parent with 2,000 then
 2,001 raw children. Only in the latter case does this limit remove every
 child control there, including reported links. Parent events remain;
