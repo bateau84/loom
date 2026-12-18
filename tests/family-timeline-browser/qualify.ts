@@ -396,6 +396,45 @@ async function section6({ width, height, double, tag }: Mode, problems: string[]
 const longRail = () => { const first = load("rail/valid/first-page.json"); return { ...first, rows: [{ ...first.rows[0], title: null }, ...first.rows.slice(1), ...Array.from({ length: 67 }, (_, i) => ({ handle: (i + 16).toString(16).padStart(64, "b"), title: `Another Session with a title that wraps ${i + 1}` }))] } }
 const keyUntil = async (page: any, key: string, id: string, limit = 400) => { for (let i = 0; i < limit; i++) { if (await page.evaluate((want: string) => document.activeElement?.id === want, id)) return true; await page.keyboard.press(key) } return page.evaluate((want: string) => document.activeElement?.id === want, id) }
 
+/** A control could not be reached the way a reader reaches it (visible, and what a pointer there hits); the trail says how it was tried. */
+class Unreached extends Error {}
+/** What is under the centre of the control's box, and whether that is the control (or inside it) with the whole box and its 6 px outline in the window. Nothing is scrolled for it. */
+const hitTest = (page: any, selector: string) => page.evaluate((sel: string) => {
+  const target = document.querySelector(sel) as HTMLElement, box = target.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2
+  const inWindow = box.width > 0 && box.height > 0 && box.top >= 6 && box.bottom <= innerHeight - 6 && box.left >= 6 && box.right <= innerWidth - 6
+  const point = x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight, under = point ? document.elementFromPoint(x, y) : null
+  return { x, y, box: [Math.round(box.top), Math.round(box.bottom)], vh: innerHeight, inWindow, under: under ? (under.id || under.tagName) : null, ok: inWindow && !!under && target.contains(under) }
+}, selector)
+const activeOf = (page: any) => page.evaluate(() => { const a = document.activeElement as HTMLElement | null; return { id: a?.id || a?.tagName || "", child: [...document.querySelectorAll("#journal .child a")].indexOf(a as Element), y: Math.round(scrollY) } })
+/** The page has stopped scrolling: its position is the same for three frames (the wait is on the state, not on a time). */
+const scrollStill = (page: any) => page.waitForFunction(() => { const w = window as any, now = Math.round(scrollY); w.__still = now === w.__lastY ? (w.__still ?? 0) + 1 : 0; w.__lastY = now; return w.__still >= 3 }, undefined, { polling: "raf" })
+/** A deliberate wheel (up when the control is above the window, down when below), a step at a time and never past the step that shows it, until a pointer at its centre would hit it with its
+ *  whole outline in the window. Each step is confirmed to have reached the page as a wheel event. */
+async function wheelUntilHit(page: any, selector: string, trail: string[]) {
+  await page.evaluate(() => { const w = window as any; if (w.__wheels === undefined) { w.__wheels = 0; addEventListener("wheel", () => { w.__wheels++ }, { capture: true, passive: true }) } })
+  const size = page.viewportSize()!
+  await page.mouse.move(size.width / 2, size.height / 2)
+  for (let step = 0; step < 80; step++) {
+    const hit = await hitTest(page, selector)
+    if (hit.ok) return
+    const seen = await page.evaluate(() => (window as any).__wheels)
+    const delta = hit.box[0] < 6 ? Math.max(-240, Math.min(-1, hit.box[0] - 30)) : Math.min(240, Math.max(1, hit.box[1] - (hit.vh - 30)))
+    await page.mouse.wheel(0, delta)
+    await page.waitForFunction((n: number) => (window as any).__wheels > n, seen)
+    await scrollStill(page)
+    trail.push(JSON.stringify({ how: "wheel", delta, for: selector, hit, now: await activeOf(page) }))
+  }
+  throw new Unreached(`no wheel brought ${selector} under the pointer`)
+}
+/** A real pointer click at the coordinates of a control that is visible, after a hit test says the point is the control. A control not visible is brought into view by the reader's wheel (never by the harness's scrolling), unless the route forbids it. */
+async function pointerClick(page: any, selector: string, trail: string[], mayWheel: boolean) {
+  let hit = await hitTest(page, selector)
+  if (!hit.ok && mayWheel) { await wheelUntilHit(page, selector, trail); hit = await hitTest(page, selector) }
+  trail.push(JSON.stringify({ how: "pointer click at the control's centre", selector, hit, now: await activeOf(page) }))
+  if (!hit.ok) throw new Unreached(`${selector} is not what a pointer at its centre hits (under it: ${hit.under})`)
+  await page.mouse.click(hit.x, hit.y)
+}
+
 /**
  * A reader deep in a Session goes up to Browse Sessions and closes it again, with the keyboard alone and with the pointer, with the list as it was (2 rows) and after Refresh Sessions
  * (69 rows): the same entry comes back at the same distance from the top of the window, with focus on the control they had, visible. DS-004 "Refresh Sessions".
@@ -417,10 +456,11 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
     await page.evaluate(() => { if (document.getElementById("browse")!.getBoundingClientRect().bottom > -100) window.scrollTo(0, document.documentElement.scrollHeight) })
     await settle(page)
   }
-  for (const route of ["keyboard", "pointer", "Home then pointer"] as const) for (const refresh of [false, true]) {
+  for (const route of ["keyboard", "wheel then pointer", "Home then pointer"] as const) for (const refresh of [false, true]) {
     const label = `${tag}${route}, rail ${refresh ? "2 → 69" : "2 → 2"} rows: `
     state.rail = () => "rail/valid/first-page.json"
     const { context, page, problems: errs } = await openPage(width, double, height)
+    const trail: string[] = []   // how each control was reached (method, what the pointer hit, what had focus), for a failure to be read from
     try {
       await openSelf(page)
       await page.click("#more")
@@ -431,32 +471,51 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
       await leaveBrowseBehind(page)
       const before = await read(page)
       check(label + "the reader is deep in the Session, with Browse Sessions out of view", before.y > 0 && before.entry >= 0 && before.child === 2 && before.browseOut, JSON.stringify(before))
-      // Up to Browse Sessions and open it.
-      if (route === "keyboard") { check(label + "Shift+Tab reaches Browse Sessions", await keyUntil(page, "Shift+Tab", "browse")); await page.keyboard.press("Enter") }
+      // Up to Browse Sessions and open it. By keyboard: Shift+Tab. By pointer, never with the harness scrolling for the reader: the real Home key (the page is then at its top, and
+      // the place it keeps is the one before), or the reader's own wheel up (the place is then the new one, where the reader stopped), and then a click at the coordinates of the
+      // button once a hit test says the point is the button.
+      let place = before
+      if (route === "keyboard") { check(label + "Shift+Tab reaches Browse Sessions", await keyUntil(page, "Shift+Tab", "browse")); trail.push(JSON.stringify({ how: "Shift+Tab", now: await activeOf(page) })); await page.keyboard.press("Enter") }
       else {
-        if (route === "Home then pointer") { await page.keyboard.press("Home"); await page.waitForFunction(() => window.scrollY < 1); await settle(page) }
-        await page.click("#browse")
+        if (route === "Home then pointer") { await page.keyboard.press("Home"); await page.waitForFunction(() => window.scrollY < 1); await scrollStill(page); trail.push(JSON.stringify({ how: "Home", now: await activeOf(page) })) }
+        else {
+          await wheelUntilHit(page, "#browse", trail); await scrollStill(page); await settle(page)
+          place = await read(page)
+          const wheels = trail.filter(step => step.includes('"how":"wheel"')).length
+          check(label + "the reader's wheel took them up to Browse Sessions: the reading place is a new one, higher than where they were", wheels > 0 && place.y < before.y - 1 && place.entry >= 0, JSON.stringify({ wheels, before, place, trail }))
+        }
+        await pointerClick(page, "#browse", trail, false)
       }
       await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
       await settle(page)
       const open = await read(page), openRing = await ringOfActive(page)
-      check(label + "the list is open and focus is on Browse Sessions, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), open.active === "browse" && !open.collapsed && openRing.onScreen && uncut(openRing) && (route !== "keyboard" || openRing.ok), JSON.stringify({ open, openRing }))
+      check(label + "the list is open and focus is on Browse Sessions, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), open.active === "browse" && !open.collapsed && openRing.onScreen && uncut(openRing) && (route !== "keyboard" || openRing.ok), JSON.stringify({ open, openRing, trail }))
       if (refresh) {
         state.rail = longRail
-        if (route === "keyboard") { check(label + "Tab reaches Refresh Sessions", await keyUntil(page, "Tab", "rail-refresh")); await page.keyboard.press("Enter") } else await page.click("#rail-refresh")
+        if (route === "keyboard") { check(label + "Tab reaches Refresh Sessions", await keyUntil(page, "Tab", "rail-refresh")); trail.push(JSON.stringify({ how: "Tab", now: await activeOf(page) })); await page.keyboard.press("Enter") } else await pointerClick(page, "#rail-refresh", trail, true)
         await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 69)
         await settle(page)
         const ring = await ringOfActive(page)
-        check(label + "Refresh Sessions keeps focus, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), ring.id === "rail-refresh" && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify(ring))
+        check(label + "Refresh Sessions keeps focus, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), ring.id === "rail-refresh" && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify({ ring, trail }))
         // Back to Browse Sessions.
         if (route === "keyboard") check(label + "Shift+Tab reaches Browse Sessions again", await keyUntil(page, "Shift+Tab", "browse"))
       }
-      if (route === "keyboard") await page.keyboard.press("Enter"); else await page.click("#browse")
+      if (route === "keyboard") await page.keyboard.press("Enter"); else await pointerClick(page, "#browse", trail, true)
       await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "false")
       await settle(page)
       const after = await read(page), ring = await ringOfActive(page)
-      check(label + "after closing, the same entry is at the same distance from the top of the window (and, with the list as it was, the same scroll position)", after.collapsed && after.entry === before.entry && Math.abs(after.top - before.top) <= 1 && (refresh || Math.abs(after.y - before.y) <= 1) && after.rows === (refresh ? 69 : 2), JSON.stringify({ before, after }))
-      check(label + "focus is on the control the reader had, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), after.child === 2 && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify({ after, ring }))
+      // When the refreshed list changes what is above the entry (the Session's title is cleared by the refresh, so the heading is shorter), the entry can be put back only by scrolling above the top of
+      // the page: the place is then as near as the page allows, at its top. Only then, and only below the exact distance, is the entry not at the same distance.
+      const atTopEdge = refresh && after.y === 0 && after.y + (after.top - place.top) < 0
+      // The place kept is the one the reader was at when they pressed Browse Sessions: before they went up (keyboard, Home), or where their own wheel stopped.
+      check(label + "after closing, the same entry is at the same distance from the top of the window (and, with the list as it was, the same scroll position)" + (route === "wheel then pointer" ? ", where the reader's wheel stopped (not where they were before)" : ""), after.collapsed && after.entry === place.entry && (Math.abs(after.top - place.top) <= 1 || atTopEdge) && (refresh || Math.abs(after.y - place.y) <= 1) && after.rows === (refresh ? 69 : 2), JSON.stringify({ before, place, after, atTopEdge, trail }))
+      if (route === "wheel then pointer") {
+        // The reader stopped where Browse Sessions shows with its whole outline, so it keeps focus (DS-004: a button keeps focus only with its whole indicator on screen).
+        check(label + "Browse Sessions keeps focus, on screen with its whole outline", after.active === "browse" && ring.onScreen && uncut(ring), JSON.stringify({ after, ring, trail }))
+      } else check(label + "focus is on the control the reader had, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), after.child === 2 && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify({ after, ring, trail }))
+    } catch (error) {
+      if (!(error instanceof Unreached)) throw error
+      check(label + "every control was reached the way a reader reaches it (visible, and what a pointer there hits)", false, JSON.stringify({ error: error.message, trail }))
     } finally { await context.close() }
     check(label + "no console or CSP error", errs.length === 0, errs.join(" | "))
   }
