@@ -1,7 +1,7 @@
 // Fixture-only browser proof for the family Timeline page (ARS-025 sections 2, 3, 4 and 6; DS-004): the real page and the real listener (which serves only
 // the page), with every /catalog answer a SYNTHETIC body of tests/fixtures/ars025-family-timeline/, driven in a real Chrome by keyboard, wheel and pointer in
-// three presentations: 1280 CSS px, 320 CSS px, and 320 CSS px with the text doubled. Doubled text is every font size the page's own stylesheet declares,
-// doubled (the page sizes its text in px, so a browser's text-size setting would not scale it); the viewport stays 320 CSS px wide. It reads no live data
+// five presentations: 1280x800, 320x800, 320x800 with the text doubled, and the tall 320x2600 with and without it (CSS px). Doubled text is every font size the page's own stylesheet declares,
+// doubled (the page sizes its text in px, so a browser's text-size setting would not scale it); the viewport size is not touched. It reads no live data
 // and uses no installed host, so it does not stand in for the installed proof.
 //
 // Run from the repository root, with the directory of a Playwright install (the one that holds node_modules/playwright-core):
@@ -12,6 +12,7 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
+import { inflateSync } from "node:zlib"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
@@ -62,7 +63,7 @@ function doubledPage(html: string, headers: Record<string, string>) {
   return { body, headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, value.replaceAll(was, now)])) }
 }
 
-async function openPage(width: number, double: boolean, height = 800) {
+async function openPage(width: number, double: boolean, height: number) {
   const context = await browser.newContext({ viewport: { width, height } })
   const page = await context.newPage()
   const problems: string[] = []
@@ -116,6 +117,8 @@ const focusOf = (page: any) => page.evaluate(() => {
     visible: !!r && r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight, announce: document.getElementById("announce")!.textContent ?? "" }
 })
 const scrollOf = (page: any) => page.evaluate(() => Math.round(window.scrollY))
+/** What the browser itself does when the page gets shorter under a reader: the scroll position cannot exceed the end of the document. Anything else that moves it is the page's doing. */
+const clamped = (page: any, was: number) => page.evaluate((y: number) => Math.min(y, Math.round(document.documentElement.scrollHeight - innerHeight)), was)
 const sessionShown = (page: any) => page.waitForFunction(() => !document.getElementById("view-session")!.hidden)
 const entryCount = (page: any) => page.evaluate(() => document.querySelectorAll("#journal .events > li").length)
 /** A set of layout facts: nothing scrolls sideways and nothing the reader must read or press is clipped. */
@@ -132,12 +135,266 @@ async function tabToReturn(page: any) {
 }
 const settle = (page: any) => page.waitForTimeout(450)
 
+/** Decodes an 8-bit RGB or RGBA PNG (what a Chrome screenshot is) to raw pixels. */
+function decodePng(png: Buffer) {
+  let at = 8, w = 0, h = 0, colour = 0
+  const parts: Buffer[] = []
+  while (at < png.length) {
+    const size = png.readUInt32BE(at), type = png.toString("ascii", at + 4, at + 8), data = png.subarray(at + 8, at + 8 + size)
+    if (type === "IHDR") { w = data.readUInt32BE(0); h = data.readUInt32BE(4); colour = data[9]! } else if (type === "IDAT") parts.push(data)
+    at += 12 + size
+  }
+  const raw = inflateSync(Buffer.concat(parts)), bpp = colour === 6 ? 4 : 3, stride = w * bpp, out = Buffer.alloc(h * stride)
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)]!
+    for (let x = 0; x < stride; x++) {
+      const value = raw[y * (stride + 1) + 1 + x]!, left = x >= bpp ? out[y * stride + x - bpp]! : 0, up = y > 0 ? out[(y - 1) * stride + x]! : 0, upLeft = x >= bpp && y > 0 ? out[(y - 1) * stride + x - bpp]! : 0
+      const paeth = () => { const p = left + up - upLeft, a = Math.abs(p - left), b = Math.abs(p - up), c = Math.abs(p - upLeft); return a <= b && a <= c ? left : b <= c ? up : upLeft }
+      out[y * stride + x] = (value + (filter === 0 ? 0 : filter === 1 ? left : filter === 2 ? up : filter === 3 ? (left + up) >> 1 : paeth())) & 255
+    }
+  }
+  return { w, h, bpp, data: out }
+}
+/**
+ * The focus ring of the element with focus, as the reader sees it: the browser says it is focused and focus-visible and gives it an outline, the control is inside the window, and
+ * the screen itself shows the page's ring colour (#ac470c) around it (pixels counted in a screenshot of its surroundings).
+ */
+async function ringOfActive(page: any) {
+  const info = await page.evaluate(() => {
+    const e = document.activeElement as HTMLElement, cs = getComputedStyle(e), r = e.getBoundingClientRect()
+    return { id: e.id, focusVisible: e.matches(":focus-visible"), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), offset: parseFloat(cs.outlineOffset), box: { x: r.left, y: r.top, w: r.width, h: r.height }, vw: innerWidth, vh: innerHeight }
+  })
+  const pad = Math.ceil(info.width + info.offset) + 3, box = info.box
+  const onScreen = box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0 && box.x + box.w <= info.vw && box.y + box.h <= info.vh+0.5
+  let ring = 0
+  if (onScreen) {
+    const x0 = Math.max(0, Math.floor(box.x - pad)), y0 = Math.max(0, Math.floor(box.y - pad)), x1 = Math.min(info.vw, Math.ceil(box.x + box.w + pad)), y1 = Math.min(info.vh, Math.ceil(box.y + box.h + pad))
+    const shot = decodePng(await page.screenshot({ clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } }))
+    for (let i = 0; i < shot.data.length; i += shot.bpp) if (Math.abs(shot.data[i]! - 172) < 30 && Math.abs(shot.data[i + 1]! - 71) < 30 && Math.abs(shot.data[i + 2]! - 12) < 30) ring++
+  }
+  return { ...info, onScreen, ring, ok: info.focusVisible && info.style !== "none" && info.width >= 2 && onScreen && ring >= 20 }
+}
+
+type Mode = { width: number; height: number; double: boolean; tag: string }
+const tops = (page: any) => page.evaluate(() => ({ heading: Math.round(document.getElementById("h-session")!.getBoundingClientRect().top), entry: Math.round((document.querySelectorAll("#journal .events > li")[0] as HTMLElement).getBoundingClientRect().top),
+  y: Math.round(window.scrollY), rail: document.querySelectorAll("#sessions a").length, button: Math.round(document.getElementById("rail-refresh")!.getBoundingClientRect().top) }))
+async function tabTo(page: any, id: string, limit = 60) {
+  for (let i = 0; i < limit; i++) { await page.keyboard.press("Tab"); if (await page.evaluate((want: string) => document.activeElement?.id === want, id)) return true }
+  return false
+}
+
+/**
+ * Refresh Sessions. The button the reader pressed (with the keyboard, so its ring is the keyboard ring) stays inside the window with its ring really drawn, however many rows the
+ * rail gains; and the reading pane, which the rows push away, is where it would have been without the refresh once the narrow rail is collapsed again.
+ */
+async function refreshCase({ width, height, double, tag }: Mode, problems: string[]) {
+  const narrow = width < 700
+  const first = load("rail/valid/first-page.json")
+  state.timeline = wholeTimeline; state.hold = null
+  state.rail = () => "rail/valid/first-page.json"
+  const refreshed = await openPage(width, double, height)
+  const page = refreshed.page
+  await openSelf(page)
+  if (narrow) { await page.click("#browse"); await settle(page) }
+  const before = await tops(page)
+  // Rail rows of the refreshed page: both roots as they were, with no rename (the Session being read has had its title cleared by its unavailable statistics, so its row says none either; a rename would repaint the heading) and 67 more, the 69 a page can hold.
+  state.rail = () => ({ ...first, rows: [{ ...first.rows[0], title: null }, ...first.rows.slice(1), ...Array.from({ length: 67 }, (_, i) => ({ handle: (i + 16).toString(16).padStart(64, "b"), title: `Another Session with a title that wraps ${i + 1}` }))] })
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+  check(tag + "Tab reaches Refresh Sessions", await tabTo(page, "rail-refresh"))
+  // The reader has scrolled a little (the button stays on screen) so that the reading place is where they put it, not the top of the page.
+  if (narrow) await page.evaluate(() => window.scrollBy(0, Math.max(0, Math.min(200, Math.floor(document.getElementById("rail-refresh")!.getBoundingClientRect().top) - 10))))
+  const atPress = await tops(page)
+  await page.keyboard.press("Enter")
+  await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 69)
+  await settle(page)
+  const after = await tops(page)
+  const ring = await ringOfActive(page)
+  check(tag + "Refresh Sessions stays focused and on screen, its focus ring drawn (computed outline and the ring colour in the screenshot)", ring.id === "rail-refresh" && ring.ok, JSON.stringify(ring))
+  check(tag + "the button did not move when the rail grew from 2 to 69 rows", before.rail === 2 && after.rail === 69 && Math.abs(after.button - atPress.button) <= 1 && Math.abs(after.y - atPress.y) <= 1, JSON.stringify({ atPress, after }))
+  if (narrow) {
+    await page.click("#browse")
+    await page.waitForFunction(() => document.getElementById("rail")!.classList.contains("collapsed"))
+    await settle(page)
+    const collapsed = await tops(page)
+    // The 67 rows the refresh added sat between the button and the reading pane; closing the list takes them away again and the heading is back on screen, not left thousands of pixels away.
+    check(tag + "once the rail is collapsed again the Session's heading is on screen and the rail kept its 69 rows", collapsed.rail === 69 && collapsed.heading >= 0 && collapsed.heading < height, JSON.stringify({ atPress, collapsed }))
+  } else {
+    check(tag + "the reading pane did not move", Math.abs(after.heading - atPress.heading) <= 1 && Math.abs(after.entry - atPress.entry) <= 1, JSON.stringify({ atPress, after }))
+  }
+  check(tag + "no console or CSP error (Refresh)", refreshed.problems.length === 0 && problems.length === 0, refreshed.problems.join(" | "))
+  await refreshed.context.close()
+  state.rail = () => "rail/valid/first-page.json"
+}
+
+const WITNESS = "b1".repeat(32), RETAINED = "a2".repeat(32)
+const o3Paged = (handle: string, parent: string | null, children: string[]) => ({ ...o3(handle, parent, children), continuation: WITNESS })
+const o3Later = (handle: string) => ({ ...load("timeline/valid/o3-later-page.json"), session: { handle, title: null } })
+const titleless = () => ({ ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } })
+const seenKeys = (page: any) => page.evaluate(() => JSON.stringify(history.state))
+const noCountsOrTimes = (json: string) => !/"loaded"|"reached"|\d{4}-\d\d-\d\dT|"t:|Fix cache expiry|Run tests/.test(json)
+
+/** The return rules of ARS-025 section 6 (at 7e32cb6) and the reader's own input, each with the keyboard and with real delays. */
+async function section6({ width, height, double, tag }: Mode, problems: string[]) {
+  state.hold = null; state.rail = () => "rail/valid/first-page.json"
+  const run = async (body: (page: any, context: any) => Promise<void>) => {
+    const { context, page, problems: errs } = await openPage(width, double, height)
+    try { await body(page, context) } finally { await context.close() }
+    check(tag + "no console or CSP error (section 6 case)", errs.length === 0, errs.join(" | "))
+  }
+  const viaKeyboardReturn = async (page: any) => { check(tag + "the named return is reachable by keyboard", await tabToReturn(page)); await page.keyboard.press("Enter") }
+
+  // 1. A witness return looks in the fresh first page only, even when the reader had paged on; history holds no time or count.
+  state.timeline = request => request.handle === X ? (request.continuation === undefined ? o3Paged(X, Y, [C, D]) : o3Later(X)) : o3(request.handle, X, [])
+  await run(async page => {
+    await openSelf(page)
+    await page.click("#more")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 3)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToFamily(page, 2)
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+    const child = await seenKeys(page)
+    state.requests.length = 0
+    await viaKeyboardReturn(page)
+    await page.waitForFunction(() => document.querySelectorAll("#family-list a").length === 3)
+    await settle(page)
+    const parent = await seenKeys(page), focus = await focusOf(page), ring = await ringOfActive(page), rows = await entryCount(page)
+    check(tag + "a witness return asks for the fresh first page and no continuation, and shows that page", state.requests.length >= 1 && state.requests.every(request => request.continuation === undefined) && rows === 2, JSON.stringify({ asked: state.requests.map(r => r.continuation ?? "-"), rows }))
+    check(tag + "the exact witness control has focus with its ring drawn", focus.family === 2 && ring.ok, JSON.stringify({ focus, ring }))
+    check(tag + "history keeps no title, time or count, in the child's entry or the parent's", noCountsOrTimes(child) && noCountsOrTimes(parent) && /"through":""/.test(parent), child + " || " + parent)
+  })
+
+  // 2a. A witness control and an origin that now answers retained: the search ends at that first page.
+  let flip = false
+  state.timeline = request => request.handle !== X ? o3(request.handle, X, []) : flip ? withHandle(load("timeline/valid/retained-tracking-page-1.json"), X, "Fix cache expiry") : o3(X, Y, [C, D])
+  await run(async page => {
+    await openSelf(page)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToFamily(page, 1); await page.keyboard.press("Enter")
+    await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+    flip = true; state.requests.length = 0
+    await viaKeyboardReturn(page)
+    await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 3)
+    await settle(page)
+    const focus = await focusOf(page)
+    check(tag + "witness origin now retained: only the first page is read, the change is said, and the Timeline (not a neighbouring note) has focus", state.requests.length === 1 && state.requests[0]!.continuation === undefined && /This view changed/.test(focus.announce) && focus.id === "h-timeline" && focus.child === -1, JSON.stringify({ focus, asked: state.requests.length }))
+  })
+  // 2b. A retained control and an origin that now answers O3.
+  let witnessed = false
+  state.timeline = request => request.handle !== X ? own(request.handle) : witnessed ? o3Paged(X, Y, [C, D]) : wholeTimeline(request)
+  await run(async page => {
+    await openSelf(page)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToChild(page, 1); await page.keyboard.press("Enter")
+    await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+    witnessed = true; state.requests.length = 0
+    await viaKeyboardReturn(page)
+    await page.waitForFunction(() => document.querySelectorAll("#family-list a").length === 3)
+    await settle(page)
+    const focus = await focusOf(page), name = await page.evaluate(() => document.getElementById("h-session")!.textContent)
+    check(tag + "retained origin now witnessed: only the first page is read, its own links are not focused as a substitute, and the missing title is observed",
+      state.requests.length === 1 && state.requests[0]!.continuation === undefined && /This view changed/.test(focus.announce) && focus.id === "h-timeline" && focus.family === -1 && /Title unavailable/.test(name ?? "") && !/Fix cache expiry/.test(name ?? ""), JSON.stringify({ focus, name, asked: state.requests.length }))
+  })
+
+  // 3. A fallback during the search: the continuation is answered by the witnessed scope.
+  let fallback = false, reloaded = false
+  state.timeline = request => request.handle !== X ? own(request.handle) : request.continuation === undefined ? (reloaded ? o3(X, Y, [C]) : withHandle(load("timeline/valid/retained-tracking-page-1.json"), X, "Fix cache expiry"))
+    : fallback ? titleless() : withHandle(load("timeline/valid/retained-tracking-page-2.json"), X, "Fix cache expiry")
+  await run(async page => {
+    await openSelf(page)
+    await page.click("#more")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .child a").length === 3)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToChild(page, 1); await page.keyboard.press("Enter")
+    await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+    fallback = true; state.requests.length = 0
+    await viaKeyboardReturn(page)
+    await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 2 && document.getElementById("timeline-notice-action")!.textContent === "Reload Timeline")
+    await settle(page)
+    const focus = await focusOf(page), shape = await page.evaluate(() => ({ name: document.getElementById("h-session")!.textContent, links: document.querySelectorAll("#family-list a").length, notes: document.querySelectorAll("#journal .child a").length, view: !document.getElementById("view-session")!.hidden }))
+    check(tag + "a fallback that switches scope is a usable fresh witnessed chain: the title observed, no link made up, Reload Timeline offered, the Timeline focused",
+      JSON.stringify(state.requests.map(r => r.continuation ?? "-")) === JSON.stringify(["-", RETAINED]) && shape.view && shape.links === 0 && shape.notes === 0 && /Title unavailable/.test(shape.name ?? "") && !/Fix cache expiry/.test(shape.name ?? "") && /This view changed/.test(focus.announce) && focus.id === "h-timeline", JSON.stringify({ focus, shape }))
+    reloaded = true
+    await page.click("#timeline-notice-action")
+    await page.waitForFunction(() => document.querySelectorAll("#family-list a").length === 2)
+    const fresh = await focusOf(page)
+    check(tag + "Reload Timeline reads a fresh first page and the links come", fresh.id === "h-timeline", JSON.stringify(fresh))
+  })
+
+  // 4. The boundary an entry has is the one it last showed: Back to the list and Forward again is not the changed view after a return found a shorter chain.
+  let shorter = false
+  state.timeline = request => { if (request.handle !== X) return own(request.handle); if (request.continuation === undefined) return withHandle(load("timeline/valid/retained-tracking-page-1.json"), X, "Fix cache expiry")
+    const body = withHandle(load("timeline/valid/retained-tracking-page-2.json"), X, "Fix cache expiry"); return shorter ? { ...body, occurrences: body.occurrences.slice(0, 2) } : body }
+  await run(async page => {
+    await openSelf(page)
+    await page.click("#more")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 6)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToChild(page, 1); await page.keyboard.press("Enter")
+    await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+    shorter = true
+    await viaKeyboardReturn(page)
+    await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 5)
+    await settle(page)
+    await page.evaluate(() => history.back())
+    await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+    await page.evaluate(() => history.forward())
+    await page.waitForFunction(() => !document.getElementById("view-session")!.hidden || !document.getElementById("view-changed")!.hidden)
+    await settle(page)
+    const end = await page.evaluate(() => ({ session: !document.getElementById("view-session")!.hidden, changed: !document.getElementById("view-changed")!.hidden, rows: document.querySelectorAll("#journal .events > li").length, state: JSON.stringify(history.state) }))
+    check(tag + "Back to the list and Forward after a return found a shorter chain shows that chain, not the changed view", end.session && !end.changed && end.rows === 5 && noCountsOrTimes(end.state), JSON.stringify(end))
+  })
+
+  // 5. Reload Timeline and Show later activity: the reader's own input ends the delayed focus and scroll.
+  for (const input of ["none", "Tab"] as const) {
+    let held: ReturnType<typeof gate> | undefined, holdReload = false
+    reloaded = false
+    state.timeline = request => request.handle !== X ? own(request.handle) : request.continuation === undefined ? (reloaded ? o3(X, Y, [C]) : withHandle(load("timeline/valid/retained-tracking-page-1.json"), X, "Fix cache expiry")) : titleless()
+    state.hold = request => request.handle === X && held && (holdReload ? request.continuation === undefined : request.continuation !== undefined) ? held.wait : undefined
+    await run(async page => {
+      await openSelf(page)
+      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+      // Show later activity, held: the answer is a witnessed body, and Reload Timeline is offered.
+      held = gate(); holdReload = false
+      await page.focus("#more"); await page.keyboard.press("Enter")
+      for (let i = 0; i < 100 && !state.requests.some(r => r.continuation !== undefined); i++) await page.waitForTimeout(20)
+      if (input === "Tab") await page.keyboard.press("Tab")
+      const midFocus = await focusOf(page), midY = await scrollOf(page)
+      held.release()
+      await page.waitForFunction(() => document.getElementById("timeline-notice-action")!.textContent === "Reload Timeline")
+      await settle(page)
+      const noticeFocus = await focusOf(page), noticeY = await scrollOf(page)
+      if (input === "none") check(tag + "Show later activity with no input: focus goes to Reload Timeline", noticeFocus.id === "timeline-notice-action" && noticeFocus.visible, JSON.stringify(noticeFocus))
+      else check(tag + "Tab while Show later activity is held: focus is not pulled to Reload Timeline, and nothing scrolls", noticeFocus.id !== "timeline-notice-action" && noticeFocus.id !== "h-timeline" && noticeY === await clamped(page, midY), JSON.stringify({ midFocus: midFocus.id || midFocus.tag, noticeFocus, midY, noticeY, clamp: await clamped(page, midY) }))
+      // Reload Timeline, held.
+      reloaded = true; held = gate(); holdReload = true
+      const target = await page.evaluate(() => { document.getElementById("timeline-notice-action")!.focus(); return document.activeElement?.id })
+      await page.keyboard.press("Enter")
+      for (let i = 0; i < 100 && state.requests.filter(r => r.continuation === undefined).length < 3; i++) await page.waitForTimeout(20)
+      const holding = await focusOf(page)
+      if (input === "Tab") await page.keyboard.press("Tab")
+      const yBefore = await scrollOf(page)
+      held.release()
+      await page.waitForFunction(() => document.querySelectorAll("#family-list a").length === 2)
+      await settle(page)
+      const done = await focusOf(page), yAfter = await scrollOf(page)
+      if (input === "none") {
+        const ring = await ringOfActive(page)
+        check(tag + "Reload Timeline with no input: focus stays on it while reading, then goes to the Timeline heading", target === "timeline-notice-action" && holding.id === "timeline-notice-action" && done.id === "h-timeline" && done.visible, JSON.stringify({ holding: holding.id, done }))
+        check(tag + "...and that focus has a drawn ring when the heading is on screen", ring.ok || !ring.onScreen, JSON.stringify(ring))
+      } else check(tag + "Tab while Reload Timeline is reading: focus is not pulled back to the Timeline heading and stays on a control the reader can see", done.id !== "h-timeline" && done.id !== "main" && done.visible, JSON.stringify({ done, yBefore, yAfter }))
+    })
+    state.hold = null
+  }
+}
+
 try {
-  for (const mode of [{ width: 1280, double: false, tag: "[1280px] " }, { width: 320, double: false, tag: "[320px] " }, { width: 320, double: true, tag: "[320px, text doubled] " }]) {
-    const { width, double, tag } = mode
+  for (const mode of [{ width: 1280, height: 800, double: false, tag: "[1280x800] " }, { width: 320, height: 800, double: false, tag: "[320x800] " }, { width: 320, height: 800, double: true, tag: "[320x800, text doubled] " },
+    { width: 320, height: 2600, double: false, tag: "[320x2600] " }, { width: 320, height: 2600, double: true, tag: "[320x2600, text doubled] " }]) {
+    const { width, height, double, tag } = mode
     state.requests.length = 0; state.hold = null; state.rail = () => "rail/valid/first-page.json"
     state.timeline = wholeTimeline
-    const { context, page, problems } = await openPage(width, double)
+    const { context, page, problems } = await openPage(width, double, height)
     await openSelf(page)
     const size = (await layoutOf(page)).body
     check(tag + "the text is " + (double ? "doubled (body 32 px)" : "at its own size (body 16 px)"), size === (double ? 32 : 16), String(size))
@@ -171,13 +428,13 @@ try {
           return { order: !!(document.getElementById("return")!.compareDocumentPosition(document.getElementById("h-session")) & Node.DOCUMENT_POSITION_FOLLOWING), returnBottom: Math.round(r.bottom), headingTop: Math.round(h.top), height: Math.round(r.height) } })
         check(tag + "the named return is above the Session heading, in order and on screen, at least 44 CSS px high", place.order && place.returnBottom <= place.headingTop + 1 && place.height >= 44, JSON.stringify(place))
         const kept = await page.evaluate(() => JSON.stringify(history.state))
-        check(tag + "history holds handles, the view and keys: no count, no title", !/reached/.test(kept) && /"through":"(?:f:|n:|t:)?[^"]*"/.test(kept) && !/Fix cache expiry|Run tests/.test(kept), kept)
+        check(tag + "history holds handles, the view and keys: no count, no title", !/reached|"loaded"|"t:/.test(kept) && /"through":"(?:f:|n:)?[^"]*"/.test(kept) && !/Fix cache expiry|Run tests/.test(kept), kept)
       }
       let found = await tabToReturn(page)
       check(tag + "the named return is reachable by keyboard", found)
       await page.keyboard.press("Enter")
       await page.waitForFunction((i: number) => document.querySelectorAll("#journal .child a").length === 3 && [...document.querySelectorAll("#journal .child a")].indexOf(document.activeElement as Element) === i, index)
-      const box = await page.evaluate(() => { const r = (document.activeElement as HTMLElement).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: window.innerHeight } })
+      const box = await page.evaluate(() => { const r = (document.activeElement as HTMLElement).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: window.innerHeight, y: scrollY, doc: document.documentElement.scrollHeight } })
       check(tag + `Back returns to child control ${index + 1} itself, in view, after reading a fresh first page`,
         state.requests.length > asked && state.requests.at(-1)!.continuation === undefined && box.top >= 0 && box.bottom <= box.height + 1, JSON.stringify(box)) // 1 px: layout is fractional, and the focused control is brought to the edge of the window
       if (index === 0) {
@@ -280,7 +537,7 @@ try {
       : request.continuation === undefined ? withHandle(load("timeline/valid/retained-tracking-page-1.json"), X, "Fix cache expiry")
       : interrupt ? load("timeline/valid/status-interrupted.json") : withHandle(load("timeline/valid/retained-tracking-page-2.json"), X, "Fix cache expiry")
     await context.close()
-    const second = await openPage(width, double)
+    const second = await openPage(width, double, height)
     await openSelf(second.page)
     await second.page.click("#more")
     await second.page.waitForFunction(() => document.querySelectorAll("#journal .child a").length === 3)
@@ -311,7 +568,7 @@ try {
     // 6. A root that is gone from the rail: Back to Sessions announces the change and focuses Refresh Sessions.
     state.timeline = wholeTimeline; state.hold = null; state.railReads = 0
     state.rail = () => state.railReads <= 1 ? "rail/valid/first-page.json" : "rail/valid/later-page.json"
-    const third = await openPage(width, double)
+    const third = await openPage(width, double, height)
     await openSelf(third.page)
     await third.page.click("#back")
     await third.page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
@@ -320,33 +577,14 @@ try {
     check(tag + "a lost root says the view changed and focuses Refresh Sessions, with no change of place to a neighbour", /This view changed/.test(root.announce) && root.id === "rail-refresh" && root.visible, JSON.stringify(root))
     await third.context.close()
 
-    // 7. The rail's Refresh keeps the reading place, also when the rail is expanded above it at 320 px.
-    state.rail = () => "rail/valid/first-page.json"; state.railReads = 0
-    const fourth = await openPage(width, double, 2600) // tall enough for the expanded rail and the Session's heading together
-    await openSelf(fourth.page)
-    if (width < 700) await fourth.page.click("#browse")
-    await settle(fourth.page)
-    const mark = () => fourth.page.evaluate(() => { const row = document.querySelectorAll("#journal .events > li")[0] as HTMLElement
-      return { heading: Math.round(document.getElementById("h-session")!.getBoundingClientRect().top), entry: Math.round(row.getBoundingClientRect().top), y: Math.round(window.scrollY), height: innerHeight, rail: document.querySelectorAll("#sessions a").length } })
-    const place = await mark()
-    // The refreshed page keeps both roots as they were, with no rename (the Session being read has had its title cleared by its unavailable statistics, so its row says none either),
-    // and adds 67 more: a rail of 69 rows, the most a page can hold. A rename would repaint the heading and is not what this check measures.
-    const first = load("rail/valid/first-page.json")
-    state.rail = () => ({ ...first, rows: [{ ...first.rows[0], title: null }, ...first.rows.slice(1), ...Array.from({ length: 67 }, (_, i) => ({ handle: (i + 16).toString(16).padStart(64, "b"), title: `Another Session with a title that wraps ${i + 1}` }))] })
-    await fourth.page.click("#rail-refresh")
-    await fourth.page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 69)
-    await settle(fourth.page)
-    const placed = await mark()
-    check(tag + "Refresh Sessions leaves the entry being read where it was while the rail grows from 2 to 69 rows", place.rail === 2 && placed.rail === 69 && Math.abs(placed.heading - place.heading) <= 1 && Math.abs(placed.entry - place.entry) <= 1 && place.heading > 0 && place.heading < place.height, JSON.stringify({ place, placed }))
-    const refreshFocus = await focusOf(fourth.page)
-    check(tag + "focus stays on Refresh Sessions", refreshFocus.id === "rail-refresh", JSON.stringify(refreshFocus))
-    await fourth.context.close()
+    // 7. Refresh Sessions: the button stays on screen with a focus ring that is really drawn, and the reading place survives the rail collapsing again (narrow).
+    await refreshCase(mode, problems)
 
     // 8. The instance-only (O3) Timeline: compact Family links after the entries, a named return above the heading, the exact control back, a lost control to the Timeline.
     let kids = [C, D]
     state.rail = () => "rail/valid/first-page.json"
     state.timeline = request => request.handle === X ? o3(X, Y, kids) : request.handle === Y ? o3(Y, null, [X]) : o3(request.handle, X, [])
-    const fifth = await openPage(width, double)
+    const fifth = await openPage(width, double, height)
     await openSelf(fifth.page)
     const family = await fifth.page.evaluate(() => {
       const nodes = [...document.querySelectorAll("#family-list a")] as HTMLElement[]
@@ -393,8 +631,11 @@ try {
     await fifth.page.waitForFunction(() => !document.getElementById("journal-empty")!.hidden && !document.getElementById("family")!.hidden)
     const empty = await fifth.page.evaluate(() => ({ events: document.querySelectorAll("#journal .events > li").length, links: document.querySelectorAll("#family-list a").length, empty: !document.getElementById("journal-empty")!.hidden }))
     check(tag + "with no displayed events the Family links are still reachable", empty.events === 0 && empty.links === 3 && empty.empty, JSON.stringify(empty))
-    check(tag + "no console or CSP error", second.problems.length === 0 && problems.length === 0 && third.problems.length === 0 && fourth.problems.length === 0 && fifth.problems.length === 0, [...problems, ...second.problems, ...third.problems, ...fourth.problems, ...fifth.problems].join(" | "))
+    check(tag + "no console or CSP error", second.problems.length === 0 && problems.length === 0 && third.problems.length === 0 && fifth.problems.length === 0, [...problems, ...second.problems, ...third.problems, ...fifth.problems].join(" | "))
     await fifth.context.close()
+
+    // 9. The return rules of ARS-025 section 6 and the reader's own input.
+    await section6(mode, problems)
   }
 } finally {
   await browser.close()
