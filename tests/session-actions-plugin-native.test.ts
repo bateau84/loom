@@ -1,60 +1,42 @@
 import { test, expect } from "bun:test"
-import { createServer } from "node:net"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
-import type { SessionActions } from "../src/session-actions.js"
-import type { SessionCatalog } from "../src/session-catalog.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
-import { coreWithPlacement } from "./helpers/placement.js"
-import { registeredLoom } from "./helpers/registered-loom.js"
+import type { DashboardRoutes } from "../src/dashboard-routes.js"
+import { openRouteAssembly } from "./helpers/route-assembly-world.js"
 
 // ADR-006 through the REAL core setup closure, the REAL listener and the REAL
-// Loom tools a host drives (loom_action, loom_plan, loom_context, loom_record).
-// Only the host's native Session API is a fixture. Every Action, Plan, selection
-// and report below is written by a tool call, with the Session and agent the
-// host's tool context supplies; nothing is inserted into the Store by hand.
+// Loom tools a host drives (loom_action, loom_plan, loom_context, loom_record),
+// with the Session-handle routes of ARS-025 section 12 (the one registry and the one set
+// of owners the plugin composes). Only the host's native Session API and the placement
+// reader's rows are fixtures. Every Action, Plan, selection and report below is written
+// by a tool call, with the Session and agent the host's tool context supplies; nothing
+// is inserted into the Store by hand. Loom tracks no Session identity here (the capabilities
+// are off), so every tie and Action carries `attribution: null` and no report links a task.
 
 const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:\n    roles: [research]\ninstructions: {enabled: false}\nledger: {capture: off}\nlearning: {incremental: false}\n"
-const pageOf = (data: unknown[], next: string | null = null) => ({ data, cursor: { next } })
-
-async function freePort() {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  return port
-}
 
 async function owner(directory: string) {
-  const f = await registeredLoom([], { core: coreWithPlacement().core, versionedHost: true, hostVersion: "2.5.1", directory, beforeSetup: async dir => { await writeFile(join(dir, ".loom.yaml"), config) } })
-  const cleanup = f.cleanup as unknown as { dashboardCatalog: SessionCatalog; dashboardActions: SessionActions }
-  const port = await freePort()
-  const listener = await startDashboardListener(port, { catalog: cleanup.dashboardCatalog, actions: cleanup.dashboardActions })
-  const origin = `http://127.0.0.1:${port}`
-  const post = async (path: string, body: object) => {
-    const response = await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) })
-    return { status: response.status, text: await response.text() }
-  }
+  const w = await openRouteAssembly({ directory, config })
+  const f = w.f
   const tool = async (name: string, input: unknown, session: string, agent = "author") => (await f.invoke(name, input, session, agent)).result
-  /** The catalog's handles for these native Sessions, in list order. */
+  /** The rail's handles for these native Sessions (all roots), by id. */
   const handles = async (...ids: string[]) => {
-    f.nativePages.set("", pageOf(ids.map(id => ({ id, projectID: "tool-help", location: { directory: f.directory }, title: `title of ${id}`, time: { created: 1 } })), "end"))
-    f.nativePages.set("end", pageOf([]))
-    const page = JSON.parse((await post("/catalog/sessions", {})).text) as { rows: Array<{ handle: string }> }
-    return new Map(ids.map((id, index) => [id, page.rows[index]!.handle] as const))
+    for (const id of ids) w.session({ id, created: 1000, title: `title of ${id}` })
+    const page = (await w.post("/catalog/sessions", {})).json as { rows: Array<{ handle: string; title: string }> }
+    return new Map(ids.map(id => [id, page.rows.find(row => row.title === `title of ${id}`)!.handle] as const))
   }
-  const list = async (handle: string) => JSON.parse((await post("/catalog/session/actions", { handle })).text)
-  const plan = async (handle: string, action: string) => JSON.parse((await post("/catalog/session/plan", { handle, action })).text)
-  return { f, cleanup, post, tool, handles, list, plan, close: async () => { await listener?.close(); await f.close() } }
+  const list = async (handle: string) => JSON.parse((await w.post("/catalog/session/actions", { handle })).text)
+  const plan = async (handle: string, action: string) => JSON.parse((await w.post("/catalog/session/plan", { handle, action })).text)
+  const routes: DashboardRoutes = w.routes
+  return { f, w, routes, post: w.post, tool, handles, list, plan, close: () => w.close() }
 }
 const withDirectory = async <T>(body: (directory: string) => Promise<T>) => {
   const directory = await mkdtemp(join(tmpdir(), "loom-actions-plugin-"))
   try { return await body(directory) } finally { await rm(directory, { recursive: true, force: true }) }
 }
-/** A task's report link: the reporter's Session handle and a sealed entry handle (ADR-007 section 4). */
-const LINK = { session: expect.stringMatching(/^[a-f0-9]{64}$/), entry: expect.stringMatching(/^[A-Za-z0-9_-]{40,256}$/) }
+const tie = (name: string) => ({ tie: name, attribution: null })
 const nodes = [
   { id: "m1", kind: "phase", title: "Milestone: Fix (v2) & CASE" },
   { id: "work", kind: "task", title: "Worker — «quoted»", parent: "m1", outcome: "Outcome text", criteria: ["Observable"], skills: ["golang-testing"] },
@@ -80,7 +62,7 @@ test("a planning-only Session, two Plans in one Session and an unplanned Session
 
       const planning = await o.list(rows.get("ses_plan")!)
       expect(planning.actions).toHaveLength(1)
-      expect(planning.actions[0]).toMatchObject({ title: "Plan only: Fix cache", goal: "Make TTL honest", state: "active", ties: ["plan-save"], plan: { state: "saved", revision: 1 } })
+      expect(planning.actions[0]).toMatchObject({ title: "Plan only: Fix cache", goal: "Make TTL honest", state: "active", ties: [tie("plan-save")], plan: { state: "saved", revision: 1 } })
       const read = await o.plan(rows.get("ses_plan")!, planning.actions[0].handle)
       // The same names and details the Plan tool reads back, as saved.
       const saved = (await o.tool("plan", { operation: "read", action_id: first.id }, "ses_plan")).nodes
@@ -92,8 +74,8 @@ test("a planning-only Session, two Plans in one Session and an unplanned Session
       // its Plan was saved by another Session. Both are listed, neither is defaulted, each Plan is its own.
       const byTitle = Object.fromEntries(two.actions.map((x: { title: string }) => [x.title, x]))
       expect(Object.keys(byTitle).sort()).toEqual(["Alpha", "Beta"])
-      expect(byTitle.Alpha.ties).toEqual(["plan-save"])
-      expect(byTitle.Beta.ties).toEqual(["activity", "selection"])
+      expect(byTitle.Alpha.ties).toEqual([tie("plan-save")])
+      expect(byTitle.Beta.ties).toEqual([tie("activity"), tie("selection")])
       expect((await o.plan(rows.get("ses_two")!, byTitle.Alpha.handle)).plan.nodes.map((n: { title: string }) => n.title)).toEqual(["Alpha one"])
       expect((await o.plan(rows.get("ses_two")!, byTitle.Beta.handle)).plan).toMatchObject({ saved_by: "investigator" })
       expect((await o.plan(rows.get("ses_two")!, byTitle.Beta.handle)).plan.nodes.map((n: { title: string }) => n.title)).toEqual(["Beta one", "Beta two"])
@@ -118,13 +100,13 @@ test("complete at r1, reopen at r2, save r3: the task stays open and the reopeni
       const rows = await o.handles("ses_s")
       const handle = (await o.list(rows.get("ses_s")!)).actions[0].handle
       const task = async () => (await o.plan(rows.get("ses_s")!, handle)).plan.nodes.find((n: { id: string }) => n.id === "work").progress
-      expect(await task()).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "author", recorded_at: completion.created_at, entry: LINK } })
+      expect(await task()).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "author", recorded_at: completion.created_at } })
       await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 1, nodes: nodes.map(n => n.id === "plain" ? { ...n, title: "Plain task r2" } : n) }, "ses_s")
       const reopening = await o.tool("record", { operation: "reopen", statement: "REOPEN-TEXT-SECRET" }, "ses_s", "investigator")
       await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 2, nodes: nodes.map(n => n.id === "plain" ? { ...n, title: "Plain task r3" } : n) }, "ses_s")
       const after = await o.plan(rows.get("ses_s")!, handle)
       expect(after.plan.revision).toBe(3)
-      expect(await task()).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "investigator", recorded_at: reopening.created_at, entry: LINK } })
+      expect(await task()).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "investigator", recorded_at: reopening.created_at } })
       // The same state loom_record progress reports, and no report text.
       const progress = (await o.tool("record", { operation: "query", view: "progress" }, "ses_s")).items.find((p: { node_id: string }) => p.node_id === "work")
       expect(progress.state).toBe("open")
@@ -185,7 +167,7 @@ test("an agent label the registered writer accepts keeps its report valid for pr
       const shown = Object.fromEntries(detail.plan.nodes.map((n: { id: string; progress: { state: string; last_report: { agent: string; recorded_at: string; kind: string; revision: number } } }) => [n.id, n.progress]))
       const display = { control: "coder", a1: labels.a1, past: "Agent", l200: "Agent", l201: "Agent", long: "Agent" }
       for (const [id, agent] of Object.entries(display)) {
-        expect(shown[id], id).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent, recorded_at: completed.get(id)!.created_at, entry: LINK } })
+        expect(shown[id], id).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent, recorded_at: completed.get(id)!.created_at } })
       }
       expect(JSON.stringify(detail)).not.toContain(labels.long)
     } finally { await o.close() }
@@ -239,14 +221,14 @@ test("the browser route and the owner's programmatic read return the same bytes,
       const rows = await o.handles("ses_s")
       const handle = rows.get("ses_s")!
       const route = (await o.post("/catalog/session/actions", { handle })).text
-      expect(route).toBe(o.cleanup.dashboardActions.list(handle))
+      expect(route).toBe(o.routes.actions(handle, undefined))
       const action0 = JSON.parse(route).actions[0].handle
-      expect((await o.post("/catalog/session/plan", { handle, action: action0 })).text).toBe(await new Promise<string>(resolve => void o.cleanup.dashboardActions.plan(handle, action0, resolve)))
+      expect((await o.post("/catalog/session/plan", { handle, action: action0 })).text).toBe(await new Promise<string>(resolve => void o.routes.plan(handle, action0, resolve)))
       // Only the core stops, as the host does; the listener stays up to show what it answers.
       await o.f.cleanup()
-      expect(await o.post("/catalog/session/actions", { handle })).toEqual({ status: 200, text: UNAVAILABLE_BODY })
-      expect(await o.post("/catalog/session/plan", { handle, action: action0 })).toEqual({ status: 200, text: UNAVAILABLE_BODY })
-      expect(o.cleanup.dashboardActions.list(handle)).toBe(UNAVAILABLE_BODY)
+      expect(await o.post("/catalog/session/actions", { handle })).toMatchObject({ status: 200, text: UNAVAILABLE_BODY })
+      expect(await o.post("/catalog/session/plan", { handle, action: action0 })).toMatchObject({ status: 200, text: UNAVAILABLE_BODY })
+      expect(o.routes.actions(handle, undefined)).toBe(UNAVAILABLE_BODY)
     } finally { await o.close().catch(() => {}) }
   })
 })

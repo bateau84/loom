@@ -17,7 +17,7 @@ import { registeredLoom } from "./registered-loom.js"
 // what a browser receives.
 
 export const PROJECT = "tool-help" // the simulated host's project
-const config = "agents:\n  author:\n    roles: [implementation]\ninstructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {incremental: false}\n"
+const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:\n    roles: [research]\ninstructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {incremental: false}\n"
 
 async function freePort() {
   const probe = createServer()
@@ -28,9 +28,9 @@ async function freePort() {
 }
 
 /** One native Session as the simulated host returns it (list rows and `get` alike). */
-export type NativeSpec = { id: string; created: number; parentID?: string; title?: string; moved?: boolean; updated?: number }
+export type NativeSpec = { id: string; created: number; parentID?: string; title?: string; moved?: boolean; updated?: number; fork?: boolean }
 
-export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string } = {}) {
+export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string } = {}) {
   const natives = new Map<string, NativeSpec>()
   /** Everything the placement reader (the host's database) was asked, so a test can say what it did NOT do. */
   const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>() }
@@ -38,6 +38,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
   const record = (spec: NativeSpec) => ({
     id: spec.id, projectID: PROJECT, ...(spec.parentID === undefined ? {} : { parentID: spec.parentID }),
     location: { directory: spec.moved ? "/elsewhere/not-this-instance" : directory },
+    ...(spec.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
     ...(spec.title === undefined ? {} : { title: spec.title }), time: { created: spec.created, updated: spec.updated ?? spec.created + 5 },
   })
   const placementOf = (ids: readonly string[]): PlacementResult => {
@@ -59,9 +60,9 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
     : placementAdmissionOver(async () => ({ bound: true, reader: scripted }) as PlacementBinding, owner)
   const core = createLoomCore(undefined, undefined, starter)
   const children = (parent: string | null) => [...natives.values()].filter(spec => (spec.parentID ?? null) === parent && !spec.moved).sort((a, b) => a.created - b.created)
-  const f = await registeredLoom([], {
-    core, versionedHost: true, hostVersion: options.hostVersion ?? "2.5.1", hostChannel: "latest",
-    beforeSetup: async dir => { directory = dir; await writeFile(join(dir, ".loom.yaml"), config) },
+  const f = await registeredLoom(options.skills ?? [], {
+    core, versionedHost: true, hostVersion: options.hostVersion ?? "2.5.1", hostChannel: "latest", ...(options.directory === undefined ? {} : { directory: options.directory }),
+    beforeSetup: async dir => { directory = dir; await writeFile(join(dir, ".loom.yaml"), options.config ?? config) },
     list: (query: { cursor?: string; parentID?: string | null }) => {
       if (query.cursor !== undefined) return { data: [], cursor: { next: null } }
       return { data: children(query.parentID ?? null).map(record), cursor: { next: null } }
@@ -83,6 +84,12 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
     return { status: response.status, text, json: text ? JSON.parse(text) : undefined }
   }
   const page = async () => (await fetch(`${origin}/`)).text()
+  /** One tool call through the host's own hooks, as a host drives them. */
+  const call = async (sessionID: string, agent: string, id: string, tool = "shell", input: unknown = { command: "TOOL-INPUT-SECRET" }, status: "completed" | "error" = "completed") => {
+    const event = { sessionID, agent, messageID: "m", id, tool, input }
+    await f.hooks.get("execute.before")(event)
+    await f.hooks.get("execute.after")(status === "completed" ? { ...event, status, result: { content: "Alpha body", output: "TOOL-OUTPUT-SECRET" } } : { ...event, status, error: { message: "OUTCOME-SECRET" } })
+  }
   const claim = (sessionID: string, statement: string) => f.invoke("record", { operation: "add", kind: "claim", statement }, sessionID, "author")
   const ledgerTables = (): string[] => {
     const stack = [join(directory, "state")]
@@ -98,6 +105,6 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
     }
     throw new Error("ledger not found")
   }
-  return { f, routes, post, page, session, natives, reader, claim, ledgerTables, origin, close: async () => { await listener?.close(); await f.close() } }
+  return { f, routes, post, page, session, natives, reader, claim, call, ledgerTables, origin, close: async () => { await listener?.close(); await f.close() } }
 }
 export type RouteAssembly = Awaited<ReturnType<typeof openRouteAssembly>>
