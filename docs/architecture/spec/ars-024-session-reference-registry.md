@@ -87,6 +87,20 @@ against `c51faa3` and ARS-025 `3540b0e`):
 
 Nothing changes in the registry's transitions, in V1–V43 or on the wire.
 
+**Delta for the user decision on instances with K off** (`7a815ba3`, on
+question `7b46c5bd`, settling `964e9505`: option A). This replaces the
+open note above.
+- **Rows** (section 7.2): unbound witnessed rows inside the reference's
+  live window are shown with `attribution: null`, and the
+  refused-replacement exclusion still applies.
+- **Links** (section 7.4): only to targets admitted independently and
+  freshly in the same answer. Moved targets stay unlinked.
+- **V17b** applies only in an instance with K on.
+
+It adds no capture read, no access, no retention and no permission, and
+it keeps every protection of bindings with K on. The BR-013 wording is
+the specifier's.
+
 **Delta for critic QA `e3bcc96b` and `235c2e8b`** (concerns `0e731254`,
 `1e95c2f4`, `046d8226`, `69ea74f1`; Q1 and T5 are excluded as
 superseded). It changes only these rules, and their vectors decide them.
@@ -115,7 +129,7 @@ grant).
 | F1: a missing fp, or a mark under another key, is never contrary; eligible items are qualified | 7.1, 7.2 | V11, V15, V30 |
 | F2: below a non-separable `lo`, an explicit tie whose mark equals G's fp is qualified; other items may be excluded | 7.2 step 2 | V3, V7, V13, V25 |
 | F3: T3 raises `lastObs`, and sets the baseline only as the newest observation, so the newer observation wins in both orders; no retroactive attribution | 2, 5 | V29 |
-| F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded | 7.2 (O3) | V17b, V31 |
+| F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded (K on). With K off, an unbound row inside the live window is shown qualified (user decision `7a815ba3`) | 7.2 (O3) | V17b, V31 |
 | One observation pair (`startObs` with `hPre`) per native read; one observation per ID per answer | 2 (I3a, I3b), 3 | V32, V33 |
 | F2 fixture: U+FFFD gives absence; a parent time mismatch is absence | 8 | V34, V35 |
 | Release-check precedence against ARS-023 B8 (`2b1d7dc`, integration of `41f7a62`): caller loss first, then a known difference, then interruption; a stop on an otherwise continuing page is Interrupted on a later page and a plain unavailable answer, with no fallback, on a first page | 9 | V36a–V36g |
@@ -552,27 +566,36 @@ tracking state.
   above is unchanged.
 - A replacement with both inputs unchanged stays undetectable (ADR-014 L1).
 
-**Instances with K off: open.** ADR-014 section 1 decides K once per
-instance. In an instance with K off, capture makes no registry call
-(section 14.6), so no row is bound. No generation has a fingerprint
-either, because every `cur` is null. Applied literally, the unbound and
-null-`fp` rule above then excludes **every** witness row, so O3 serves
-nothing in such an instance.
+**Instances with K off** (user decision `7a815ba3` on question
+`7b46c5bd`, for `964e9505`: option A). ADR-014 section 1 decides K once
+per instance, when the reader binding settles. The tracking presentation
+that O3 reads is that same decision (ARS-025 section 12.3).
 
-This conflicts with three accepted rules:
-- BR-013: tracking failure alone must not drop activity, and O3's
-  witness fallback is preserved;
-- ADR-014 X3 and the O3 row of ADR-014 section 5: missing marks alone
-  never revoke O3, and an unbound row inside the window is shown
-  qualified;
-- ADR-014 L9: with K off, only live observations bound O3.
+In an instance with K off:
+- capture makes no registry call (section 14.6), so no witness row is
+  bound;
+- every `cur` is null, so no generation has a fingerprint, and no mark is
+  contrary (F1);
+- W(G) therefore has only its live bounds, `lo = openHw` for g ≥ 1 and
+  `up = closeHw`, as in ADR-014 L9.
 
-The requirements owner's ruling on V17b was made on a vector whose capture
-was tracked (its row carries a direct mark). Whether that ruling also
-covers instances with K off is a requirements decision, recorded in the
-Confirmation's integration gate. Until it is made, this specification
-gives no rule for O3 rows or family links in an instance with K off, and
-O3 wiring in such an instance is not ready.
+The O3 rule for rows is then:
+- **An unbound witnessed row inside W(G) is shown qualified**, with
+  `attribution: null` (`tracking: false`). It is never attributed and
+  never authority for a new tie.
+- **A row outside W(G) is excluded.**
+- **The refused-replacement rule above still applies.** When the
+  request's own refused record of X has a different `time.created`, every
+  unbound row is excluded. In an instance with K off that leaves no row,
+  so the answer is unavailable.
+- **The V17b exclusion** (an unbound row under a null `fp`) **applies only
+  in an instance with K on.** It is unchanged there, including for a row
+  captured before the reader binding settled.
+
+Showing these rows takes no capture read, no new access and no new
+retention. The witness already holds them. The registry does not change.
+Family links in an instance with K off follow section 7.4, "Instances
+with K off".
 
 **Monotone by construction.**
 - Only server state enters W(G).
@@ -661,8 +684,9 @@ kept under its Action.
 
 This section is the authority for which witness family links (ADR-005
 section B; ARS-025 section 4.2) an O3 first page may send under a
-reference H → (X, g). It applies in an instance with K on. An instance
-with K off is open (section 7.2).
+reference H → (X, g). The rules below apply in an instance with K on. An
+instance with K off uses only "Instances with K off" at the end of this
+section.
 
 The rule follows the settled O3 exception: a link needs no fresh
 placement admission of either Session (BR-013; DS-004 "A move alone is
@@ -733,6 +757,35 @@ child) needs all of these:
   record before this instance witnessed it is linked to that lifetime.
   That is the same native-naming limit as ADR-014's family membership row
   for the retained family, and it is not widened here.
+
+**Instances with K off** (user decision `7a815ba3`, option A). No target
+has a capture binding, so the target's lifetime evidence above does not
+exist. A link is sent only to a target that is **independently and freshly
+admitted in the same answer**:
+- **Conditions 1–4 above still hold**, including X's record with an equal
+  `time.created`. A refused replacement, an absence or a superseded H
+  therefore gives no links.
+- **The native family evidence above still holds**: the target's record
+  has `id = T` and is not a fork, and it is the parent named by X's
+  record, or a child naming X.
+- **The target is admitted** by the route's existing admission path for
+  the family in this answer. That path is ADR-011's placement snapshot
+  over the family reads already counted in `FAMILY_READ_BOUND`, with
+  `observe()` before each `get`. Its `AdmittedRead` is issued in the
+  answer's one `issueAnswer`, and the outcome must be `issued` T1–T4.
+  - A target that is not admitted, or whose placement is unavailable, gets
+    no link. A target whose outcome is T6 or T7 gets no link either.
+  - So a **moved target stays unlinked**. There is no binding lookup and
+    no lookup by ID.
+- **The target has at least one row shown** under its issued reference,
+  by section 7.2.
+- **The release guard above** applies: H and the target's handle must be
+  current in the release block.
+
+This is the route's existing read authority under ADR-011, within the
+existing family read bound. It needs no capture read, no new permission
+and no retention, and its handles live only for this lifetime, as every
+issued handle does.
 
 ## 8. F2 production lookup interface (decision)
 
@@ -1634,11 +1687,10 @@ admits carries the same binding.
 
   Stored rows and the statements run on the Store are byte-identical to
   `7411801` for the same inputs. The registry still exists and the routes
-  still use it (14.1). Every row written then is unbound. What O3 shows
-  for those rows in an instance with K off is open (section 7.2,
-  "Instances with K off"). Capture stays as stated here whatever that
-  decision is, unless the decision explicitly chooses capture-side
-  issuance.
+  still use it (14.1). Every row written then is unbound. In an instance
+  with K off, O3 shows those rows qualified inside the reference's live
+  window (section 7.2, "Instances with K off"). Capture adds no read for
+  them.
 - **Optional misses never stop a record.** Every optional miss in section
   14.4 leaves the Store writable. The row is unbound, carries the author
   mark when one is available, and is still written (ADR-014 rule 3.2). An
@@ -1844,8 +1896,8 @@ mean this document re-verified the run.
 | F2 lookup refuses U+FFFD (V34; QA `01cf4ea4`) | `5669489f`, `src/placement-lookup.ts:75–76`, cited as corrected in QA `01cf4ea4` | Met for the fixture; assembled path covered by C3 |
 | Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6. Reviewer assessment `9281a028` is a scoped static recheck that passed `2afa6a2` (tests only, over `48a9169`). It addresses those test defects, and the earlier implementation inspection stands. Runtime is unproven: there was no execution, no owner wiring and no OKF reassessment | Test defects addressed, static only. **Still owed: `decide` on the core wired into a reviewed combined base and executed before F5 capture uses it** |
 | One composition base for `7411801` and `79d6c05` | `44cdbfb` composes `7411801` over `79d6c05`, resolving the three conflict paths (`src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts`, `tests/session-mark-capture-native.test.ts`). `4bf5b1a` adds the reload fixture's runtime closure. Reviewer assessment `a100535b` passed `4bf5b1a` **for the mechanical merge only**: according to that assessment, changes from `752dbd9` (not present in this checkout) to `44cdbfb` are limited to the three conflict paths, the combined pin sets are preserved, and release stays off by default. That evidence is static and from logs; the Bun result of 1168 pass and 2 fail is inherited; it is not release approval. Reviewer concern `51655687`, on inherited placement guards, is separate | Mechanical composition passed. **Owed: a reviewed combined base, with `4bf5b1a` and the ADR-016 line (`2afa6a2`) on one base (both descend from `79d6c05`), and a run of holds 2 and 3 on it** |
-| Section 14 conformance C1–C9 | None | **Owed** (implementation), with review on the actual F5 qualification composition (QA `24d63d34`) |
-| O3 rows and witness family links keep the settled O3 exception (critic QA `a4779e9c`, concern `0c357582`, findings 1–3) | With K on: section 7.4's lifetime rule, which needs no fresh placement, uses equality only and has no bare-ID lookup, plus section 7.2's refused-replacement rule. ARS-025 section 12.5 at `3540b0e` (unchanged at `8fd96b7`) still requires fresh admission of targets and creation-time inequalities, so its O3 wiring is not ready until it adopts section 7.4 | **Owed: the route architect's alignment of ARS-025 sections 4.2 and 12.5, then critic review.** **Owed: the requirements owner's decision for instances with K off (section 7.2, "Instances with K off")** |
+| Section 14 conformance C1–C9 | Critic QA `caca5218` (pass, static review only, no commands run against the candidate): F5 capture at `74a96be` is **eligible for a local, default-off qualification composition only**. The bounded C1–C9 review is `5a0da402`. ADR-014 F3a hold 1 is met by `9a1cab7c` at `016bc3da` (`bun test ./tests/session-mark-install-native.test.ts`, 34 pass and 0 fail). The evidence for holds 2 and 3 and the scoped ADR-016 evidence stand. Not covered by it: F4, route-side F5, the changed shared reader and release composition, a green combined run (`16cbfa8`/`427f2faf` are separate), stock qualification, S-W, activation and release | Capture side: **isolated qualification only**. Integration, activation and release are still owed |
+| O3 rows and witness family links keep the settled O3 exception (critic QA `a4779e9c`, concern `0c357582`, findings 1–3) | With K on: section 7.4's lifetime rule, which needs no fresh placement, uses equality only and has no bare-ID lookup, plus section 7.2's refused-replacement rule. ARS-025 section 12.5 at `3540b0e` (unchanged at `8fd96b7`) still requires fresh admission of targets and creation-time inequalities, so its O3 wiring is not ready until it adopts section 7.4. With K off: user decision `7a815ba3` (option A) is realized in sections 7.2 and 7.4, "Instances with K off". The BR-013 wording is the specifier's | **Owed: the route architect's alignment of ARS-025 sections 4.2 and 12.5 for both K states, then critic review, then the O3 tests below** |
 
 What this gate does not decide: F4 routes, the release guard `95b6b3c`
 (review `9e4e47f1`, carried by F4), S-C1, S-C1e, the S-W measurements,
@@ -1872,8 +1924,22 @@ critic's decision on the rows marked owed.
     other host read;
   - `handleOf` returns undefined for a binding never issued in this
     lifetime and after the abort;
-- the O3 tests for instances with K off, once the requirements owner has
-  decided that case;
+- O3 tests for sections 7.2 and 7.4 in an instance with K off:
+  - unbound rows inside W(G) are shown with `attribution: null`, and rows
+    outside W(G), after a T4 (`up`) or below `lo`, are excluded;
+  - the same rows under a refused replacement with a different
+    `time.created` are all excluded, so the answer is unavailable;
+  - V17b is unchanged with K on: an unbound row under a null `fp` is
+    excluded, including one captured before the reader binding settled;
+  - links:
+    - a parent or child admitted freshly in the same answer, issued T1–T4
+      and with a shown row, is linked;
+    - a moved target is not linked, and neither is an unplaced target,
+      one issued T6 or T7, or one with no shown row;
+    - X's record check still applies;
+  - capture with K off makes zero registry calls, zero bridge calls and
+    zero added reads (C6), and the route makes no lookup by binding or by
+    ID;
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
   section 14's per-write snapshot and `decide`;
 - the S-W memory measurement;

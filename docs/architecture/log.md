@@ -8,6 +8,14 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Realized the user's decision for O3 in an instance with K off (`7a815ba3`, on question `7b46c5bd`, settling `964e9505`: option A) in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) sections 7.2 and 7.4 and in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s O3 row and L9.
+  - Unbound witnessed rows inside the reference's live window are shown with `attribution: null`.
+  - The refused-replacement exclusion still applies.
+  - Links go only to targets admitted independently and freshly in the same answer, so moved targets stay unlinked.
+  - V17b applies only with K on.
+  - No capture read, access, retention or permission is added.
+
+  The gate table records critic QA `caca5218` at its stated scope: F5 capture `74a96be` is eligible for local, default-off qualification composition only, and F3a hold 1 is met by `9a1cab7c`. The BR-013 wording is the specifier's. F5 integration stays **Blocked**. Documentation only.
 - Ruled on critic QA `a4779e9c`, concern `0c357582`, findings 1–3, in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md).
   - New section 7.4 is the lifetime rule for O3 witness family links in an instance with K on:
     - no fresh placement of either Session, so moved parents and children keep their links in both directions;
