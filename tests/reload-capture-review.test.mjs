@@ -151,7 +151,10 @@ test('Observer capture arguments write author, copied and reported-child marks u
   db.close()
 
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
-  for (const name of ['context', 'store', 'model', 'collaboration', 'history', 'engineering-history', 'session-witness', 'engineering-trajectories', 'review-requests', 'review-issues', 'semantic-reader', 'semantic-github-pin', 'semantic-record', 'semantic-meaning', 'record-labels', 'retained-journal', 'session-catalog', 'native-inventory', 'session-mark-capture', 'session-lifetime-marks', 'reported-child-mark']) copyFileSync(new URL(`../.test-build/${name}.js`, import.meta.url), join(dir, name + '.js'))
+  // The fresh graph is the whole closure of the two entries, copied beside a package.json of its own, so none of it is the module instances this file imported.
+  const closure = runtimeClosure('context.js', 'store.js')
+  assert.ok(closure.length > 2, `the closure walk found nothing beyond its entries: ${closure.join(' ')}`)
+  for (const name of closure) copyFileSync(new URL(`../.test-build/${name}`, import.meta.url), join(dir, name))
   const { Observer: ReloadedObserver } = await import(pathToFileURL(join(dir, 'context.js')).href)
   const { Store: ReloadedStore } = await import(pathToFileURL(join(dir, 'store.js')).href)
   assert.notEqual(ReloadedStore, Store)
