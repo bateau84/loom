@@ -97,6 +97,8 @@ export class World {
   batchFails = new Set<number>()
   /** The shared reader cannot take a recipient batch at all (a mandatory outcome of the reader, not an optional dispatch failure). */
   recipientsDown = false
+  /** The recipient capability the owner is told (`dashboard-dispatch-recipient`), independent of the fingerprint decision. The existing cases are the capable ones. */
+  recipientsOn = true
   /** Every position the projection stored for a continuation, in order: what the chain's modes are, as the owner's table keeps them. */
   readonly positions: DispatchPosition[] = []
   /** The reader released one result fewer than it was asked about. */
@@ -111,7 +113,7 @@ export class World {
   readonly owner: RetainedTimelineOwner
   private slugs = 0
 
-  constructor(options: { adapter?: (raw: RetirableSQL) => RetirableSQL } = {}) {
+  constructor(options: { adapter?: (raw: RetirableSQL) => RetirableSQL; /** The owner is built without the recipient capability dependency at all (its default: disabled). */ recipientCapability?: "omitted" } = {}) {
     // The private objects move the schema generation, so they are installed into a stopped Store and the Store is opened again (`session-marks-private-state.ts`).
     new Store(this.raw)
     if (installSessionMarkSchema(this.raw) !== "intact") throw new Error("fixture: mark schema")
@@ -147,6 +149,7 @@ export class World {
       history,
       entries: createEntryHandles(this.abort.signal),
       fingerprints: () => (this.keyOn ? { status: "on", keyId: KEY_ID } : { status: "off" }),
+      ...(options.recipientCapability === "omitted" ? {} : { recipientCapability: () => this.recipientsOn }),
       report: message => {
         this.reported.push(message)
         const throws = this.reportThrows

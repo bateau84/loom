@@ -85,6 +85,7 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *                     `reader.readRecipients` of the SAME bound reader the bridge reads, or an unavailable result while it is unbound;
  *   - `history`       `store.engineeringHistory` of the SAME Store whose connection the bridge reads;
  *   - `entries`       the owner's entry handle codec; `fingerprints` the owner's one decision per instance (ADR-014 section 1).
+ *   - `recipientCapability` the owner's one decision about the reported-recipient capability, independent of `fingerprints`; absent means disabled (see the dependency).
  */
 
 /** The projection's own types, taken from the one module that exposes it, so this module imports nothing from the projection's file. */
@@ -167,6 +168,14 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   entries: Pick<EntryHandles, "seal">
   /** The owner's one decision about fingerprints, read once per request; never kept (ADR-014 section 1, "Decided once"). */
   fingerprints(): FingerprintKey
+  /**
+   * The reported-recipient capability (`dashboard-dispatch-recipient`, ARS-023 B8 and "Compatibility"), a decision of its own that tracking does not imply and does
+   * not replace. Read once per request; never kept. Optional, and only `true` enables it: absent, or anything else, is DISABLED. Disabled, the answer asks nothing
+   * optional: no candidate selection (L0's scan) and no host batch, so a first page stores `outcomes-only` for the whole chain, with every member's note and no
+   * recipient, whatever the tracking (an empty scan is not the capability, and a scan is not asked for when it is absent). Enabled, the chain is `recipients` unless
+   * a first-page batch fails; with no candidate nothing is asked and the lookup that ran and found nothing is the successful, empty one.
+   */
+  recipientCapability?(): boolean
   /** Receives one of two fixed messages only; never native text, identifiers or paths. */
   report(message: string): void
 }>): RetainedTimelineOwner {
@@ -270,7 +279,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined, deliver: (answer: TimelineAnswer) => void): Promise<void> {
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
-    const wantsRecipients = tracking && scope !== "instance" && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
+    const recipientsCapable = deps.recipientCapability?.() === true
+    const wantsRecipients = recipientsCapable && tracking && scope !== "instance" && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
     let boundary = 0
     const generations = { callerCurrent: () => registry.current(handle), handleCurrent: (other: string) => registry.current(other) }
 
@@ -350,10 +360,11 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     }
     if (subject === undefined) return stopped({ status: "failed" })
 
-    // L0 was taken only for a chain that asks for recipients (tracked, family links, recipients mode), so `base` is the whole decision. A lookup that was not
-    // asked for cannot be reported as one that ran and found nothing: `ok` with no result is a successful lookup and makes a first page a `recipients` chain
-    // (ARS-023 B8). An absent capability (K off, no tracking) is an optional dispatch failure, so the first page stores `outcomes-only` for the whole chain, and
-    // a later page of a chain that needs the lookup finds it unavailable and is interrupted. A chain that is already `outcomes-only` never reads this.
+    // L0 was taken only for a chain that asks for recipients (capable, tracked, family links, recipients mode), so `base` is the whole decision. A lookup that was
+    // not asked for cannot be reported as one that ran and found nothing: `ok` with no result is a successful lookup and makes a first page a `recipients` chain
+    // (ARS-023 B8). A disabled capability, or no tracking, is an optional dispatch failure, so the first page stores `outcomes-only` for the whole chain, and a
+    // later page of a chain that needs the lookup finds it unavailable and is interrupted. A chain that is already `outcomes-only` never reads this. A candidate
+    // set that is empty because the scan ran and found nothing IS a lookup that ran: it is `ok`, with nothing asked of the host.
     let lookups: LookupRead
     try { lookups = base !== undefined && familyRead.status === "ok" ? await readLookups(id, base) : { status: "failed" } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
 
