@@ -1,0 +1,673 @@
+// ARS-025 (000aa8d) sections 1 and 2 and ARS-024 (a0d6cb6) sections 5, 6 and 13, isolated module `src/session-roots-catalog.ts`.
+//
+// The catalog under test is the real one, over the REAL `NativeFamilyInventory`, the REAL `SessionRegistry` and the real `captureFingerprint`.
+// Only the host (`session.list` and `session.get`, with the pinned host's page semantics), the owner's path check, and the one supplied source
+// (`RootsSource`: placement verdict, F2 lookup, ledger high-water mark and the intervening-mark probe) are synthetic. No route, listener, Store,
+// real host or database is involved. Every native record carries its own test-only slug, so a lookup describes the record that was READ and an
+// overlapping answer sees the state of its own read, as a real snapshot would.
+import { describe, expect, test } from "bun:test"
+import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
+import { CONTINUATION_BOUND, NATIVE_PAGE_LIMIT, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS } from "../src/session-catalog.js"
+import { createRootsCatalog, type RootsPage, type RootsSnapshot, type RootsSource } from "../src/session-roots-catalog.js"
+import { captureFingerprint, createSessionRegistry, type Evidence } from "../src/session-registry.js"
+
+const PROJECT = "prj_owner"
+const SECRET_ID = "ses_NATIVE_ID_do_not_leak"
+const SECRET_PATH = "/home/secret/project"
+const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
+const HEX64 = /^[a-f0-9]{64}$/
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
+
+type Row = {
+  id: string
+  title?: string
+  /** The native `time.created`; `null` is a record the host gives no creation time. */
+  created?: number | null
+  /** What F2 would read for this Session. Changing it at one `created` is a same-time slug replacement. */
+  slug?: string
+  local?: boolean
+  archived?: boolean
+  fork?: boolean
+  parentID?: string
+  projectID?: string
+}
+
+const root = (n: number, extra: Partial<Row> = {}): Row => ({ id: `ses_root_${n}`, title: `Root title ${n}`, created: 1_765_000_000_000 + n, slug: `slug-${n}`, ...extra })
+const roots = (count: number, from = 0) => Array.from({ length: count }, (_, i) => root(from + i))
+const deferred = () => {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+
+function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
+  const abort = new AbortController()
+  const signal = options.signal ?? abort.signal
+  const rows = [...initial]
+  let hw = 0
+  const events: string[] = []
+  const requests: Record<string, unknown>[] = []
+  const gets: string[] = []
+  const reports: string[] = []
+  const probes: Array<{ id: string; baselineHw: number; hPre: number }> = []
+  const state = {
+    holdList: undefined as Promise<void> | undefined,
+    holdGet: undefined as Promise<void> | undefined,
+    listFails: false,
+    /** After this many list calls the next one fails (a failure after good pages). */
+    failListAt: undefined as number | undefined,
+    getFails: new Set<string>(),
+    /** A host that answers the read of one Session with the record of another (asked ID to answered ID). */
+    getAs: new Map<string, string>(),
+    /** The source ends the owner lifetime from inside its n-th snapshot, as foreign code could. */
+    abortAtSnapshot: undefined as number | undefined,
+    /** What `get` returns as the title (null: none): the admission read, which may differ from the list row's. */
+    getTitles: new Map<string, string | null>(),
+    isLocalThrowsAfter: undefined as number | undefined,
+    snapshotThrows: false,
+    placementUnavailableAt: undefined as number | undefined,
+    refused: new Set<string>(),
+    mismatch: new Set<string>(),
+    /** IDs F2 finds no row for. */
+    absent: new Set<string>(),
+    keyOn: true,
+    contrary: new Set<string>(),
+    badLookup: false,
+    /** Runs after the n-th native list read returned, before the next one: a host that moves rows while a scan is under way. */
+    afterList: undefined as ((call: number) => void) | undefined,
+    ignoreRootFilter: false,
+  }
+  let listCalls = 0
+  let isLocalCalls = 0
+  let snapshots = 0
+
+  const toNative = (row: Row, title: string | null | undefined = row.title) => ({
+    id: row.id,
+    projectID: row.projectID ?? PROJECT,
+    ...(title === null ? {} : { title }),
+    ...(row.parentID === undefined ? {} : { parentID: row.parentID }),
+    ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
+    time: { ...(row.created === null ? {} : { created: row.created ?? 1 }), ...(row.archived ? { archived: 2 } : {}) },
+    location: { directory: SECRET_PATH },
+    slugForTest: row.slug ?? `slug-${row.id}`,
+    local: row.local !== false,
+  })
+
+  const list: NativeSessionList = async query => {
+    requests.push({ ...query })
+    events.push("list")
+    listCalls++
+    const call = listCalls
+    if (state.listFails || (state.failListAt !== undefined && call > state.failListAt)) throw new Error(`native failure for ${SECRET_PATH} ${SECRET_ID}`)
+    let offset = 0
+    if ("cursor" in query) {
+      const found = /^cursor-(\d+)-/.exec(query.cursor)
+      if (!found) throw new Error("invalid cursor")
+      offset = Number(found[1])
+    }
+    const matching = state.ignoreRootFilter ? rows : rows.filter(row => row.parentID === undefined)
+    const slice = matching.slice(offset, offset + query.limit)
+    // The page is read now; a hold only delays its arrival, so an overlapping answer keeps the state of ITS read.
+    const response = { data: slice.map(row => toNative(row)), cursor: { next: slice.length ? `cursor-${offset + slice.length}-${SECRET_ID}` : null } }
+    const hold = state.holdList
+    state.holdList = undefined
+    if (hold) await hold
+    state.afterList?.(call)
+    return response
+  }
+  const isLocal = async (session: Record<string, unknown>) => {
+    isLocalCalls++
+    if (state.isLocalThrowsAfter !== undefined && isLocalCalls > state.isLocalThrowsAfter) throw new Error(`path check failed ${SECRET_PATH}`)
+    return session.local === true
+  }
+  const get = async (id: string) => {
+    events.push("get")
+    gets.push(id)
+    const hold = state.holdGet
+    state.holdGet = undefined
+    if (hold) await hold
+    const row = rows.find(candidate => candidate.id === (state.getAs.get(id) ?? id))
+    if (!row || state.getFails.has(id)) throw new Error(`not found ${SECRET_ID}`)
+    return state.getTitles.has(id) ? toNative(row, state.getTitles.get(id)) : toNative(row)
+  }
+  const evidenceOf = (record: Record<string, unknown>): Evidence => {
+    const time = record.time as { created: number }
+    return captureFingerprint(KEY, "slug", { id: String(record.id), slug: String(record.slugForTest), timeCreated: time.created })
+  }
+  const source: RootsSource = {
+    snapshot(records): RootsSnapshot {
+      events.push("snapshot")
+      snapshots++
+      if (state.snapshotThrows) throw new Error(`source exploded ${SECRET_PATH}`)
+      if (state.abortAtSnapshot === snapshots) abort.abort()
+      if (state.placementUnavailableAt === snapshots) return { placement: { available: false }, lookups: new Map() }
+      const ids = records.map(record => String(record.id))
+      const admitted = new Set(ids.filter(id => !state.refused.has(id)))
+      const lookups = new Map<string, { lookup: "slug" | "mismatch" | "absent"; cur: Evidence }>()
+      for (const record of records) {
+        const id = String(record.id)
+        if (!admitted.has(id) || state.absent.has(id)) continue
+        if (state.mismatch.has(id)) lookups.set(id, { lookup: "mismatch", cur: null })
+        else if (state.badLookup) lookups.set(id, { lookup: "absent", cur: evidenceOf(record) })
+        else if (state.keyOn) lookups.set(id, { lookup: "slug", cur: evidenceOf(record) })
+      }
+      return { placement: { available: true, admitted }, lookups }
+    },
+    highWater: () => { events.push("hPost"); return hw },
+    marksSince: (id, baseline, hPre) => {
+      events.push("marks")
+      probes.push({ id, baselineHw: baseline.hw, hPre })
+      return state.contrary.has(id) ? "contrary" : "clear"
+    },
+  }
+  const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); return hw } })
+  const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal })
+  const catalog = createRootsCatalog({ registry, inventory, get, isLocal, source, report: message => reports.push(message) })
+
+  const ok = async (continuation?: string): Promise<RootsPage> => {
+    const page = await catalog.page(continuation)
+    if (page === "unavailable") throw new Error("expected a page")
+    return page
+  }
+  /** Every response the owner gives, whole: for the non-disclosure scans. */
+  const noNativeValue = (body: unknown) => {
+    const text = JSON.stringify(body)
+    for (const leaked of [SECRET_ID, SECRET_PATH, "cursor-", "slug-", "slugForTest", PROJECT, "created", "archived", "parentID", "fork", "location", "ses_", "1765000"])
+      expect(text).not.toContain(leaked)
+  }
+  return {
+    abort, signal, rows, hw: (value: number) => { hw = value }, events, requests, gets, reports, probes, state, registry, catalog, ok, toNative, noNativeValue,
+    listCalls: () => listCalls,
+    idOf: (page: RootsPage) => page.rows.map(row => row.handle),
+    handleOf: (page: RootsPage, index: number) => page.rows[index]!.handle,
+  }
+}
+
+const withoutTitles = (page: RootsPage) => ({ ...page, rows: page.rows.map(row => row.handle) })
+
+describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
+  test("every admitted root is a handle and its exact title, in closed key sets with no native value", async () => {
+    const markup = `<img src=x onerror=alert(1)>"'</script> ../../etc/passwd ses_leak café \u{1F600}`
+    const w = world([
+      root(0, { title: markup }),
+      root(1, { archived: true, title: "Archived root" }),
+      root(2, { fork: true, title: "Fork root" }),
+      root(3, { title: undefined }),
+      root(4, { title: "   " }),
+      root(5, { local: false }),
+      root(6, { title: "x".repeat(TITLE_MAX_UNITS) }),
+      root(7, { title: "x".repeat(TITLE_MAX_UNITS + 1) }),
+      root(8, { title: "bad\u0007title" }),
+      root(9, { title: "lone \ud800 surrogate" }),
+      root(10, { title: "Same title" }),
+      root(11, { title: "Same title" }),
+    ])
+    const page = await w.ok()
+    // Archived roots and fork roots are ordinary roots; the other location is not shown; a withheld title is null, never a replacement.
+    expect(page.rows.map(row => row.title)).toEqual([markup, "Archived root", "Fork root", null, null, "x".repeat(TITLE_MAX_UNITS), null, null, null, "Same title", "Same title"])
+    expect(Object.keys(page)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
+    expect(page).toMatchObject({ status: "ok", continuation: null, coverage: "end-reached", empty: false })
+    for (const row of page.rows) {
+      expect(Object.keys(row)).toEqual(["handle", "title"])
+      expect(row.handle).toMatch(HEX64)
+    }
+    // Two Sessions with one title are two identities.
+    expect(new Set(w.idOf(page)).size).toBe(page.rows.length)
+    w.noNativeValue(withoutTitles(page))
+    // One native read: the project, no parent, no directory, archive or order filter (ADR-013 rule 9).
+    expect(w.requests[0]).toEqual({ project: PROJECT, parentID: null, limit: NATIVE_PAGE_LIMIT })
+    expect(w.reports).toEqual([])
+  })
+
+  test("one native read observes before it starts, the snapshot follows its reads, and one issuance closes the answer", async () => {
+    const w = world([root(0, { local: false }), ...roots(2, 1)])
+    await w.ok()
+    // I3a: the pair is taken right before the read. ADR-011 section 7: the snapshot is acquired after it. Section 3: hPost after the snapshot.
+    expect(w.events.filter(event => ["boundary", "list", "snapshot", "hPost", "marks"].includes(event))).toEqual(["boundary", "list", "snapshot", "boundary", "list", "snapshot", "hPost"])
+  })
+
+  test("one Session has one handle across repeated pages and controls, with and without a fingerprint key", async () => {
+    for (const keyOn of [true, false]) {
+      const w = world(roots(3))
+      w.state.keyOn = keyOn
+      const first = await w.ok()
+      w.hw(4)
+      const second = await w.ok()
+      const third = await w.ok()
+      expect(w.idOf(second)).toEqual(w.idOf(first))
+      expect(w.idOf(third)).toEqual(w.idOf(first))
+      expect(w.registry.size()).toEqual({ ids: 3, generations: 3 })
+      // Repeated select controls on one handle: the same answer, from the Session's own read.
+      for (let i = 0; i < 3; i++) expect(await w.catalog.select(w.handleOf(first, 1))).toEqual({ title: "Root title 1" })
+      expect(w.registry.size()).toEqual({ ids: 3, generations: 3 })
+    }
+  })
+
+  test("the mark baseline and the probe come from the same answers", async () => {
+    const w = world(roots(1))
+    w.hw(5)
+    const first = await w.ok()
+    w.hw(9)
+    const second = await w.ok()
+    expect(w.idOf(second)).toEqual(w.idOf(first))
+    // The baseline is the first answer's own high-water mark; the probe covers it up to the second answer's own.
+    expect(w.probes).toEqual([{ id: "ses_root_0", baselineHw: 5, hPre: 9 }])
+    w.hw(12)
+    w.state.contrary.add("ses_root_0")
+    const third = await w.ok()
+    expect(w.handleOf(third, 0)).not.toBe(w.handleOf(first, 0))
+    expect(w.probes.at(-1)).toEqual({ id: "ses_root_0", baselineHw: 5, hPre: 12 })
+  })
+})
+
+describe("continuations and paging", () => {
+  test("a continuation is an owner key, never the native cursor, and is revisitable", async () => {
+    const w = world(roots(120))
+    const first = await w.ok()
+    expect(first).toMatchObject({ coverage: "more-available", empty: false })
+    // As today, a native page is never cut: the response stops after the native page that reaches ROW_TARGET rows. (ARS-025's type comment says
+    // "at most 20"; its own "as today" and the reviewed tests keep the native page whole. See the handback.)
+    expect(first.rows).toHaveLength(NATIVE_PAGE_LIMIT)
+    expect(NATIVE_PAGE_LIMIT).toBeGreaterThanOrEqual(ROW_TARGET)
+    expect(first.continuation).toMatch(HEX64)
+    w.noNativeValue(first.continuation)
+    const second = await w.ok(first.continuation!)
+    expect(w.requests.at(-1)).toEqual({ cursor: `cursor-50-${SECRET_ID}`, limit: NATIVE_PAGE_LIMIT })
+    const again = await w.ok(first.continuation!)
+    expect(w.idOf(again)).toEqual(w.idOf(second))
+    expect(second.continuation).not.toBe(first.continuation)
+    const last = await w.ok(second.continuation!)
+    expect(last.rows).toHaveLength(20)
+    expect(last).toMatchObject({ coverage: "more-available" })
+    const tail = await w.ok(last.continuation!)
+    expect(tail).toMatchObject({ rows: [], continuation: null, coverage: "end-reached", empty: false })
+    const all = [first, second, last].flatMap(page => w.idOf(page))
+    expect(all).toHaveLength(120)
+    expect(new Set(all).size).toBe(120)
+  })
+
+  test("51 roots cross a native page, and 2,001 roots are issued with no handle cap", async () => {
+    const small = world(roots(51))
+    const first = await small.ok()
+    expect(first.rows).toHaveLength(50)
+    expect(first.coverage).toBe("more-available")
+    const rest = await small.ok(first.continuation!)
+    expect(rest).toMatchObject({ rows: [{ title: "Root title 50" }], continuation: null, coverage: "end-reached" })
+
+    const w = world(roots(2001))
+    let page = await w.ok()
+    const handles = new Set(w.idOf(page))
+    while (page.continuation !== null) {
+      page = await w.ok(page.continuation)
+      for (const handle of w.idOf(page)) handles.add(handle)
+    }
+    expect(handles.size).toBe(2001)
+    expect(w.registry.size()).toEqual({ ids: 2001, generations: 2001 })
+  })
+
+  test("sparse pages are followed to the bound, then reported as partial, never as empty", async () => {
+    const found = [root(900), root(901)]
+    for (const how of ["not-local", "placement-refused"] as const) {
+      const foreign = Array.from({ length: SCAN_PAGE_BOUND * NATIVE_PAGE_LIMIT + 10 }, (_, i) => root(1000 + i, how === "not-local" ? { local: false } : {}))
+      const w = world([...foreign, ...found])
+      if (how === "placement-refused") for (const row of foreign) w.state.refused.add(row.id)
+      const first = await w.ok()
+      expect(w.requests).toHaveLength(SCAN_PAGE_BOUND)
+      expect(first).toMatchObject({ rows: [], coverage: "scan-incomplete", empty: false })
+      expect(first.continuation).toMatch(HEX64)
+      const second = await w.ok(first.continuation!)
+      expect(second.rows.map(row => row.title)).toEqual(["Root title 900", "Root title 901"])
+      expect(second).toMatchObject({ continuation: null, coverage: "end-reached", empty: false })
+      expect(w.registry.size().generations).toBe(2)
+    }
+  })
+
+  test("empty is true only for a first request with no row at all", async () => {
+    const none = world([])
+    expect(await none.ok()).toEqual({ status: "ok", rows: [], continuation: null, coverage: "end-reached", empty: true })
+    // Rows that were all refused are not an empty project.
+    const refused = world(roots(2, 0).map(row => ({ ...row, local: false })))
+    expect(await refused.ok()).toMatchObject({ rows: [], continuation: null, coverage: "end-reached", empty: false })
+    // A continuation that reads the empty tail is not "no top-level Sessions".
+    const tail = world(roots(NATIVE_PAGE_LIMIT))
+    const first = await tail.ok()
+    expect(first).toMatchObject({ coverage: "more-available", empty: false })
+    expect(await tail.ok(first.continuation!)).toEqual({ status: "ok", rows: [], continuation: null, coverage: "end-reached", empty: false })
+  })
+
+  test("a continuation is evicted oldest first past the bound, and an unknown one is unavailable", async () => {
+    const w = world(roots(400))
+    const first = await w.ok()
+    const issued = [first.continuation!]
+    for (let i = 1; i < CONTINUATION_BOUND + 1; i++) issued.push((await w.ok()).continuation!)
+    expect(new Set(issued).size).toBe(issued.length)
+    expect(await w.catalog.page(issued[0])).toBe("unavailable")
+    expect(await w.catalog.page(issued[1])).not.toBe("unavailable")
+    for (const bad of ["", "0".repeat(64), "n1", `cursor-50-${SECRET_ID}`, 5 as unknown as string, null as unknown as string]) expect(await w.catalog.page(bad)).toBe("unavailable")
+    // A failed or refused request leaves the table as it was.
+    expect(w.reports).toEqual([])
+  })
+
+  test("a repeated or moved root is shown once, under one handle", async () => {
+    // Root 0 is on the first native page; the host then moves it to the second (a rename), so the scan meets it twice.
+    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { local: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { local: false }))]
+    const w = world(rows)
+    w.state.afterList = call => {
+      if (call !== 1) return
+      const moved = w.rows.shift()!
+      w.rows.splice(60, 0, moved)
+    }
+    const page = await w.ok()
+    expect(page.rows.map(row => row.title)).toEqual(["Root title 0"])
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 1 })
+    expect(w.listCalls()).toBeGreaterThan(1)
+  })
+
+  test("a root that changed between two reads of one answer is a conflict: unavailable, nothing issued", async () => {
+    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { local: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { local: false }))]
+    const w = world(rows)
+    w.state.afterList = call => {
+      if (call !== 1) return
+      const moved = w.rows.shift()!
+      w.rows.splice(60, 0, { ...moved, created: 777 })
+    }
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(w.registry.size()).toEqual({ ids: 0, generations: 0 })
+    expect(w.reports).toEqual(["Dashboard Session roots read failed (Error)"])
+  })
+})
+
+describe("failed and hostile sources", () => {
+  const FIXED = /^Dashboard Session roots read failed \((Error|TypeError|RangeError)\)$/
+  /** What the registry may hold after the failure: the IDs of the same read that were observed before the stale one was found (ARS-024 section 9, "a withheld control still records the observation"). */
+  const failures: Array<[string, (w: ReturnType<typeof world>) => void, Row[], { ids: number; generations: number }?]> = [
+    ["the first native read fails", w => { w.state.listFails = true }, roots(3)],
+    ["a later native read fails after good pages", w => { w.state.failListAt = 1 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { local: false }))]],
+    ["the path check fails after good rows", w => { w.state.isLocalThrowsAfter = 1 }, roots(3)],
+    ["the supplied source throws", w => { w.state.snapshotThrows = true }, roots(3)],
+    ["a later snapshot is unavailable", w => { w.state.placementUnavailableAt = 2 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { local: false }))]],
+    ["F2 reports a stored creation time that differs (T7)", w => { w.state.mismatch.add("ses_root_1") }, roots(3), { ids: 2, generations: 2 }],
+    ["the lookup contract is broken (a fingerprint without a slug lookup)", w => { w.state.badLookup = true }, roots(3)],
+  ]
+  for (const [name, arrange, rows, held] of failures) {
+    test(`${name}: the whole request is unavailable, shows no row, releases no handle and leaks nothing`, async () => {
+      const w = world(rows)
+      const earlier = world(roots(60))
+      const valid = await earlier.ok()
+      arrange(w)
+      expect(await w.catalog.page()).toBe("unavailable")
+      // Rows read before the failure are dropped. A failed read or source issues nothing; a stale ID (T7) never gets a generation.
+      expect(w.registry.size()).toEqual(held ?? { ids: 0, generations: 0 })
+      expect(w.registry.resolve("0".repeat(64))).toBeUndefined()
+      for (const report of w.reports) {
+        expect(report).toMatch(FIXED)
+        w.noNativeValue(report)
+      }
+      // Not stuck: the same owner answers the next request once the source recovers, and a continuation issued earlier still works.
+      w.state.listFails = false; w.state.failListAt = undefined; w.state.isLocalThrowsAfter = undefined; w.state.snapshotThrows = false
+      w.state.placementUnavailableAt = undefined; w.state.mismatch.clear(); w.state.badLookup = false
+      expect((await w.ok()).rows.length).toBeGreaterThan(0)
+      expect(await earlier.ok(valid.continuation!)).toMatchObject({ coverage: expect.any(String) })
+    })
+  }
+
+  test("mixed and malformed native rows fail the whole read and are never skipped", async () => {
+    const cases: Array<[string, Row[]]> = [
+      ["another project", [root(0), root(1, { projectID: "prj_other" })]],
+      ["a child row in a roots read", [root(0), root(1, { parentID: "ses_root_0" })]],
+      ["no creation time", [root(0), root(1, { created: null })]],
+      ["a negative creation time", [root(0), root(1, { created: -1 })]],
+      ["a fractional creation time", [root(0), root(1, { created: 1.5 })]],
+      ["an ID outside the alphabet", [root(0), { ...root(1), id: "ses/../x" }]],
+      ["a repeated ID in one read", [root(0), root(0)]],
+    ]
+    for (const [name, rows] of cases) {
+      const w = world(rows)
+      w.state.ignoreRootFilter = true
+      expect(await w.catalog.page(), name).toBe("unavailable")
+      expect(w.registry.size(), name).toEqual({ ids: 0, generations: 0 })
+      expect(w.reports.length, name).toBe(1)
+      w.noNativeValue(w.reports)
+    }
+  })
+
+  test("a moving or missing record between the list and the snapshot is only a refused row", async () => {
+    const w = world(roots(4))
+    w.state.refused.add("ses_root_1")
+    w.state.absent.add("ses_root_2")
+    const page = await w.ok()
+    // Refused: no row, no handle issued. No F2 row: still admitted, with an unverified generation.
+    expect(page.rows.map(row => row.title)).toEqual(["Root title 0", "Root title 2", "Root title 3"])
+    expect(w.registry.size()).toEqual({ ids: 3, generations: 3 })
+  })
+})
+
+describe("generations: superseded handles, stale reads and titles", () => {
+  test("a replaced Session gets a new handle, and the old one is changed, never the new title", async () => {
+    const w = world([root(0, { title: "Old title" })])
+    const first = await w.ok()
+    const oldHandle = w.handleOf(first, 0)
+    // OpenCode replaces the record: another creation time and another title under the same ID.
+    w.rows.splice(0, 1, root(0, { title: "New title", created: 5_000 }))
+    const second = await w.ok()
+    expect(second.rows[0]).toEqual({ handle: expect.stringMatching(HEX64), title: "New title" })
+    expect(second.rows[0]!.handle).not.toBe(oldHandle)
+    expect(await w.catalog.select(oldHandle)).toBe("changed")
+    expect(await w.catalog.select(oldHandle)).toBe("changed")
+    expect(await w.catalog.select(second.rows[0]!.handle)).toEqual({ title: "New title" })
+    // A page after it names only the new lifetime.
+    expect(w.idOf(await w.ok())).toEqual([second.rows[0]!.handle])
+  })
+
+  test("a same-time slug replacement is detected on a fresh read when the fingerprint is known, and not when it is not (L2)", async () => {
+    const known = world([root(0)])
+    const first = await known.ok()
+    known.rows.splice(0, 1, root(0, { slug: "another-slug-entirely" }))
+    // Select is a fresh read: it supersedes the handle it was given, and answers "This view changed" without a handle.
+    expect(await known.catalog.select(known.handleOf(first, 0))).toBe("changed")
+    const second = await known.ok()
+    expect(second.rows[0]!.handle).not.toBe(known.handleOf(first, 0))
+    expect(await known.catalog.select(second.rows[0]!.handle)).toEqual({ title: "Root title 0" })
+
+    const blind = world([root(0)])
+    blind.state.keyOn = false
+    const one = await blind.ok()
+    blind.rows.splice(0, 1, root(0, { slug: "another-slug-entirely" }))
+    // Unverified, not different: the handle stays and the Session is served on its own native admission.
+    expect(blind.idOf(await blind.ok())).toEqual(blind.idOf(one))
+    expect(await blind.catalog.select(blind.handleOf(one, 0))).toEqual({ title: "Root title 0" })
+  })
+
+  test("a superseded handle of a Session that is not admitted now is unavailable, and no title is kept", async () => {
+    const w = world([root(0, { title: "Seen once" })])
+    const first = await w.ok()
+    const handle = w.handleOf(first, 0)
+    w.rows.splice(0, 1, root(0, { title: "Replaced", created: 9_000 }))
+    await w.ok()
+    w.state.refused.add("ses_root_0")
+    expect(await w.catalog.select(handle)).toBe("unavailable")
+    expect(await w.ok()).toMatchObject({ rows: [], empty: false })
+    w.state.refused.clear()
+    // Nothing from before survives: the title is the one this request's record carries.
+    w.rows.splice(0, 1, root(0, { title: "Replaced again", created: 9_000 }))
+    expect((await w.ok()).rows.map(row => row.title)).toEqual(["Replaced again"])
+  })
+
+  test("an overlapping answer that began before a change is stale (T6): unavailable, no handle, and the retry is current", async () => {
+    const w = world([root(0, { slug: "A", created: 100 })])
+    const first = await w.ok()
+    const gate = deferred()
+    w.state.holdList = gate.promise
+    const slow = w.catalog.page() // reads (100, A) and waits
+    await Promise.resolve()
+    w.rows.splice(0, 1, root(0, { slug: "B", created: 200 }))
+    const quick = await w.ok() // completes first: T4, a new generation
+    expect(quick.rows[0]!.handle).not.toBe(w.handleOf(first, 0))
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 2 })
+    gate.release()
+    expect(await slow).toBe("unavailable")
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 2 })
+    expect(w.reports).toEqual([])
+    // The real A to B to A is a new generation of its own, never the first handle again.
+    w.rows.splice(0, 1, root(0, { slug: "A", created: 100 }))
+    const back = await w.ok()
+    expect(w.idOf(back)).not.toContain(w.handleOf(first, 0))
+    expect(w.idOf(back)).not.toContain(quick.rows[0]!.handle)
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 3 })
+  })
+})
+
+describe("select (ARS-024 section 6, handle-only fresh read)", () => {
+  test("serves the title of the Session's own admission read, with one Session read and no list", async () => {
+    const w = world(roots(3))
+    const page = await w.ok()
+    const requests = w.requests.length
+    w.state.getTitles.set("ses_root_1", "Renamed since the list")
+    expect(await w.catalog.select(w.handleOf(page, 1))).toEqual({ title: "Renamed since the list" })
+    expect(w.gets).toEqual(["ses_root_1"])
+    expect(w.requests).toHaveLength(requests)
+    // Order: observe, then the read, then the snapshot, then hPost.
+    expect(w.events.filter(event => event !== "marks").slice(-4)).toEqual(["boundary", "get", "snapshot", "hPost"])
+    w.state.getTitles.set("ses_root_1", null)
+    expect(await w.catalog.select(w.handleOf(page, 1))).toEqual({ title: null })
+    w.state.getTitles.set("ses_root_1", "x".repeat(TITLE_MAX_UNITS + 1))
+    expect(await w.catalog.select(w.handleOf(page, 1))).toEqual({ title: null })
+  })
+
+  test("an unknown, malformed, foreign or never-issued handle is unavailable without a native read", async () => {
+    const w = world(roots(2))
+    const other = world(roots(2))
+    const foreign = await other.ok()
+    await w.ok()
+    const before = w.gets.length
+    for (const bad of ["", "x", "0".repeat(64), "A".repeat(64), "0".repeat(63), "0".repeat(65), foreign.rows[0]!.handle, 5 as unknown as string, undefined as unknown as string])
+      expect(await w.catalog.select(bad)).toBe("unavailable")
+    expect(w.gets).toHaveLength(before)
+    expect(w.reports).toEqual([])
+  })
+
+  test("a Session that is gone, unreadable, another record, out of scope or refused is unavailable, and an expected miss is silent", async () => {
+    const w = world(roots(8))
+    const page = await w.ok()
+    const handle = (n: number) => w.handleOf(page, n)
+    w.state.getFails.add("ses_root_0")
+    w.rows.splice(1, 1, { ...w.rows[1]!, local: false })
+    w.state.refused.add("ses_root_2")
+    for (const n of [0, 1, 2]) expect(await w.catalog.select(handle(n))).toBe("unavailable")
+    expect(w.reports).toEqual([])
+    // The host answers the read of one Session with the record of another, which is local and admitted: it never names the asked Session.
+    const swapped = world(roots(2))
+    const swappedPage = await swapped.ok()
+    swapped.state.getAs.set("ses_root_0", "ses_root_1")
+    expect(await swapped.catalog.select(swappedPage.rows[0]!.handle)).toBe("unavailable")
+    expect(swapped.registry.size()).toEqual({ ids: 2, generations: 2 })
+    // The source cannot answer, or is inconsistent: unavailable, and the owner reports a fixed message.
+    w.state.placementUnavailableAt = 99
+    for (const [arrange, n] of [
+      [() => { w.state.mismatch.add("ses_root_3") }, 3],
+      [() => { w.state.snapshotThrows = true }, 4],
+    ] as const) { arrange(); expect(await w.catalog.select(handle(n))).toBe("unavailable") }
+    for (const report of w.reports) w.noNativeValue(report)
+    expect(w.reports).toHaveLength(1)
+    expect(w.registry.size().generations).toBe(8)
+  })
+
+  test("a record with no valid creation time is unavailable and reported, never a generation", async () => {
+    const w = world(roots(1))
+    const page = await w.ok()
+    w.rows.splice(0, 1, { ...w.rows[0]!, created: null })
+    expect(await w.catalog.select(w.handleOf(page, 0))).toBe("unavailable")
+    expect(w.reports).toHaveLength(1)
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 1 })
+  })
+})
+
+describe("owner lifetime (I3)", () => {
+  test("after disposal every page, select and continuation is unavailable, and nothing is reported", async () => {
+    const w = world(roots(120))
+    const first = await w.ok()
+    w.abort.abort()
+    expect(w.catalog.live()).toBe(false)
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(await w.catalog.page(first.continuation!)).toBe("unavailable")
+    expect(await w.catalog.select(first.rows[0]!.handle)).toBe("unavailable")
+    expect(w.registry.size()).toEqual({ ids: 0, generations: 0 })
+    expect(w.registry.resolve(first.rows[0]!.handle)).toBeUndefined()
+    w.state.listFails = true
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(w.reports).toEqual([])
+  })
+
+  test("a page in flight when the owner ends is abandoned: no handle, no continuation, no report", async () => {
+    const w = world(roots(120))
+    const gate = deferred()
+    w.state.holdList = gate.promise
+    const pending = w.catalog.page()
+    await Promise.resolve()
+    w.abort.abort()
+    gate.release()
+    expect(await pending).toBe("unavailable")
+    expect(w.registry.size()).toEqual({ ids: 0, generations: 0 })
+    expect(w.reports).toEqual([])
+    expect(w.events.filter(event => event === "hPost")).toEqual([])
+  })
+
+  test("a select in flight when the owner ends is abandoned", async () => {
+    const w = world(roots(2))
+    const page = await w.ok()
+    const gate = deferred()
+    w.state.holdGet = gate.promise
+    const pending = w.catalog.select(w.handleOf(page, 0))
+    await Promise.resolve()
+    w.abort.abort()
+    gate.release()
+    expect(await pending).toBe("unavailable")
+    expect(w.reports).toEqual([])
+  })
+
+  test("an owner ended from inside the supplied source abandons even an answer that issues nothing", async () => {
+    const refused = world(roots(2))
+    for (const row of refused.rows) refused.state.refused.add(row.id)
+    // The last snapshot of the scan (the empty tail) is the one that ends the owner; nothing after it checks the lifetime but the answer itself.
+    refused.state.abortAtSnapshot = 2
+    expect(await refused.catalog.page()).toBe("unavailable")
+    const issued = world(roots(2))
+    issued.state.abortAtSnapshot = 2
+    expect(await issued.catalog.page()).toBe("unavailable")
+    expect(issued.registry.size()).toEqual({ ids: 0, generations: 0 })
+    expect(issued.reports.concat(refused.reports)).toEqual([])
+  })
+
+  test("an owner built on an ended lifetime does nothing", async () => {
+    const ended = new AbortController()
+    ended.abort()
+    const w = world(roots(2), { signal: ended.signal })
+    expect(w.catalog.live()).toBe(false)
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(w.events).toEqual([])
+    expect(w.requests).toEqual([])
+  })
+
+  test("a restart is a new registry: every old handle and continuation is unknown and new handles are new", async () => {
+    const rows = roots(60)
+    const before = world(rows)
+    const first = await before.ok()
+    const after = world(rows)
+    const next = await after.ok()
+    expect(await after.catalog.select(first.rows[0]!.handle)).toBe("unavailable")
+    expect(await after.catalog.page(first.continuation!)).toBe("unavailable")
+    expect(after.idOf(next).some(handle => before.idOf(first).includes(handle))).toBe(false)
+    expect(after.gets).toEqual([])
+    expect(after.registry.resolve(next.rows[0]!.handle)).toMatchObject({ g: 0, state: "current" })
+  })
+
+  test("two live owners never share handles, titles or continuations", async () => {
+    const a = world([root(0, { title: "Owner A" })])
+    const b = world([root(0, { title: "Owner B" })])
+    const pageA = await a.ok()
+    const pageB = await b.ok()
+    expect(pageA.rows[0]!.handle).not.toBe(pageB.rows[0]!.handle)
+    expect(await b.catalog.select(pageA.rows[0]!.handle)).toBe("unavailable")
+    expect(await a.catalog.select(pageA.rows[0]!.handle)).toEqual({ title: "Owner A" })
+  })
+})
