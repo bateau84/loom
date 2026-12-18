@@ -5,8 +5,8 @@ import {
   consolidateStatistics, recordedActivity, type ConsolidatedStatistics, type Contributor, type EligibleFact, type QualifiedSession,
 } from "../src/consolidated-statistics.js"
 
-// ARS-025 sections 7 and 10 (as ruled at 433ced8): reference Recorded activity bodies in `tests/fixtures/ars025-recorded-activity/`. Only this
-// file reads them today; no route or page test does yet (see the README there). The bodies were written by hand from the facts below. This
+// ARS-025 sections 7 and 10 (as ruled at 433ced8): reference Recorded activity bodies in `tests/fixtures/ars025-recorded-activity/`. This file
+// checks them against the calculation; the page tests read the same bytes (see the README there), and no route test does yet. The bodies were written by hand from the facts below. This
 // test builds the same facts, runs the real calculation and wire projection, and requires identical bytes, key order included. Nothing here
 // is generated from the code under test. The validator below is a test-local copy of the page's section 7 checks, not the page's own.
 

@@ -107,7 +107,7 @@ bdi{unicode-bidi:isolate}
 .name bdi{white-space:pre-wrap}
 .name .none{font-style:italic}
 .cue{display:block;font-size:13px;font-weight:400;color:#53656b;overflow-wrap:anywhere}
-.rail a,.family a,.stats h3 a,.actions a,.child a{max-width:100%;overflow-wrap:anywhere}
+.rail a,.family a,.actions a,.child a{max-width:100%;overflow-wrap:anywhere}
 .line{display:block}
 .child{margin:6px 0 2px}
 .child .rl{display:block;font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
@@ -127,8 +127,6 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .desk{grid-area:desk;min-width:0;border-top:3px solid #142f3c;padding-top:12px}
 .desk h2{font:normal 24px/1.2 Georgia,serif;margin:4px 0 10px}
 .desk .note{margin:8px 0}
-.roster li{display:flex;align-items:center;gap:11px;padding:9px 3px;border-bottom:1px solid #d8dcd4;font-size:14px;font-weight:650}
-.roster small{display:block;color:#53656b;font-size:12px;font-weight:400}
 .related{margin:22px 0 0}
 .related summary{display:flex;align-items:center;min-height:32px;cursor:pointer;color:#146454;font-size:14px;font-weight:650}
 .related li{padding:12px 0;border-top:1px solid #d8dcd4}
@@ -139,25 +137,31 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .stats>summary{display:flex;align-items:center;min-height:32px;cursor:pointer;color:#146454;font-size:14px;font-weight:650}
 .stats>summary::before{content:"\25B8";content:"\25B8" / "";margin-right:6px}
 .stats[open]>summary::before{content:"\25BE";content:"\25BE" / ""}
-.stats .member{padding:10px 0;border-top:1px solid #d8dcd4}
-.stats .kids{margin:6px 0 0 3px;padding-left:12px;border-left:2px solid #d8dcd4}
-.stats h3{font:700 15px/1.3 system-ui,sans-serif;margin:0 0 3px}
-.stats h3 a{display:inline-block;min-height:32px;padding:4px 0}
-.stats .rel{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262;margin:0}
-.stats .n{font-size:14px;margin:2px 0}
+.stats h3{font:700 15px/1.3 system-ui,sans-serif;margin:0 0 3px;overflow-wrap:anywhere}
+.stats .part,.stats section.part{margin:12px 0 0;padding:10px 0 0;border-top:1px solid #d8dcd4}
 .stats .miss,.activity .miss{font-size:14px;margin:4px 0;padding:6px 10px;border-left:3px solid #b35425;background:#faeee2;color:#973b17}
 .activity{margin:0 0 18px;padding:12px 16px 10px;border:1px solid #c6cec6;border-top:3px solid #316960;background:#fffef9}
 .activity h2{font:700 17px/1.3 system-ui,sans-serif;margin:0 0 4px}
 .activity .label{margin:0 0 2px}
 .activity .m{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;padding:4px 0;border-top:1px solid #e3e6df;font-size:14px}
-.activity dt{flex:1 1 6em;min-width:0}
-.activity dd{flex:0 0 auto;max-width:100%;font-weight:700;font-variant-numeric:tabular-nums}
+.activity dt{flex:1 1 6em;min-width:0;overflow-wrap:anywhere}
+.activity dd{flex:0 1 auto;max-width:100%;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.activity .q{display:block;font-weight:400;font-size:13px;color:#53656b}
+.activity dd .part{display:block;text-align:right}
+.activity dd .pl{font-weight:400}
+.activity .more{margin:8px 0 0}
 .activity .note{margin:6px 0 0}
 .stats .split{margin:8px 0 0}
 .stats .tag{margin:8px 0 2px}
-.stats .rows li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #e3e6df;font-size:14px}
-.stats .rows .c{white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums}
-.stats .rows li.grp{display:block}
+.stats .rows li{padding:3px 0;border-top:1px solid #e3e6df;font-size:14px}
+.stats .rows .r1{display:flex;justify-content:space-between;gap:10px;margin:0}
+.stats .rows .r1 bdi{min-width:0;overflow-wrap:anywhere}
+.stats .rows .c{font-weight:700;font-variant-numeric:tabular-nums}
+.stats .rows .r1 .c{white-space:nowrap}
+.tally{margin:4px 0 0;padding:0;list-style:none}
+.tally li{display:flex;align-items:center;gap:11px;padding:7px 3px;border-top:1px solid #e3e6df;font-size:14px;font-weight:650}
+.tally .who{min-width:0;overflow-wrap:anywhere}
+.tally small{display:block;color:#53656b;font-size:12px;font-weight:400}
 .stats .grp p{margin:1px 0;font-size:14px}
 .stats .grp .note{font-size:13px}
 .stats .notes{margin-top:12px}
@@ -187,7 +191,7 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .task .field ul{padding-left:18px;list-style:disc}
 @media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}
 .columns{grid-template-columns:minmax(0,1fr);grid-template-areas:"desk" "stream"}
-.desk h2{display:none}.roster{display:flex;flex-wrap:wrap}.roster li{width:auto;padding-right:18px}.related{margin:6px 0 0}}
+.desk h2{display:none}.related{margin:6px 0 0}}
 @media(max-width:760px){
 .descriptor{display:none}.logo{font-size:24px}.logo svg{width:29px}
 .shell{display:block}
@@ -204,10 +208,10 @@ main{padding:22px 16px}.paper{padding:16px}
 .events>li:not(:last-child)::before{left:18px;top:42px}
 .face.mono{font-size:15px}
 button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summary{min-height:44px}
-.roster li{width:50%;padding:6px 2px;font-size:13px;gap:8px}.roster small{display:none}.roster .face{width:32px;height:32px}
 .job{padding:14px}.tasks ol{margin-left:2px;padding-left:8px}
 }
-@media(max-width:480px){.roster li{width:100%}}
+@media(max-width:760px){.tally .face{width:32px;height:32px}.activity dd .part{text-align:left}}
+@media(max-width:480px){.activity .m{display:block}.activity dd{margin:2px 0 0}}
 @media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.child a{border:2px solid LinkText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
 `
 
@@ -238,11 +242,11 @@ const el = {
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
-  limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
-  activity: $("activity"), activityFigures: $("activity-figures"), activityState: $("activity-state"), activityRead: $("activity-read"),
+  limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), teamSummary: $("team-summary"), teamStatus: $("team-status"), teamBody: $("team-body"), teamScope: $("team-scope"), team: $("team"), timeLabel: $("time-label"),
+  activity: $("activity"), activityHeading: $("h-activity"), activityScope: $("activity-scope"), activityLimit: $("activity-limit"), activityFigures: $("activity-figures"), activityState: $("activity-state"), activityRead: $("activity-read"), activityRetry: $("activity-retry"),
   noticeBox: $("timeline-notice"), noticeText: $("timeline-notice-text"), noticeAction: $("timeline-notice-action"), supersededView: $("journal-changed"),
   familyNote: $("family-note"), coverageText: $("coverage-text"), refresh: $("rail-refresh"), railStatus: $("rail-status"),
-  statsLive: $("stats-live"), stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsMembers: $("stats-members"), statsChildren: $("stats-children"),
+  statsLive: $("stats-live"), stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsScope: $("stats-scope"), statsParts: $("stats-parts"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -476,21 +480,21 @@ function savePosition() {
   // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
   // destination, so what each entry had open is kept here and put back (or reset) on arrival.
   const coverage = el.limits.open === true
-  // The skill-load records are one more disclosure of the supporting column and are this history entry's own in the same way.
-  const records = el.stats.open === true
+  // The team and the skill-load records are more disclosures of the supporting column and are this history entry's own in the same way.
+  const records = el.stats.open === true, team = el.teamBlock.open === true
   // The Plan view keeps the task at the top of the viewport (and how far down it was, for a Plan with no task on screen), so a layout
   // change above it, such as the narrow Sessions list collapsing, does not move the reader to another task. A Timeline that has no
   // journal keeps only how far down it was.
   if (current.pane === "plan") {
     const boxes = planBoxes(), index = boxes.findIndex(box => box.getBoundingClientRect().bottom > 0)
-    positions.set(current.id, index < 0 ? { y: window.scrollY, related, coverage, records } : { y: window.scrollY, related, coverage, records, task: index, offset: boxes[index].getBoundingClientRect().top })
+    positions.set(current.id, index < 0 ? { y: window.scrollY, related, coverage, records, team } : { y: window.scrollY, related, coverage, records, team, task: index, offset: boxes[index].getBoundingClientRect().top })
     return
   }
-  if (!reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage, records }); return }
+  if (!reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage, records, team }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
   // The occurrence at the top of the viewport is kept by its own identity (keyOf), with its place as a hint only, so a prefix that changed does not move the reader to another row.
-  const place = index < 0 ? { y: window.scrollY, related, coverage, records } : { y: window.scrollY, related, coverage, records, index, key: keyOf(reading.occurrences[index]), time: reading.occurrences[index].at, offset: items[index].getBoundingClientRect().top }
+  const place = index < 0 ? { y: window.scrollY, related, coverage, records, team } : { y: window.scrollY, related, coverage, records, team, index, key: keyOf(reading.occurrences[index]), time: reading.occurrences[index].at, offset: items[index].getBoundingClientRect().top }
   positions.set(current.id, place)
   // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
   screen.saved = place
@@ -597,7 +601,7 @@ function observe(n, path, body, result, accepts) {
     if (answer) seen = answer.unavailable ? none() : !accepts || accepts(answer) ? [answer.session] : []
   } else if (path === "/catalog/session/statistics") {
     const answer = readStatistics(result, subject)
-    if (answer) seen = answer.unavailable ? none() : answer.members.map(member => member.session)
+    if (answer) seen = answer.unavailable ? none() : [answer.session]
   }
   for (const identity of seen) applyTitle(n, identity.handle, identity.title)
 }
@@ -1291,27 +1295,8 @@ function portrait(agent) {
   return face
 }
 
-// The agents the entries loaded so far name, in order of first appearance, each with how many loaded entries name it. This is
-// all the page can say of a team; it grows as later activity is loaded and never lists an agent no loaded entry names.
-function renderTeam() {
-  el.team.replaceChildren()
-  const named = new Map()
-  for (const fact of reading ? reading.facts : []) named.set(fact.agent, (named.get(fact.agent) || 0) + 1)
-  for (const [agent, count] of named) {
-    const item = make("li")
-    item.appendChild(portrait(agent))
-    const who = make("span")
-    who.appendChild(make("bdi", "", agent))
-    who.appendChild(make("small", "", count === 1 ? "1 loaded entry" : count + " loaded entries"))
-    item.appendChild(who)
-    el.team.appendChild(item)
-  }
-  el.teamBlock.hidden = named.size === 0
-  syncDesk()
-}
-
-// The supporting column holds the team and Related Actions; with neither (and no note about them) it is not there at all and the
-// journal takes the width.
+// The supporting column holds the team, Related Actions and the skill-load records; with none of them (and no note about them) it is not there at
+// all and the journal takes the width.
 function syncDesk() {
   el.desk.hidden = el.teamBlock.hidden && el.related.hidden && el.relatedNote.hidden && el.stats.hidden
   el.columns.classList.toggle("solo", el.desk.hidden)
@@ -1665,40 +1650,80 @@ async function readRelated(target, count) {
 }
 const readable = related => related.actions.filter(action => action.plan.state === "saved")
 
-// Skill-load records (ARS-020): what Loom recorded of skill loads for the Session on screen and its eligible direct child Sessions,
-// from the one closed statistics route. The page accepts only that exact answer. Counts are records, never proof of application;
-// null ("Not counted"), 0 and "counted: false" stay three different things; a group is never merged with another that looks like it,
-// because the answer cannot say whether two groups with the same shown work are the same work. There is no total over the Sessions:
-// children this site cannot read, beyond 50 or over the answer's budget are not in it, and a child's own children never are.
-const isCount = (value, min) => Number.isInteger(value) && value >= min && value <= MAX_JOURNAL
+// Recorded activity (ARS-025 section 7, BR-012): what Loom recorded for the Session on screen and its eligible descendants, from the one closed
+// statistics route. The page accepts only that exact answer, key by key and in the order listed. Every number is Loom's eligible recorded
+// facts, never proof that a skill was applied or a count of all activity that occurred. "Not counted" (a state), 0 (a recorded zero inside a
+// counted state) and an answer that cannot be given (unknown) are three different things, and none is drawn as another. Attribution (best
+// effort or provisional) is kept apart from scope (a subtotal, or this Session only), and a group is never merged with another that looks like it.
+const isTally = value => Number.isSafeInteger(value) && value >= 0
+// The two attribution partitions of a tracked answer, and the single block of an untracked one (ARS-025 section 7 "Attribution is separate from scope").
+const PARTITIONS = [["attributed", "Attributed · best effort"], ["provisional", "Provisional · Session attribution not established"]]
+const nameOk = value => typeof value === "string" && value.length > 0 && value.length <= MAX_TEXT
 
-function readGroup(raw) {
-  if (!keysAre(raw, ["skill", "agent", "work", "count", "content_check"]) || typeof raw.skill !== "string" || raw.skill.length === 0 || raw.skill.length > MAX_TEXT ||
-      typeof raw.agent !== "string" || !AGENT.test(raw.agent) || !isCount(raw.count, 1)) return null
-  const work = raw.work
-  if (work !== null && !(keysAre(work, ["action", "task"]) && textOf(work.action, MAX_TEXT) && (work.task === null || (typeof work.task === "string" && NODE_ID.test(work.task))))) return null
-  const check = raw.content_check
-  if (!keysAre(check, ["included", "not_included", "not_checked"]) || ![check.included, check.not_included, check.not_checked].every(count => isCount(count, 0)) ||
-      check.included + check.not_included + check.not_checked !== raw.count) return null
-  return { skill: raw.skill, agent: raw.agent, work: work && { action: work.action, task: work.task }, count: raw.count,
-    check: { included: check.included, notIncluded: check.not_included, notChecked: check.not_checked } }
+const readCheck = raw => inOrder(raw, ["included", "not_included", "not_checked"]) && isTally(raw.included) && isTally(raw.not_included) && isTally(raw.not_checked)
+  ? { included: raw.included, notIncluded: raw.not_included, notChecked: raw.not_checked } : null
+
+// One breakdown row of a tool block: its closed keys in order, its count and its content check, which must add up to the count. "who" names the text
+// fields it carries (a skill, an agent). null for anything else.
+function readRow(raw, keys, who) {
+  if (!inOrder(raw, keys) || !isTally(raw.count)) return null
+  const check = readCheck(raw.content_check)
+  if (!check || check.included + check.notIncluded + check.notChecked !== raw.count) return null
+  const row = { count: raw.count, check }
+  for (const key of who) {
+    if (key === "agent" ? !(typeof raw.agent === "string" && AGENT.test(raw.agent)) : !nameOk(raw[key])) return null
+    row[key] = raw[key]
+  }
+  return row
 }
+// The recorded work of one group: null ("No work shown") or the Action's shown title with the recorded task node ID, or null when none was recorded.
+// This is the one identity the answer carries besides the Session itself; no other ID is ever in it.
+const workOk = work => work === null || (inOrder(work, ["action", "task"]) && textOf(work.action, MAX_TEXT) && (work.task === null || (typeof work.task === "string" && NODE_ID.test(work.task))))
 
-function readMember(raw, first) {
-  if (!isObject(raw) || !isIdentity(raw.session) || raw.relation !== (first ? "selected" : "child")) return null
-  const session = { handle: raw.session.handle, title: raw.session.title }
-  if (raw.counted === false) return !first && keysAre(raw, ["session", "relation", "counted"]) ? { session, selected: false, counted: false } : null
-  const calls = raw.skill_tool_calls
-  if (raw.counted !== true || !keysAre(raw, ["session", "relation", "counted", "tool_calls_recorded", "skill_tool_calls", "skill_loads", "groups"]) ||
-      !isCount(raw.tool_calls_recorded, 0) || !keysAre(calls, ["completed", "error"]) || !isCount(calls.completed, 0) || !isCount(calls.error, 0) ||
-      calls.completed + calls.error > raw.tool_calls_recorded || !listOf(raw.groups, MAX_JOURNAL, isObject)) return null
-  const groups = []
-  for (const group of raw.groups) { const read = readGroup(group); if (!read) return null; groups.push(read) }
-  const total = groups.reduce((sum, group) => sum + group.count, 0)
-  // null only when no tool call and no load was recorded; a Session with recorded calls and no load is 0, never null.
-  if (raw.skill_loads === null) { if (raw.tool_calls_recorded !== 0 || groups.length !== 0) return null }
-  else if (!isCount(raw.skill_loads, 0) || raw.skill_loads !== total || (raw.skill_loads === 0 && raw.tool_calls_recorded === 0)) return null
-  return { session, selected: first, counted: true, tools: raw.tool_calls_recorded, calls: { completed: calls.completed, error: calls.error }, loads: raw.skill_loads, groups }
+// One partition of the tools figure, or null. Each of the three breakdowns adds up to the loads of its own partition (section 7 "Page validation").
+function readTools(block) {
+  if (!inOrder(block, ["tool_calls_recorded", "skill_tool_calls", "skill_loads", "by_skill", "by_agent", "by_work"]) || !isTally(block.tool_calls_recorded) || !isTally(block.skill_loads) ||
+      !inOrder(block.skill_tool_calls, ["completed", "error"]) || !isTally(block.skill_tool_calls.completed) || !isTally(block.skill_tool_calls.error)) return null
+  const lists = {}
+  for (const [name, keys, who] of [["by_skill", ["skill", "count", "content_check"], ["skill"]], ["by_agent", ["agent", "count", "content_check"], ["agent"]],
+    ["by_work", ["skill", "agent", "work", "count", "content_check"], ["skill", "agent"]]]) {
+    if (!listOf(block[name], MAX_JOURNAL, isObject)) return null
+    const rows = []
+    for (const raw of block[name]) {
+      const row = readRow(raw, keys, who)
+      if (!row || (name === "by_work" && !workOk(raw.work))) return null
+      if (name === "by_work") row.work = raw.work && { action: raw.work.action, task: raw.work.task }
+      rows.push(row)
+    }
+    if (rows.reduce((sum, row) => sum + row.count, 0) !== block.skill_loads) return null
+    lists[name] = rows
+  }
+  return { calls: block.tool_calls_recorded, completed: block.skill_tool_calls.completed, error: block.skill_tool_calls.error, loads: block.skill_loads,
+    skills: lists.by_skill, agents: lists.by_agent, work: lists.by_work }
+}
+// One partition of the team figure, or null: entries by recorded acting agent, adding up to the entries.
+function readTeam(block) {
+  if (!inOrder(block, ["entries", "by_agent"]) || !isTally(block.entries) || !listOf(block.by_agent, MAX_JOURNAL, isObject)) return null
+  const agents = []
+  for (const raw of block.by_agent) {
+    if (!inOrder(raw, ["agent", "entries"]) || typeof raw.agent !== "string" || !AGENT.test(raw.agent) || !isTally(raw.entries)) return null
+    agents.push({ agent: raw.agent, entries: raw.entries })
+  }
+  return agents.reduce((sum, row) => sum + row.entries, 0) === block.entries ? { entries: block.entries, agents } : null
+}
+// A figure of the answer (tools or team), as its partitions, or null for "Not counted". undefined is anything else. The state is the component's,
+// decided over both partitions together: a counted figure has something counted, and a split is present exactly when the answer tracks (never one
+// filled in for the other, never a zero standing in for a figure that is not counted).
+function readFigure(figure, tracking, readBlock, anyCounted) {
+  if (inOrder(figure, ["state"]) && figure.state === "not-counted") return null
+  if (!inOrder(figure, tracking ? ["state", "attributed", "provisional"] : ["state", "recorded"]) || figure.state !== "counted") return undefined
+  const parts = []
+  for (const [key, label] of tracking ? PARTITIONS : [["recorded", null]]) {
+    const block = readBlock(figure[key])
+    if (!block) return undefined
+    parts.push({ label, block })
+  }
+  return anyCounted(parts) ? parts : undefined
 }
 
 // The exact statistics answer for the Session with this handle, or null for anything else. "Unavailable" is the one answer that carries no field.
@@ -1706,24 +1731,12 @@ function parseStatistics(result, handle) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (unavailableAnswer(data)) return { unavailable: true }
-  if (!keysAre(data, ["session", "children_read", "members"]) || !isIdentity(data.session) || data.session.handle !== handle ||
-      typeof data.children_read !== "boolean" || !Array.isArray(data.members) || data.members.length < 1 || data.members.length > 1 + MAX_CHILDREN) return null
-  const members = [], handles = new Set()
-  let groups = 0, ended = false
-  for (const [index, raw] of data.members.entries()) {
-    const member = readMember(raw, index === 0)
-    // Two Sessions with one title are two Sessions: only a repeated handle is a repeated member.
-    if (!member || handles.has(member.session.handle)) return null
-    if (index === 0 && member.session.handle !== handle) return null
-    // The budget uncounts the first child it cannot afford and every later one; a counted child after an uncounted one is not an answer Loom gives.
-    if (ended && member.counted) return null
-    if (!member.counted) ended = true
-    handles.add(member.session.handle)
-    groups += member.counted ? member.groups.length : 0
-    members.push(member)
-  }
-  if (groups > MAX_JOURNAL || (!data.children_read && members.length > 1)) return null
-  return { childrenRead: data.children_read, members }
+  if (!inOrder(data, ["session", "scope", "tracking", "tools", "team"]) || !inOrder(data.session, ["handle", "title"]) || !isIdentity(data.session) || data.session.handle !== handle ||
+      (data.scope !== "inclusive" && data.scope !== "own") || typeof data.tracking !== "boolean") return null
+  const tools = readFigure(data.tools, data.tracking, readTools, parts => parts.some(part => part.block.calls + part.block.loads > 0))
+  const team = readFigure(data.team, data.tracking, readTeam, parts => parts.some(part => part.block.entries > 0))
+  if (tools === undefined || team === undefined) return null
+  return { session: { handle: data.session.handle, title: data.session.title }, scope: data.scope, tracking: data.tracking, tools, team }
 }
 
 const narrow = () => typeof window.matchMedia === "function" && window.matchMedia("(max-width:1100px)").matches
@@ -1765,28 +1778,54 @@ function scrollerOf(node) {
   return null
 }
 
-// Loads summed over the groups that share one skill (or one shown agent). Each group has exactly one of each, so the sums are exact.
-function sumBy(groups, key) {
-  const sums = new Map()
-  for (const group of groups) sums.set(group[key], (sums.get(group[key]) || 0) + group.count)
-  return [...sums].sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
+// Rows are shown by descending count, and equal counts keep the order the answer gave them (DS-004 "Recorded activity across the family"). Work groups
+// are never re-sorted: they are shown in the order supplied.
+const byCount = (rows, key) => rows.map((row, index) => [row, index]).sort((a, b) => b[0][key] - a[0][key] || a[1] - b[1]).map(entry => entry[0])
+
+// The two qualifications of scope (BR-012): a subtotal over the Sessions Loom counted, or only the selected Session when the combined figure cannot be given.
+// Neither is a statement of how many Sessions were counted, and neither says an eligible member was omitted.
+const SUBTOTAL = "Subtotal · counted Sessions only"
+const OWN_ONLY = "This Session only · descendant coverage unknown"
+const scopeOf = answer => answer.scope === "inclusive" ? SUBTOTAL : OWN_ONLY
+// A figure's partitions in words, each with its own label ("Attributed · best effort: 2; Provisional · Session attribution not established: 1"),
+// never one sum. An untracked answer has one block and no label.
+const partsText = (parts, text) => parts.map(part => (part.label ? part.label + ": " : "") + text(part.block)).join("; ")
+const loadsText = block => plural(block.loads, "load", "loads")
+const entriesText = block => plural(block.entries, "entry", "entries")
+
+// Not counted is a state the answer gives, and it is never zero; these are its words and those of the three read failures, for each place that shows them.
+const NOT_COUNTED_TOOLS = "Not counted: Loom counted no finished tool call and no skill-load receipt in this scope. That is not zero."
+const NOT_COUNTED_TEAM = "Not counted: Loom counted no journal entry in this scope. That is not zero people and not a statement that nobody worked here."
+const DOWN = {
+  unavailable: { short: "not available", activity: "Recorded activity unavailable. That is not a statement that nothing was recorded.",
+    team: "Team counts unavailable. That is not a statement that nobody worked in this Session.", records: "Recorded activity unavailable. That is not a statement that no skills were loaded." },
+  read: { short: "couldn't be read", activity: "Couldn't read recorded activity.", team: "Couldn't read team counts.", records: "Couldn't read recorded activity." },
+  unexpected: { short: "unexpected answer", activity: "Unexpected answer. No recorded activity is shown.", team: "Unexpected answer. No team counts are shown.", records: "Unexpected answer. No recorded activity is shown." },
 }
 
-function sumList(title, rows) {
+// One recorded row of a breakdown: its name, its count and the skill-content check of Loom's own record (Included, Not included, Not checked), zeros kept.
+function checkLine(check) {
+  return make("p", "note", "Skill content check · Included: " + check.included + " · Not included: " + check.notIncluded + " · Not checked: " + check.notChecked)
+}
+function countRow(name, text, check) {
+  const item = make("li", "r")
+  const head = make("p", "r1")
+  head.appendChild(make("bdi", "", name))
+  head.appendChild(make("span", "c", text))
+  item.appendChild(head)
+  item.appendChild(checkLine(check))
+  return item
+}
+function countList(title, rows, name, unit) {
   const box = make("div")
   box.appendChild(make("p", "tag", title))
   const list = make("ul", "rows")
-  for (const [name, count] of rows) {
-    const item = make("li")
-    item.appendChild(make("bdi", "", name))
-    item.appendChild(make("span", "c", plural(count, "load", "loads")))
-    list.appendChild(item)
-  }
+  for (const row of byCount(rows, "count")) list.appendChild(countRow(row[name], plural(row.count, unit[0], unit[1]), row.check))
   box.appendChild(list)
   return box
 }
-
-// One recorded group, as the answer holds it: its own row even when another looks the same.
+// One recorded group, as the answer holds it: its own row even when another looks the same. The task is the recorded task node ID, the one
+// identifier the answer releases, shown as written.
 function groupItem(group) {
   const item = make("li", "grp")
   const work = make("p")
@@ -1802,194 +1841,213 @@ function groupItem(group) {
   who.appendChild(make("bdi", "", group.agent))
   item.appendChild(who)
   item.appendChild(make("p", "c", plural(group.count, "load", "loads")))
-  const parts = []
-  if (group.check.included) parts.push(group.check.included + " included")
-  if (group.check.notIncluded) parts.push(group.check.notIncluded + " not included")
-  if (group.check.notChecked) parts.push(group.check.notChecked + " not checked")
-  item.appendChild(make("p", "note", "When Loom checked the installed skill text: " + parts.join(", ") + "."))
+  item.appendChild(checkLine(group.check))
   return item
 }
-
-// A child links to its own journal like the Child Sessions links do, with a key of its own so a return focuses this link: it is the host's
-// family, never a claim about which call created it.
-function childLink(session, row) {
-  const anchor = make("a")
-  anchor.appendChild(nameOf(session.handle))
-  anchor.appendChild(make("span", "cue", cueOf("Skill-load records", row).replace("row", "child row")))
-  anchor.href = "/"
-  // Its own identity, not the Child Sessions link's: a return focuses the control that was used, and the two controls are far apart.
-  anchor.addEventListener("click", event => {
-    event.preventDefault()
-    if (screen) void openJournal({ handle: session.handle }, { handle: screen.target.handle }, "stat:" + session.handle)
-  })
-  familyLinks.set("stat:" + session.handle, anchor)
-  return anchor
+// The breakdowns of one partition of the tools figure. A partition with no load is a recorded zero and has none to list.
+function loadBreakdowns(block) {
+  const split = make("div", "split")
+  split.appendChild(countList("Skill loads by skill", block.skills, "skill", ["load", "loads"]))
+  split.appendChild(countList("Skill loads by agent", block.agents, "agent", ["load", "loads"]))
+  const work = make("div")
+  work.appendChild(make("p", "tag", "Skill loads by work, one row per recorded group"))
+  const list = make("ul", "rows")
+  for (const group of block.work) list.appendChild(groupItem(group))
+  work.appendChild(list)
+  split.appendChild(work)
+  return split
 }
-
-// Why a Session has no number, in the words the records and the summary share: over the budget, or no tool call recorded. Never zero.
-function notCounted(member) {
-  if (!member.counted) return "Not counted: this answer reached the most records Loom adds up at once, so no number is shown for this Session. That is not zero."
-  if (member.loads === null) return "Not counted: Loom recorded no tool calls for this Session"
-  return null
-}
-
-// "row" is the child's place among the children this list shows (from one); the selected Session has none.
-function memberItem(member, row) {
-  const item = make("li", "member")
-  item.appendChild(make("p", "rel", member.selected ? "This Session" : "Child Session"))
-  const head = make("h3")
-  if (member.selected) head.appendChild(nameOf(member.session.handle)); else head.appendChild(childLink(member.session, row))
-  item.appendChild(head)
-  const missing = notCounted(member)
-  if (missing) {
-    item.appendChild(make("p", "miss", missing))
-    return item
+// One roster row of the team: the decorative portrait or monogram, the name as recorded, and the entries Loom counted for it.
+function teamRows(block) {
+  const list = make("ul", "tally")
+  for (const row of byCount(block.agents, "entries")) {
+    const item = make("li")
+    item.appendChild(portrait(row.agent))
+    const who = make("span", "who")
+    who.appendChild(make("bdi", "", row.agent))
+    who.appendChild(make("small", "", entriesText(row)))
+    item.appendChild(who)
+    list.appendChild(item)
   }
-  item.appendChild(make("p", "n", "Skill loads recorded: " + member.loads))
-  item.appendChild(make("p", "n", "Tool calls recorded: " + member.tools + " (any tool)"))
-  item.appendChild(make("p", "n", "Skill tool calls: " + member.calls.completed + " completed, " + member.calls.error + " ended in error"))
-  if (member.groups.length > 0) {
-    const split = make("div", "split")
-    split.appendChild(sumList("Skill loads by skill", sumBy(member.groups, "skill")))
-    split.appendChild(sumList("Skill loads by agent", sumBy(member.groups, "agent")))
-    const work = make("div")
-    work.appendChild(make("p", "tag", "Skill loads by work, one row per recorded group"))
-    const list = make("ul", "rows")
-    for (const group of member.groups) list.appendChild(groupItem(group))
-    work.appendChild(list)
-    split.appendChild(work)
-    item.appendChild(split)
-  }
-  return item
+  return list
 }
 
-// "kept" is what this history entry had open when it was left; a fresh arrival opens the records where the supporting column is beside
+// "kept" is what this history entry had open when it was left; a fresh arrival opens the team and the records where the supporting column is beside
 // the journal and closes them where it sits above it, so the journal stays first on a narrow screen.
 function renderStatistics(kept) {
   screen.stats = { phase: "reading" }
   el.activity.hidden = false
-  el.stats.hidden = false
-  el.stats.open = kept && kept.records !== undefined ? kept.records === true : !narrow()
+  for (const [box, was] of [[el.stats, kept && kept.records], [el.teamBlock, kept && kept.team]]) {
+    box.hidden = false
+    box.open = was !== undefined ? was === true : !narrow()
+  }
   paintStatistics(screen)
 }
 
-// The one live status of the records: always rendered and outside the disclosure, so a read that finishes while the disclosure is
-// closed is still announced, and never focused. The text is set again from empty so the same words are announced again.
+// The one live status of recorded activity: always rendered and outside the disclosures, so a read that finishes while they are closed is still
+// announced, and never focused. The text is set again from empty so the same words are announced again.
 function announceStatistics(text) {
   el.statsLive.textContent = ""
   el.statsLive.textContent = text
 }
 
-// The summary at the top of the Session: this Session's own figures from the same answer as the records below, and nothing else. It
-// has no total and says nothing of Sessions below this one. It is plain text, not a live region: the records' one polite status
-// (announceStatistics) is the only announcement, so nothing is announced twice.
+// The summary at the top of the Session: the Session's inclusive figures (or, when the combined figures cannot be given, its own and no more), from
+// the same answer as the team and the records. It is plain text, not a live region: the one polite status (announceStatistics) is the only
+// announcement, so nothing is announced twice.
 function paintActivity(state) {
-  const status = (text, className) => {
+  const show = (text, className, retry) => {
     el.activityFigures.replaceChildren()
     el.activityFigures.hidden = true
     el.activityRead.hidden = true
     el.activityState.hidden = false
     el.activityState.className = className
     el.activityState.textContent = text
+    el.activityRetry.hidden = !retry
+    el.activityRetry.setAttribute("aria-disabled", retry === "busy" ? "true" : "false")
   }
-  if (state.phase === "reading") { status("Reading recorded activity…", "note"); return }
-  if (state.phase === "down") { status(state.activity, "miss"); return }
-  const own = state.members[0]
-  const missing = notCounted(own)
-  if (missing) { status(missing, "miss"); return }
-  const figures = [["Skill loads recorded", own.loads], ["Tool calls recorded (any tool)", own.tools], ["Skill tool calls completed", own.calls.completed], ["Skill tool calls ended in error", own.calls.error]]
-  el.activityFigures.replaceChildren(...figures.map(([name, value]) => {
+  const scope = (text, limited) => { el.activityScope.hidden = !text; el.activityScope.textContent = text; el.activityLimit.hidden = !limited }
+  if (state.phase === "reading") { scope("", false); show("Reading recorded activity…", "note", state.retrying ? "busy" : ""); return }
+  if (state.phase === "down") { scope("", false); show(state.words.activity + (state.detail ? " " + state.detail : ""), "miss", state.words === DOWN.read ? "ready" : ""); return }
+  const answer = state.answer
+  // The inclusive scope, or the own figures in its place: the combined figure is unknown then, never zero and never shown beside a descendant number.
+  scope(answer.scope === "inclusive" ? "This Session and eligible descendants" : OWN_ONLY, answer.scope !== "inclusive")
+  if (answer.tools === null) { show(NOT_COUNTED_TOOLS, "miss", ""); return }
+  const rows = [["Skill loads recorded", block => block.loads], ["Finished tool calls (all tools)", block => block.calls],
+    ["Skill calls completed", block => block.completed], ["Skill calls ended in error", block => block.error]]
+  el.activityFigures.replaceChildren(...rows.map(([name, pick]) => {
     const row = make("div", "m")
-    row.appendChild(make("dt", "", name))
-    row.appendChild(make("dd", "", String(value)))
+    const term = make("dt")
+    term.appendChild(make("span", "", name))
+    term.appendChild(make("small", "q", scopeOf(answer)))
+    row.appendChild(term)
+    const value = make("dd")
+    for (const part of answer.tools) {
+      if (!part.label) { value.textContent = String(pick(part.block)); continue }
+      const piece = make("span", "part")
+      piece.appendChild(make("span", "pl", part.label + ": "))
+      piece.appendChild(make("b", "", String(pick(part.block))))
+      value.appendChild(piece)
+    }
+    row.appendChild(value)
     return row
   }))
   el.activityFigures.hidden = false
-  // Zero is a recorded answer and not the absence of one: tool calls were recorded and none was a skill load.
+  // Zero is a recorded answer and not the absence of one: tool calls were counted and none was a successful skill load.
   el.activityState.className = "note"
-  el.activityState.hidden = own.loads !== 0
-  el.activityState.textContent = own.loads === 0 ? "0 skill loads: Loom recorded tool calls for this Session but no successful skill load. Skill tool calls may still have run." : ""
+  const none = answer.tools.every(part => part.block.loads === 0)
+  el.activityState.hidden = !none
+  el.activityState.textContent = none ? "0 recorded loads in the counted scope: Loom counted finished tool calls but no successful skill load. Skill tool calls may still have run." : ""
+  el.activityRetry.hidden = true
   el.activityRead.hidden = false
   el.activityRead.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). Not updated while this page is open."
 }
 
-// Paints one Session's records; only the Session on screen is ever painted (loadStatistics drops an answer for any other).
+// The Session team: recorded entries by acting agent across every page and every counted Session, never the entries loaded so far.
+function paintTeam(state) {
+  el.team.replaceChildren()
+  el.teamBody.hidden = true
+  const status = (text, short) => { el.teamStatus.hidden = false; el.teamStatus.textContent = text; el.teamSummary.textContent = "Session team · " + short }
+  if (state.phase === "reading") { status("Reading recorded activity…", "reading"); return }
+  if (state.phase === "down") { status(state.words.team + (state.detail ? " " + state.detail : ""), state.words.short); return }
+  const answer = state.answer
+  if (answer.team === null) { status(NOT_COUNTED_TEAM, "Not counted · " + (answer.scope === "own" ? OWN_ONLY : "this Session and eligible descendants")); return }
+  el.teamStatus.hidden = true
+  el.teamBody.hidden = false
+  el.teamSummary.textContent = "Session team · Recorded entries by agent · " + partsText(answer.team, entriesText) + " · " + scopeOf(answer)
+  el.teamScope.textContent = (answer.scope === "inclusive" ? "This Session and eligible descendants · " : "") + scopeOf(answer)
+  for (const part of answer.team) {
+    const box = make("div", "part")
+    box.appendChild(make("p", "tag", (part.label || "Recorded") + ": " + entriesText(part.block)))
+    if (part.block.entries > 0) box.appendChild(teamRows(part.block))
+    el.team.appendChild(box)
+  }
+}
+
+// The skill-load records: loads by skill, by acting agent and by recorded work, each partition reconciled on its own.
+function paintRecords(state) {
+  el.statsParts.replaceChildren()
+  el.statsBody.hidden = true
+  const status = (text, short) => { el.statsStatus.hidden = false; el.statsStatus.textContent = text; el.statsSummary.textContent = "Skill-load records · " + short }
+  if (state.phase === "reading") { status("Reading recorded activity…", "reading"); return }
+  if (state.phase === "down") { status(state.words.records + (state.detail ? " " + state.detail : ""), state.words.short); return }
+  const answer = state.answer
+  if (answer.tools === null) { status(NOT_COUNTED_TOOLS, "Not counted · " + (answer.scope === "own" ? OWN_ONLY : "this Session and eligible descendants")); return }
+  el.statsStatus.hidden = true
+  el.statsBody.hidden = false
+  el.statsSummary.textContent = "Skill-load records · " + partsText(answer.tools, loadsText) + " · " + scopeOf(answer)
+  el.statsScope.textContent = (answer.scope === "inclusive" ? "This Session and eligible descendants · " : "") + scopeOf(answer) +
+    (answer.tracking ? ". Attributed and provisional figures are kept apart and never added into one figure for this Session." : "")
+  for (const part of answer.tools) {
+    const box = make("section", "part")
+    box.appendChild(make("h3", "", (part.label || "Recorded") + ": " + loadsText(part.block)))
+    if (part.block.loads > 0) box.appendChild(loadBreakdowns(part.block))
+    el.statsParts.appendChild(box)
+  }
+}
+
+// What the page says aloud once the read ends: the same words the summary and the closed disclosures carry, never a number without its scope.
+function statisticsSpeech(state) {
+  if (state.phase === "reading") return "Reading recorded activity…"
+  if (state.phase === "down") return state.words.activity
+  const answer = state.answer
+  const scope = answer.scope === "inclusive" ? "This Session and eligible descendants. " + SUBTOTAL : "Combined figures unavailable. " + OWN_ONLY
+  return "Recorded activity. " + scope + ". Skill loads recorded: " + (answer.tools === null ? "Not counted" : partsText(answer.tools, loadsText)) +
+    ". Team entries: " + (answer.team === null ? "Not counted" : partsText(answer.team, entriesText)) + "."
+}
+
+// Paints one Session's recorded activity; only the Session on screen is ever painted (loadStatistics drops an answer for any other).
 function paintStatistics(owner) {
   const state = owner.stats
   paintActivity(state)
-  el.statsMembers.replaceChildren()
-  el.statsBody.hidden = state.phase !== "ok"
-  el.statsChildren.hidden = true
-  if (state.phase === "reading") {
-    el.statsStatus.textContent = "Reading skill-load records…"; el.statsSummary.textContent = "Skill-load records · reading"
-    announceStatistics("Reading skill-load records…"); syncDesk(); return
-  }
-  if (state.phase === "down") {
-    el.statsStatus.textContent = state.text; el.statsSummary.textContent = "Skill-load records · " + state.short
-    announceStatistics(state.text); syncDesk(); return
-  }
-  const [selected, ...children] = state.members
-  const headline = (selected.loads === null ? "not counted" : plural(selected.loads, "load", "loads") + " in this Session") +
-    (children.length ? " · " + plural(children.length, "child Session", "child Sessions") : "")
-  el.statsStatus.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). It does not update while this page is open; open the Session again to read it again."
-  el.statsSummary.textContent = "Skill-load records · " + headline
-  announceStatistics("Skill-load records: " + headline + ".")
-  const top = memberItem(selected, 0)
-  if (children.length > 0) {
-    const kids = make("ul", "kids")
-    children.forEach((child, index) => kids.appendChild(memberItem(child, index + 1)))
-    top.appendChild(kids)
-  }
-  el.statsMembers.appendChild(top)
-  if (!state.childrenRead) { el.statsChildren.hidden = false; el.statsChildren.textContent = "Loom can't read child Sessions from this host, so none are listed. That is not a statement that there are none." }
-  else if (children.length === 0) { el.statsChildren.hidden = false; el.statsChildren.textContent = "No direct child Session is counted here." }
+  paintTeam(state)
+  paintRecords(state)
+  announceStatistics(statisticsSpeech(state))
   syncDesk()
 }
 
-async function loadStatistics(owner) {
+// The read of recorded activity. "again" is the reader's Retry of a read that failed: the old words leave at once, the control stays (and keeps focus)
+// while it reads, and the reader's place is held like any other change above the journal.
+async function loadStatistics(owner, again) {
+  if (again) holdPlace(() => { owner.stats = { phase: "reading", retrying: true }; paintStatistics(owner) })
   const result = await post("/catalog/session/statistics", { handle: owner.target.handle })
   // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
-  // list (retired); so is one for the same Session entered again (a later read owns the panel).
+  // list (retired); so is one for the same Session entered again (a later read owns the panels).
   if (screen !== owner || owner.retired) return
-  const read = result.status === 0 ? undefined : readStatistics(result, owner.target.handle)
-  // The summary says why too: with the disclosure closed it is all the reader sees.
-  // "activity" is the summary's own wording of the same outcome.
-  const down = (short, text, activity) => ({ phase: "down", short, text, activity })
+  const read = result.status === 200 ? readStatistics(result, owner.target.handle) : undefined
+  // A failed read is not an unexpected answer: the status is the host's, so a non-200 reads as one that could not be read, with Retry.
+  const down = (words, detail) => ({ phase: "down", words, detail })
+  const retried = again && document.activeElement === el.activityRetry
+  // The reply can add a good deal above a summary the reader is on, so the control that has focus is held where it was; Retry is the exception, as it goes.
   holdPlace(() => {
-    owner.stats = result.status === 0 ? down("couldn't be read", "Skill-load records couldn't be read. " + noAnswer(result), "Couldn't read recorded activity. " + noAnswer(result))
-      : !read ? down("unexpected answer", "Loom gave an unexpected answer (status " + result.status + "), so no skill-load records are shown.", "Unexpected answer. No recorded activity is shown.")
-      : read.unavailable ? down("not available", "Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.", "Recorded activity unavailable. That is not a statement that nothing was recorded.")
-      : { phase: "ok", read: new Date(), childrenRead: read.childrenRead, members: read.members }
+    owner.stats = result.status !== 200 ? down(DOWN.read, result.status === 0 ? noAnswer(result) : "Loom answered with status " + result.status + ". " + reopen)
+      : !read ? down(DOWN.unexpected, "")
+      : read.unavailable ? down(DOWN.unavailable, "")
+      : { phase: "ok", read: new Date(), answer: read }
     paintStatistics(owner)
-  })
-  restoreInvoker(owner)
+  }, document.activeElement !== el.activityRetry)
+  // A retry the reader is still on keeps focus on its control, and when the control is gone (the read worked) on the summary it belonged to.
+  if (retried) (el.activityRetry.hidden ? el.activityHeading : el.activityRetry).focus({ preventScroll: true })
+}
+function retryStatistics() {
+  const owner = screen
+  if (!owner || owner.retired || !owner.stats || owner.stats.phase !== "down" || owner.stats.words !== DOWN.read) return
+  void loadStatistics(owner, true)
 }
 
-// Leaving the Session view for the list or another view ends the records' work: nothing of them stays in the page and an answer still
+// Leaving the Session view for the list or another view ends the work of recorded activity: nothing of it stays in the page and an answer still
 // outstanding is dropped by loadStatistics.
 function retireStatistics() {
   if (screen) screen.retired = true
   el.activityFigures.replaceChildren()
   el.activity.hidden = true
-  el.statsMembers.replaceChildren()
+  el.statsParts.replaceChildren()
   el.statsBody.hidden = true
   el.stats.hidden = true
+  el.team.replaceChildren()
+  el.teamBody.hidden = true
+  el.teamBlock.hidden = true
   el.statsLive.textContent = ""
   syncDesk()
-}
-
-// A return to this Session from a child opened in the records: the Session arrives with focus on a control the reader can see (the
-// heading, or an entry when the restored place has scrolled the heading away), because the invoking link only exists once the records
-// are read. Once they are, focus goes to that link, but only if the reader has not moved on meanwhile: focus is still where the page put
-// it, and they have given no input (see the listener below; scrolling changes no focused element, so focus alone cannot tell). With the
-// link gone or not on screen (a closed disclosure), it goes to the disclosure's summary, the panel the reader came from.
-function restoreInvoker(owner) {
-  const back = owner.restore
-  owner.restore = undefined
-  if (!back || screen !== owner || owner.retired || document.activeElement !== back.resting) return
-  const link = familyLinks.get(back.key)
-  if (link) link.focus()
-  if (document.activeElement === back.resting) el.statsSummary.focus()
 }
 
 function enterSession(target, via, page, focusKey, kept, extra) {
@@ -2048,7 +2106,6 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   }
   paintReturn(via, target)
   setRail(false)
-  renderTeam()
   renderRelated()
   renderStatistics(kept)
   renderViews()
@@ -2090,8 +2147,6 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
     : (reading.facts.length === 1 ? "1 entry" : reading.facts.length + " entries") + " shown." + (reading.continuation ? " More activity is available." : "")))
-  // The invoking link of a return from a child opened in the records is not there yet; see restoreInvoker.
-  screen.restore = focusKey && focusKey.startsWith("stat:") ? { key: focusKey, resting: document.activeElement } : undefined
   void loadStatistics(screen)
   if (reading) pump(reading)
 }
@@ -2627,7 +2682,7 @@ function timelineNotice(text, label, action) {
 }
 let noticeAction = null
 
-// The chain on screen ends: its rows, notes and team leave the page together, so nothing of a superseded account is shown beside what replaces it.
+// The chain on screen ends: its rows and notes leave the page together, so nothing of a superseded account is shown beside what replaces it.
 function endChain() {
   reading = null
   el.journal.replaceChildren()
@@ -2637,7 +2692,6 @@ function endChain() {
   el.parent.replaceChildren()
   el.children.replaceChildren()
   for (const key of [...familyLinks.keys()]) if (key.startsWith("note:") || key.startsWith("recipient:") || key === "parent" || key.startsWith("child:")) familyLinks.delete(key)
-  renderTeam()
   if (validState(current) && current.view === "session") { current = { ...current, reached: 0, open: [], arrived: "" }; history.replaceState(current, "") }
 }
 
@@ -2695,7 +2749,6 @@ async function more() {
   current = { ...current, reached: owner.occurrences.length }
   history.replaceState(current, "")
   const first = renderSequence(start)
-  renderTeam()
   // The new occurrences are appended after the old ones; focus goes to the first of them, not the top.
   if (first) first.focus(); else if (owner.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
   const facts = page.occurrences.filter(occurrence => occurrence.type === "fact").length, notes = page.occurrences.length - facts
@@ -2867,9 +2920,7 @@ el.noticeAction.addEventListener("click", () => { if (noticeAction) void noticeA
 el.moreActions.addEventListener("click", () => { void moreRelated() })
 el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })
 el.goPlan.addEventListener("click", event => { event.preventDefault(); void switchPane("plan", "view:plan") })
-// Deliberate reader input ends the wait of a return that is still reading the records, so focus is never pulled back to the link after
-// the reader has scrolled, pressed a key or pointed somewhere. The page's own scrolling is not input and does not.
-for (const type of ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"]) window.addEventListener(type, () => { if (screen) screen.restore = undefined }, { capture: true, passive: true })
+el.activityRetry.addEventListener("click", () => { if (el.activityRetry.getAttribute("aria-disabled") !== "true") retryStatistics() })
 el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
@@ -2899,8 +2950,6 @@ const coverage = coverageFor(false)
 const fallback = "Showing only what this OpenCode instance itself recorded for this Session."
 // ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.
 const actionsNote = "Actions Loom's records tie directly to this Session. An Action's state is a label recorded for it, not proof of delivery."
-// DS-004 "Team": only agents the loaded entries name, never a roster of configured agents, and a portrait is not evidence of a role.
-const teamNote = "Agents named by the loaded entries, not everyone configured. A portrait is not proof of a role or authority."
 // The visible qualification beside the Coverage and limitations disclosure; the disclosure holds the one fixed ADR-007 section 5 note.
 const qualification = "Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete."
 const planNote = "Intended work, as saved. Completion reports are not independent verification."
@@ -2908,10 +2957,10 @@ const planNote = "Intended work, as saved. Completion reports are not independen
 // about work-less groups is this page's own and follows the work sentence.
 const statsNoteLoads = "Counts are Loom's records of completed native skill tool calls that returned skill text. A load is not proof that the skill was applied."
 const statsNoteWork = "Work is the Action and task selected in the Session when the call started. A row with no work shown is not a statement that none was selected, and rows that look alike can be different work; they are not merged."
-// The summary at the top shows only this Session's own figures. It says so, and does not speak for any Session below it.
-const activityNote = "This Session's own records. Sessions below it are not included. A load is not proof the skill was applied."
-const statsNoteChild = "A child is OpenCode's creation-time child of the Session. It is not proof which call started it."
-const statsNoteBounds = "Children this site cannot read, children beyond 50, and a child's own children are not included, and their number is not shown."
+// BR-012 "What numbers mean": a number describes Loom's eligible recorded facts; Not counted, unavailable and a Session below this one that was not counted are never zero.
+const activityNote = "Loom's eligible recorded facts, not all activity that occurred. A load is not proof the skill was applied. Not counted and unavailable are not zero, and no descendant counted does not mean there are none."
+// DS-004 "Team": recorded entries by agent across every page and counted Session, never a roster of configured agents, and a portrait is not evidence of a role.
+const teamNote = "Entries, not people. An agent called Agent is an unattributed group, not one person. Not everyone configured is listed. A portrait is not proof of a role or authority."
 
 // The study's five flat-vector portraits (docs/design/prototypes/loom-ltd.html), as local, decorative SVG symbols. A portrait is only
 // ever drawn for an agent whose configured name is exactly one of these five; anyone else gets a neutral monogram (DESIGN.md).
@@ -2969,11 +3018,13 @@ ${sprite}
 <p class="note">${scope}</p>
 <p id="open-status" class="notice warn" role="status" hidden></p>
 <section id="activity" class="activity" aria-labelledby="h-activity" hidden>
-<h2 id="h-activity">Recorded activity</h2>
-<p class="label">This Session</p>
+<h2 id="h-activity" tabindex="-1">Recorded activity</h2>
+<p id="activity-limit" class="miss" hidden>Combined figures unavailable</p>
+<p id="activity-scope" class="label" hidden></p>
 <dl id="activity-figures" hidden></dl>
 <p id="activity-state" class="note"></p>
 <p id="activity-read" class="note" hidden></p>
+<p class="more"><button type="button" class="quiet" id="activity-retry" aria-disabled="false" hidden>Retry</button></p>
 <p class="note">${activityNote}</p>
 </section>
 <nav id="family" class="family" aria-label="Related Sessions" hidden>
@@ -2983,12 +3034,15 @@ ${sprite}
 <nav id="views" class="views" aria-label="Session views" hidden><a href="/" id="go-timeline">Timeline</a><a href="/" id="go-plan">Plan</a></nav>
 <div class="columns solo" id="columns">
 <aside class="desk" id="desk" aria-label="Session team, skill-load records and related Actions" hidden>
-<div id="team-block" hidden>
-<p class="label">Session team</p>
-<h2 class="doc">Agents in loaded entries</h2>
-<ul class="roster" id="team"></ul>
+<details id="team-block" class="stats" hidden>
+<summary id="team-summary">Session team</summary>
+<p class="note" id="team-status">Reading recorded activity…</p>
+<div id="team-body" hidden>
+<p class="note" id="team-scope"></p>
+<div id="team"></div>
 <p class="note">${teamNote}</p>
 </div>
+</details>
 <p id="related-note" class="notice" hidden></p>
 <details id="related" class="related" hidden>
 <summary id="related-summary"></summary>
@@ -2998,15 +3052,13 @@ ${sprite}
 </details>
 <details id="stats" class="stats" hidden>
 <summary id="stats-summary">Skill-load records</summary>
-<p class="note" id="stats-status">Reading skill-load records…</p>
+<p class="note" id="stats-status">Reading recorded activity…</p>
 <div id="stats-body" hidden>
+<p class="note" id="stats-scope"></p>
+<div id="stats-parts"></div>
+<div class="notes">
 <p class="note">${statsNoteLoads}</p>
 <p class="note">${statsNoteWork}</p>
-<ul id="stats-members"></ul>
-<p class="note" id="stats-children"></p>
-<div class="notes">
-<p class="note">${statsNoteChild}</p>
-<p class="note">${statsNoteBounds}</p>
 </div>
 </div>
 </details>

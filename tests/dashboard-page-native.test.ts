@@ -5,6 +5,7 @@ import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listene
 import type { SessionTimelinePosition } from "../src/engineering-history.js"
 import { entriesOf, FakeDom, FakeHistory, FakeNode, freePort, hex, json, linksIn, openTab, rowsOf, until, withinNode as within, withSite, type Intercept, type Sent, type Tab, titleOf, nameIn, named, NO_TITLE, TITLE_PREFIX } from "./helpers/fake-browser.js"
 import { hostile, nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
+import { activityFixture, STATISTICS, unread } from "./helpers/recorded-activity-fixtures.js"
 import { witnessedJournal, type WitnessedJournal } from "./helpers/witnessed-journal.js"
 
 // The simulated browser (a small DOM built from the served markup, a history that fires popstate, and the real
@@ -41,14 +42,14 @@ test("every control is a native button or link in reading order, with no web app
     const html = await (await fetch(`${origin}/`)).text()
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
-    expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "more-actions", "timeline-notice-action", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
+    expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "activity-retry", "more-actions", "timeline-notice-action", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
     expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
-    // The native disclosures in the markup are Related Actions and the skill-load records (both in the supporting column, which comes first)
-    // and Coverage and limitations;
+    // The native disclosures in the markup are the Session team, Related Actions and the skill-load records (all in the supporting column, which comes
+    // first) and Coverage and limitations;
     // Plan panels and task details are built by the page.
-    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related", "stats", "coverage-limits"])
+    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["team-block", "related", "stats", "coverage-limits"])
     expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf('<header id="masthead">'))
     expect(markup).toContain('aria-label="Project and Sessions"')
   })
@@ -377,11 +378,12 @@ test("a stale handle shows no old data and offers the way back; a state from ano
     // The owner answers a handle it does not know (a restarted instance, a forged value) with the one unavailable answer.
     let stale = true
     const tab = await openTab(origin, path => stale && path === "/catalog/session/timeline"
-      ? new Response(JSON.stringify({ status: "unavailable" }), { status: 200, headers: { "Content-Type": "application/json" } }) : undefined)
+      ? new Response(JSON.stringify({ status: "unavailable" }), { status: 200, headers: { "Content-Type": "application/json" } }) : unread(path))
     await until("list", () => tab.dom.labels().length === 50)
     tab.open("Session 2")
     await until("unavailable view", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
-    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 2")
+    // The unavailable answer about the Session asked for cannot be told from "not admitted", so it is an observation of "no title" (ARS-022 P3).
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Title unavailable")
     expect(tab.dom.visible("journal-view")).toBe(false)
     expect(tab.dom.text("view-session")).toContain("History isn't available for this Session right now")
     expect(tab.active()).toBe("h-session")
@@ -576,53 +578,45 @@ test("a Session's journal lists entries in recorded order with the configured ag
 const onScreenEntry = (tab: Tab) => !!tab.dom.active && entriesOf(tab).includes(tab.dom.active) && tab.dom.rect(tab.dom.active).bottom > 0 && tab.dom.rect(tab.dom.active).top < tab.dom.viewportHeight
 const faceOf = (node: FakeNode) => node.descendants().find(item => item.tag === "span" && item.className.startsWith("face"))!
 
-test("who is in the journal: the five study portraits only for exactly those names, a neutral monogram for anyone else, and a supporting column that lists only agents the loaded entries name", async () => {
+test("who is in the journal: the five study portraits only for exactly those names, a neutral monogram for anyone else, and a team column that lists the agents Loom recorded entries for", async () => {
   await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
     for (const agent of ["general", "Coder", "reviewer", "critic", "critic"]) site.record("ses_0", agent)
     site.record("ses_0", "reviewer", "concern")
-    const tab = await openTab(origin)
+    // The team is the answer's recorded entries by agent (not the entries loaded), so a shared body is served with the names this journal uses.
+    let tab: Tab
+    tab = await openTab(origin, (path, text) => {
+      if (path !== STATISTICS) return
+      const body = activityFixture("valid/inclusive-recorded.json")
+      body.session = { handle: JSON.parse(text).handle, title: titleOf(tab.dom.get("h-session")) }
+      body.team.recorded = { entries: 6, by_agent: [{ agent: "general", entries: 1 }, { agent: "Coder", entries: 1 }, { agent: "reviewer", entries: 2 }, { agent: "critic", entries: 2 }] }
+      return json(body)
+    })
     await until("list", () => tab.dom.labels().length === 2)
     tab.open("Session 1")
-    await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 6)
+    await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 6 && tab.dom.visible("team-body"))
     const faces = entriesOf(tab).map(faceOf)
     expect(faces.map(face => face.getAttribute("aria-hidden"))).toEqual(Array(6).fill("true")) // Decorative: the name is always written beside it.
     expect(faces.map(face => face.className)).toEqual(["face", "face", "face", "face mono", "face mono", "face"])
     expect(faces.map(face => face.className === "face" ? within(face, "use")!.getAttribute("href") : face.textContent)).toEqual(["#p-general", "#p-coder", "#p-reviewer", "C", "C", "#p-reviewer"])
-    // The team is the agents the loaded entries name, in order of first appearance, each with the entries loaded for it.
     expect(tab.dom.visible("desk")).toBe(true)
     expect(tab.dom.get("columns").classList.contains("solo")).toBe(false)
-    // (A monogram's letter is the first text of its item; a portrait has none.)
-    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["general1 loaded entry", "Coder1 loaded entry", "reviewer2 loaded entries", "Ccritic2 loaded entries"])
+    // (A monogram's letter is the first text of its item; a portrait has none.) Most entries first; equal counts in the order the answer gave.
+    expect(tab.dom.get("team").descendants().filter(item => item.tag === "li").map(item => item.textContent)).toEqual(["reviewer2 entries", "Ccritic2 entries", "general1 entry", "Coder1 entry"])
     expect(tab.dom.text("team-block")).toContain("A portrait is not proof of a role or authority.")
     // A concern the agent reported is set apart, and says what it is in text; nothing else is.
     expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, false, false, false, false, true])
-    // A Session with no loaded entries has no team and no Related Actions, but its supporting column still holds the skill-load records,
-    // which say a number was not counted rather than leaving the column empty.
+    // A Session with no loaded entries has no Related Actions, but its supporting column holds the team and the records as Loom answered them (here
+    // the answer could not be read, so each says so and no number), never an empty column.
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 2")
     await until("empty", () => tab.dom.visible("journal-empty"))
-    expect(tab.dom.visible("team-block")).toBe(false)
     expect(tab.dom.visible("related")).toBe(false)
+    expect(tab.dom.visible("team-block")).toBe(true)
     expect(tab.dom.visible("stats")).toBe(true)
     expect(tab.dom.visible("desk")).toBe(true)
     expect(tab.dom.get("columns").classList.contains("solo")).toBe(false)
   }, { plans: true })
-})
-
-test("later activity adds the agents it names to the team without moving what was read", async () => {
-  await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
-    for (let i = 0; i < 50; i++) site.record("ses_0", "coder")
-    site.record("ses_0", "debugger")
-    const tab = await openTab(origin)
-    await until("list", () => tab.dom.labels().length === 1)
-    tab.open("Session 1")
-    await until("first page", () => entriesOf(tab).length === 50)
-    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["coder50 loaded entries"])
-    tab.click("more")
-    await until("second page", () => entriesOf(tab).length === 51)
-    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["coder50 loaded entries", "debugger1 loaded entry"])
-  })
 })
 
 test("the coverage note is one closed disclosure directly after a concise visible qualification, with the fixed ADR-007 wording and the instance-only warning left visible", async () => {
@@ -1297,13 +1291,12 @@ test("every control in the journal is a native link or button in reading order, 
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 3)
     tab.open("Session 1")
-    await until("journal and records", () => entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+    await until("journal and records", () => entriesOf(tab).length === 50 && tab.dom.text("stats-status") !== "Reading recorded activity…")
     const session = tab.dom.get("view-session")
     const controls = session.descendants().filter(node => node.tag === "a" || node.tag === "button").filter(node => tab.dom.rendered(node))
-    // The records' child links (each says its group and row outside its title), then the entries and the way back. The Child Session controls come with
-    // their notes in the Timeline, at the end of it, and are not on the first page.
+    // The entries and the way back. Recorded activity has no control of its own while it reads well (Retry appears only for a read that failed), and the
+    // Child Session controls come with their notes in the Timeline, at the end of it, and are not on the first page.
     expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual([
-      `a:${named("Session 2")}Skill-load records · child row 1`, `a:${named("Session 3")}Skill-load records · child row 2`,
       ...Array.from({ length: 50 }, (_, i) => `button:eb-${i}`), "button:more", "a:back"])
     for (const control of controls) {
       expect(control.getAttribute("tabindex")).toBeNull()
