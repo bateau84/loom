@@ -907,6 +907,21 @@ describe("ADR-016: the statistics owner meets a connection that is not free, and
     })
   }
 
+  test("a plain BEGIN left open by somebody else: no Store statement at all (hPre included), no containment, the unavailable answer, the transaction is still theirs, and after its ROLLBACK the answer is served", async () => {
+    const w = fresh(), handle = w.handleOf(FAMILY.root)
+    const contained = spyOn(w.store, "containUnclosedTransaction")
+    w.owner.exec("BEGIN")
+    w.fault.trace.length = 0
+    expect(await w.read(handle)).toEqual(UNAVAILABLE)
+    expect(w.fault.trace, "not even the hPre read of the observation").toEqual([])
+    expect(contained).not.toHaveBeenCalled()
+    expect(w.owner.inTransaction, "still the other owner's, ended only by it").toBe(true)
+    expect(w.reports.join()).not.toMatch(/SECRET|CANARY|ses_/)
+    w.owner.exec("ROLLBACK")
+    expect(w.fault.trace).toEqual([])
+    expect(figures(await w.read(handle))).toEqual({ skill_loads: 3, entries: 3 }) // nothing was latched, retired or consumed
+  })
+
   test("a free adapter that cannot be retired: no SAVEPOINT, RELEASE, ROLLBACK or BEGIN, only the hPre read, no containment, and the unavailable answer", async () => {
     const w = fresh(), handle = w.handleOf(FAMILY.root)
     const contained = spyOn(w.store, "containUnclosedTransaction")
@@ -923,47 +938,79 @@ describe("ADR-016: the statistics owner meets a connection that is not free, and
 
   /** The answer without the handle it names: every world issues its own. */
   const said = (answer: unknown) => JSON.stringify(answer).replace(/"handle":"[0-9a-f]{64}"/g, '"handle":"H"')
-  /** The baseline answer with no writer, and how many statements (read points) each owned read of it runs. */
-  async function baseline() {
-    const w = fresh(), handle = w.handleOf(FAMILY.root)
-    w.fault.trace.length = 0
-    const answer = said(await w.read(handle))
-    return { answer, reads: readPoints(w.fault.trace) }
+  /** The two figures the writer's three skill loads move: the Session's recorded loads, and the team's entries. An answer that is not `ok` and counted has none. */
+  function figures(answer: Awaited<ReturnType<World["read"]>>) {
+    if (answer === null || answer.status !== "ok" || answer.body.tools.state !== "counted" || answer.body.team.state !== "counted" || !("recorded" in answer.body.tools) || !("recorded" in answer.body.team)) return undefined
+    return { skill_loads: answer.body.tools.recorded.skill_loads, entries: answer.body.team.recorded.entries }
   }
-  /** One answer per read point: a second writer commits 3 more skill loads of the root immediately before that statement of that owned read. "B" is the answer that includes them, "A" the one that does not. */
-  async function sweep(A: string, read: number, points: number[]) {
+  /** The ids of the ledger rows that are exactly the writer's, seen through a connection of its own. */
+  const committed = (w: World, ids: readonly string[]) => {
+    const db = new Database(w.db.filename)
+    try { return ids.filter(id => db.query("SELECT 1 FROM ledger WHERE id=?").get(id) !== null) } finally { db.close(true) }
+  }
+  /** The writer: three more skill loads of the root, committed through its own connection. Returns the ids of exactly those rows. */
+  const writes = (w: World) => { const known = w.ledgerIds.length; w.load(FAMILY.root, 3, { by: w.writer }); return w.ledgerIds.slice(known) }
+
+  /**
+   * A, the answer before the commit, and B, the answer after it, each established on its own: A in a world nobody writes in, B in a world where the writer committed
+   * before the answer began. They are different, and each has its exact figures. `reads` is how many statements each owned read of A runs.
+   */
+  async function outcomes() {
+    const a = fresh(), handle = a.handleOf(FAMILY.root)
+    a.fault.trace.length = 0
+    const A = await a.read(handle)
+    const reads = readPoints(a.fault.trace)
+    expect(figures(A), "A: the figures before the commit").toEqual({ skill_loads: 3, entries: 3 })
+    const b = fresh(), bHandle = b.handleOf(FAMILY.root)
+    const ids = writes(b)
+    expect(ids).toHaveLength(3)
+    expect(committed(b, ids), "B: the three rows are committed, seen through another connection").toEqual(ids)
+    const B = await b.read(bHandle)
+    expect(figures(B), "B: the figures after the commit").toEqual({ skill_loads: 6, entries: 6 })
+    expect(said(A)).not.toBe(said(B))
+    return { A: said(A), B: said(B), reads }
+  }
+  /**
+   * One answer per read point: the writer commits immediately before that statement of that owned read. Each answer must be exactly A or exactly B: a refused, dropped or
+   * partial answer is neither and fails here, whatever it is not equal to. The writer's rows are absent when the answer starts and committed when it ends.
+   */
+  async function sweep(out: { A: string; B: string }, read: number, points: number[]) {
     const kinds: string[] = []
     for (const point of points) {
       const w = fresh(), handle = w.handleOf(FAMILY.root)
-      const armed = atReadPoint(w.fault, read, point, () => w.load(FAMILY.root, 3, { by: w.writer }))
-      const answer = said(await w.read(handle))
+      let ids: string[] = []
+      const armed = atReadPoint(w.fault, read, point, () => { ids = writes(w) })
+      const answer = await w.read(handle)
       expect(armed.fired(), `read ${read} point ${point} is reached`).toBe(true)
-      expect((w.db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n, "the write is committed whatever the answer saw").toBeGreaterThan(3)
-      kinds.push(answer === A ? "A" : "B")
+      expect(ids).toHaveLength(3)
+      expect(committed(w, ids), `read ${read} point ${point}: the writer's rows are committed`).toEqual(ids)
+      expect(figures(answer), `read ${read} point ${point}: a counted answer, not unavailable or partial`).toBeDefined()
+      expect([out.A, out.B], `read ${read} point ${point}: exactly the pre-commit or the post-commit answer`).toContain(said(answer))
+      kinds.push(said(answer) === out.A ? "A" : "B")
     }
     return kinds.join("")
   }
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
-  test("a writer committing at every statement of every owned read BEFORE the final one: that write is in the final read's snapshot, so the answer is always the one that includes it", async () => {
-    const { answer, reads } = await baseline()
-    expect(reads.length, "the walk's reads and the final read").toBeGreaterThanOrEqual(2)
-    for (let read = 1; read < reads.length; read++) expect(await sweep(answer, read, range(1, reads[read - 1]!)), `owned read ${read} of ${reads.length}`).toMatch(/^B+$/)
+  test("a writer committing at every statement of every owned read BEFORE the final one: that write is in the final read's snapshot, so the answer is always exactly B", async () => {
+    const out = await outcomes()
+    expect(out.reads.length, "the walk's reads and the final read").toBeGreaterThanOrEqual(2)
+    for (let read = 1; read < out.reads.length; read++) expect(await sweep(out, read, range(1, out.reads[read - 1]!)), `owned read ${read} of ${out.reads.length}`).toMatch(/^B+$/)
   })
 
-  test("a writer committing at the first half of the statements of the FINAL read: the snapshot is fixed by the first read, so the figures are those of one snapshot, B..B A..A, and the control point is outcome-changing", async () => {
-    const { answer, reads } = await baseline()
-    const last = reads.length, total = reads[last - 1]!
+  test("a writer committing at the first half of the statements of the FINAL read: the snapshot is fixed by the first read, so the answer is exactly B and then exactly A, never in between", async () => {
+    const out = await outcomes()
+    const last = out.reads.length, total = out.reads[last - 1]!
     expect(total).toBeGreaterThan(4)
-    const kinds = await sweep(answer, last, range(1, Math.ceil(total / 2)))
+    const kinds = await sweep(out, last, range(1, Math.ceil(total / 2)))
     expect(kinds).toMatch(/^B*A*$/)
     expect(kinds[0], "before the first read the write is in the snapshot: the control").toBe("B")
     expect(kinds.at(-1), "after the snapshot is fixed it is not").toBe("A")
   })
 
-  test("a writer committing at the second half of the statements of the FINAL read: never in the answer", async () => {
-    const { answer, reads } = await baseline()
-    const last = reads.length, total = reads[last - 1]!
-    expect(await sweep(answer, last, range(Math.ceil(total / 2) + 1, total))).toMatch(/^A+$/)
+  test("a writer committing at the second half of the statements of the FINAL read: the answer is exactly A every time", async () => {
+    const out = await outcomes()
+    const last = out.reads.length, total = out.reads[last - 1]!
+    expect(await sweep(out, last, range(Math.ceil(total / 2) + 1, total))).toMatch(/^A+$/)
   })
 })

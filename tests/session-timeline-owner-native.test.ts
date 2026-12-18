@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
@@ -1107,49 +1108,82 @@ describe("ADR-016: a second writer at EVERY read point of the Timeline's final r
   }
   /** What the answer says, without the random tokens it mints (entry handles and continuations differ between two answers to one question). */
   const said = (answer: unknown) => JSON.stringify(answer).replace(/[0-9A-Za-z_-]{40,}/g, "H")
-  /** `changes`: whether the write can change what L_f says if its snapshot sees it (the candidate set and the boundary are frozen by L0, so a later mark of a finish or a later row cannot). */
-  const peers: Array<[string, boolean, (w: World, scene: { finished: { id: string }; unmarked: { id: string } }) => void]> = [
-    ["X's author mark of a row that had none", true, (w, { unmarked }) => {
-      const { db } = w.writer()
-      const seq = (db.query("SELECT seq FROM ledger WHERE id=?").get(unmarked.id) as { seq: number }).seq
-      db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'author',?,?,?,'direct','none',NULL)").run(seq, X, w.ev(X).fp, KEY_ID)
-    }],
-    ["a reported-child mark of the finish", false, (w, { finished }) => w.markElsewhere(finished.id, "ses_a")],
-    ["a late claim of X", false, w => { w.writeClaimElsewhere(50, "Late row that sorts early") }],
+  type Made = ReturnType<typeof scene>
+  /**
+   * One second-writer commit, with a way to look for exactly the row it inserts through a connection of its own (not the world's two): how many rows of exactly that
+   * description are committed. Every one of them changes the answer when it is committed BEFORE the answer starts (that is B). `inLf`: whether it still can once L0 has
+   * frozen the boundary and the candidates, i.e. whether L_f reads it: a mark of a row at or below the boundary can, a mark of a finish (the candidate set is frozen) and a
+   * later row (above the boundary) cannot.
+   */
+  type Peer = { name: string; inLf: boolean; write: (w: World, made: Made) => void; rows: (db: Database, w: World, made: Made) => number }
+  const peers: Peer[] = [
+    {
+      name: "X's author mark of a row that had none", inLf: true,
+      write: (w, { unmarked }) => {
+        const { db } = w.writer()
+        const seq = (db.query("SELECT seq FROM ledger WHERE id=?").get(unmarked.id) as { seq: number }).seq
+        db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'author',?,?,?,'direct','none',NULL)").run(seq, X, w.ev(X).fp, KEY_ID)
+      },
+      rows: (db, w, { unmarked }) => (db.query("SELECT count(*) AS n FROM session_lifetime_mark WHERE subject='ledger' AND role='author' AND kind='direct' AND session_id=?1 AND fp=?2 AND key_id=?3 AND subject_id=(SELECT seq FROM ledger WHERE id=?4)")
+        .get(X, w.ev(X).fp, KEY_ID, unmarked.id) as { n: number }).n,
+    },
+    {
+      name: "a reported-child mark of the finish", inLf: false,
+      write: (w, { finished }) => w.markElsewhere(finished.id, "ses_a"),
+      rows: (db, w, { finished }) => (db.query("SELECT count(*) AS n FROM session_lifetime_mark WHERE subject='ledger' AND role='reported-child' AND kind='direct' AND fp=?1 AND key_id=?2 AND subject_id=(SELECT seq FROM ledger WHERE id=?3)")
+        .get(w.ev("ses_a").fp, KEY_ID, finished.id) as { n: number }).n,
+    },
+    {
+      name: "a late claim of X", inLf: false,
+      write: w => { w.writeClaimElsewhere(50, "Late row that sorts early") },
+      rows: db => (db.query("SELECT count(*) AS n FROM ledger WHERE session_id=?1 AND data LIKE ?2").get(X, "%Late row that sorts early%") as { n: number }).n,
+    },
   ]
-  /** One answer; the writer, when given, commits before the `point`-th statement of the final read. */
-  async function run(peer: ((w: World, scene: { finished: { id: string }; unmarked: { id: string } }) => void) | undefined, point: number) {
+  /**
+   * One answer in a world of its own. The writer commits `before` the answer starts, or before the `point`-th statement of the final read, or never. `rows` is what an
+   * independent connection finds of the writer's row before the answer starts and after it ends.
+   */
+  async function run(peer: Peer | undefined, when: { before: true } | { point: number } | undefined) {
     let h!: Hooked
     const w = new World({ adapter: raw => { h = hookedAdapter(raw); return h.shared } }); worlds.push(w)
     const made = scene(w), hx = made.hx
+    const independent = <T>(look: (db: Database) => T): T => { const db = new Database(join(w.dir, "ledger.sqlite")); try { return look(db) } finally { db.close(true) } }
+    const rows = () => (peer === undefined ? 0 : independent(db => peer.rows(db, w, made)))
+    const before = rows()
+    if (peer !== undefined && when !== undefined && "before" in when) peer.write(w, made)
+    const written = rows()
     h.trace.length = 0
-    const armed = peer === undefined ? undefined : atReadPoint(h, 3, point, () => peer(w, made))
-    const first = await w.page(hx)
-    return { first: said(first), points: readPoints(h.trace), fired: armed?.fired() ?? false, w }
+    const armed = peer !== undefined && when !== undefined && "point" in when ? atReadPoint(h, 3, when.point, () => peer.write(w, made)) : undefined
+    const answer = await w.page(hx)
+    return { answer: said(answer), page: answer.occurrences.length > 0, points: readPoints(h.trace), fired: armed?.fired() ?? false, rows: { before, written, after: rows() } }
   }
-  for (const [name, changes, peer] of peers) {
-    test(`${name}: at every point the answer is the one snapshot before it or the one after it, never a mix, and the write is committed`, async () => {
-      const base = await run(undefined, 0)
-      expect(base.points.length, "L0, the issuance and L_f").toBe(3)
-      const total = base.points[2]!
+  for (const peer of peers) {
+    test(`${peer.name}: the pre-commit answer A and the post-commit answer B are established apart; at every point the answer is exactly A or exactly B, a page every time, and the write is the one row that was inserted`, async () => {
+      const A = await run(undefined, undefined)
+      expect(A.page).toBe(true)
+      expect(A.points.length, "L0, the issuance and L_f").toBe(3)
+      // B: the writer has committed before the answer begins. The independent connection finds no such row before the write and exactly one after it.
+      const B = await run(peer, { before: true })
+      expect(B.rows, "the row is absent before the write and is exactly one row after it").toEqual({ before: 0, written: 1, after: 1 })
+      expect(B.page).toBe(true)
+      expect(B.answer, "committed before the answer starts, the write changes what is said: the control that A is not a fixture blind to it").not.toBe(A.answer)
+      const total = A.points[2]!
       expect(total).toBeGreaterThan(1)
-      const answers: string[] = []
+      const kinds: string[] = []
       for (let point = 1; point <= total; point++) {
-        const result = await run(peer, point)
+        const result = await run(peer, { point })
         expect(result.fired, `point ${point} of ${total} is reached`).toBe(true)
-        answers.push(result.first)
-        // The writer's row is committed whatever the read saw: a fresh connection reads it.
-        const seen = result.w.writer().db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }
-        expect(seen.n).toBeGreaterThan(0)
+        expect(result.page, `point ${point}: a page, not an unavailable or empty answer`).toBe(true)
+        // The row was inserted by this commit and by nothing else: absent before the answer started, exactly one when it ended.
+        expect(result.rows, `point ${point}`).toEqual({ before: 0, written: 0, after: 1 })
+        expect([A.answer, B.answer], `point ${point}: exactly the pre-commit or the post-commit answer, never a third`).toContain(result.answer)
+        kinds.push(result.answer === A.answer ? "A" : "B")
       }
-      const A = base.first
-      const kinds = answers.map(a => a === A ? "A" : "B")
-      // Two outcomes only, B (the write was in the snapshot) and A (it was not), and once the snapshot is fixed the write can only be A: B..B A..A.
-      expect(new Set(answers).size, "the answers are A and at most one other").toBeLessThanOrEqual(2)
+      // Once the snapshot is fixed the write can only be A: B..B A..A.
       expect(kinds.join("")).toMatch(/^B*A*$/)
       expect(kinds.at(-1), "the last read point is after the snapshot was fixed").toBe("A")
       // The control: a write that can change the answer does change it when it lands before the snapshot, so "always A" is not a fixture that cannot see the write.
-      if (changes) expect(kinds[0], "before the first read the write is in the snapshot").toBe("B"); else expect(new Set(answers).size).toBe(1)
+      if (peer.inLf) expect(kinds[0], "before the first read the write is in the snapshot").toBe("B"); else expect(new Set(kinds), "L0 and the issuance are past: L_f never reads this write").toEqual(new Set(["A"]))
     })
   }
 })
