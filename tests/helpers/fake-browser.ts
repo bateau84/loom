@@ -1,9 +1,8 @@
 import { expect } from "bun:test"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
-import { createSessionActions } from "../../src/session-actions.js"
 import { nativeInventory, type NativeRow } from "./fake-native-inventory.js"
-import { witnessedJournal, type WitnessedJournal } from "./witnessed-journal.js"
+import { routeSite, type RouteSite } from "./route-site.js"
 
 // These tests serve the real page from the real listener, backed by the real
 // catalog over a fake native inventory, and run the page's own inline script
@@ -445,18 +444,13 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
 /** Rows titled "Session 1", "Session 2", ... unless `extra` gives a title: the names the page shows are the titles, so the rows must have some. */
 export const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow[] => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}`, title: `Session ${i + 1}`, ...extra }))
 
-// The site serves the real catalog and the real Session journal over a real Store and witness;
-// `site` writes facts the way the plugin's hooks do and holds the family reads.
-export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string, site: WitnessedJournal) => Promise<T>, options: { familyQualified?: boolean; plans?: boolean } = {}) {
+// The site serves the production route table (ARS-025 section 12) over a real Store and witness (`routeSite`): the same owners the plugin composes, behind the real
+// listener. `site` writes facts the way the plugin's hooks do.
+export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string, site: RouteSite) => Promise<T>, _options: { plans?: boolean; familyQualified?: boolean } = {}) {
   const port = await freePort()
-  const site = inventory ? witnessedJournal(inventory, options) : undefined
-  // `plans` serves the Actions and saved Plans of the same real Store through the real owner module and projection (ADR-006).
-  const actions = options.plans && inventory && site
-    ? createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal, placement: inventory.placement.check,
-      signal: inventory.signal, report: message => inventory.reports.push(message) })
-    : undefined
-  const listener = await startDashboardListener(port, { catalog: inventory?.catalog, journal: site?.journal, actions })
-  try { return await body(`http://127.0.0.1:${port}`, site as WitnessedJournal) } finally { await listener?.close(); inventory?.dispose(); site?.close() }
+  const site = inventory ? routeSite(inventory) : undefined
+  const listener = await startDashboardListener(port, site?.routes)
+  try { return await body(`http://127.0.0.1:${port}`, site as RouteSite) } finally { await listener?.close(); inventory?.dispose(); site?.close() }
 }
 
 export type Tab = Awaited<ReturnType<typeof openTab>>

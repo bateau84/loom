@@ -77,7 +77,23 @@ export function nativeInventory(rows: NativeRow[]) {
     placement: placement.check,
     report: message => reports.push(message),
   })
-  return { catalog, handles, placement, entries, read, children, isLocal, state, requests, reads, listed, reports, signal: abort.signal, dispose: () => abort.abort() }
+  /**
+   * `ctx.session.list` as the real family inventory calls it (the roots page by cursor, a Session's direct children by `parentID`): the same rows the legacy catalog
+   * and journal read, counted in `requests` and `listed`, held by `state.gate` and failed by `state.fail`. The host's own shape: `{ data, cursor: { next } }`.
+   */
+  const list = async (query: Record<string, unknown>) => {
+    // A continuation names only its cursor (`<parent>|<start>`), as the host's does; the first read names the filter.
+    const [cursorParent, cursorStart] = typeof query.cursor === "string" ? query.cursor.split("|") : [undefined, undefined]
+    const parent = typeof query.parentID === "string" ? query.parentID : cursorParent === undefined ? null : cursorParent === "" ? null : cursorParent
+    const start = cursorStart === undefined ? 0 : Number(cursorStart)
+    if (parent === null) { requests.push(typeof query.cursor === "string" ? `c${start}` : undefined); await state.gate; if (state.fail) throw new Error("native failure for /home/secret/project ses_secret") }
+    else { listed.push(parent); await state.readGate; if (state.listFails.has(parent)) throw new Error("list failed") }
+    const limit = typeof query.limit === "number" ? Math.min(query.limit, parent === null ? NATIVE_PAGE_LIMIT : Number.MAX_SAFE_INTEGER) : NATIVE_PAGE_LIMIT
+    const rows = state.rows.filter(row => (row.parentID ?? null) === parent)
+    const data = rows.slice(start, start + limit).map(toNative)
+    return { data, cursor: { next: data.length ? `${parent ?? ""}|${start + data.length}` : null } } // The pinned host: a next cursor on every non-empty page, the last included.
+  }
+  return { catalog, handles, placement, entries, read, children, isLocal, list, get, state, requests, reads, listed, reports, signal: abort.signal, dispose: () => abort.abort() }
 }
 
 export const hostile = {
