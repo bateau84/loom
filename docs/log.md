@@ -4,6 +4,11 @@ type: Log
 
 # Update Log
 
+## 2026-12-18
+
+- Protected the legacy [manual backup verifier](/docs/user-docs/manual-backup-restore.md) ahead of any private Session-attribution tables: it still compares every row, schema and integrity result, but prints only counts for `session_fingerprint_key` and `session_lifetime_mark`. No such table, runtime change or backup tool change is introduced.
+- Corrected that verifier's failure path ([confirmed regression `dc241de5`](/docs/user-docs/manual-backup-restore.md)): malformed non-UTF-8 text in a private table made Python quote the stored value in its error. Private tables are now compared by storage type and exact bytes without decoding.
+
 ## 2026-12-13
 
 - Documented [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md), the explicit native-permission boundary for Loom-created directories/worktrees, and the [workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work). Updated current discovery to sixteen packaged tools while preserving historical counts and qualification limits. No automatic deletion or installed-host qualification is claimed.
