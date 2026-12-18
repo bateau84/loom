@@ -1154,24 +1154,30 @@ test("the Store constructor creates no private object by default and no producti
   const f = open({ schema: false })
   try { expect(rows(f, "SELECT name FROM sqlite_schema WHERE name LIKE 'session\\_%' ESCAPE '\\'")).toEqual([]) } finally { f.close() }
   // Not activated: only the Store, its collaboration writer and the qualification-only owner binding (types only; no source imports that) reach the
-  // capture module, and only the capture module and the two read-only readers (the Timeline projection and the family statistics owner) reach the mark module.
+  // capture module, and only the capture module and the three read-only readers (the Timeline projection, the family statistics owner and the reference reader) reach the mark module.
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   // F3b adds exactly one more importer of both: the reported-child writer, which only the Store reaches (tests/reported-child-mark-native.test.ts pins that).
   expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "reported-child-mark.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
   expect(importers("session-mark-owner")).toEqual([])
-  // Two readers of the private rows exist, both isolated and read-only: the retained Timeline projection (ARS-025) and the family statistics owner
-  // (ADR-013 rule 7). Neither holds a writer, key access or a schema installer. Nothing but `EngineeringHistory` (which no route calls) imports the
-  // Timeline, and nothing at all imports the statistics owner (no route, listener or plugin). Any other reader or writer fails here; the only
-  // writer is the reported-child module above.
-  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "reported-child-mark.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts")])
+  // Three readers of the private rows exist, all isolated and read-only: the retained Timeline projection (ARS-025), the family statistics owner
+  // (ADR-013 rule 7) and the reference reader (ARS-024 section 7 inputs). None holds a writer, key access, a copy or a schema installer. Nothing but
+  // `EngineeringHistory` (which no route calls) imports the Timeline, nothing at all imports the statistics owner (no route, listener or plugin), and
+  // only the three isolated O2/O3 owner modules import the reference reader. Any other reader or writer fails here; the only writer is the
+  // reported-child module above.
+  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "reported-child-mark.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts"), join("src", "session-reference-marks.ts")])
   for (const reader of ["retained-timeline.ts", "family-statistics.ts"]) {
     expect(readFileSync(join(root, "src", reader), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "), reader)
       .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
   }
+  expect(readFileSync(join(root, "src/session-reference-marks.ts"), "utf8")).toMatch(/import \{ inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE \} from "\.\/session-lifetime-marks\.js"/)
   expect(importers("retained-timeline")).toEqual([join("src", "engineering-history.ts")])
   expect(importers("family-statistics")).toEqual([])
+  expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
+  for (const isolated of ["session-reference-controls", "session-reference-ties", "session-witness-access"]) expect(importers(isolated)).toEqual([])
+  // The one shared helper of the reporter-controls and O3 modules (exact repeats of one read) is imported by those two alone.
+  expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-witness-access.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)

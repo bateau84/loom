@@ -622,10 +622,13 @@ test("no tool, route, log or other module can reach the witness or its projectio
   const sources = readdirSync(join(root, "src")).filter(name => name.endsWith(".ts")).map(name => join("src", name)).concat("server.ts")
   const importers = sources.filter(path => /session-witness/.test(readFileSync(join(root, path), "utf8"))).sort()
   // The Session journal (ADR-005 section B) is the one owner-side reader, handed the witness by the core setup closure.
-  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts"])
+  // `session-witness-access` is the isolated owner-side O3 reader under an issued reference (ARS-024 section 7.2); nothing imports it yet.
+  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness-access.ts"])
   expect(readFileSync(join(root, "src/session-journal.ts"), "utf8")).toMatch(/import type \{ SessionWitness \} from "\.\/session-witness\.js"/)
+  expect(readFileSync(join(root, "src/session-witness-access.ts"), "utf8")).toMatch(/import type \{ AdmittedRow, SessionWitness \} from "\.\/session-witness\.js"/)
+  expect(sources.filter(path => path !== "src/session-witness-access.ts" && /session-witness-access/.test(readFileSync(join(root, path), "utf8")))).toEqual([])
   const referencing = sources.filter(path => /sessionTimeline|sessionWitness|SessionWitness/.test(readFileSync(join(root, path), "utf8"))).sort()
-  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness.ts"])
+  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
   // The packaged entry and the listener reach the journal only through its closed `respond` seam.
   expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
   expect(readFileSync(join(root, "src/dashboard-listener.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline|session-witness/)

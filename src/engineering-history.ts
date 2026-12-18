@@ -485,14 +485,17 @@ export class EngineeringHistory {
    * Session eligible to be linked. Facts are ordered by recorded time oldest
    * first (then `seq`), equal times are flagged `tied`, and a page never ends
    * inside a tie group unless the group alone exceeds the page. It never reads
-   * host data and returns no authored text.
+   * host data and returns no authored text. `shown`, when given, keeps only the facts of the admitted rows it accepts (the owner's
+   * classification of witnessed rows under an issued reference): it never narrows what is verified, and ties and the continuation's
+   * `consumed` digest are those of the shown facts alone.
    */
-  sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after?: SessionTimelinePosition; limit?: number }): SessionTimeline {
+  sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after?: SessionTimelinePosition; limit?: number
+    shown?: (row: AdmittedRow) => boolean }): SessionTimeline {
     const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
     if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq) || !digest(after.consumed))) throw new Error("Invalid timeline position")
     if (!integer(limit) || limit < 1 || limit > SESSION_TIMELINE_LIMITS.page) throw new Error(`Timeline limit must be 1-${SESSION_TIMELINE_LIMITS.page}`)
     try {
-      return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit))
+      return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit, input.shown))
     } catch (error) {
       const reason: SessionTimelineUnavailable = error instanceof SessionTimelineGap ? error.reason
         : error instanceof SemanticReaderUnavailable ? "classified" : error instanceof ProcessingLimitError ? "limit" : "read-error"
@@ -500,7 +503,8 @@ export class EngineeringHistory {
     }
   }
 
-  private verifiedTimeline(session: string, admitted: readonly AdmittedRow[], incarnation: WitnessIncarnation, after: SessionTimelinePosition | undefined, limit: number): SessionTimeline {
+  private verifiedTimeline(session: string, admitted: readonly AdmittedRow[], incarnation: WitnessIncarnation, after: SessionTimelinePosition | undefined, limit: number,
+    shown?: (row: AdmittedRow) => boolean): SessionTimeline {
     const stored = this.db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
     if (incarnation.store !== this.store || stored?.store_id !== incarnation.storeID || this.store.reviews.storeID !== incarnation.storeID
       || !sameIncarnationFiles(incarnation)) throw new SessionTimelineGap("incarnation")
@@ -542,7 +546,8 @@ export class EngineeringHistory {
         if (!canonicalTime(recordedAt)) throw new SessionTimelineGap("row")
         const fact = timelineFact(row.kind, record.data)
         // The agent is read from the same bytes whose SHA-256 was just compared; there is no second read.
-        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, agent: agentLabel(record.agent), tied: false,
+        // `shown` only restricts what is PROJECTED: every admitted row above was verified first, so an excluded row that changed still makes the Session unavailable.
+        if (fact && (shown === undefined || shown(expected))) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, agent: agentLabel(record.agent), tied: false,
           ...(fact.host_status ? { host_status: fact.host_status } : {}) })
       }
     }
