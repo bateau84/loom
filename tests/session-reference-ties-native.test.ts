@@ -304,6 +304,9 @@ function interleavingWorld() {
 }
 const listShape = (list: ReferenceActionList) => JSON.stringify([shown(list), available(list).next_after])
 
+// This builds a fresh world for each of the 30 read points (21 for the list answer, 9 for the ties answer), about 4 s in all on a quiet host,
+// against the runner's 5 s default. The deadline is a hang detector with room for a loaded runner (20 s, about four times the
+// slowest run seen), not a performance bound; every read point is still exercised.
 test("one Store snapshot for the whole O2 answer: a peer lifetime committing at ANY read point never puts a tie inside a window its own mark closes (ARS-024 V1)", () => {
   // Count the owner connection's reads of each answer on a world with no interleaving, and record the coherent answer.
   const probe = interleavingWorld()
@@ -339,7 +342,7 @@ test("one Store snapshot for the whole O2 answer: a peer lifetime committing at 
       } finally { w.f.close() }
     }
   }
-})
+}, 20000)
 
 test("every read of an O2 answer runs inside one owner snapshot, and the answer is a plain synchronous value", () => {
   const w = interleavingWorld()

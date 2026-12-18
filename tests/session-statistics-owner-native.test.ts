@@ -423,6 +423,9 @@ describe("the family walk's bounds, placement and exclusions", () => {
     expect(w.reports).toEqual([])
   })
 
+  // About 4 s of the 4-5 s this takes is the fixture (502 Sessions with a skill load each); the walk itself takes about 0.3 s. That is
+  // close to the runner's 5 s default, so a loaded runner can exceed it. The deadline is a hang detector with room for one (20 s, about four times
+  // the slowest run seen), not a performance bound; the 501 children are not scaled down.
   test("N_max: 501 children read 500, the unread one allocates nothing, and the figure stays a subtotal", async () => {
     const rows: NativeRow[] = [{ id: "ses_root" }, ...childRows("ses_root", 501)]
     const w = world({ rows })
@@ -432,7 +435,7 @@ describe("the family walk's bounds, placement and exclusions", () => {
     expect(answer.tools.skill_loads).toBe(1 + 500) // the 501st is not read and not counted
     expect(w.registry.size().ids).toBe(501) // root and the 500 read members
     expect(w.reports).toEqual([])
-  })
+  }, 20000)
 
   test("Family A: more than 2,000 raw rows at the selected Session gives its own figures, with no descendant issued and no cause on the wire", async () => {
     const rows = fanOut("ses_root", 2001, 1)
