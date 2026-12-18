@@ -438,14 +438,14 @@ describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates ar
 
 // ---- L0 is ONE real Store read transaction -----------------------------------------------------------------------------------------------
 
-/** What a statement of the Store connection does is chosen per test: COMMIT, ROLLBACK, the owner snapshot's RELEASE and ROLLBACK TO, and what `inTransaction` says. */
+/** What a statement of the Store connection does is chosen per test: the end of the owned read (`commit`: the RELEASE of its own savepoint name, ADR-016), ROLLBACK, the nested owner snapshot's RELEASE and ROLLBACK TO, and what `inTransaction` says. */
 type Fault = { commit: boolean; rollback: "ok" | "throw" | "ends-then-throw"; release: number; rollbackTo: number; retired: number; statements: string[] }
 const faulty = (fault: Fault) => (raw: RetirableSQL): RetirableSQL => ({
   retire: () => { fault.retired++; raw.retire() },
   get inTransaction(): boolean { return raw.inTransaction as boolean },
   exec: sql => {
     fault.statements.push(sql)
-    if (sql === "COMMIT" && fault.commit) throw new Error("CANARY /home/secret ses_leak")
+    if (sql.startsWith("RELEASE loom_owner_txn_") && fault.commit) throw new Error("CANARY /home/secret ses_leak")
     if (sql === "ROLLBACK" && fault.rollback === "throw") throw new Error("CANARY /home/secret ses_leak")
     if (sql === "ROLLBACK" && fault.rollback === "ends-then-throw") { raw.exec("ROLLBACK"); throw new Error("CANARY /home/secret ses_leak") }
     // The next `n` such statements fail: the scan of L0 is the first owner snapshot of the answer, so later snapshots (the final release) run normally.
@@ -455,6 +455,8 @@ const faulty = (fault: Fault) => (raw: RetirableSQL): RetirableSQL => ({
   },
   prepare: sql => raw.prepare(sql),
 })
+/** The owned read's own savepoint (ADR-016); the nested owner snapshots keep `loom_owner_read`. */
+const OPEN = /^SAVEPOINT loom_owner_txn_\d+$/
 const noFault = (): Fault => ({ commit: false, rollback: "ok", release: 0, rollbackTo: 0, retired: 0, statements: [] })
 
 describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE real SQLite read transaction, confirmed closed before the first await", () => {
@@ -566,7 +568,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     }
   })
 
-  test("a COMMIT that fails whose rollback confirms the end is refused before any await and retires nothing; the next answer is a page", async () => {
+  test("an owned read whose RELEASE fails and whose rollback confirms the end is refused before any await and retires nothing; the next answer is a page", async () => {
     const fault = noFault(), w = new World({ adapter: faulty(fault) }); worlds.push(w)
     const hx = paged(w)
     Object.assign(fault, { commit: true })
@@ -579,7 +581,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
   })
 
-  test("a COMMIT and a ROLLBACK that both fail, or a rollback that ends and then throws: the first is contained (retired once, latched) and the second confirmed; neither awaits anything", async () => {
+  test("a RELEASE and a ROLLBACK that both fail, or a rollback that ends and then throws: the first is contained (retired once, latched) and the second confirmed; neither awaits anything", async () => {
     for (const rollback of ["throw", "ends-then-throw"] as const) {
       const fault = noFault(), w = new World({ adapter: faulty(fault) }); worlds.push(w)
       const hx = paged(w)
@@ -623,25 +625,39 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
   })
 
-  test("a tracked answer's first transaction is L0's (the scan nested inside it), then the issuance's: two transactions; an O3 continuation takes only the issuance's", async () => {
+  test("a tracked answer runs three exact-name transactions, one after the other: L0 (the scan nested inside it), the issuance, then the final read L_f; an O3 continuation takes only the issuance's", async () => {
     const w = open(), hx = paged(w)
     const statements: string[] = []
     const exec = w.raw.exec.bind(w.raw)
     ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
     try {
       await w.owner.page({ handle: hx, instanceContinuation: true })
-      expect(statements).toEqual(["BEGIN", "COMMIT"])
+      // The continuation's one transaction is the issuance's: the owned read's savepoint and the RELEASE of that exact name, nothing else.
+      expect(statements).toHaveLength(2)
+      expect(statements[0]).toMatch(OPEN)
+      expect(statements[1]).toBe(statements[0]!.replace("SAVEPOINT", "RELEASE"))
       statements.length = 0
       await w.page(hx)
-      // L0: BEGIN, the scan's own (nested) savepoints, all released, then COMMIT; only then the issuance's BEGIN.
-      const firstCommit = statements.indexOf("COMMIT"), secondBegin = statements.indexOf("BEGIN", 1)
-      const inside = statements.slice(1, firstCommit)
-      expect(statements[0]).toBe("BEGIN")
+      const opens = statements.flatMap((sql, i) => OPEN.test(sql) ? [i] : [])
+      expect(opens, "L0, the issuance and L_f").toHaveLength(3)
+      const names = opens.map(i => statements[i]!.slice("SAVEPOINT ".length))
+      expect(new Set(names).size, "each owned read has a name of its own").toBe(3)
+      const ends = names.map(name => statements.indexOf(`RELEASE ${name}`))
+      for (const [i, end] of ends.entries()) expect(end, `${names[i]} is released by its exact name`).toBeGreaterThan(opens[i]!)
+      // One after the other, never nested: each is released before the next one opens.
+      expect(opens[0]).toBe(0)
+      expect(ends[0]).toBeLessThan(opens[1]!)
+      expect(ends[1]).toBeLessThan(opens[2]!)
+      // L0: the scan's own savepoints (loom_owner_read) nest inside it, balanced and all released before L0's own RELEASE.
+      const inside = statements.slice(opens[0]! + 1, ends[0])
       expect(inside.length).toBeGreaterThan(0)
       expect(inside.every(sql => sql === "SAVEPOINT loom_owner_read" || sql === "RELEASE loom_owner_read")).toBe(true)
       expect(inside.filter(sql => sql.startsWith("SAVEPOINT")).length).toBe(inside.filter(sql => sql.startsWith("RELEASE")).length)
-      expect(secondBegin).toBeGreaterThan(firstCommit)
-      expect(statements.filter(sql => sql === "BEGIN").length).toBe(2)
+      // The issuance and L_f contain no other owned transaction.
+      for (const i of [1, 2]) expect(statements.slice(opens[i]! + 1, ends[i]).some(sql => OPEN.test(sql)), `${names[i]} nests no owned read`).toBe(false)
+      // No BEGIN, COMMIT or ROLLBACK anywhere, and the last statement is L_f's own release.
+      expect(statements.some(sql => sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.startsWith("ROLLBACK TO"))).toBe(false)
+      expect(statements.at(-1)).toBe(`RELEASE ${names[2]}`)
     } finally { (w.raw as { exec: (sql: string) => void }).exec = exec }
   })
 })

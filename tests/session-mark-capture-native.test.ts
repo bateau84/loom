@@ -1159,7 +1159,9 @@ test("the Store constructor creates no private object by default and no producti
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   // F3b adds exactly one more importer of both: the reported-child writer, which only the Store reaches (tests/reported-child-mark-native.test.ts pins that).
-  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "reported-child-mark.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
+  // ADR-016 adds exactly one more importer: the roots source bridge, for the neutral owned-read core (`ownedReadTransaction`) its `decide` runs on (its import shape is pinned below).
+  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "reported-child-mark.ts"), join("src", "roots-source-bridge.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
+  expect(readFileSync(join(root, "src/roots-source-bridge.ts"), "utf8").match(/import \{[^}]*\} from "\.\/session-mark-capture\.js"/)![0]).toBe('import { ownedReadTransaction, type TransactionContainment } from "./session-mark-capture.js"')
   expect(importers("session-mark-owner")).toEqual([])
   // Three readers of the private rows exist, all isolated and read-only: the retained Timeline projection (ARS-025), the family statistics owner
   // (ADR-013 rule 7) and the reference reader (ARS-024 section 7 inputs). None holds a writer, key access, a copy or a schema installer. Nothing but
