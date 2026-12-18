@@ -22,10 +22,18 @@ read (no new lookup).
 
 A **completed** `subagent` finish whose `result.metadata.sessionID` names a child reads that one child (`ctx.session.get`; its parent must be the
 actor and it must be local) and the Store writes one reported-child mark (ARS-023 D27 W1) only when X and the child are admitted in one snapshot, the
-child is X's non-fork child and the creation times agree. Any other outcome writes no mark and keeps the finish (W3); a failing mark insert rolls back
-its own savepoint and keeps the finish (W4). An **`error` finish never produces a child lookup or a reported-child mark**, whatever its metadata (W2,
-ADR-014 section 7 rule 1); it is still written, and, being the finish of an authored start, it may carry the **copied author mark** like any other
-finish. Progress events are never subscribed to (W7).
+child is X's non-fork child and the creation times agree. Any other outcome writes no mark and keeps the finish (W3).
+
+What happens when writing the mark itself fails depends on the cause (ADR-014 section 7 rule 2; `tests/reported-child-mark-native.test.ts`):
+
+| Failure while writing | Effect on the finish |
+| --- | --- |
+| The mark insert fails locally (a constraint or a bind) | The mark's own savepoint is rolled back. The finish and its copied marks are kept, with no reported-child mark (W4). |
+| A mandatory failure: disk full, I/O error, corruption or a busy database | The whole finish write fails exactly as it would without tracking: no finish row, no copy, no mark. |
+| The savepoint's own cleanup (`ROLLBACK TO` or `RELEASE`) fails | The whole finish is rolled back and the write fails with a fixed error that names no cause and no value. |
+
+An **`error` finish never produces a child lookup or a reported-child mark**, whatever its metadata (W2, ADR-014 section 7 rule 1). It is still
+written, and, being the finish of an authored start, it may carry the **copied author mark** like any other finish. Progress events are never subscribed to (W7).
 
 ## What may be stored, and where
 
@@ -62,9 +70,14 @@ revision's evidence.
      establish this flag, and this revision adds no instrument for it: the reviewer must supply an **independent** observation at the hook, retaining
      the boolean only and never the value. A true flag is a host-fact defect for the architect (the H15 revisit trigger); the call still never binds.
      Until that observation exists the flag item is unobserved, whatever the database shows.
-   - **S-C1e, database inspection** (stored facts, counts not values): one `finished` row with status `error` and the hook's key, **0 reported-child
-     marks on it** (the oracle names the row positively by key and status, not by a null lookup), and the copied author mark on it is permitted.
-     Also confirm no child lookup happened for it (the child is read only by a completed finish).
+   - **S-C1e, database inspection** (stored facts, counts not values): one `finished` row with status `error` and the hook's key, and **0
+     reported-child marks on it**. The oracle names the row positively by key and status, not by a null lookup. The copied author mark on that row
+     is permitted. The database shows only what was stored; it cannot show that no lookup took place, because a lookup leaves no row.
+   - **S-C1e, host-read observation** (separate, and not in this revision): for each genuine failure, count at the host the reads of the child
+     Session made between the call's start hook and its finish, by an observer independent of Loom's code. The expected count is zero. A child
+     that was never read cannot have produced a mark, and only this count shows that. This revision's own evidence is synthetic: the "W2" test in
+     `tests/session-marks-plugin-native.test.ts` counts reads of a fake host and expects none after an `error` finish, so it says nothing about a
+     stock host.
    - **S-C1e, downstream binding** (ARS-023 Part A/B consumer; not this revision, which has no consumer): the start is unbound, the outcome shows
      `error` and the child, where one exists, keeps its family note. Record it only where that consumer is present.
    - **S1**: new child, follow-up, follow-up to a running child, depth refusal, abort (record whether a Loom finish exists), Code Mode in the same
