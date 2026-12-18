@@ -61,7 +61,10 @@ class World {
   readonly getAs = new Map<string, string>()
   readonly noCreated = new Set<string>()
   placementDown = false
-  readonly hooks: { get?: (id: string) => void | Promise<void>; isLocal?: (id: string) => void; afterAnswer?: () => void } = {}
+  /** Each runs inside the dependency it names. `live` runs after the route's own `registry.live()` has been answered, with that answer unchanged. */
+  readonly hooks: { get?: (id: string) => void | Promise<void>; isLocal?: (id: string) => void; snapshot?: (id: string) => void; live?: () => void; afterAnswer?: () => void } = {}
+  /** The reporter itself is down: every report is recorded, then throws. */
+  reportThrows = false
   keyOn: boolean
   private slugs = 0
 
@@ -87,7 +90,7 @@ class World {
     } }
     // The route is given a tracing view of the SAME registry, store, history and source: every call is delegated, none is replaced.
     const registry: SessionRegistry = { ...this.registry,
-      live: () => { this.events.push("live"); return this.registry.live() },
+      live: () => { this.events.push("live"); const alive = this.registry.live(); this.hooks.live?.(); return alive },
       resolve: handle => { this.events.push("resolve"); return this.registry.resolve(handle) },
       current: handle => { this.events.push("current"); return this.registry.current(handle) },
       observe: () => { const observation = this.registry.observe(); this.events.push("observe"); queueMicrotask(() => this.events.push("tick")); return observation } }
@@ -98,8 +101,8 @@ class World {
       registry, entries, history, store, links,
       get: id => this.get(id),
       isLocal: async record => { this.calls.isLocal.push(record.id as string); this.events.push(`isLocal:${String(record.id)}`); this.hooks.isLocal?.(record.id as string); return !this.hidden.has(record.id as string) },
-      source: { snapshot: records => { const ids = records.map(record => record.id as string); this.calls.snapshots.push(ids); this.events.push(`snapshot:${ids.join(",")}`); return this.bridge.source.snapshot(records) } },
-      report: message => this.reported.push(message),
+      source: { snapshot: records => { const ids = records.map(record => record.id as string); this.calls.snapshots.push(ids); this.events.push(`snapshot:${ids.join(",")}`); for (const id of ids) this.hooks.snapshot?.(id); return this.bridge.source.snapshot(records) } },
+      report: message => { this.reported.push(message); if (this.reportThrows) throw new Error("reporter down /home/secret ses_leak") },
     })
     this.session(X, 1000)
     this.session(T, 1100)
@@ -502,6 +505,115 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       w.hooks.get = id => { if (id === T) w.abort.abort() }
       expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
       expect(w.calls.get).toEqual([X, T])
+      expect(w.calls.answer).toBe(0)
+      expect(w.reported).toEqual([])
+    })
+  })
+
+  describe("a reporter that throws never decides the answer or prevents the one `send`", () => {
+    test("X's own read refused by a foreign transaction: the unavailable body is sent once and the route does not reject", async () => {
+      const w = new World()
+      w.reportThrows = true
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      w.db.exec("BEGIN")
+      try {
+        expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      } finally { w.db.exec("ROLLBACK") }
+      expect(w.reported).toEqual([ENTRY_ROUTE_FAILED_MESSAGE]) // it was asked, and it threw
+      expect(w.calls.get).toEqual([])
+      expect(w.calls.answer).toBe(0)
+    })
+
+    test("a dependency that throws inside X's admission: the unavailable body is sent once, with no later read", async () => {
+      const w = new World()
+      w.reportThrows = true
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      w.hooks.isLocal = id => { if (id === X) throw new Error("path check down /home/secret") }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.reported).toEqual([ENTRY_ROUTE_FAILED_MESSAGE])
+      expect(w.calls.get).toEqual([X])
+      expect(w.calls.ownerRead).toBe(1)
+      expect(w.calls.answer).toBe(0)
+    })
+
+    test("t's boundary read fails and the reporter throws: X's valid answer is still released, with the control and its label withheld, and t is not read", async () => {
+      const w = new World()
+      w.reportThrows = true
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      const real = w.store.ownerRead.bind(w.store)
+      let reads = 0
+      w.store.ownerRead = <U>(read: () => U): U => { if (++reads === 2) throw new Error("not free /home/secret ses_leak"); return real(read) }
+      let sent: ReturnType<typeof parse>
+      try { sent = parse(await w.open(handle, entry)) } finally { w.store.ownerRead = real }
+      expect(w.reported).toEqual([ENTRY_ROUTE_FAILED_MESSAGE])
+      expect(w.calls.get).toEqual([X])
+      expect(w.calls.answer).toBe(1)
+      expect(sent.session).toEqual({ handle, title: titleOf(X) })
+      expect(sent.entry).toMatchObject({ kind: "answer", reason: "TTL fits our clock", question: null, text: null })
+    })
+
+    test("an owner method that fails and a reporter that throws: the unavailable body is sent once", async () => {
+      const w = new World()
+      w.reportThrows = true
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      w.hooks.afterAnswer = () => { throw new TypeError("entry question link: /home/secret ses_leak") }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.reported).toEqual([ENTRY_ROUTE_FAILED_MESSAGE])
+    })
+  })
+
+  describe("the lifetime is checked in every microtask gap of the route (typescript-async: each `await` and each async return)", () => {
+    test("a dependency that throws because the lifetime already ended reports nothing, even to a reporter that would throw", async () => {
+      const w = new World()
+      w.reportThrows = true
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      w.hooks.isLocal = id => { if (id === X) { w.abort.abort(); throw new Error("path check down /home/secret") } }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.reported).toEqual([]) // the reporter was never asked
+      expect(w.calls.ownerRead).toBe(1)
+      expect(w.calls.answer).toBe(0)
+    })
+
+    test("an abort queued as X's admission returns: t's boundary is not taken, t is not read, the owner method is not called", async () => {
+      const w = new World()
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      // Queued while `admit` is still running, so it runs BEFORE the route resumes from `await admit(...)`.
+      w.hooks.snapshot = id => { if (id === X) queueMicrotask(() => w.abort.abort()) }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.calls.ownerRead).toBe(1) // X's own; the asker's boundary is never taken
+      expect(w.calls.get).toEqual([X])
+      expect(w.calls.answer).toBe(0)
+      expect(w.reported).toEqual([])
+    })
+
+    test("an abort queued as t's admission returns: the owner method is not called", async () => {
+      const w = new World()
+      const answer = w.answer(X, w.ask(T, X).id)
+      const { handle, entry } = w.request(answer)
+      w.hooks.snapshot = id => { if (id === T) queueMicrotask(() => w.abort.abort()) }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.calls.get).toEqual([X, T])
+      expect(w.calls.answer).toBe(0)
+      expect(w.reported).toEqual([])
+    })
+
+    test("an abort queued as the preparation's last check passes (it ends the async function, so the route resumes a tick later): the owner method is not called", async () => {
+      const w = new World()
+      const claim = w.store.record(actor(X), undefined, { kind: "claim", statement: "cached" }, { provenance: "explicit", author: w.ev(X) })
+      const { handle, entry } = w.request(claim)
+      // Armed once X's snapshot is taken: the next `live()` is the preparation's check right after `await admit(...)`. The abort is queued there, after that check.
+      let armed = false
+      w.hooks.snapshot = () => { armed = true }
+      w.hooks.live = () => { if (armed) { armed = false; queueMicrotask(() => w.abort.abort()) } }
+      expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(armed).toBe(false) // the hook really fired at that check
+      expect(w.calls.get).toEqual([X])
       expect(w.calls.answer).toBe(0)
       expect(w.reported).toEqual([])
     })

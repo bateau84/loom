@@ -40,10 +40,11 @@ import type { Store } from "./store.js"
  * failing owner method give the one unavailable body, and nothing decided in a read that crossed an `await` after its guard is sent.
  *
  * Aborted lifetime. A lifetime that ended anywhere in the route leaves nothing decided to send: the body is the unavailable one, no later read is
- * taken (not even for t), and the owner method is not called. A `send` that throws is ignored: the connection is gone.
+ * taken (not even for t), and the owner method is not called. The lifetime is checked right after every `await` of the route, the returns of its own
+ * async steps included, because each is a microtask gap. A `send` that throws is ignored: the connection is gone.
  *
  * Diagnostics. A dependency that THREW (the Store's owned read, the path check, the placement snapshot, the owner method) reports one fixed message
- * and nothing it threw, only while the lifetime is live. A refusal is not a failure and reports nothing: a `get` that rejected, a record that is not
+ * and nothing it threw, only while the lifetime is live. A reporter that throws is ignored: it never changes the answer or prevents the one `send`. A refusal is not a failure and reports nothing: a `get` that rejected, a record that is not
  * X's, a path or placement that did not admit it.
  */
 
@@ -88,7 +89,13 @@ export function createEntryRouteOwner(deps: Readonly<{
 }>): EntryRouteOwner {
   const { registry, entries, history, store, source, links } = deps
   const live = () => registry.live()
-  const diagnose = () => { if (live()) deps.report(ENTRY_ROUTE_FAILED_MESSAGE) }
+  /**
+   * A report never decides the answer. It runs inside `catch` blocks and on the way to the one `send`, so a reporter (or a lifetime check) that throws
+   * must not leave them: the answer in hand, valid or unavailable, is still sent exactly once.
+   */
+  const diagnose = () => {
+    try { if (live()) deps.report(ENTRY_ROUTE_FAILED_MESSAGE) } catch { /* the answer does not depend on being reported */ }
+  }
   const unavailable: Prepared = Object.freeze({ kind: "body", body: ENTRY_UNAVAILABLE_BODY })
 
   /**
@@ -136,8 +143,10 @@ export function createEntryRouteOwner(deps: Readonly<{
     const { boundary, asked } = first
 
     // 3. X. Not admitted ends the route: no probe of the question's Session, no owner method.
+    // Every `await` is a gap in which the lifetime can end, and so is the return of an async function: the lifetime is checked again at once, before the
+    // next read (t's boundary) is taken.
     const viewer = await admit(x)
-    if (viewer === undefined) return unavailable
+    if (viewer === undefined || !live()) return unavailable
 
     // 4. The question's slot.
     let question: EntryQuestionInput["question"]
@@ -174,7 +183,8 @@ export function createEntryRouteOwner(deps: Readonly<{
       try {
         const prepared = await prepare(handle, entry)
         // No `await` from here to `send`.
-        body = prepared.kind === "body" ? prepared.body : release(prepared)
+        // The lifetime is checked again at the resumption of this `await`, before the owner method (which issues) is called.
+        body = prepared.kind === "body" ? prepared.body : live() ? release(prepared) : ENTRY_UNAVAILABLE_BODY
       } catch { diagnose(); body = ENTRY_UNAVAILABLE_BODY }
       try { send(body) } catch { /* The connection is gone; there is nothing left to hand over. */ }
     },
