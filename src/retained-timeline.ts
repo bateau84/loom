@@ -204,6 +204,16 @@ export class RetainedTimeline {
     return body === undefined ? { status: later ? "interrupted" : "unavailable" } : { status: "page", body }
   }
 
+  /**
+   * The outcome of a request whose Store snapshot was refused BEFORE any read (a transaction that is not ours, a latched bridge, an unclosable snapshot): the
+   * release block's own decision over a failed L_f with X's loss and generation first, exactly as `page` decides a failed read, but without running any Store
+   * statement. `reads.owner`, `generations`, `after` and the other inputs are the same ones `page` takes; no page can result.
+   */
+  unread(input: TimelineInput): Exclude<TimelineAnswer, { status: "page" }> {
+    this.check(input)
+    return { status: this.failedRead(input).status }
+  }
+
   private check(input: TimelineInput) {
     if (!Number.isSafeInteger(input.boundary) || input.boundary < 0) caller("the boundary is not a ledger position")
     if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > this.limits.page) caller(`the limit is not 1 to ${this.limits.page}`)

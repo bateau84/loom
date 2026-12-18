@@ -441,6 +441,11 @@ export class EngineeringHistory {
    */
   sessionTimelineCandidates(input: { session: string; boundary: number; tracking: boolean }) { return this.retainedTimeline.candidates(input) }
   /**
+   * Owner-only, isolated: the outcome of a Timeline request whose Store snapshot was refused before any read, decided by the release block with no Store
+   * statement at all (ARS-025 section 4.1, 5b and step 6). NOT ACTIVATED. See `RetainedTimeline.unread`.
+   */
+  sessionTimelineUnread(input: TimelineInput) { return this.retainedTimeline.unread(input) }
+  /**
    * Owner-only, isolated (ARS-025 sections 3 and 4.1): one merged fact and note page of a Session's retained Timeline, with its dispatch
    * outcomes, reported recipients and continuation, over one Store snapshot. NOT ACTIVATED: no route calls it; the owner supplies the
    * admission, family, lookup and generation inputs. See `RetainedTimeline.page`.
