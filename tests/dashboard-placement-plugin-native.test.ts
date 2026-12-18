@@ -89,6 +89,56 @@ test("a latch of the bound reader is reported once, through the plugin, with the
   } finally { warnings.mockRestore(); await w.close() }
 })
 
+// A reader whose engine probe failed is bound already latched, with the original fixed reason in `engine.failure`, and every read of it says only "latched".
+const PLACEMENT_LINE = /Dashboard placement admission/
+const said = (warnings: { mock: { calls: unknown[][] } }) => warnings.mock.calls.map(call => String(call[0])).filter(message => PLACEMENT_LINE.test(message))
+const NO_LEAK = /ses_|title of|tool-help|\/tmp|\/home|CANARY/
+
+test("a reader bound already latched is reported once, at binding, with its original code; empty and later requests, and the bridge's own 'latched', add nothing", async () => {
+  const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  let world: Awaited<ReturnType<typeof openRouteAssembly>> | undefined
+  try {
+    world = await openRouteAssembly({ hostVersion: "2.5.1", latchedAtStart: "close-failed" })
+    const w = world
+    const rail = async () => JSON.parse((await send(out => w.routes.rail(undefined, out)))[0]!)
+    const line = "Loom: Dashboard placement admission unavailable (close-failed)"
+    // At binding, before any request.
+    expect(said(warnings)).toEqual([line])
+    // Empty requests never read the reader.
+    for (let i = 0; i < 3; i++) expect(await rail()).toEqual({ status: "unavailable" })
+    expect(w.reader.reads).toEqual([])
+    expect(said(warnings)).toEqual([line])
+    // A request that names Sessions does read it, and it answers "latched": the bridge's own latch report is the same line's second saying, so it is not said.
+    for (const id of ["ses_a", "ses_b"]) w.session({ id, created: 1, title: `title of ${id}`, updated: 100 })
+    for (let i = 0; i < 3; i++) expect(await rail()).toEqual({ status: "unavailable" })
+    expect(w.reader.reads.length).toBeGreaterThan(0)
+    expect(said(warnings)).toEqual([line])
+    // Disposal says nothing more.
+    await w.close(); world = undefined
+    expect(said(warnings)).toEqual([line])
+    expect(JSON.stringify(warnings.mock.calls)).not.toMatch(NO_LEAK)
+  } finally { warnings.mockRestore(); await world?.close() }
+})
+
+test("a reader latched at birth with a value that is not a closed reason word is said as internal-error, and a reader that is not latched, or only unavailable, says nothing at binding", async () => {
+  const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const odd = await openRouteAssembly({ hostVersion: "2.5.1", latchedAtStart: "CANARY_/home/secret/ses_leak" })
+    try { expect(said(warnings)).toEqual(["Loom: Dashboard placement admission unavailable (internal-error)"]) } finally { await odd.close() }
+    warnings.mockClear()
+    const clean = await openRouteAssembly({ hostVersion: "2.5.1" })
+    try {
+      clean.reader.unavailable = true
+      // Nothing to place needs only a source that is ready, and it is: an empty page, with no read and no line.
+      for (let i = 0; i < 2; i++) expect(JSON.parse((await send(out => clean.routes.rail(undefined, out)))[0]!)).toMatchObject({ status: "ok", empty: true })
+      clean.session({ id: "ses_a", created: 1, title: "title of ses_a", updated: 100 })
+      for (let i = 0; i < 2; i++) expect(JSON.parse((await send(out => clean.routes.rail(undefined, out)))[0]!)).toEqual({ status: "unavailable" })
+      expect(said(warnings)).toEqual([])
+    } finally { await clean.close() }
+    expect(JSON.stringify(warnings.mock.calls)).not.toMatch(NO_LEAK)
+  } finally { warnings.mockRestore() }
+})
+
 test("the owner gives the placement source the host's own version and channel labels, untouched, and nothing else of the host", async () => {
   for (const [hostVersion, hostChannel] of [["2.5.1", "latest"], ["2.6.1", "latest"], ["2.6.1", "beta"], ["2.6.0", undefined]] as const) {
     const owners: Array<Parameters<PlacementStarter>[0]> = []

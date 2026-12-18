@@ -40,7 +40,9 @@ export type NativeSpec = { id: string; created: number; parentID?: string; title
   /** The time the Session was archived. */
   archived?: number }
 
-export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string } = {}) {
+export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string
+  /** The reader binds ALREADY latched, with this as its original `engine.failure` (a failed probe at birth); every read of it then says "latched". */
+  latchedAtStart?: string } = {}) {
   const natives = new Map<string, NativeSpec>()
   /** Everything the placement reader (the host's database) was asked, so a test can say what it did NOT do. */
   const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>(), unavailable: false, disposed: 0, latch: undefined as string | undefined }
@@ -53,6 +55,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
   })
   const placementOf = (ids: readonly string[]): PlacementResult => {
     reader.reads.push([...ids])
+    if (options.latchedAtStart !== undefined) return { available: false, reason: "latched", latched: true, evidence: {} }
     if (reader.latch !== undefined) return { available: false, reason: reader.latch as never, latched: true, evidence: {} }
     if (reader.unavailable) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !reader.placed.has(id)).map(id => {
@@ -62,7 +65,8 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
     return { available: true, rows, evidence: {} }
   }
   const scripted = {
-    state: () => reader.disposed > 0 ? "disposed" : "ready", engine: {}, dispose: () => { reader.disposed++ },
+    state: () => reader.disposed > 0 ? "disposed" : options.latchedAtStart === undefined ? "ready" : "latched",
+    engine: options.latchedAtStart === undefined ? {} : Object.freeze({ failure: options.latchedAtStart }), dispose: () => { reader.disposed++ },
     read: (ids: readonly string[]) => placementOf(ids),
     readLookup: () => { reader.lookups++; throw new Error("the fingerprint lookup is disabled in this composition") },
     readRecipients: () => { reader.recipients++; throw new Error("the reported-recipient lookup is disabled in this composition") },
