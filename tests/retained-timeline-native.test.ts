@@ -12,7 +12,7 @@ import { stoppedAnswer, type TimelineAnswer, type TimelineInput, type TimelinePa
 import { installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { createSessionRegistry, type Evidence, type IssueOutcome, type MarksSince } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
-import { Store, type SQL } from "../src/store.js"
+import { Store, type RetirableSQL, type SQL } from "../src/store.js"
 import { rawRow } from "./helpers/retained-owner.js"
 
 // ARS-025 sections 3, 4.1 (from step 5a) and 5, over a REAL Store: real mark capture, real ledger rows, the real retained-journal fact rule, the
@@ -36,6 +36,11 @@ const callData = (phase: "started" | "finished", id: string, extra: Record<strin
 
 type Admitted = { handle: string; subject: TimelineSubject }
 const ioFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_IOERR", errno: 10 })
+/**
+ * Test-only boundary for a MALFORMED host result. `CandidateIdentity.status` is `"completed"` alone (a failed call is never a candidate), so a
+ * result naming any other status cannot be built through the type. The cast is confined here: the code under test must still bind nothing for it.
+ */
+const malformedStatus = (identity: CandidateIdentity, status: string): CandidateIdentity => ({ ...identity, status } as unknown as CandidateIdentity)
 
 let world: World
 /** One disposable Store with the private mark tables, the real registry for every Session of the case, and what the native host would supply. */
@@ -49,7 +54,9 @@ class World {
   failRun: ((sql: string, params: unknown[]) => boolean) | undefined
   /** A statement matching this fails as a whole: the snapshot's own SAVEPOINT, for instance. */
   failExec: RegExp | undefined
-  readonly connection: SQL = {
+  /** Retirable like the production adapter: since the shared containment (ADR-014 F3a) a Store carries mark capture only over an adapter that can retire. */
+  readonly connection: RetirableSQL = {
+    retire: () => this.raw.retire(),
     get inTransaction() { return world.raw.inTransaction },
     exec: sql => { if (this.failExec?.test(sql)) throw ioFailure(); return this.raw.exec(sql) },
     prepare: sql => {
@@ -117,9 +124,9 @@ const open = (options: { marks?: boolean } = {}) => new World(options)
 const claim = (w: World, seconds: number, statement: string, fp = CURRENT, session = X) =>
   at(seconds, () => w.store.record(actor(session), undefined, { kind: "claim", statement }, { provenance: "explicit", author: ev(fp) }))
 /** One call: a start at `seconds`, its paired finish a second later and, when a child is named, the reported-child mark the dispatch capture writes. */
-function call(w: World, seconds: number, id: string, child?: { id: string; fp?: number }, startOver: Record<string, unknown> = {}) {
+function call(w: World, seconds: number, id: string, child?: { id: string; fp?: number }, startOver: Record<string, unknown> = {}, finishOver: Record<string, unknown> = {}) {
   const started = at(seconds, () => w.store.startObservation(actor(X), callData("started", id, startOver), { author: ev(CURRENT) }))
-  const finished = at(seconds + 1, () => w.store.finishObservation(actor(X), callData("finished", id), true, true, { copy: true }))!
+  const finished = at(seconds + 1, () => w.store.finishObservation(actor(X), callData("finished", id, finishOver), true, true, { copy: true }))!
   if (child) reportedChildMark(w, finished.id, child.fp ?? 21)
   w.reports.set(`call-${id}`, child?.id ?? null)
   return { started, finished }
@@ -357,7 +364,7 @@ describe("exact call control, repeated calls and the lifetime of the reported ch
       // A result that names a candidate by anything but its full identity binds nothing: here the second call's status is not the finish's.
       const b = w.boundary()
       const wrong = page(ask(w, { reads: { owner: { status: "admitted", lifetime: w.x.handle }, family: { status: "ok", members: w.members },
-        lookups: w.lookups(b, identity => identity.callId === "call-b" ? { ...identity, status: "error" } : identity) } }))
+        lookups: w.lookups(b, identity => identity.callId === "call-b" ? malformedStatus(identity, "error") : identity) } }))
       expect(startOf(wrong).map((_, i) => dispatchOf(wrong, i).reported_recipient?.handle ?? null)).toEqual([w.children.get("ses_c")!.handle, null])
       // The unbound call's child is back in the sequence, in its own place by creation time.
       expect(notes(wrong).map(n => n.child.handle)).toEqual([w.children.get("ses_d")!.handle, w.children.get("ses_e")!.handle])
@@ -387,6 +394,24 @@ describe("exact call control, repeated calls and the lifetime of the reported ch
       const body = page(ask(w))
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
       expect(notes(body)).toHaveLength(1)
+    } finally { w.close() }
+  })
+
+  test("a failed call stays visible with its error and is never attributed: with every mark present it is no candidate and its child keeps the note; a completed call beside it still binds", () => {
+    const w = open()
+    try {
+      w.admitX()
+      call(w, 10, "a", { id: "ses_c" }, {}, { status: "error" }); call(w, 20, "b", { id: "ses_d" })
+      w.addChild("ses_c", ms(10.5)); w.addChild("ses_d", ms(20.5))
+      const b = w.boundary()
+      // The base selection offers the host exactly one candidate, the completed call: a failed call is never asked about.
+      const offered = w.hist.sessionTimelineCandidates({ session: X, boundary: b, tracking: true })
+      expect(offered.status === "available" && offered.candidates.map(identity => identity.callId)).toEqual(["call-b"])
+      const body = page(ask(w, { boundary: b }))
+      expect(startOf(body).map((_, i) => dispatchOf(body, i))).toEqual([
+        { outcome: "error", reported_recipient: null },
+        { outcome: "completed", reported_recipient: { handle: w.children.get("ses_d")!.handle, title: "Title of d" } }])
+      expect(notes(body).map(n => n.child.handle)).toEqual([w.children.get("ses_c")!.handle])
     } finally { w.close() }
   })
 

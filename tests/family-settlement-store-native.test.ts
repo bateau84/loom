@@ -67,8 +67,8 @@ function factsAt(l: Ledger, id: string, boundary: number): EligibleFact[] {
   throw new Error("the journal did not end")
 }
 function eligibleFact(fact: JournalFact): EligibleFact {
-  if (fact.kind === "skill-loaded") return { id: fact.record_id, agent: fact.agent, kind: "skill-loaded", skill: String(fact.fields.skill), action_id: null, node_id: null, action_title: null, registered_content_present: null }
-  return { id: fact.record_id, agent: fact.agent, kind: "other" }
+  if (fact.kind === "skill-loaded") return { id: fact.record_id, agent: fact.agent, attribution: "attributed", kind: "skill-loaded", skill: String(fact.fields.skill), action_id: null, node_id: null, action_title: null, registered_content_present: null }
+  return { id: fact.record_id, agent: fact.agent, attribution: "attributed", kind: "other" }
 }
 
 /** What the owner does for a family answer: ONE synchronous Loom snapshot, one boundary, and a view that reads only through it. */
@@ -132,12 +132,12 @@ describe("the final snapshot over a real Loom Store", () => {
     expect(o.factsAsked).toEqual(["ses_root", "ses_a", "ses_b", "ses_b1"])
     const contributor = (s: { session: QualifiedSession; facts: EligibleFact[] }): Contributor => ({ session: s.session, facts: s.facts })
     const tally = consolidateStatistics({
-      selected: contributor(result.selected), budget: 1_000,
+      selected: contributor(result.selected), budget: 1_000, tracking: false,
       descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
     })
     expect(tally.status === "subtotal" && tally.counted_sessions).toBe(4)
     const tools = tally.status === "subtotal" ? tally.figures.tools : undefined
-    expect(tools).toMatchObject({ state: "counted", skill_loads: 6 }) // 2 + 1 + 2 + 1, each fact once
+    expect(tools).toMatchObject({ state: "counted", recorded: { skill_loads: 6 } }) // 2 + 1 + 2 + 1, each fact once; tracking is off, so one `recorded` partition holds them all
   })
 
   test("more than 50 members: every one is decided and read at the single boundary", async () => {
@@ -262,7 +262,7 @@ describe("nothing private is released", () => {
     const result = answer(settled(walked, o))
     const contributor = (s: { session: QualifiedSession; facts: EligibleFact[] }): Contributor => ({ session: s.session, facts: s.facts })
     const tally = consolidateStatistics({
-      selected: contributor(result.selected), budget: 1_000,
+      selected: contributor(result.selected), budget: 1_000, tracking: false,
       descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
     })
     // What the owner would release is the tally's figures. Its members are qualified identities, which are opaque here (`q1`...), never native IDs.

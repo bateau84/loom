@@ -128,7 +128,7 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
   })
 
   test("it feeds the tally: a subtotal over exactly the members supplied, and the unavailable result gives own figures only", async () => {
-    const load = (id: string): EligibleFact => ({ id, agent: "worker", kind: "skill-loaded", skill: "review", action_id: null, node_id: null, action_title: null, registered_content_present: null })
+    const load = (id: string): EligibleFact => ({ id, agent: "worker", attribution: "attributed", kind: "skill-loaded", skill: "review", action_id: null, node_id: null, action_title: null, registered_content_present: null })
     const w = world(familyRows(), { facts: id => [load(`${id}-1`), load(`${id}-2`)] })
     const result = supplied(await w.walk(FAMILY.root))
     // The settlement is already the tally's input: the same two keys, nothing renamed, nothing added.
@@ -136,14 +136,14 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
     const answer = consolidateStatistics({
       selected: contributor(result.selected),
       descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
-      budget: 1_000,
+      budget: 1_000, tracking: false,
     })
     expect(answer.status === "subtotal" && answer.counted_sessions).toBe(6) // the root and its five eligible descendants
     expect(answer.status === "subtotal" && answer.omission).toBe("not-established")
 
     const over = world(fanOut("ses_p", FAMILY_CHILD_LIMIT + 1))
     const unavailable = await over.walk("ses_p")
-    const own = consolidateStatistics({ selected: { session: q("ses_p@g1"), facts: [load("own-1")] }, descendants: { status: "unavailable" }, budget: 1_000 })
+    const own = consolidateStatistics({ selected: { session: q("ses_p@g1"), facts: [load("own-1")] }, descendants: { status: "unavailable" }, budget: 1_000, tracking: false })
     expect(unavailable).toEqual({ status: "unavailable" })
     expect(over.snapshots).toBe(0) // an unavailable walk opens no snapshot and reads no fact
     expect(own.status).toBe("selected-only") // never a prefix of the family
