@@ -9,6 +9,13 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+**Update**: Operator decision `9d6784a9` replaces the investigation-only
+family direction (`caeaf386`, not its title rule) with [bounded child
+navigation and reported recipients](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+[qualified inclusive statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+and [forward generation separation](../requirements/learning-retrospectives/br-013-separate-session-generations.md).
+Updated both indexes. No historical identity backfill or delivery claim.
+
 **Update**: After testing `168b104d`, the operator moved child discovery
 from menu and header into the [parent Timeline](../requirements/learning-retrospectives/br-010-layered-engineering-history.md)
 and required [combined statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md),

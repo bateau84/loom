@@ -7,8 +7,11 @@ Two calls to one child remain two calls, but its work counts once in
 [family statistics (BR-012)](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md).
 Family alone cannot identify a call. These are accepted targets under
 [progressive navigation (QS-006)](../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
-Family D (`caeaf386-af94-4036-bb21-aa24f9c8f7dc`) authorizes investigation
-only, not deployment, new retention or weaker coverage.
+Above 2,000 raw immediate children, a branch can become unreachable;
+above 20,000 raw traversal rows, only that combined answer is lost.
+A reported recipient is not proof of delivery. [Recreated Sessions
+stay separate (BR-013)](../requirements/learning-retrospectives/br-013-separate-session-generations.md);
+the forward guarantee does not establish missing historical identity.
 
 **Status:** Draft requirements authored against the user-accepted architecture in [PR #233](https://github.com/bateau84/loom/pull/233), for independent requirements assessment. No requirements are claimed implemented. The concept's independent architecture GO does not constitute implementation or requirements acceptance.
 
@@ -50,6 +53,8 @@ There is **no automatic skill/agent/directive mutation**, no built-in directive 
 - [BR-008 — Persist revisable evaluation history](../requirements/learning-retrospectives/br-008-persist-revisable-evaluation-history.md)
 - [BR-009 — Present controlled system-improvement recommendations](../requirements/learning-retrospectives/br-009-present-controlled-system-improvements.md)
 - [BR-010 — Navigate layered engineering history](../requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+- [BR-012 — Consolidate recorded Session statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+- [BR-013 — Keep recreated Sessions separate](../requirements/learning-retrospectives/br-013-separate-session-generations.md)
 
 ## Quality Scenarios
 
