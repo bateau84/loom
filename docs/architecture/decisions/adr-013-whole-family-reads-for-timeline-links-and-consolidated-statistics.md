@@ -1,514 +1,509 @@
 ---
 type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
-description: "The local site establishes a Session's immediate children with one unpaged native list call per request ({ project, parentID, limit: C + 1 }), which the pinned OpenCode source answers with one SQLite statement, and with no directory filter, cursor or cache. Every row is admitted (real path, ADR-011 placement, B1 journal eligibility) before anything is counted, placed or shown. That gives the Timeline the complete eligible family set with native creation times, paged together with the parent's events, and lets inclusive statistics, team counts included, be walked over eligible descendants at any depth in one Loom snapshot. A family read above a fixed ceiling gets the single unavailable answer. No database column, retention, delay or access change is added. One owner decision is needed: whether that ceiling bit is acceptable."
+description: "Candidate W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), one SQLite statement at the pins, admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Timeline pages bind the exact ordered occurrences already shown and either carry family notes for the whole chain or never do. Session handles are sealed to (native ID, creation time), with no table or cap. Inclusive figures are always a qualified subtotal walked over eligible descendants. Facts recorded before a Session's current creation time are not attributed to it. Root-rail churn gaps get a stable-order fix that needs the designer's choice of order. Family A (the ceiling signal) and Dispatch A are pending operator choices; no source permission is added."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, second revision. Blocked for implementation on one owner
-decision (U1 in "Decision needed"). Not implemented, not reviewed, not
-qualified. Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`.
+**Status:** Proposed, third revision. W is a **candidate**, not an approved
+direction. Implementation is blocked on the operator's pending **Family A**
+choice (see "Decision needed"); nothing here assumes it. **Dispatch A** is a
+separate pending operator choice, owned by another architect. Not
+implemented, not reviewed after this revision, not installed. Loom Action
+`e3d57090-6332-4e77-9edf-b81ef452a3a5`.
 
-**Authorities.** Requirements amendment `6cae1e8b` (BR-010 and BR-012, branch
-`requirements/parent-dispatch-e3d57090`) and design DS-004 at exactly
-`8cb7dcb7` (branch `design/parent-dispatch-e3d57090`). Both follow the
-operator's test of the published `168b104d`. The earlier DS-004 amendment
-`3fec195`, with its header child list and separate counts, is **not** used.
-The two commits are siblings on `168b104d`; this branch contains `6cae1e8b`
-only, so a DS-004 link below opens an older file, and the citations are to
-`8cb7dcb7`.
+**Authorities.** Requirements `6cae1e8b` (BR-010, BR-012) and DS-004 at exactly
+`8cb7dcb7`, not `3fec195`. The two commits are siblings on `168b104d`; this
+branch contains `6cae1e8b` only, so a DS-004 link opens an older file and the
+citations are to `8cb7dcb7`. U2 is settled by the caller: inclusive figures
+are **always a qualified subtotal**, never a recorded total.
 
-**Scope.** This decision covers one dependency of the amendment: which
-Sessions are a Session's eligible family, when each child was created, and how
-inclusive statistics are counted over that family beyond 50 rows. How a
-dispatch tool call is identified or bound to a child is decided separately by
-another architect. This decision only defines the family set that decision
-draws on, and the rule for children it does not bind.
+**What this revision answers.** Critic QA `633a3ce4` (fail: changes required,
+"Preserve W as candidate"), concerns `b46d4a08` and `dbcc014c`, designer
+concern `ea893694`, reviewer Q-W assessment `955b4a80` (inconclusive overall)
+and concern `5e23af2e` (deletion and recreation of a native ID). The earlier
+findings it builds on still stand: ADR-009's impossibility proof, Q1
+`8d6bfc56`, QA `e96de78c` and concern `ae160211`. They govern every
+cursor-paged read, including the rail.
 
-**What changes for earlier records.** This decision supersedes the child-list
-and walk mechanics of the unmerged ADR-009 drafts (branch
-`arch/adr-009-family-d-investigation-e3d57090`, `6207e92`). Their
-impossibility argument, Q1 (`8d6bfc56`) and critic QA `e96de78c` still govern
-every cursor-paged read, including the catalog. It also recommends closing
-the Option D investigation (owner decision `caeaf386`), because nothing D
-offers is still needed.
+**Scope.** This decision covers family membership, creation time, Timeline
+family notes and their paging, inclusive statistics, Session handles as far
+as family reachability needs them, and root-rail paging. It does not decide
+dispatch identity or binding.
 
 # Read each parent's whole child list in one native call per request
 
 ## Decision
 
-**The family read.** Whenever an answer needs a Session's immediate children,
-the dashboard owner makes **one** native call, F:
+**The family read.** When an answer needs a Session X's immediate children,
+the owner makes one native call, F:
 
 ```text
 F(X) = ctx.session.list({ project: <owner project>, parentID: X, limit: C + 1 })
 ```
 
-The call has no `directory`, no `cursor` and no `order`, and nothing is kept
-after the answer. At the OpenCode pins F is a single SQLite statement (see
-"Evidence"). If it returns at most C rows, those rows are X's whole set of
-children in the project at one instant. If it returns C + 1 rows, X's family
-is **over the ceiling**.
+The call has no `directory`, `cursor` or `order`, and nothing from it is kept
+after the answer. At the pins F is one SQLite statement (see "Evidence").
+With at most C rows, F is X's whole child set in the project at one instant.
+With C + 1 rows, X is **over C**.
 
-Before a row can affect anything that is shown, counted, placed or continued,
-it passes, in this order:
-1. same project and parent, or the whole read fails;
+Every row is admitted before it can affect anything shown, placed, continued
+or counted, in this order:
+1. same project and parent, or the read fails;
 2. `sessionIsLocal` (real path);
 3. ADR-011 placement, in snapshots of at most 50 IDs taken after F;
-4. B1 journal eligibility, decided in the answer's one Loom snapshot.
+4. B1, decided in the answer's one Loom snapshot.
 
-The rows that pass are the **eligible family** E(X). Each is held with its
-native `time.created` for the length of the request.
+The result is X's **eligible family** E(X). Each member is identified by its
+**incarnation**, the pair (native ID, native `time.created`), never by its ID
+alone (see "Identity across deletion").
 
-The same read serves three answers:
+**Uses.**
+1. **Family notes (BR-010, DS-004).** Every member of E(X) that no call in
+   this read links to gets one **Child Session created** note at its creation
+   time, or under **Time unknown** if that time is not comparable. Notes are
+   paged together with X's events as one ordered sequence (rules 4 and 5).
+   The current sources give historical tool facts no child ID, so in retained
+   history every eligible child gets a note, whatever Dispatch A decides
+   about new evidence.
+2. **Inclusive statistics (BR-012).** A walk over eligible descendants at any
+   depth feeds one EngineeringHistory snapshot. The result is always shown as
+   **Subtotal · counted Sessions only** (U2).
+3. **Root rail.** `parentID: null` is used, so children are never listed and
+   missing parents are never promoted. A Session whose parent was deleted
+   keeps its `parent_id` and stays off the rail. Paging is covered by rule 9.
 
-1. **Family notes in the parent Timeline (BR-010, DS-004 "Dispatch and family
-   navigation").** Every eligible immediate child that no call links to
-   anywhere in this read gets one **Child Session created** note at its native
-   creation time. A child without a comparable creation time gets a
-   **Child Session · placement unknown** note in the **Time unknown** group.
-   Notes and the parent's events are paged as one sequence, so more than 50
-   children are spread over the Timeline pages with no header list and no
-   cutoff at 50. A parent with no events still gets pages for its notes.
-   Which calls link to which child is the dispatch decision's output. Under
-   the research result that historical tool facts carry no child ID, every
-   eligible child in retained history appears as a family note.
-2. **Inclusive statistics (BR-012, DS-004 "Recorded activity across the
-   family").** A walk in level order from the selected Session reads each
-   eligible node's children with F. It descends only through eligible
-   children and never bridges. Every figure is then decided over the selected
-   Session's facts and its eligible descendants' facts in one EngineeringHistory
-   snapshot at one boundary: tool and load measures, team entries by agent and
-   every breakdown. Each Session and each fact is counted once, and loaded
-   pages play no part.
-3. **Roots-only rail (BR-010, DS-004 item 2).** The catalog keeps ADR-004's
-   step paging but reads `{ project, parentID: null }`, which OpenCode defines
-   as "only root sessions". A fork has no parent and is therefore a root. A
-   Session whose parent is missing keeps its `parent_id`, so it is not
-   promoted ("Missing parent data is not root evidence").
-
-**Why.** The ADR-009 drafts paged the child list 50 rows at a time, which
-brought in Q1's reorder, skip and continuation hazards and QA `e96de78c`'s
-prefix conflict. The pinned source shows that `limit` has no maximum and that
-one call is one statement, so a whole child list can be read in one call.
-ADR-011 settles workspace placement, which was Option D's blocker. What
-remains is the trade-off ADR-009 proved unavoidable: bounded work, every
-eligible child, and no dependence on unshown rows cannot all hold. This
-decision spends it on one fixed ceiling per family read, set far above
-observed family sizes. No index, retention, lag or database column is added.
-
-**Example.** A top-level investigation has 70 subagent children and one fork.
-The fork is listed in the rail as a root; the children are not. The
-investigation's Timeline pages contain its own events and, among them, a family
-note for each of the 70 children that no call links to, at their creation
-times. A seventy-first child running in another directory is read and
-dropped, and no page, continuation or figure changes because of it. At the
-top, **This Session and eligible descendants** combines the investigation's
-facts with those of the 70 children and their 12 grandchildren. That covers
-every measure, the team entries by agent (including an agent seen only in a
-grandchild) and every skill-load breakdown. Opening a child starts a new read
-rooted there.
+**Why W.** OpenCode's `limit` has no maximum and one call is one statement,
+so a whole child list can be read without cursor paging and its hazards.
+ADR-011 settles workspace placement. What remains is the proven trade-off: a
+bounded read of every eligible child cannot also make availability
+independent of rows the site does not show. That signal is **Family A**, the
+operator's choice.
 
 ## Satisfies
 
 - [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
-  at `6cae1e8b`: "shows only independently admitted Sessions established as
-  top-level"; "A missing or unreadable parent is not evidence that a Session is
-  top-level"; "An eligible native child is discoverable through its immediate
-  parent's Timeline, never a header list"; "Use OpenCode's established
-  creation-time family relationship"; "Preserve the existing B1 rule"; "An
-  empty but eligible journal remains browsable"; "neither promote its
-  descendants nor bridge around it or disclose the gap's protected details";
-  "do not present an unestablished list as exhaustive or claim that there are
-  no children"; one family-only link per eligible child without a call link,
-  "placed by proven creation time as creation, otherwise mark its placement
-  unknown"; "This applies after restart as well as live"; "With more than 50
-  eligible children, check every page for … silent cutoff."
+  at `6cae1e8b`: top-level only; no promotion of a missing parent; children
+  "through its immediate parent's Timeline, never a header list"; "OpenCode's
+  established creation-time family relationship"; B1; an empty but eligible
+  journal stays browsable; no bridging or gap hints; nothing presented as
+  exhaustive; family-only placement by proven creation time, otherwise
+  unknown; "after restart as well as live"; no silent cutoff above 50.
 - [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
-  at `6cae1e8b`: totals "including eligible descendants" at any depth; team
-  "across all pages and contributing Sessions, including agents seen only in
-  descendants"; "Count each contributing Session once and count each of its
-  eligible facts once"; "one consistent read"; subtotal, not counted,
-  unavailable and complete kept apart; omission only "with evidence of an
-  omitted eligible member"; nothing revealed "through counts, differences,
-  labels, reasons, or navigation state"; "Never turn a denied combined read
-  into an allowed subtotal by dropping a contributor"; "Distinguish a Session
-  outside the statistics budget from one outside the journal eligibility
-  ceiling".
+  at `6cae1e8b`, with U2 settled as subtotal only: descendants at any depth;
+  team across all pages and depths; each Session and fact counted once; one
+  consistent read; omission only with evidence; nothing revealed through
+  counts, labels, reasons or navigation; no salvage by dropping a
+  contributor; the statistics budget kept distinct from the journal ceiling.
 - DS-004 at `8cb7dcb7`:
   - "Decide family-only placement across pages, not from calls loaded so far.
     Don't insert a speculative link and retract it on page two."
   - "Use the existing Timeline continuation for both kinds of row, including
     undated rows. Keep any permitted continuation reachable even with no
     events."
-  - "No inference of absence, omitted count, protected continuation hint or
-    claim of exhaustion at 50."
   - "An interrupted continuation keeps still-admitted rows and offers Retry
     there; a changed read starts fresh."
   - "the statistics budget does not gate links"
-  - the read-state table "separately for team and tool/load coverage"
-  - "Finishing a list proves neither membership nor completeness."
+  - the read states "separately for team and tool/load coverage"
+  - "Never replay stale links or follow a substitute."
 - [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  no new source, capture, retention or export. Unshown rows are read
-  transiently, as the catalog already reads them, and are never released.
-- Not satisfied here: dispatch identity, binding and call controls (separate
-  decision); the exact wire (an ARS amendment); and the installed proof.
+  no new source, capture, retention or export.
+- Not satisfied here: Family A and Dispatch A (operator), call binding
+  (separate decision), the wire (an ARS amendment), installed proof.
 
 ## Depends on
 
 - [ADR-004](adr-004-local-host-session-catalog-without-pairing.md): the
-  catalog, its step paging and scan bounds, handles, `sessionIsLocal`.
+  catalog, step paging, continuation handles. Rule 8 amends its Session
+  handle rule.
 - [ADR-005](adr-005-live-witnessed-session-timeline.md) §B: `parentID` is
-  written only at creation; a fork has no parent.
+  written at creation; a fork has no parent; witness family links, which stay
+  a separate path.
 - [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md#family-links-b1):
-  journal eligibility, the fact rule, one snapshot at one boundary, B1, and the
-  journal continuation's "unchanged range" rule.
-- [ADR-011](adr-011-database-workspace-admission.md): placement admission, at
-  most 50 IDs per snapshot, judged at acquisition; "unavailable, never a
-  smaller count".
+  journal eligibility, the fact rule, one snapshot, B1, and the consumed-range
+  continuation.
+- [ADR-011](adr-011-database-workspace-admission.md): placement admission.
 - [ADR-012](adr-012-opencode-host-compatibility-profiles.md): the reviewed
-  builds whose source this decision cites.
-- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md), at
-  `8cb7dcb7` only (see "Authorities").
-- The separate dispatch decision, for one input: which eligible children are
-  linked by a call in this read. It must answer that over the whole read in
-  the answer's snapshot, never over loaded pages.
+  builds.
+- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md) at `8cb7dcb7`.
+- The separate dispatch decision, for one input only: which eligible children
+  a call links to anywhere in the read, decided in the answer's snapshot, with
+  each target identified by its incarnation.
 
 ## Problem
 
-At the published `168b104d`, children come from one call,
-`{ project, directory, parentID, limit: 50 }`, sliced to 50
-(`src/plugin.ts:2714–2718`, `src/session-journal.ts:118–131`). Three defects
-follow under the amended requirements:
+At `168b104d`, children come from `{ project, directory, parentID, limit: 50 }`
+sliced to 50 (`src/plugin.ts:2714–2718`, `src/session-journal.ts:118–131`).
+That silently drops children after the 50th, hides children whose directory
+is another spelling of the same real path, never counts grandchildren, and
+counts team from loaded entries (`ea893694`). Paging that list instead
+reopens ADR-009's prefix conflict (`e96de78c`).
 
-- A 51st child is silently not linked and not counted. ARS-020 documents this
-  ("children beyond 50 … are not included"), but it is now a forbidden cutoff.
-- The `directory` filter compares strings exactly, so it drops a child whose
-  directory is another spelling of the same real path, which `sessionIsLocal`
-  would admit. An eligible result is hidden.
-- Grandchildren are never counted, and the team counts only the loaded
-  entries of the selected Session.
+The second revision of this ADR (`bea03806`) left six structural defects
+(`b46d4a08`, `dbcc014c`, `5e23af2e`):
 
-The ADR-009 drafts tried to page this list, which reopened the proven conflict:
-an answer built from a bounded prefix of raw rows changes with rows the site
-does not show (ADR-009 "Why no bounded prefix can work"; QA `e96de78c`).
-
-## Decision drivers
-
-- **No hiding.** Every eligible child of a family that is read must be reached.
-  A cutoff that is not stated is a defect, and so is a filter narrower than
-  admission.
-- **No leaking.** Everything shown, placed, continued or counted depends on
-  eligible rows only. Where a fixed bound must fire on raw rows, it produces
-  the single unavailable answer that read failures already give.
-- **Placement fixed by the whole read.** A family note's page is decided from
-  the complete eligible family and the whole Timeline, never from what is
-  already loaded.
-- **Use what exists.** Use the plugin list API, `sessionIsLocal`, ADR-011's
-  reader, the journal continuation and EngineeringHistory, with no new store,
-  column, index or background process.
-- **One consistent read per answer.** List membership comes from one source
-  statement, and every eligibility decision and figure from one Loom snapshot
-  at one boundary.
-- **Bounded cost on the host's process**, confirmed by measurement.
+1. Its continuation digest did not bind occurrence order, targets or
+   repeated occurrences, and did not define failure in the middle of a chain.
+2. Handles came from a shared table capped at 2,000 entries that never
+   evicts (`src/session-catalog.ts:21–24,71–96`), so reachability depended
+   on earlier visits.
+3. K1 was not a controlled test, and K5 conflated the two ceilings.
+4. Reading exactly N_max descendants was treated as evidence of an
+   omission, and the fact budget did not cover team counts.
+5. Native IDs were treated as lifelong identities, although a deleted ID
+   can be recreated.
+6. The rail's cursor paging was observed to miss a root during churn (Q-W W5).
 
 ## Evidence
 
-Read from OpenCode `d98c6c18` (v2.5.1) and `a16cfc23` (v2.6.1), public
-repository `anomalyco/opencode`.
+Source: OpenCode `d98c6c18` (2.5.1) and `a16cfc23` (2.6.1).
 
-| Claim | Source |
+- `limit` has no maximum (`protocol/src/groups/session.ts:117–119`;
+  `core/src/session.ts:445`, 2.6.1 `:460`).
+- One call is one statement (`core/src/session/store.ts:160–201`).
+- `parentID: null` lists roots (`store.ts:171–174`; `schema/src/session.ts:79–89`).
+- Rows carry `parentID` and `time.created` (`schema/src/session.ts:32–57`).
+
+Observed in Q-W (`955b4a80`, stock 2.5.1 and 2.6.1, synthetic, isolated;
+a bounded feasibility check of the source, not product qualification):
+
+| Item | Result |
 | --- | --- |
-| `limit` has no maximum | `packages/protocol/src/groups/session.ts:117–119` (`PositiveInt`; "Defaults to the newest 50 sessions"); `packages/core/src/session.ts:92,445` passes `input.limit ?? DefaultListLimit` unchanged (2.6.1: `:94,460`) |
-| One call is one statement | `packages/core/src/session/store.ts:160–201`: one Drizzle `select … where … orderBy(time_updated, id) … limit(n).all()` |
-| `parentID` filters by parent; `null` means roots | `store.ts:171–174`; `packages/schema/src/session.ts:79–89`; same at 2.6.1 |
-| The filter is index-backed | `packages/core/src/session/sql.ts:79`, `session_v2_parent_time_updated_idx` |
-| Rows carry the parent and creation time | `packages/schema/src/session.ts:32–57`. The separate research confirmed `parentID` and `time.created` on plugin `list` and `get` on both hosts |
-| Historical tool facts carry no child ID | Separate research (as relayed for this revision). So no historical call can link a child, and family notes are the general path |
-| Plugin `list` adds no cap | `packages/plugin/src/promise/adapter.ts:705` |
-| A catalog cursor carries `project` and `parentID` | `packages/schema/src/session.ts:112–121`; `session.ts:450–462`; Q1 observed `project` kept on the project-scoped continuation and lost on the directory-scoped one |
-| Workspace is not in plugin rows | ADR-009 Q-D1 (f); ADR-011 "Problem" |
-
-**Not observed yet:** that the installed reviewed builds honor `limit` above 50
-as the source states, under concurrent writers and at scale. Q-W below must
-show it.
-
-## Options and comparison
-
-| Option | Mechanism | Eligible-only answers | Every eligible child | Bounded work | New authority | Disposition |
-| --- | --- | --- | --- | --- | --- | --- |
-| **W. Whole family read per request (chosen)** | One unpaged call per parent, admitted, then decided in one Loom snapshot | Yes, within the ceiling | Yes, within the ceiling | Yes | None; owner accepts the ceiling bit (U1) | Least machinery; exact as of one statement |
-| PW. Whole project read per request | One call `{ project, limit: P + 1 }`; the forest is built in memory and discarded | Yes, within P | Yes, within P | Yes, but proportional to the **project** on every request | Same kind of bit, project-wide | Offered in U1 (b); gives one instant for the whole tree |
-| B-paged. ADR-009 option B | Cursor paging, 40 pages | Yes, within the ceiling | Only if paging neither skips nor repeats rows (Q1 `mutation-desc` lost a row; Q1′ never run) | Yes | Same bit | Superseded: W reads the same rows in one statement |
-| D. In-memory family index | Background scans; answers from the held set | Yes | Yes, after the lag | Per request, yes; in the background, proportional to the project | R1 lag, R2 project-wide unavailability, R3, R4 retention | ADR-011 now solves the workspace blocker (G1 f), but D still carries a size bit (R2) plus lag, retention and a not-ready state. Not needed |
-| DB. Parent-keyed read from OpenCode's database | Extend ADR-011's reader to select by `parent_id`, or a recursive CTE | Yes, within the ceiling | Yes | Yes, and cheaper | Columns beyond ADR-011's five, selected by parent: outside `47e370ca` as ADR-011 records it | Not needed: native rows carry the parent and creation time, and F is already one statement. Revisit only if S-W fails |
-| C. Read to the end, unbounded | — | Yes | Yes | No | — | Excluded by the brief |
-| A. Reader-driven steps | — | No (step counts reveal unshown rows) | Yes | Yes | — | Excluded by BR-010 and DS-004 |
-
-**Why W wins.** It needs no new mechanism, store, column or retention. It
-removes the cursor hazards Q1 found and the prefix conflict QA `e96de78c`
-found for child lists. Every bounded option carries some availability bit
-that unshown rows can flip, D included (R2). W's bit is per family read
-rather than project-wide, which is the one real difference from PW and D, and
-the reason U1 goes to the owner.
+| W1 | **Pass** on both builds: one call with `limit: 2001` returned exactly 1,200, 2,000 and 2,001 unique children, each with its numeric `time.created`, project and parent. `cursor.next` was truthy even at 1,200, so completeness is judged by row count, never by the cursor |
+| W2 | **Partial.** A moved child in an alias path and one in a subdirectory stayed in the family list; a child moved to another git project was excluded. Not shown: a same-path foreign project, actual placement and `sessionIsLocal` enforcement, a non-default workspace, forks (no fork method on `ctx.session`) |
+| W3 | **Pass**: 1,000 reads during create, rename, archive, restore, move and remove cycles, with no duplicate, out-of-scope or missing permanent child. Not a system-call proof |
+| W4 | **Pass for live Sessions**: no change to `time.created` or `parentID` through rename, archive, restore or move. Creating an existing live ID with another parent returned the original, unchanged. **After deletion**, recreating the same ID 30 ms later succeeded with a **different** `time.created` and parent (`5e23af2e`) |
+| W5 | **Filters pass; forks unproven; a gap was observed**: `{ project, parentID: null }` pages kept both filters, but during root renames one chain showed 13 of 14 owner roots |
 
 ## Rules
 
-These are architectural constraints. The specification (an ARS-021 successor)
-fixes the wire.
+These are architectural constraints; the specification fixes the wire.
 
-1. **The family read.** F(X) as above, with C = 2,000 proposed (S-W confirms
-   or lowers it). Every row must have a string `id`, `parentID === X` and
-   `projectID ===` the owner's project. A row that fails this, a duplicate ID,
-   or more than C + 1 rows **fails the read**. Rows are never skipped. With
-   more than C rows, X is **over the ceiling**. Nothing from F is cached
-   across requests, pages or continuations.
-2. **Admission before anything observable.** In order: `sessionIsLocal`, then
-   ADR-011 placement over the admitted rows in snapshots of at most 50 IDs,
-   all after F, then B1 in the answer's Loom snapshot. One unavailable
-   placement snapshot makes the family read **unavailable**, never a smaller
-   set. A fork row cannot appear, because a fork has no parent; a row that
-   names a fork fails the read.
-3. **Creation time.** A note is dated only by the native `time.created`, as
-   integer milliseconds on the same clock basis as the journal's recorded
-   times. A child's update time, first activity, title, agent, Action or
-   nearby event is never used to place it. A missing or non-comparable
-   creation time puts the child in **Time unknown**.
-4. **One Timeline sequence.** Every journal page request reads F(selected)
-   afresh and decides E(selected) in the **same** Loom snapshot as the page's
-   facts (`RetainedJournal.page` already decides family eligibility there).
-   - **Which children get notes.** From the dispatch decision, take the set of
-     children linked by any call anywhere in the parent's eligible retained
-     facts, decided in the same snapshot and over the whole read. Every other
-     member of E gets one family note. Loaded pages play no part.
-   - **Order and paging.** Dated rows are ordered by (time, event before note,
-     stable internal key), with the existing rule that a page does not end
-     inside a tie group unless the group alone is longer than a page. Undated
-     notes follow the dated sequence in **Time unknown**, under the same
-     continuation. A page counts events and notes together against the page
-     size. A parent with no events still has pages for its notes.
-   - **Continuation.** The server-side continuation keeps its position and,
-     beside the existing consumed-range hash, a digest of the members of E
-     already placed in the consumed range. On the next page, if F, admission
-     or B1 now give a different set for that range, the read has **changed**
-     and starts fresh (DS-004). A newer child created after the consumed
-     range does not change it. Both values exist only on the server and are
-     derived from eligible rows only.
-   - **Failures.** Over the ceiling, or with the family read unavailable, the
-     page shows the parent's events with DS-004's **Child Session navigation
-     unavailable** (or the common coverage qualification if U1 says the
-     specific wording is not safe) in place of notes. It never shows an empty
-     family. An interrupted continuation keeps rows still admitted and offers
-     Retry there.
-5. **Inclusive walk (statistics).** Level order from the selected Session S.
-   Within a level, order is (`time.created`, ID). Each node is read with F.
-   Its admitted children are pre-checked for B1 by **one** EngineeringHistory
-   eligibility call per level, which throws on a Store error and never folds
-   an error into "not eligible". Only pre-eligible children join the next
-   level. A visited set rejects a second arrival (malformed data), which
-   makes the descendant scope unavailable.
-   - **Raw bounds** (rows the site may not show can reach them): any F over C,
-     or more than R_max = 20,000 raw rows read in the walk. Either makes the
-     descendant scope unavailable, so the page shows **This Session only ·
-     descendant coverage unknown** where DS-004 deems that safe.
-   - **Eligible bounds** (only eligible Sessions and facts reach them): at most
-     N_max = 500 descendant Sessions read, and ARS-020's budget of counted
-     facts. Reaching either gives **Subtotal · counted Sessions only**.
-   - **Final decision:** one EngineeringHistory call, one snapshot, one
-     boundary. B1 is decided again for S and every member. A member that is
-     ineligible now is dropped with its subtree, with no bridging. If such a
-     member had spent an eligible bound, the descendant scope is unavailable,
-     so that a now-protected Session cannot shape a subtotal.
-   - **Tally:** the union of own and descendant facts, each counted once:
-     finished tool calls; skill calls and loads, with skill, agent and
-     recorded-work groups and their Included, Not included and Not checked
-     content counts; and eligible journal entries by recorded acting agent
-     (team, "Entries, not people"). Two finished dispatch calls count twice as
-     tool calls, and their shared child's facts count once. All of each
-     member's eligible facts count, never only loaded pages. Family notes are
-     not entries and count nothing. Own figures cover S alone.
-   - **Coverage, separately for team and for tools and loads:** recorded total
-     (only if U2 is settled in favor), subtotal, not counted, or unavailable,
-     as in DS-004's read-state table. Neither a reason nor a raw count is
-     serialized. The answer carries its boundary's read time.
-   - **Links are independent.** The statistics budget never removes or adds a
-     Timeline note, and a statistics failure never disables the Timeline.
-6. **Catalog paging.** ADR-004 is unchanged except that the native read adds
-   `parentID: null`. It stays cursor-paged, so Q1's findings apply as before:
-   the continuation is project-scoped, never directory-scoped. Descending
-   order lost a row updated mid-scan in Q1 (`mutation-desc`, observed on the
-   directory-scoped list only), and the installed catalog already reads in
-   that order; this decision neither fixes nor worsens that. QA
-   `e96de78c`'s prefix argument applies to its step paging exactly as today
-   (a project-wide signal accepted under ADR-004). The root filter only
-   removes non-root rows from what the scan reads.
-7. **No hollow-child gap.** Membership comes from native rows, never from
-   Loom's ledger or dispatch bindings. An eligible child with no recorded
-   facts still gets its family note and counts as a member with no facts.
+### Family read and admission
 
-**Proposed bounds** (S-W confirms or lowers them; none may rise without a new
-cost measurement): C 2,000 rows per family read; R_max 20,000 raw rows per
-walk; N_max 500 descendant Sessions per walk. These replace ADR-009's 40
-pages, 400 reads and 200 counted Sessions.
+1. **F.** F(X) as above, with C = 2,000 proposed. Every row must have a string
+   `id`, `parentID === X`, the owner's project and a numeric `time.created`.
+   A row that fails, a duplicate ID or more than C + 1 rows **fails the read**.
+   No row is ever skipped. Nothing is cached across requests.
+2. **Admission order.** `sessionIsLocal`, then ADR-011 placement (an
+   unavailable snapshot makes F **unavailable**, never smaller), then B1 in
+   the answer's snapshot. A row naming a fork fails the read.
+3. **Creation time.** Only the incarnation's native `time.created` dates a
+   note. Update time, first activity, title, agent, Action and nearby events
+   are never used. A time that is not comparable with the journal's time
+   class goes under **Time unknown**.
 
-## Old draft semantics and this decision at large family sizes
+### Timeline sequence and continuation
 
-| Aspect | Published `168b104d` (ARS-020) | ADR-009 drafts and DS-004 `3fec195` | This decision (BR-010/BR-012 `6cae1e8b`, DS-004 `8cb7dcb7`) |
+4. **One ordered occurrence sequence, recomputed whole on every page.**
+   - **What is in it.** The parent's eligible retained facts, plus one note
+     per member of E(X) not linked by any call in the read.
+   - **Ordering key.** (time class, time, rank, stable key). Facts rank
+     before notes. A fact's stable key is its ledger `seq`; a note's is its
+     incarnation. Ties stay together as a tie group, with "Relative order
+     unknown" where DS-004 requires it. The undated group, notes included,
+     follows the dated sequence.
+   - **Occurrence identity.** Each occurrence has one identity:
+     - a fact: its existing consumed-range meta, plus any call control's
+       target incarnation, or `unbound`, as the dispatch decision supplies
+       it;
+     - a note: its incarnation.
+
+     Repeated calls to one child are separate occurrences.
+   - **Pages.** A page takes the next k occurrences from the server-side
+     position and does not end inside a tie group unless the group alone is
+     longer than a page. A parent with no events still has pages for its
+     notes.
+5. **Continuation binds the ordered prefix.** The server-side position keeps
+   the number of occurrences consumed and a hash of the ordered list of their
+   identities. It never leaves the owner. The next page recomputes the whole
+   sequence in its own snapshot and continues only if the first n identities
+   hash the same. Otherwise the read has **changed** and starts fresh.
+   Examples of a changed read:
+   - a dated note now sorts before undated notes already shown;
+   - the first of two links to one child is lost while the second remains;
+   - a target was recreated;
+   - a child gained or lost eligibility inside the consumed range.
+
+   A child created later sorts after the consumed range and changes nothing.
+6. **A chain carries family notes throughout, or never does.**
+   - **Mode is fixed on the first page.** If F succeeds there, the chain
+     carries family notes. If F is unavailable or over C there, the chain
+     shows the parent's events with **Child Session navigation unavailable**
+     on every page and never adds a note later.
+   - **Mid-chain failure.** In a chain that carries notes, a later page whose
+     F or placement read fails, or whose Store read fails, is
+     **interrupted**: no page is served, loaded rows stay, and Retry repeats
+     the same continuation.
+   - **Over C mid-chain.** A later page whose F is over C cannot validate the
+     notes already shown, so the read has **changed** and starts fresh,
+     never spliced.
+   - **Witness fallback.** Family notes exist only on the retained scope. The
+     witness fallback (ADR-005 §B) keeps its own witness family links,
+     unchanged, and gets no notes and no inclusive figures.
+
+### Inclusive statistics
+
+7. **Walk.** Level order from S. Within a level, order is by incarnation. Each
+   node is read with F, and its admitted children are pre-checked for B1 by
+   one EngineeringHistory call per level, which throws on a Store error and
+   never folds one into "not eligible". Only pre-eligible children join the
+   next level. A second arrival at an incarnation makes the descendant scope
+   unavailable. The answer issues no handles.
+   - **Raw bounds.** Rows the site may not show can reach these.
+     - F over C at any node reached by the walk.
+     - More than R_max = 20,000 raw rows read in the walk.
+
+     Either makes S's inclusive figures unavailable, shown as **This Session
+     only · descendant coverage unknown**.
+   - **Eligible bounds.** Only eligible Sessions and facts reach these.
+     - N_max = 500 descendant Sessions read. The walk claims an omission only
+       if at least one more pre-eligible member remains unread **and** is
+       eligible in the final snapshot. Reading exactly 500 with none left is
+       not an omission.
+     - One budget of counted eligible **journal entries**, every fact kind
+       under the fact rule. It covers team counts and the tool and load
+       measures, which are subsets. Reaching it is evidence that an eligible
+       member's facts were not all counted.
+   - **Final snapshot.** One EngineeringHistory call, one boundary. B1 is
+     decided again for S and every member. A member that is ineligible now is
+     dropped with its subtree. If it had consumed an eligible bound, the
+     scope is unavailable.
+   - **Tally.** Facts counted once each, across S and its members: finished
+     tool calls; skill calls and loads with their skill, agent and
+     recorded-work groups and Included, Not included and Not checked counts;
+     and team entries by agent ("Entries, not people"). Family notes count
+     nothing. Two dispatch calls count twice as tool calls; their shared
+     child's facts count once.
+   - **Attribution limit.** A fact counts for a member, and for S's own
+     figures, only if its recorded time is comparable with the incarnation's
+     `time.created` and not earlier than it. If any fact is excluded by this
+     rule, every affected figure says so with the same qualification.
+   - **Coverage, stated separately for team and for tools and loads.**
+     Inclusive figures are always **Subtotal · counted Sessions only**. When
+     a figure cannot be counted it is instead **This Session only ·
+     descendant coverage unknown**, **Not counted** or **unavailable**, as
+     DS-004 defines them. Own figures follow BR-012. No reason or raw count is
+     serialized.
+   - **Links are independent.** The statistics bounds and failures never add,
+     remove or disable a Timeline note.
+
+### Handles
+
+8. **Session handles are sealed to the incarnation.** A handle is an
+   unforgeable, authenticated encryption of (native ID, `time.created`) under
+   a key that lives as long as the owner. It is deterministic, so one
+   incarnation has one handle for the owner's life. It reveals nothing and
+   needs no table, so it has **no cap** and does not depend on earlier visits.
+   This replaces ADR-004's rule of random handles kept in a capped map that
+   never evicts. The entry handles already seal their content the same way
+   (`src/session-catalog.ts:99–125`).
+   - **Opening a handle.** Every read re-admits the incarnation: native
+     `get`, the same `time.created`, `sessionIsLocal`, placement, then B1
+     where it applies. A recreated ID has another `time.created`, so an old
+     handle is **unavailable** and never resolves to its replacement ("Never
+     follow a substitute").
+   - **Unaffected.** The page's own title-state bound (`TITLE_BOUND`) is a
+     presentation cache and does not limit reachability. The handle for the
+     ADR-005 §B witness fallback, whose Session may be deleted, stays bound
+     to the witnessed native ID, unchanged.
+
+### Root rail
+
+9. **Rail paging.** Q-W W5 showed that the cursor chain sorted by update time
+   can miss a root updated during the chain, as Q1 showed for the
+   directory-scoped list. Two parts:
+   - **(a) Interim correction, independent of any choice.** No rail state may
+     present a chain as complete. `end-reached` means that this chain reached
+     its end, not that every root was shown. "No top-level Sessions to show"
+     is allowed only when one native read, a single statement, returned no
+     row at all. ADR-004's paging is otherwise unchanged.
+   - **(b) Structural fix, pending the designer's order decision.** Each
+     request reads `{ project, parentID: null, limit: L + 1 }` in one call
+     (L = 2,000 proposed, confirmed by S-W). It admits the roots and pages
+     them server-side by `time.created`, newest first, then incarnation. A
+     root updated during a chain cannot move, so no root that exists and
+     stays admitted for the whole chain is skipped or repeated. A root
+     created during the chain appears on a fresh read. Above L, the rail
+     falls back to (a), with ADR-004's existing project-wide `scan-incomplete`
+     signal and no new signal class.
+
+     This changes the rail's visible order from "recently updated" to
+     "recently created", which is the designer's call under DS-004. The
+     alternative, keeping update order by retaining each chain's ID list,
+     would be new retention and needs the operator.
+
+**Proposed bounds** (S-W confirms or lowers them): C 2,000; R_max 20,000;
+N_max 500; L 2,000.
+
+## Identity across deletion: historical-link safety limits
+
+Q-W W4 and `5e23af2e`:
+- a **live** Session's parent and creation time do not change, and creating
+  an existing live ID returns the original;
+- a **deleted** ID can be recreated with a different parent and creation
+  time;
+- deletion leaves no tombstone (Q-D1 (c));
+- the retained journal selects facts by ID alone (`src/retained-journal.ts:129`).
+
+| Question | Supported by sources | Supported fallback in this decision | Missing proof (stays unclaimed) |
 | --- | --- | --- | --- |
-| Where children appear | Child links on the first journal page | A **Child Sessions** header list, 20 per batch | Only in the immediate parent's Timeline: family notes at creation time, or a call control from the dispatch decision |
-| More than 50 children | 51st and later silently absent | Paged by cursor, up to 40 pages | All eligible children, from one call, up to C = 2,000 raw children, spread over the Timeline pages |
-| Placement | First page only | Batch order | By native creation time across the whole read; no retraction on later pages; a changed read starts fresh |
-| Above the bound | — (silent) | Option B: unavailable | **Child Session navigation unavailable** (U1) |
-| Statistics scope | Session plus up to 50 direct children, one row per member, no total | Own, plus one skill subtotal over descendants (200 max) | One combined answer, **This Session and eligible descendants**, at any depth, for every measure, team and breakdown |
-| Team counts | Loaded entries of the selected Session | Not built | Eligible entries by agent across all pages and depths, including descendant-only agents |
-| Dependence on loaded pages | None | None | None: links are placed over the whole read, and tallies count every eligible fact in one snapshot |
-| Coverage words | `children_read` (host qualified) | `lists` and `not_counted` | DS-004's states, separately for team and tools/loads; "complete" only under U2 |
-| Membership read | One prefix, directory-scoped | Cursor pages, reordering possible | One statement per family read |
+| Is X a child of P? | The current native record's creation parent, as of the read | Notes and inclusive membership use only the current record | That X was P's child when its older facts were recorded |
+| Is this the same Session as before? | For live Sessions, yes (W4) | Identity is the incarnation (ID, `time.created`). Handles, note identities and walk members all carry it, so a recreated ID gets a new handle and changes a continuation | A native incarnation identifier or tombstone. Detection relies on `time.created` differing, which W4 observed |
+| Whose are facts recorded before `time.created`? | Not established | They are not attributed to the incarnation in any statistic, own or inclusive, and the affected figures are qualified | Whether they belong to a deleted predecessor or come from a clock step |
+| Which call dispatched the noted child? | Historical tool facts carry no child ID | A note says "Family relationship only" and never names a call | Any call-to-child binding in history (Dispatch A) |
+| A deleted child | Absent from F | No note and no membership; its facts stay in the Store and are reachable only through a handle already issued, which is then unavailable | Its earlier membership |
+| A child moved out of scope | Present in F, refused at admission | Treated as not eligible: no note, its subtree not reached, no bridging | — |
+
+**Clock premise.** The attribution limit assumes that Loom's recorded times
+and OpenCode's `time.created` share the host's wall clock. A backward clock
+step can exclude a genuine fact, and that case fails closed with a qualified
+figure.
+
+**Noticed outside this scope (owner: ADR-007).** The retained journal of a
+recreated ID still shows the earlier incarnation's facts, and B1 counts them
+against the journal ceiling. This decision does not change ADR-007.
+
+## Options and comparison
+
+| Option | Bounded | Every eligible child | Eligible-only answers | Signal or cost | Disposition |
+| --- | --- | --- | --- | --- | --- |
+| **W. Whole family read (candidate)** | Yes | Within C | Within C and R_max | The Family A signal, per family read | Candidate; needs Family A |
+| PW. Whole project read per request | Yes | Within P | Within P | A project-wide signal; the whole project read on every request | Alternative in Family A |
+| B-paged (ADR-009) | Yes | Unproven under churn (Q1) | Within the ceiling | Same signal as W | Superseded by W |
+| D. Background index | Yes | After the lag | Yes | R1–R4: lag, project-wide signal, retention | Not needed; `caeaf386` and `47e370ca` do not cover its signal or retention |
+| DB. Parent-keyed database read | Yes | Within C | Within C | Columns beyond ADR-011's five | Needs a new grant; not proposed |
+| Defer | — | Flat access kept | — | No family notes or inclusive figures | Required fallback if Family A is declined |
 
 ## Decision needed
 
-**U1 (owner; blocks implementation).** Every bounded option lets rows the
-site does not show decide **whether** a family answer is available (ADR-009's
-proof). The owner chose to investigate D (`caeaf386`) rather than accept that
-for option B, and D has now turned out to carry the same kind of bit (R2)
-together with lag and retention. The question:
+**Family A (operator, pending).** This is unchanged in substance. It now
+states each effect exactly (`dbcc014c`):
 
-> When one Session has more than **2,000** child Sessions in the project
-> (counting children in other directories, in workspaces, or over the journal
-> ceiling, which this site does not show), or when one inclusive statistics
-> read would have to read more than **20,000** such rows, may the site show
-> **Child Session navigation unavailable** in that Session's Timeline instead
-> of its family notes, and **This Session only · descendant coverage unknown**
-> instead of inclusive figures? Its journal, its own figures and every other
-> Session stay available.
+> If a Session X has more than **C = 2,000** child Sessions in the project,
+> counting ones this site does not show:
+> - X's Timeline shows **Child Session navigation unavailable** instead of
+>   family notes, so X's children, and everything below them, cannot be
+>   reached on the site;
+> - X's inclusive figures, and those of every ancestor whose walk reaches X,
+>   read **This Session only · descendant coverage unknown**.
 >
-> (a) Yes, per family read (option W, recommended).
-> (b) No; use one project-wide bound instead (option PW). Every family answer
-> then reads the whole project, which costs more on every request, and all
-> family answers become unavailable when the project has more than P Sessions.
-> (c) Neither: family notes and inclusive figures stay unbuilt; own figures
-> only.
+> If one inclusive read would have to read more than **R_max = 20,000** raw
+> rows, only that Session's inclusive figures read **This Session only ·
+> descendant coverage unknown**. No Timeline note anywhere changes.
+>
+> Eligible-only bounds (500 descendants, the entry budget) only make figures
+> a subtotal with evidence. They never affect navigation.
+>
+> Is this acceptable (A)? The alternatives are a project-wide bound (PW), or
+> deferral.
 
-**U2 (requirements owner; does not block).** BR-012 and DS-004 show a recorded
-total only when "eligible membership and tally [are] established", and
-DS-004 adds "Finishing a list proves neither membership nor completeness."
-Under W, each list is one complete statement rather than a paged list
-finished to its end, but a walk's lists are read at successive moments within
-one request. Does that establish membership? Under PW the whole tree comes
-from one statement. Until this is answered, inclusive figures are shown as a
-**Subtotal · counted Sessions only**.
+**Sequencing constraint, independent of the choice.** Until Family A is
+accepted, the roots-only rail must not replace the flat catalog. That would
+cut off every child with no reachable path (QA `633a3ce4`, "defer without
+cutting off flat access"). ADR-004's flat catalog stays the navigation.
 
-**Not needed.** No decision is needed for database parent or time columns,
-retention of an inventory, a freshness delay or an access change, because the
-design uses none of them. `limit` above 50 is within the public list schema.
-The operator's eventual-consistency decision `47e370ca` is not stretched:
-every read is fresh, as in ADR-011 §6.
+**Dispatch A** belongs to the other architect. This decision works under
+either outcome: notes cover every child that no call links to.
+
+**Designer.** Choose the rail order for rule 9 (b): created-desc, or keep
+update order. Keeping update order needs per-chain retention and therefore
+the operator.
+
+**Not needed:** database columns, an index, retention, a delay or a new
+source. The sealed handles replace a capped table with a key held for the
+owner's lifetime: less retention, not more.
 
 ## Consequences
 
-- **Good.** No silent cutoff at 50, no hidden alias-path children, and no
-  paging hazard on child lists. Family notes need no dispatch evidence.
-  Grandchildren and team counts are included. Nothing new is stored, and
-  there is no lag and no not-ready state.
-- **Price.** Every journal page reads its parent's whole child list (at most
-  C + 1 rows) and merges it with the page's facts. A statistics request makes
-  up to N_max + 1 native calls. Native row payloads of unshown children
-  (titles, metadata, permission rules) pass through memory for the length of
-  the request, as the catalog's do. A busy parent that gains an eligible child
-  dated inside a range already read sends a reader back to the start ("a
-  changed read starts fresh"). The per-family availability bit of U1 remains.
-- **Placement cost.** A family of n admitted rows needs ⌈n/50⌉ placement
-  snapshots on the host's thread. W8 measured about 1.2–1.8 ms each (reader
-  cost only), so about 70 ms at n = 2,000.
-- **Superseded.** ARS-020's direct-child statistics, ADR-009's child paging
-  and walk bounds, and the D investigation if the owner chooses U1 (a).
-  ADR-009's impossibility proof, Q1 and Q-D1 remain valid and govern cursor
-  paging.
-- **Neutral.** No change to capture, the Loom Store schema, permissions,
-  ADR-006 Actions and Plans, titles (ADR-010), the witness fallback
-  (ADR-005 §B) or ADR-008's restrictions.
+- **Good.** No silent cutoff and no splicing. Pages are bound to the exact
+  occurrences already shown. Reachability no longer depends on earlier visits.
+  A recreated ID can never stand in for its predecessor. Inclusive figures
+  never claim completeness or a false omission.
+- **Price.**
+  - Every Timeline page recomputes the whole merged sequence and reads F.
+  - A walk makes up to N_max + 1 native calls.
+  - A busy parent restarts readers more often.
+  - Pre-creation facts of a recreated ID disappear from statistics, with a
+    qualification.
+  - The sealed handles amend ADR-004.
+  - A rail ordered by creation time is a visible change.
+- **Neutral.** No change to capture, the Store schema, permissions,
+  ADR-006, ADR-008 or titles, and no change to the witness fallback except
+  that it stays separate.
 
 ## Confirmation
 
-**Q-W (owner: reviewer). Stock 2.5.1 and 2.6.1 reviewed builds, isolated
-profile, synthetic data only, two host processes on one disposable database,
-native APIs only (Q-D1 method).**
+**Q-W, still open (owner: reviewer; isolated, synthetic).**
+- W2:
+  - a same-path foreign project absent;
+  - a non-default workspace child refused by placement;
+  - `sessionIsLocal` enforced, admitting an alias path and refusing another
+    directory;
+  - fork behavior through a supported host path, if one exists.
+- W5 for rule 9 (b): during root churn, every root that exists throughout a
+  chain appears exactly once in it.
+- W6: recreating an ID makes an old handle unavailable, changes the
+  continuation, and excludes pre-creation facts.
 
-- **W1 Size:** with 1,200, 2,000 and 2,001 children, F with `limit: 2001`
-  returns 1,200, 2,000 and 2,001 rows. There is no cap at 50 and no truncation.
-- **W2 Scope:** every row has the parent and the owner's project. A same-path
-  foreign-project witness is absent. A child in a non-default workspace is
-  returned and refused by ADR-011 placement. A child in another directory is
-  refused by `sessionIsLocal`, and an alias-path child is admitted. A fork has
-  no `parentID`.
-- **W3 One instant:** across at least 1,000 reads while B creates, renames,
-  archives, moves and deletes children, no read omits a child that was
-  unchanged throughout, and no read contains a duplicate ID. Oracle: B's
-  acknowledged operation log.
-- **W4 Stable fields:** `time.created` and `parentID` do not change on rename,
-  archive, move or reuse.
-- **W5 Roots:** `{ project, parentID: null }` continued by cursor over at
-  least three pages keeps both filters under concurrent updates, repeating
-  Q1's foreign-project and mutation checks for this filter. Forks appear;
-  children never do.
-- **S-W cost:** p50, p95 and maximum latency, response bytes and heap
-  high-water for F at 50, 500 and 2,000 children; a merged Timeline page at
-  2,000 children; and an inclusive walk over 70 × 2 levels and over 500
-  descendants, at 10,000 and 50,000 project Sessions. Proposed acceptance: F
-  at C with p95 ≤ 250 ms, and a walk at N_max with p95 ≤ 2 s. If the owner
-  states other figures, those apply.
+**S-W cost** (owner: reviewer): F at 50, 500 and 2,000 rows; a merged
+Timeline page at 2,000 notes; a walk at N_max; the rail at L; each at 10,000
+and 50,000 project Sessions. Proposed targets: F p95 ≤ 250 ms, a walk
+p95 ≤ 2 s.
 
-**Conformance (owner: implementer, independent reviewer)**, through the real
-Store, journal, handles and routes, with native reads faked to Q-W's
-observed behavior:
-
-- **K1 No protected influence:** under the ceiling, adding any number of
-  protected children leaves every serialized Timeline page, continuation
-  decision and statistics answer byte-identical. The protected children
-  include other directory, workspace, over-journal-ceiling with descendants,
-  and orphans of a deleted parent. Property-based.
-- **K2 Above 50:** with 70 and 1,200 eligible children and a parent with 0, 3
-  and 500 events, each child appears exactly once across the pages, at its
-  creation time, with none in a header or menu, no cutoff, and no note
-  retracted on a later page.
-- **K3 Changed read:** a child becoming eligible with a creation time inside
-  the consumed range makes the continuation start fresh; a child created
-  later does not.
-- **K4 Undated:** a child without a comparable creation time appears once in
-  **Time unknown**, reachable through the continuation.
-- **K5 Over the ceiling:** **Child Session navigation unavailable** replaces
-  the notes, the parent's events remain, and inclusive figures read **This
-  Session only · descendant coverage unknown**.
-- **K6 BR-012 and SC-012 examples:** 7 at the root and 4 at the child; two
-  dispatches count two tool calls but the child's loads once; 5 entries for
-  one agent plus a descendant-only agent; every breakdown reconciles; results
-  are identical whichever pages were loaded; team and tool/load coverage are
-  stated separately.
-- **K7 Bounds:** an N_max or fact-budget subtotal is distinguished from a
-  Session excluded by the journal ceiling, which leaves no trace. A member
-  that spent a budget and is ineligible at the final snapshot makes the scope
-  unavailable.
-- **K8** An unavailable placement batch never gives a smaller set or figure.
-- **K9** A hollow eligible child gets a note and counts as a member with no
+**Conformance (owner: implementer, independent reviewer):**
+- **K1 Controlled equivalence.** Fixed clock, seeded randomness, and both caps
+  held fixed and not reached. Two families with the same eligible set, one
+  also holding any number of protected children (other directory, workspace,
+  over the journal ceiling with descendants, orphans of a deleted parent),
+  give semantically equal answers. That covers every page, continuation
+  decision and statistics answer, after mapping continuation tokens by first
+  appearance. Admission denial and re-check cases are tested separately.
+- **K2** Above 50, with 70 and 1,200 eligible children and 0, 3 and 500
+  parent events: each note appears exactly once in merged order, nothing is
+  in a header or menu, and nothing is retracted. With 2,001 eligible Sessions
+  visited, every handle still opens.
+- **K3 Changed read**, on the merged order: a dated note that now sorts before
+  undated notes already shown; the first of two links lost; a target
+  recreated; eligibility changing inside the consumed range. Each starts
+  fresh. A child created later does not.
+- **K4 Failure mid-chain:** F, placement or Store unavailable on page 2 means
+  interrupted, loaded rows kept and Retry on the same continuation. F over C
+  on page 2 means changed and fresh. A chain whose first page had no family
+  never adds notes.
+- **K5 split:**
+  - (a) F over C at the selected Session: the notice replaces notes, and
+    inclusive figures are unavailable.
+  - (b) F over C at a descendant D: the ancestors' inclusive figures are
+    unavailable, their notes are unchanged, and D's Timeline shows the
+    notice.
+  - (c) R_max exceeded with no node over C: only S's inclusive figures are
+    affected; no note changes.
+  - (d) N_max or the entry budget: a subtotal with evidence, which reading
+    exactly 500 with none left does not produce, and no navigation change.
+- **K6** BR-012 and SC-012 examples: 7 at the root and 4 at the child; team
+  counted across pages and depths; separate coverage for team and for tools
+  and loads; results independent of which pages are loaded.
+- **K7** An unavailable placement snapshot never gives a smaller set or
+  figure.
+- **K8** A hollow eligible child gets a note and counts as a member with no
   facts.
-- **K10** A Session reached twice makes the scope unavailable; facts are
-  counted once.
+- **K9** A second arrival at an incarnation makes the scope unavailable;
+  facts are counted once.
+- **K10** Pre-creation facts are excluded and qualified; a live reuse leaves
+  every answer unchanged.
 
-**Installed proof (owner: reviewer):** BR-010 and BR-012 "Verification
-semantics" and DS-004's family-only return on the installed candidate.
-
-**Reconsider if** W1 or W3 fail (OpenCode caps `limit` or splits the read);
-S-W misses its figures at C or N_max (then consider PW, a parent-keyed
-database read under a new owner grant, or D); OpenCode adds a workspace-aware
-list or a count; the dispatch decision cannot answer "linked anywhere in this
-read" in the answer's snapshot; or the owner chooses U1 (b) or (c).
+**Reconsider if** OpenCode caps `limit` or splits the read; S-W misses its
+targets; OpenCode exposes an incarnation identifier or tombstone, or a
+workspace-aware list; the operator chooses PW or deferral; or the designer
+keeps update order for the rail.
 
 ## References
 
-- ADR-009 (unmerged; branch `arch/adr-009-family-d-investigation-e3d57090`,
-  `6207e92`): impossibility of eligible-only bounded prefixes, options A–D,
-  Q1 (`8d6bfc56`) and Q-D1 (`c0479b65`) results, D residuals R1–R4.
-- Critic QA `e96de78c` (concerns `c071b313`, `ae160211`).
-- [ARS-020](../spec/ars-020-session-skill-load-statistics.md): measures and
-  the earlier direct-child scope.
+- ADR-009 (unmerged; `arch/adr-009-family-d-investigation-e3d57090`,
+  `6207e92`): the prefix impossibility, Q1 `8d6bfc56`, Q-D1 `c0479b65`, D's
+  residuals.
+- Critic QA `e96de78c`, `633a3ce4`; concerns `ae160211`, `dbcc014c`,
+  `b46d4a08`, `ea893694`, `5e23af2e`; Q-W `955b4a80`.
+- [ARS-020](../spec/ars-020-session-skill-load-statistics.md).
