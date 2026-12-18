@@ -125,13 +125,25 @@ export class SessionMarkCleanupError extends Error {
   }
 }
 /**
+ * Whether SQLite itself ended the transaction, as a confirmed fact: `true` only when the adapter answers `inTransaction === false`. A probe
+ * that throws is not an answer (a transient failure of it says nothing about the transaction), so it is `undefined`, and the callers below
+ * treat it as a cleanup they could not confirm.
+ */
+function confirmedEnded(db: SQL): boolean | undefined {
+  try { return db.inTransaction === false } catch { return undefined }
+}
+/**
  * Undoes and closes one savepoint. Never suppresses a failure. A transaction that SQLite itself already ended (full, I/O) took the
  * savepoint and every partial insert with it, so there is nothing to clean; that is only acceptable when the caller is about to
  * rethrow a mandatory failure (`endedIsFailure` false). For an optional skip the caller's record must survive, so an ended
- * transaction is a failure there.
+ * transaction is a failure there. A probe of the transaction state that fails is a cleanup failure too: the savepoint is neither
+ * undone nor known to be gone, so `SessionMarkCleanupError` is thrown (its `cause` is the probe's failure) and the caller must roll its
+ * transaction back. Probing again would let a transient failure of the probe end the cleanup early and permit a commit of a partly written group.
  */
 function unwindSavepoint(db: SQL, name: string, original: unknown, endedIsFailure: boolean): void {
-  if (db.inTransaction === false) {
+  let ended: boolean
+  try { ended = db.inTransaction === false } catch (probe) { throw new SessionMarkCleanupError(probe, original) }
+  if (ended) {
     if (endedIsFailure) throw new SessionMarkCleanupError(new Error("transaction ended"), original)
     return
   }
@@ -140,10 +152,13 @@ function unwindSavepoint(db: SQL, name: string, original: unknown, endedIsFailur
     db.exec(`RELEASE ${name}`)
   } catch (cleanup) { throw new SessionMarkCleanupError(cleanup, original) }
 }
-/** Rolls back a transaction this module began. A failure other than an already-ended transaction is thrown, never swallowed. */
+/**
+ * Rolls back a transaction this module began. A failure other than an already-ended transaction is thrown, never swallowed, and a
+ * rollback failure whose transaction state cannot be probed is not an ended transaction.
+ */
 function rollbackOwnTransaction(db: SQL, original: unknown): void {
   try { db.exec("ROLLBACK") } catch (cleanup) {
-    if (db.inTransaction !== false) throw new SessionMarkCleanupError(cleanup, original)
+    if (confirmedEnded(db) !== true) throw new SessionMarkCleanupError(cleanup, original)
   }
 }
 

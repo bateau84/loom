@@ -941,6 +941,64 @@ test("a mark group is never partly kept when its cleanup fails: the cleanup fail
   }
 })
 
+/** The real connection whose transaction-state probe throws for its next `blink.next` reads and then answers truthfully (a transient failure). */
+function blinking(f: Fixture, blink: { next: number }, exec: (statement: string) => void, insert?: (n: number) => void): SQL {
+  const inner = faulty(f, { exec, insert })
+  return {
+    get inTransaction() { if (blink.next > 0) { blink.next--; throw Object.assign(new Error("transient probe /secret/path"), { code: "SQLITE_IOERR", errno: 10 }) } return inner.inTransaction },
+    exec: statement => inner.exec(statement),
+    prepare: statement => inner.prepare(statement),
+  }
+}
+
+test("a probe of the transaction state that fails while a savepoint is being undone is a cleanup failure, never the end of the cleanup: the savepoint stays pending for the caller's rollback", () => {
+  // The installation: a mandatory failure creating the focus-update trigger, then one transient failure of the probe.
+  const f = open()
+  try {
+    const before = schemaSnapshot(f)
+    const blink = { next: 0 }
+    f.db.exec("BEGIN IMMEDIATE")
+    const connection = blinking(f, blink, statement => { if (statement.includes("CREATE TRIGGER IF NOT EXISTS session_lifetime_mark_focus_update")) { blink.next = 1; throw ioFailure() } })
+    const thrown = cleanupError(() => installSessionMarkSchema(connection))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError) // Not the probe's own error, and not a silent end of the unwind.
+    expect((thrown!.original as { code?: string }).code).toBe("SQLITE_IOERR")
+    expect(thrown!.message).toBe("Session mark cleanup failed; roll the transaction back")
+    expect(schemaSnapshot(f).length).toBeGreaterThan(before.length) // The tables created before the failure are still pending: that is why it is thrown.
+    expect(f.db.inTransaction).toBe(true)
+    f.db.exec("ROLLBACK")
+    expect(schemaSnapshot(f)).toEqual(before)
+  } finally { f.close() }
+  // A mark group: a mandatory failure after one insert, and an optional skip, each followed by the transient probe failure.
+  for (const [label, skip] of [["a mandatory failure", false], ["an optional skip", true]] as const) {
+    const g = prepared()
+    try {
+      g.db.exec("BEGIN IMMEDIATE")
+      const record = g.store.observe(actor("A"), undefined, { phase: "caller-record" })
+      const seq = (g.db.query("SELECT seq FROM ledger WHERE id=?").get(record.id) as { seq: number }).seq
+      // The skip: the second mark names a subject that does not exist, decided after the first insert. The failure: the second insert fails.
+      const group = [ledgerMark(seq, "author"), skip ? ledgerMark(seq + 50, "ref:origin", { sessionId: "B" }) : ledgerMark(seq, "ref:origin", { sessionId: "B" })]
+      const blink = { next: 0 }
+      const connection = blinking(g, blink, () => {}, n => { if (n === (skip ? 1 : 2)) { blink.next = 1; if (!skip) throw ioFailure() } })
+      const thrown = cleanupError(() => writeSessionMarks(connection, group))
+      expect(thrown, label).toBeInstanceOf(SessionMarkCleanupError)
+      expect(thrown!.message, label).toBe("Session mark cleanup failed; roll the transaction back")
+      expect(count(g), label).toBe(1) // The first insert is still pending: that is why it is thrown, not skipped.
+      g.db.exec("ROLLBACK")
+      expect(count(g), label).toBe(0)
+    } finally { g.close() }
+  }
+  // The key transaction: its commit and rollback fail, and the probe that decides whether it ended fails too.
+  const k = prepared()
+  try {
+    const blink = { next: 0 }
+    const connection = blinking(k, blink, statement => { if (statement === "COMMIT") throw ioFailure(); if (statement === "ROLLBACK") { blink.next = 1; throw ioFailure() } })
+    const thrown = cleanupError(() => ensureSessionFingerprintKey(connection))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError) // Not the probe's own error: the Store's containment keys on this class.
+    expect(k.db.inTransaction).toBe(true)
+    k.db.exec("ROLLBACK")
+  } finally { k.close() }
+})
+
 test("a skip decided after one insert (missing subject, wrong author) that cannot be cleaned up is thrown once, not skipped or retried", () => {
   for (const [label, second] of [["missing subject", (seq: number) => ledgerMark(seq + 50, "ref:origin", { sessionId: "B" })], ["wrong author", (seq: number) => ledgerMark(seq, "author", { sessionId: "B", fp: bytes(4) })]] as const) {
     for (const failing of ["ROLLBACK TO", "RELEASE"]) {

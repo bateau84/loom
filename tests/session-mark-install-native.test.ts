@@ -361,6 +361,72 @@ test("an adapter that cannot report its transaction state is not a confirmation:
   } finally { s.done() }
 })
 
+/** The wrapper whose transaction-state probe throws once, from the moment `arm()` is called, and then answers truthfully. */
+function transientProbe(extra: (sql: string, real: RetirableSQL, arm: () => void) => void) {
+  let pending = 0
+  const arm = () => { pending = 1 }
+  return (real: RetirableSQL): RetirableSQL => ({
+    get inTransaction() { if (pending > 0) { pending--; throw Object.assign(new Error("transient probe /secret/path"), { code: "SQLITE_IOERR", errno: 10 }) } return real.inTransaction },
+    retire: () => real.retire(),
+    exec: sql => { extra(sql, real, arm); return real.exec(sql) },
+    prepare: sql => real.prepare(sql),
+  })
+}
+const focusUpdateTrigger = (sql: string) => sql.includes("CREATE TRIGGER IF NOT EXISTS session_lifetime_mark_focus_update")
+/** What a fresh connection finds: every private object of the failed installation must be absent, whatever was created before the failure. */
+const freshObjects = (path: string) => { const d = new Database(path); try { return objects(d) } finally { d.close(true) } }
+
+test("an I/O failure creating the focus-update trigger followed by one transient failure of the transaction-state probe never commits the partial schema: fixed error, nothing on a fresh connection, no lock", () => {
+  const s = scratch()
+  try {
+    const f = failing(s.dir, transientProbe((sql, _real, arm) => { if (focusUpdateTrigger(sql)) { arm(); throw ioFailure() } }))
+    try {
+      expect(f.error).toBeInstanceOf(SessionMarkWriteError)
+      const error = f.error as SessionMarkWriteError
+      expect(error.code).toBe("SESSION_MARK_WRITE_FAILED") // The outer rollback ran and worked: confirmed, so the adapter stays in service.
+      expect(error.message).toBe("Session mark cleanup failed")
+      expect(error.cause).toBeUndefined()
+      expect(JSON.stringify(error) + error.message).not.toMatch(FIXED)
+      expect(retired(f.connection)).toBe(false)
+      expect(freshObjects(f.path)).toEqual([]) // The key table, the mark table and the first trigger were created before the failure; none was committed.
+      expect(peerCanWrite(f.path)).toBe(true)
+    } finally { f.close() }
+    const g = openAt(s.dir, INSTALL) // And the next open is a clean installation.
+    try { expect(g.store.sessionMarkInstall()).toEqual({ status: "installed" }) } finally { g.close() }
+  } finally { s.done() }
+})
+
+test("the same failure with the outer rollback failing too is the fixed unconfirmed error: the adapter is retired, nothing partial is committed and the write lock is released", () => {
+  const s = scratch()
+  try {
+    let openAtFault: boolean | undefined
+    const f = failing(s.dir, transientProbe((sql, real, arm) => {
+      if (focusUpdateTrigger(sql)) { arm(); throw ioFailure() }
+      if (sql === "ROLLBACK") { openAtFault = real.inTransaction; throw ioFailure() }
+    }))
+    try {
+      expect(openAtFault).toBe(true)
+      expect((f.error as SessionMarkWriteError).code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
+      expect((f.error as SessionMarkWriteError).cause).toBeUndefined()
+      expect(JSON.stringify(f.error) + (f.error as Error).message).not.toMatch(FIXED)
+      expect(retired(f.connection)).toBe(true)
+      expect(freshObjects(f.path)).toEqual([])
+      expect(peerCanWrite(f.path)).toBe(true)
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("a transient probe failure after an ordinary, fully undone installation failure changes nothing: a local DDL failure is still a defective installation and a rolled-back mandatory failure still turns tracking off", () => {
+  const s = scratch()
+  try {
+    // Unwind succeeds (its probe answers), then the constructor's own later probes may fail: the outcomes are the ordinary ones.
+    const local = openAt(s.dir, INSTALL, faulty({ exec: sql => { if (focusUpdateTrigger(sql)) throw localFailure() } }))
+    try { expect(local.store.sessionMarkInstall()).toEqual({ status: "off", reason: "defective" }); expect(objects(local.db)).toEqual([]) } finally { local.close() }
+    const mandatory = openAt(s.dir, INSTALL, faulty({ exec: sql => { if (focusUpdateTrigger(sql)) throw ioFailure() } }))
+    try { expect(mandatory.store.sessionMarkInstall()).toEqual({ status: "off", reason: "storage" }); expect(objects(mandatory.db)).toEqual([]) } finally { mandatory.close() }
+  } finally { s.done() }
+})
+
 test("a transaction SQLite ended on its own keeps the original error through the shared containment, which issues no rollback; without the opt-in the constructor's own path is what it was", () => {
   const s = scratch()
   try {
