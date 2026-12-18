@@ -241,6 +241,28 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
   })
 })
 
+describe("browsing is read-only", () => {
+  test("the rail and select need no native permission, Session identity, selection or Store change, and the only Session read is the selected Session's admission", async () => {
+    const w = await open()
+    const action = (await w.f.invoke("action", { operation: "create", title: "Existing", goal: "Must not change" }, "owner")).result
+    const before = JSON.stringify((await w.f.invoke("action", { operation: "list" })).result)
+    const selection = JSON.stringify((await w.f.invoke("context", {}, "owner")).result)
+    family(w, { id: "ses_one", created: 1000, title: "One" }, { id: "ses_two", created: 1000, title: "Two" })
+    const handles = (await w.post("/catalog/sessions", {})).json.rows.map((row: { handle: string }) => row.handle) as string[]
+    const mine = () => w.f.sessionReads.filter((id: string) => id === "ses_one" || id === "ses_two")
+    const reads = mine().length
+    expect(await w.post("/catalog/session", { handle: handles[1] })).toMatchObject({ status: 200, json: { status: "ok", title: "Two" } })
+    expect(w.f.permissionRequests).toEqual([])
+    expect(w.f.nativeInputs).toEqual([])
+    expect(w.f.sessionPrompts).toEqual([])
+    // (The background learning runtime also reads Sessions, so only these two are counted.)
+    expect(mine().slice(reads)).toEqual(["ses_two"])
+    expect(JSON.stringify((await w.f.invoke("action", { operation: "list" })).result)).toBe(before)
+    expect(JSON.stringify((await w.f.invoke("context", {}, "owner")).result)).toBe(selection)
+    expect(action.id).toBeString()
+  })
+})
+
 describe("the listener serves only the route table", () => {
   test("it takes no legacy owner and no other route", () => {
     const listener = readFileSync(new URL("../src/dashboard-listener.ts", import.meta.url), "utf8")
