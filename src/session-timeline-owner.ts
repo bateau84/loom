@@ -134,9 +134,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   if (signal.aborted) continuations.clear()
   else signal.addEventListener("abort", () => continuations.clear(), { once: true })
 
+  /** Called by the projection once, in the synchronous release that follows the abort check, so an abandoned answer never reaches it. */
   const remember = (session: string) => (position: DispatchPosition): string => {
-    // An answer that was abandoned stores nothing: the call that reaches here is synchronous, so only a table that is already dropped can say so.
-    if (!live()) throw new Error("the owner lifetime ended")
     const key = randomBytes(32).toString("hex")
     continuations.set(key, { session, position })
     if (continuations.size > JOURNAL_CONTINUATION_BOUND) continuations.delete(continuations.keys().next().value!)
@@ -256,8 +255,9 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     const issuedX = outcome.byId.get(id)
     // Step 2: T6 or T7. The page retries.
     if (issuedX === undefined || issuedX.kind !== "issued") return UNAVAILABLE
-    // Step 3 (an O3 continuation and X admitted now) and step 4 (a superseded handle, or one this answer superseded) are a changed view; no handle is named.
-    if (scope === "instance" || issuedX.transition === "T4" || issuedX.handle !== handle) return CHANGED
+    // Step 3 (an O3 continuation and X admitted now) and step 4 (a superseded handle, or one this answer superseded: T4 always returns a NEW handle) are a
+    // changed view; no handle is named.
+    if (scope === "instance" || issuedX.handle !== handle) return CHANGED
 
     // From here on, in this one synchronous step: the evidence of THIS issuance, and nothing older.
     const subject = subjectOf(issuedX.handle, id, x.lookup.cur)

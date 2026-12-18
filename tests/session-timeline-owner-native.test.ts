@@ -157,22 +157,24 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     expect((await w.ask(hx)).status).toBe("page")
   })
 
-  test("steps 3 and 4: a superseded handle, or one this answer superseded, is a changed view with no handle; the new handle is named only by a later answer", async () => {
+  test("steps 3 and 4: a superseded handle, or one this answer superseded, is a changed view with no handle, decided before any host batch or page; the new handle is named only by a later answer", async () => {
     const w = open(), h0 = paged(w)
     const first = await w.page(h0)
     const h1 = replace(w, X)
     expect(h1).not.toBe(h0)
+    const asked = { batches: w.calls.batches.length, releases: w.calls.releases }
     // The old handle names a superseded lifetime of a Session that is admitted now, on a first page and on a later one.
-    for (const continuation of [undefined, first.continuation!]) {
-      const answer = await w.ask(h0, continuation)
-      expect(answer).toEqual({ status: "changed" })
-    }
+    for (const continuation of [undefined, first.continuation!]) expect(await w.ask(h0, continuation)).toEqual({ status: "changed" })
     // T4 in this very answer: the registry has not seen the new lifetime yet, so the request's own read supersedes the handle.
     const w2 = open(), g0 = paged(w2)
+    const asked2 = { batches: w2.calls.batches.length, releases: w2.calls.releases }
     w2.rows.get(X)!.created += 1; w2.rows.get(X)!.slug += "-c"
     expect(await w2.ask(g0)).toEqual({ status: "changed" })
     expect(JSON.stringify(await w2.ask(g0))).not.toMatch(/[0-9a-f]{64}/)
     expect(w2.registry.resolve(g0)!.state).toBe("superseded")
+    // The loss is decided here, from the issuance: no host batch is asked for it and the projection is never called to release a page.
+    expect({ batches: w.calls.batches.length, releases: w.calls.releases }).toEqual(asked)
+    expect({ batches: w2.calls.batches.length, releases: w2.calls.releases }).toEqual(asked2)
   })
 
   test("step 5a: a completed read that refuses X is the journal rule, on a first and a later page; nothing is released and nothing here builds an O3 body", async () => {
