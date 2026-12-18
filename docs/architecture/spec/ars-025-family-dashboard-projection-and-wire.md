@@ -11,8 +11,8 @@ timestamp: 2026-12-18T00:00:00Z
 **Status:** Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
 by sections 11 and 12 for the route composition handoff, then corrected
-for critic QA `a4779e9c` findings 4 and 5 (review pending; the O3
-conflict `0c357582` is open). Not implemented. It adds no route, gate or scope. Integration stays under
+for critic QA `a4779e9c` findings 4 and 5 and its follow-up `303718c0`
+(review pending; the O3 conflict `0c357582` is open). Not implemented. It adds no route, gate or scope. Integration stays under
 ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
 
 **Revision for `5f192d30` and `df7d70e8`.**
@@ -47,6 +47,16 @@ for a separate ruling (Confirmation).
 | --- | --- | --- |
 | 4: reporter issuance ran after the viewer's tie classification, so a T4 from this answer's own read could leave a new-lifetime tie inside the old window. The roster preflight and the final read were not separated. Only linked, eligible reporters reached issuance, so admitted reads were dropped. The release guard and the write could be split by a Promise | A preflight that releases nothing, then one final `bridge.source.decide`: issuance over every admitted read first, then `tiesOf`, `sessionPlan` and the per-task decisions. The release guard (V27b), serialization and `send` run in one synchronous block, and the same holds for every non-O3 owner | 11.3, 12.9 |
 | 5: handles could be accepted by native ID, and fall back, before exact binding was checked. The question target's identity and path check were not required. Supplying the reader with the gate off would run the F2 lookup without a successful binding | Action handles and retained continuations open only with the exact Session handle, decided before any read or fallback. Both the entry route's X and its question target t need `id` and `isLocal`. The optional lookup runs only while `lend()` is non-null; otherwise reads are placement-only | 11.1, 4.1, 5, 12.1, 12.3, 12.6 |
+
+**Follow-up for critic QA `303718c0` and concern `78531b22`** (on
+`8fd96b7`, finding 5 narrowed). This adds no access and changes no O3
+section.
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| `8fd96b7` withheld every question link under a null `cur`. That contradicts section 4.4, ARS-024 rule 1 and `src/entry-question-link.ts:239–244` at `c8e8f6c` | Only the cross-Session control needs a known `cur(t)`. The eligible own question is decided by rule 1 under X's boundary. An X that is not admitted stops the route before any probe of the question's Session | 12.6 |
+| An empty placement reader slot and a missing mark owner were described together | An empty slot is unavailable on every route. A ready reader with no lending mark owner is placement-only: served, unestablished, rule 1 links kept, cross-Session controls withheld | 12.3, Confirmation |
+| The Plan wording did not bound what issuance may change, or separate a withheld control from a failed answer | Issuance may only narrow by T4. A withheld control removes one task's link and the Plan is still sent. The cases where the whole answer fails are listed | 11.3 |
 
 ## What this does and why
 
@@ -1314,8 +1324,18 @@ timer or Promise resolution from its first statement to `send`:
       with the viewed Session's ID can give T4. T4 closes the current
       generation, and W(G) reads that server state. Classifying first
       could place a tie of the new lifetime inside the old reference's
-      window. Issuance can only close the viewer's window, never widen it
-      (rule 5).
+      window. **The only effect this issuance may have on the viewer's
+      answer is that T4 narrowing**: the request handle closes at the
+      change, so ties after it are excluded. Issuance never widens W(G),
+      never moves the request handle to another generation, never makes
+      the answer `changed` (O2 serves a superseded reference, 11.1), and
+      never adds a tie or raises a class (rule 5). Any other outcome
+      leaves the viewer's state as it was. That covers T1–T3 for the
+      viewer's ID, a reporter's T6 or T7, and an issuance that is
+      `unavailable` or throws. Such an outcome affects only the controls
+      (step 9). The registry checks every read and decides every ID
+      before it writes, so a refused or throwing issuance changes nothing
+      (`src/session-registry.ts:225,247,268` at `35a03b8`).
    2. `tiesOf({ handle, actionId })`: the gate and the Action's
       attribution, under the reference as it stands after 7.1.
    3. `sessionPlan({ session_id, action_id, probed })`, with the roster
@@ -1336,8 +1356,26 @@ timer or Promise resolution from its first statement to `send`:
    - the request handle still resolves to the same reference;
    - serialize, then `send(bytes)` (12.9).
 
-   Any failure gives the unavailable body, and a refused or failed owned
-   read sends nothing decided in it.
+   **A withheld control is not a failed answer.** Each of these removes
+   only that task's `entry` key. The Plan is still sent, with the position
+   exactly as read (ARS-024 section 9 rule 3):
+   - the reporter has no admitted read;
+   - issuance gave it T3, T6 or T7, or the issuance as a whole was
+     `unavailable` or threw (every control is then withheld);
+   - its marks are unavailable, it is not matched, or `release` refuses
+     it (V27b);
+   - its entry cannot be sealed.
+
+   **The whole answer fails**, and the unavailable body is sent, only
+   when:
+   - the owner is not live, or the handles no longer resolve as in step 6;
+   - `tiesOf` or `sessionPlan` is unavailable;
+   - `drift` persists past `PLAN_ROSTER_ATTEMPTS`;
+   - the final owned read is refused or its end cannot be confirmed;
+   - an unexpected exception is thrown.
+
+   A refused or failed owned read sends nothing decided in it. An aborted
+   lifetime is the existing abort handling.
 
 **One snapshot, one outermost owned read.** ADR-006's release block
 requires the tie gate and the Plan read in one read snapshot. ADR-016
@@ -1539,10 +1577,11 @@ every route that needs it:
   `readLookup` (placement plus the F2 lookup, ARS-024 section 8). That
   means the mark owner bound under its qualification (ADR-012
   `session-fingerprint-read`, which no profile lists today) and is on.
-  Otherwise the snapshot uses the placement-only `read(ids)`:
-  - covered cases: the mark gate is off, the host is
-    capability-negative, the binding is pending or failed, or the owner
-    is off;
+  Otherwise, **provided the placement reader is ready**, the snapshot
+  uses the placement-only `read(ids)`:
+  - covered cases: the mark gate is off, the host is capability-negative
+    for `session-fingerprint-read`, the **mark owner's** binding is
+    pending or failed, or the mark owner is off;
   - every admitted ID then gets `lookup: "absent"` and `cur: null`
     (ARS-024 section 8 rule 8: unread is treated as absent);
   - placement decides admission exactly as the placement-only read does,
@@ -1555,11 +1594,22 @@ every route that needs it:
   on, so this gate must land with 12.1's reader supply. Capture is
   unchanged: it calls the bridge only while the owner is on (ARS-024
   section 14.6).
-- The entry owner is built after the reader binding settles. Until then
-  every F4 route answers unavailable. Nothing observable is lost: with no
-  bound reader the bridge has no snapshot (ARS-024 section 14.1), so no
-  route of this lifetime can have admitted a Session or issued a handle
-  yet.
+- **Two states that must not be confused:**
+
+  | Placement reader (ADR-011) | Mark owner | Bridge snapshot | Routes |
+  | --- | --- | --- | --- |
+  | Not yet bound, not supported, bind failed, or disposed: the reader slot is empty | any | unavailable (`src/roots-source-bridge.ts:219–220`); no statement runs on the reader | every F4 route answers unavailable |
+  | Ready | lending a key | `readLookup` | as specified, with `cur` from the lookup |
+  | Ready | not lending: gate off, capability-negative, its binding pending or failed, or off | placement-only `read(ids)`; every `lookup` is `absent` and `cur` is null | served; attribution is unestablished; cross-Session controls are withheld; rule 1 links stay |
+
+- The placement source fills the reader slot only on a successful bind
+  (`src/dashboard-placement.ts:83–95`, `placementAdmissionOver`). An
+  unsupported or failed bind leaves the slot empty for the lifetime, so
+  the first row of the table holds for good. The entry owner is built
+  after the reader binding settles. Until then every F4 route answers
+  unavailable. Nothing observable is lost: with no bound reader the bridge
+  has no snapshot (ARS-024 section 14.1), so no route of this lifetime can
+  have admitted a Session or issued a handle yet.
 
 ### 12.4 O3: which table owns a continuation (R1)
 
@@ -1654,13 +1704,25 @@ Before the entry owner's answer, the route reads in this order:
 3. For X: `observe`, then `get(X)`, with no await between them. The
    record must have `id === X` and must pass `isLocal`; then comes the
    bridge snapshot. If the identity check, the path check or placement
-   fails, X is not admitted (section 4.4 step 4).
-4. Only when another Session t asked the question: t's boundary through
-   `Store.ownerRead`, then `observe`, `get(t)`, the identity check
-   `id === t`, `isLocal`, and the snapshot for t. t is the Session that
-   `answerQuestionSession` named in step 2, never another. If any of
-   these fails, t has no `admission`. The link is then withheld (ARS-024
-   section 9 rule 3), and X's answer is unaffected.
+   fails, X is not admitted. The answer is then unavailable (section 4.4
+   step 4) and the route **stops here**: it does not probe the question's
+   Session and does not call `answer(...)`.
+4. The question slot, by who asked:
+   - **X itself** (`answerQuestionSession` names X): no further read. The
+     question input is `{ session_id: X, boundary }`, with step 2's
+     boundary and no `admission`, because X's own read is it. The slot
+     follows ARS-024 section 9 rule 1 (section 4.4, "`question`, same
+     Session"). It is linked when the question record is eligible in this
+     answer's journal read and its fresh class against X's `cur` is not
+     **different**. With `cur` null nothing is different, so the eligible
+     own question keeps its link.
+   - **Another Session t**, and only after step 3 admitted X: t's
+     boundary through `Store.ownerRead`, then `observe`, `get(t)`, the
+     identity check `id === t`, `isLocal`, and the snapshot for t. t is
+     the Session that `answerQuestionSession` named in step 2, never
+     another. If any of these fails, t has no `admission`. The control is
+     then withheld (ARS-024 section 9 rule 3), and X's answer is
+     unaffected.
 5. `answer(...)`, inside the bridge's `decide` (ADR-016). Its issuance,
    decision and V27b guard run in that one synchronous call.
 
@@ -1669,9 +1731,14 @@ Then, in the same synchronous block as `answer(...)`, with no await (12.9):
   using X's record from step 3 (section 1, "Title observations"). It is
   then serialized and sent.
 - `abandoned` and unavailable both give the one unavailable body.
-- Both snapshots follow 12.3: without a successful binding they are
-  placement-only, `cur` is null, and no question link can be released
-  (ARS-024 section 9 rule 3).
+- Both snapshots follow 12.3. With the placement reader ready but no
+  successful mark binding, they are placement-only and every `cur` is
+  null. That forbids **only** the cross-Session question control, because
+  ARS-024 rule 2 needs a known `cur(t)` (rule 3 withholds it). Rule 1
+  links, which are the own question, `start`, `finish` and own
+  citations, are decided as in section 4.4 and are not withheld for a
+  null `cur`. With no placement reader, the snapshot is unavailable and so
+  is the answer (12.3).
 
 ### 12.7 Statistics journal (R5)
 
@@ -1802,10 +1869,21 @@ ruling, O3 route wiring is not ready for downstream work. Sections 11,
   - an Action handle posted with another Session handle, even one for the
     same Session, is unavailable with no read.
 - **Composition (section 12):**
-  - with the mark gate off, a capability-negative host, a pending or
-    failed binding, or an owner that is off: the reader runs no F2 slug
-    statement, placement still admits, and every `lookup` is `absent`.
-    With a successful binding, `readLookup` runs (12.3);
+  - **placement reader not bound** (before it settles, unsupported,
+    failed or disposed): every F4 route answers unavailable, and no
+    statement runs on the reader (12.3);
+  - **placement reader ready, mark owner not lending** (gate off,
+    capability-negative, mark binding pending or failed, owner off): the
+    reader runs no F2 slug statement, placement still admits, and every
+    `lookup` is `absent` with `cur` null. An eligible own question,
+    `start`, `finish` and own citations keep their rule 1 links. A
+    cross-Session question control and every Plan task link are withheld,
+    and the answers are still sent;
+  - **successful mark binding:** `readLookup` runs (12.3);
+  - an entry whose X is not admitted is unavailable, with no read of the
+    question's Session (12.6);
+  - a Plan reporter given T6 or T7, or an issuance that is unavailable,
+    withholds only the links; the Plan is still sent (11.3 step 9);
   - a retained Timeline continuation posted with another handle for the
     same Session is unavailable at step 1. It is never a loss, a
     `changed` or an O3 fallback (section 5);

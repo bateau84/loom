@@ -8,6 +8,11 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Narrow follow-up to [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) at `8fd96b7` for critic QA `303718c0` and concern `78531b22` (review pending; no access added; no O3 section changed).
+  - Section 12.6: a null `cur` forbids only the cross-Session question control; the eligible own question is decided by ARS-024 rule 1 under X's boundary; an X that is not admitted ends the route before any probe of the question's Session.
+  - Section 12.3 and Confirmation: an empty placement reader slot (pending, unsupported, failed, disposed) is unavailable on every route; a ready reader with no lending mark owner is placement-only and still served.
+  - Section 11.3: the Plan's issuance may only narrow the viewer by T4; a withheld control removes one task link while the Plan is still sent; the cases where the whole answer fails are listed.
+
 - Corrected [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) at `3540b0e` for critic QA `a4779e9c` findings 4 and 5 only (critic Session `ses_d758e6cafffeVocqtZbgTPUGTS`; review pending; nothing implemented or wired; no access added or relaxed).
   - Finding 4 (section 11.3, 12.9): the Plan answer is a preflight that releases nothing, then one final `bridge.source.decide`. In it, one issuance over every admitted reporter read runs before `tiesOf` (a T4 for the viewed Session's ID closes its window first), then `sessionPlan` and per-task control decisions from the same admitted reads. The V27b guard, serialization and `send` run in one synchronous block, as for every non-O3 owner.
   - Finding 5 (sections 4.1, 5, 11.1, 12.1, 12.3, 12.6): Action handles and retained Timeline continuations open only with the exact Session handle, before any read or fallback. The entry route requires `id` and `isLocal` for X and for the question target. The bridge's F2 lookup runs only while the mark owner lends a key; otherwise snapshots are placement-only.
