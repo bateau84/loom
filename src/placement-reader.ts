@@ -13,8 +13,24 @@
  *
  * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime, app: ctx.app })`, then `b.bound && b.reader.read(ids)`
  * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for
- * qualification lives in `placement-qualification.ts`, which production code must not import. The only repository module this
- * one imports is the frozen host profile table (`host-version.ts`).
+ * qualification lives in `placement-qualification.ts`, which production code must not import. The repository modules this one
+ * imports are the frozen host profile table (`host-version.ts`) and the two fixed-statement lookups it runs inside its snapshot
+ * (`placement-lookup.ts`, `dispatch-recipient-lookup.ts`); those import nothing that imports this module.
+ *
+ * ONE reader, three snapshot operations, one lifecycle (ADR-011 section 4, ARS-023 B3-B5, ARS-024 section 8). Every operation runs
+ * the same steps in the same synchronous turn, with the same section 3 proof before the open and again after the close, the same
+ * statement tracking, finalization, ROLLBACK, `close(true)`, release check and complete latch set:
+ *   - `read(ids)`: the placement rows of up to 50 Sessions (steps 1-8).
+ *   - `readLookup(request, projectID)`: the same snapshot, plus the F2 optional lookup run at step 7 (after the step 6 rows, before
+ *     `PRAGMA journal_mode`) on this connection. Its results are provisional and are released only after the whole read is available.
+ *   - `readRecipients(session, candidates)`: a SEPARATE snapshot (ARS-023 N_B) with its own request: steps 1-5, no step 6 (it needs no
+ *     row of the selected Session, and reads none), the reported-recipient lookup R1-R4 at step 7, then steps 7-8. Its authority is
+ *     the recipient batch, not placement admission: it returns no placement row and runs no placement-rows statement.
+ * Every statement of every operation, the lookup's included, is prepared in ONE place, checked against that operation's own closed
+ * list, tracked for the close recovery, and bound only with a string, null, or a safe integer. A finalize that throws on any of them
+ * marks the connection faulted AT THAT INSTANT, so no later outcome (a refused journal-mode statement, a busy COMMIT, a throw from the
+ * lookup) can hide it, and the optional work stops: nothing more is prepared on its behalf. The lookups never see the connection, only
+ * `prepare` or `exec`, and never close, roll back, latch or release anything.
  *
  * What an external observer can see (no database file is ever opened by the
  * observer; this module never opens R, R-wal or R-shm itself, only SQLite does):
@@ -43,7 +59,9 @@ import { createHash } from "node:crypto"
 import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { isDispatchSql, readReportedRecipients, type DispatchBatchResult, type DispatchCandidate, type DispatchFailure } from "./dispatch-recipient-lookup.js"
 import { hostProfile, type HostProfile, type ReviewedBuild } from "./host-version.js"
+import { CHILD_SQL, LOOKUP_SQL, placementLookup, type LookupRequest, type LookupResult, type SnapshotView } from "./placement-lookup.js"
 
 const MAX_IDS = 50
 const SHARED_FIRST = 1073741826 // SQLite SHARED_FIRST (PENDING_BYTE + 2)
@@ -66,15 +84,30 @@ export const PLACEMENT_SQL = Object.freeze({
 })
 export const placementRowsSql = (count: number) =>
   `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})`
-const ALLOWED_SQL: ReadonlySet<string> = new Set([
-  ...Object.values(PLACEMENT_SQL),
-  ...Array.from({ length: MAX_IDS }, (_, index) => placementRowsSql(index + 1)),
-])
+const ROWS_SQL: ReadonlySet<string> = new Set(Array.from({ length: MAX_IDS }, (_, index) => placementRowsSql(index + 1)))
+const ALLOWED_SQL: ReadonlySet<string> = new Set([...Object.values(PLACEMENT_SQL), ...ROWS_SQL])
 export const isPlacementSql = (sql: string) => ALLOWED_SQL.has(sql)
+
+/**
+ * The closed statement list of each operation (ADR-011 section 8). The placement operation admits ADR-011's own statements. `readLookup` adds exactly ONE of the two F2
+ * statements, by request kind: the ordinary statement is not a way to read a reported child, and the guarded one is not a way to read ordinary Sessions. `readRecipients` is a
+ * separate snapshot: it adds exactly R1-R4 and removes the placement rows statement, which it never runs. Nothing else reaches SQLite through any operation.
+ */
+type Allowed = (sql: string) => boolean
+const placementOnly: Allowed = isPlacementSql
+const withLookup = (kind: LookupRequest["kind"]): Allowed => {
+  const lookup = kind === "ordinary" ? LOOKUP_SQL : CHILD_SQL
+  return sql => isPlacementSql(sql) || sql === lookup
+}
+const forRecipients: Allowed = sql => (isPlacementSql(sql) && !ROWS_SQL.has(sql)) || isDispatchSql(sql)
+/** The three closed lists, exported so a test can state each one exactly. The reader applies them at its one prepare; nothing else uses them. */
+export const SNAPSHOT_ALLOWLISTS = Object.freeze({ placement: placementOnly, lookup: withLookup, recipients: forRecipients })
 
 export type FileIdentity = Readonly<{ dev: bigint; ino: bigint }>
 export type FileFacts = FileIdentity & Readonly<{ regular: boolean; uid: number; mode: number; size: bigint }>
-export interface PlacementStatement { values(...params: string[]): unknown[][]; finalize(): void }
+/** A bound parameter: text, NULL or a safe integer. Nothing else is ever bound: no float, no bigint, no blob, no boolean (the reader checks it before the engine does). */
+export type SnapshotBinding = string | number | null
+export interface PlacementStatement { values(...params: SnapshotBinding[]): unknown[][]; finalize(): void }
 export interface PlacementDatabase {
   prepare(sql: string): PlacementStatement
   fileControl(op: number, arg: Int32Array): number
@@ -185,8 +218,40 @@ export type PlacementReader = Readonly<{
   dispose(): void
   state(): "ready" | "latched" | "disposed"
 }>
+/**
+ * Why a lookup carries no result although the read ran: `placement-unavailable` (the read itself was refused or failed any mandatory check: nothing is released, and the
+ * placement result says why), or `native-records-conflict` (the request holds two records of one Session that disagree: nothing was read for it). Neither is absence: an
+ * absent ID is an ID the lookup positively found nothing for, and these are cases where it could not look.
+ */
+export type LookupUnavailable = "placement-unavailable" | "native-records-conflict"
+export type LookupOutcome =
+  | Readonly<{ available: true; results: LookupResult }>
+  | Readonly<{ available: false; reason: LookupUnavailable }>
+/** The placement answer of the snapshot, byte-identical to what `read` returns for the same IDs, and the F2 lookup run inside it. */
+export type LookupRead = Readonly<{ placement: PlacementResult; lookup: LookupOutcome }>
+
+/** `dispatch-input`, `dispatch-schema`, `dispatch-error` and `dispatch-result` never latch (ARS-023 B5); a finalize failure is not one of them, it is the reader's own latch. */
+export type OptionalDispatchFailure = Exclude<DispatchFailure, "lifecycle-failure">
+export type RecipientBatch =
+  | Readonly<{ released: true; recipients: readonly (string | null)[] }>
+  | Readonly<{ released: false; failure: OptionalDispatchFailure }>
+/**
+ * `available: true`: the whole snapshot was clean (finalize, rollback, close and every post-close check), so the batch outcome is the lookup's own: the accepted results, or an
+ * optional failure that released nothing. `available: false`: a mandatory outcome; whatever the lookup read was provisional and was discarded, and the reason is the reader's.
+ */
+export type RecipientsResult =
+  | Readonly<{ available: true; batch: RecipientBatch; evidence: PlacementEvidence }>
+  | Readonly<{ available: false; reason: PlacementUnavailable; latched: boolean; evidence: PlacementEvidence }>
+
+/** What the owner binds: the plain reader the dashboard uses, and the two optional operations that share its one lifecycle. */
+export type SharedReader = PlacementReader & Readonly<{
+  /** One synchronous snapshot of the request's Sessions (1 to 50) with the F2 lookup run inside it. Never throws. */
+  readLookup(request: LookupRequest, projectID: string): LookupRead
+  /** One synchronous snapshot for 1 to 50 reported-recipient candidates of the selected Session; reads no placement row. Never throws. */
+  readRecipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult
+}>
 export type PlacementBinding =
-  | Readonly<{ bound: true; reader: PlacementReader }>
+  | Readonly<{ bound: true; reader: SharedReader }>
   | Readonly<{ bound: false; reason: PlacementUnbound }>
 
 /** `serve --stdio`, optionally `--port <digits>` and `--hostname <value>`, nothing else (ADR section 1 part 4; service mode is not P1). */
@@ -343,24 +408,51 @@ function classify(error: unknown, stage: "open" | "use"): PlacementUnavailable {
  * Neither outcome says whether the connection was released: only the descriptor check after the close decides that (`close-residue`).
  */
 type Closure = "clean" | "faulted" | "close-failed"
-type Connection = Readonly<{ db: PlacementDatabase; exec(sql: string, params?: readonly string[]): unknown[][]; end(): Closure }>
-/** Statements come from `db.prepare` (not the cached `db.query`), are checked against the allowlist, and are finalized right after use. */
-function connect(open: () => PlacementDatabase): Connection {
+/**
+ * What a lookup is handed, and all of it: the reader's one prepare and its exec, nothing of the connection. Once any finalize on the connection has failed, neither prepares
+ * anything more: the connection is already faulted, the read can only end unavailable and latched, and optional work must not add statements to it.
+ */
+type Participant = Readonly<{ prepare(sql: string): PlacementStatement; exec(sql: string, params?: readonly SnapshotBinding[]): unknown[][] }>
+type Connection = Readonly<{ db: PlacementDatabase; exec(sql: string, params?: readonly SnapshotBinding[]): unknown[][]; participant: Participant; end(): Closure }>
+export const isSnapshotBinding = (value: unknown): value is SnapshotBinding => value === null || typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value))
+/**
+ * Statements come from `db.prepare` (not the cached `db.query`), are checked against the operation's allowlist, are tracked for the close recovery the moment they exist, and are
+ * finalized right after use. EVERY statement of the connection goes through the one `prepare` below, the reader's own and each lookup's, and its `finalize` is the one place a
+ * finalize failure is recorded: it marks the connection faulted before it rethrows, so the latch condition exists from that instant whoever catches the throw and whatever the
+ * connection is asked to do next. The marking does not depend on a later statement, on a caller's `finally`, or on a result being returned.
+ */
+function connect(open: () => PlacementDatabase, allowed: Allowed): Connection {
   const db = open()
   const prepared: PlacementStatement[] = [] // every statement prepared on this connection, whether or not its finalize reported success
   let transactionOpen = false, faulted = false
-  const exec = (sql: string, params: readonly string[] = []) => {
-    if (!isPlacementSql(sql)) throw new Error("SQL is not on the placement allowlist")
+  const prepare = (sql: string): PlacementStatement => {
+    if (!allowed(sql)) throw new Error("SQL is not on the operation's allowlist")
     const statement = db.prepare(sql)
     prepared.push(statement)
+    return {
+      values: (...params) => {
+        if (!params.every(isSnapshotBinding)) throw new TypeError("a bound value is outside the contract") // fixed text: the value is never named
+        return statement.values(...params)
+      },
+      finalize: () => {
+        try { statement.finalize() } catch (error) { faulted = true; throw error }
+      },
+    }
+  }
+  const exec = (sql: string, params: readonly SnapshotBinding[] = []) => {
+    const statement = prepare(sql)
     try {
       const rows = statement.values(...params)
       if (sql === PLACEMENT_SQL.begin) transactionOpen = true
       if (sql === PLACEMENT_SQL.commit || sql === PLACEMENT_SQL.rollback) transactionOpen = false
       return rows
     } finally {
-      try { statement.finalize() } catch { faulted = true }
+      try { statement.finalize() } catch { /* the tracked finalize has already marked the connection faulted */ }
     }
+  }
+  const participant: Participant = {
+    prepare: sql => { if (faulted) throw new Error("a finalize failed: nothing more is prepared"); return prepare(sql) },
+    exec: (sql, params) => { if (faulted) throw new Error("a finalize failed: nothing more is prepared"); return exec(sql, params) },
   }
   /**
    * ROLLBACK if a transaction is open, then `close(true)`. Never throws. The latch is not the cleanup (ADR-011 section 4): if the close
@@ -376,12 +468,12 @@ function connect(open: () => PlacementDatabase): Connection {
     try { db.close(true) } catch { /* what remains open is found by the descriptor check, not by this call */ }
     return "close-failed"
   }
-  return { db, exec, end }
+  return { db, exec, participant, end }
 }
 type Used<T> = Readonly<{ closure: Closure }> & ({ ok: true; value: T } | { ok: false; reason: PlacementUnavailable })
-function withConnection<T>(open: () => PlacementDatabase, body: (connection: Connection) => T): Used<T> {
+function withConnection<T>(open: () => PlacementDatabase, allowed: Allowed, body: (connection: Connection) => T): Used<T> {
   let connection: Connection
-  try { connection = connect(open) } catch (error) { return { ok: false, reason: classify(error, "open"), closure: "clean" } }
+  try { connection = connect(open, allowed) } catch (error) { return { ok: false, reason: classify(error, "open"), closure: "clean" } }
   let outcome: { ok: true; value: T } | { ok: false; reason: PlacementUnavailable }
   try { outcome = { ok: true, value: body(connection) } } catch (error) { outcome = { ok: false, reason: classify(error, "use") } }
   return { ...outcome, closure: connection.end() }
@@ -392,7 +484,13 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 type Inventory = Readonly<{ ids: readonly string[]; newest: string }>
 const inventoryOf = (profile: HostProfile): Inventory => ({ ids: profile.migrationIDs, newest: profile.migrationIDs.reduce((newest, id) => (id > newest ? id : newest)) })
 
-function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly string[], inventory: Inventory, evidence: Mutable<PlacementEvidence>): PlacementRow[] {
+/**
+ * `ids`: the Sessions of the step 6 placement rows, or `undefined` for the recipients snapshot, which has no step 6. `step7` is the one position a lookup may run: after step 6
+ * (or step 5 when there is none) and before `PRAGMA journal_mode`, inside the open read transaction, once per snapshot. Whatever it returns is PROVISIONAL: it leaves this
+ * function inside `value` and is released by the caller only after finalization, the close and every post-close check; a refusal anywhere after it discards it.
+ */
+function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: readonly string[] | undefined, inventory: Inventory, evidence: Mutable<PlacementEvidence>,
+  step7: (view: SnapshotView, participant: Participant) => T): Readonly<{ rows: PlacementRow[]; pending: T }> {
   // Section 4 step 2. Bun rejects a typed array under 8 bytes; SQLite reads and writes the first int.
   const set = new Int32Array([1, 0]), query = new Int32Array([-1, 0])
   let setStatus: number, queryStatus: number
@@ -418,20 +516,25 @@ function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly
     applied.add(row[0])
   }
   if (migrations.length > 1000 || !inventory.ids.every(id => applied.has(id)) || [...applied].some(id => id > inventory.newest)) throw new Refusal("migration-inventory")
-  const columns = new Map<unknown, readonly unknown[]>(connection.exec(PLACEMENT_SQL.sessionColumns).map((row): [unknown, readonly unknown[]] => [row[0], row]))
+  const columnRows = connection.exec(PLACEMENT_SQL.sessionColumns)
+  const columns = new Map<unknown, readonly unknown[]>(columnRows.map((row): [unknown, readonly unknown[]] => [row[0], row]))
   const declares = (name: string, type: string) => String(columns.get(name)?.[1]).toUpperCase() === type
   if (!declares("id", "TEXT") || columns.get("id")?.[2] !== 1 || !declares("project_id", "TEXT") || !declares("workspace_id", "TEXT") || !declares("directory", "TEXT") || !declares("time_updated", "INTEGER")) throw new Refusal("schema")
-  const requested = new Set(ids), seen = new Set<string>(), rows: PlacementRow[] = []
-  for (const [id, projectID, workspaceType, directory, timeUpdated] of connection.exec(placementRowsSql(ids.length), ids)) {
-    if (typeof id !== "string" || !requested.has(id) || seen.has(id) || typeof workspaceType !== "string" || (projectID !== null && typeof projectID !== "string")
-      || (directory !== null && typeof directory !== "string") || typeof timeUpdated !== "number" || !Number.isSafeInteger(timeUpdated)) throw new Refusal("row-shape")
-    seen.add(id)
-    rows.push({ id, projectID, workspaceType, directory, timeUpdated })
+  const rows: PlacementRow[] = []
+  if (ids !== undefined) {
+    const requested = new Set(ids), seen = new Set<string>()
+    for (const [id, projectID, workspaceType, directory, timeUpdated] of connection.exec(placementRowsSql(ids.length), ids)) {
+      if (typeof id !== "string" || !requested.has(id) || seen.has(id) || typeof workspaceType !== "string" || (projectID !== null && typeof projectID !== "string")
+        || (directory !== null && typeof directory !== "string") || typeof timeUpdated !== "number" || !Number.isSafeInteger(timeUpdated)) throw new Refusal("row-shape")
+      seen.add(id)
+      rows.push({ id, projectID, workspaceType, directory, timeUpdated })
+    }
   }
+  const pending = step7({ ids: ids ?? [], rows, columns: columnRows }, connection.participant)
   const mode = connection.exec(PLACEMENT_SQL.journalMode)[0]?.[0]
   if (typeof mode !== "string" || mode.toLowerCase() !== "wal") throw new Refusal("journal-mode")
   connection.exec(PLACEMENT_SQL.commit)
-  return rows
+  return { rows, pending }
 }
 
 /**
@@ -476,7 +579,7 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
   if (owner.lifetime.aborted) return unbound("stopped")
   const inventory = inventoryOf(profile)
 
-  const probe = withConnection(host.sqlite.openMemory, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
+  const probe = withConnection(host.sqlite.openMemory, placementOnly, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
   const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
   const failure: PlacementUnavailable | undefined =
     probe.closure === "close-failed" ? "close-failed"
@@ -487,20 +590,27 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
   const engine: PlacementEngine = Object.freeze({ ...(sqliteVersion !== undefined && { sqliteVersion }), ...(failure !== undefined && { failure }) })
 
   let latched = failure !== undefined, disposed = false, running = false
-  // Engine-contract failures are properties of the linked library and cannot recover by retrying (ADR-011 "Complete latch set").
-  const CONTRACT: ReadonlySet<PlacementUnavailable> = new Set(["persist-wal", "journal-size-limit"])
+  // Failures that latch whatever the closure says: engine-contract failures are properties of the linked library and cannot recover by retrying, and a finalize that threw
+  // is a latch condition by itself (ADR-011 "Complete latch set"), also when it reaches this function as the reason a lookup stopped the snapshot.
+  const LATCHING: ReadonlySet<PlacementUnavailable> = new Set(["persist-wal", "journal-size-limit", "lifecycle-failure"])
   const stopped = () => disposed || (owner.lifetime.aborted && (disposed = true))
-  const read = (ids: readonly string[]): PlacementResult => {
+  /** The provisional value is held only inside one `Taken`; it is released by the caller, and only from an available one. */
+  type Taken<T> = Readonly<{ available: true; result: Extract<PlacementResult, { available: true }>; pending: T }> | Readonly<{ available: false; result: Extract<PlacementResult, { available: false }> }>
+  /**
+   * The one snapshot lifecycle. `ids` is the step 6 request (`undefined`: the recipients snapshot has none), `allowed` the operation's closed statement list and `step7` the
+   * lookup that runs once, at the one position the ADR allows. Every operation returns through here, so there is one gate, one proof before and after, one latch set.
+   */
+  const snapshot = <T>(ids: readonly string[] | undefined, allowed: Allowed, step7: (view: SnapshotView, participant: Participant) => T): Taken<T> => {
     const evidence: Mutable<PlacementEvidence> = sqliteVersion === undefined ? {} : { sqliteVersion }
-    const refuse = (reason: PlacementUnavailable, latch = false): PlacementResult => {
+    const refuse = (reason: PlacementUnavailable, latch = false): Taken<T> => {
       if (latch) latched = true
-      return { available: false, reason, latched: latched || disposed, evidence: { ...evidence } }
+      return { available: false, result: { available: false, reason, latched: latched || disposed, evidence: { ...evidence } } }
     }
     // Per-read order (ADR section 4): gate, then the section 3 proof, then the placement connection. A read that stops before the last opens no connection.
     if (stopped()) return refuse("disposed")
     if (latched) return refuse("latched")
     if (running) return refuse("reentrant")
-    if (ids.length < 1 || ids.length > MAX_IDS || !ids.every(id => typeof id === "string" && id !== "")) return refuse("invalid-ids")
+    if (ids !== undefined && (ids.length < 1 || ids.length > MAX_IDS || !ids.every(id => typeof id === "string" && id !== ""))) return refuse("invalid-ids")
     running = true
     try {
       if (host.platform !== "linux") return refuse("platform")
@@ -509,33 +619,67 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
       if (typeof before === "string") return refuse(before)
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
-      const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, inventory, evidence))
+      const used = withConnection(() => host.sqlite.openReadOnly(path), allowed, connection => readSnapshot(host, connection, ids, inventory, evidence, step7))
       // Everything below is evaluated whatever was found first, then combined: a finding that latches is never lost to one that does not.
       const after = inspectAfter(host, path, before)
       if (after.counts) evidence.release = { wal: { before: before.counts.wal, after: after.counts.wal }, shm: { before: before.counts.shm, after: after.counts.shm } }
-      const contract = !snapshot.ok && CONTRACT.has(snapshot.reason)
-      const latch = contract || snapshot.closure !== "clean" || after.residue || after.unverifiable || after.locksChanged
+      const contract = !used.ok && LATCHING.has(used.reason)
+      const latch = contract || used.closure !== "clean" || after.residue || after.unverifiable || after.locksChanged
       // Reported reason, most serious first: a connection still holding the WAL, release that cannot be shown, a close that threw, a finalize/rollback that threw, a lost host lock, any other difference.
       const reason: PlacementUnavailable | undefined =
         after.residue ? "close-residue"
         : after.unverifiable ? "release-unverifiable"
-        : snapshot.closure === "close-failed" ? "close-failed"
-        : snapshot.closure === "faulted" ? "lifecycle-failure"
+        : used.closure === "close-failed" ? "close-failed"
+        : used.closure === "faulted" ? "lifecycle-failure"
         : after.locksChanged ? "post-close-locks"
         : after.otherDifference ? "post-close-identity"
-        : !snapshot.ok ? snapshot.reason
+        : !used.ok ? used.reason
         : undefined
-      if (reason === undefined && snapshot.ok) return { available: true, rows: snapshot.value, evidence: { ...evidence } }
-      return refuse(reason ?? "internal-error", latch) // a failed snapshot always has a reason; the fallback only keeps `read` total
+      if (reason === undefined && used.ok) return { available: true, result: { available: true, rows: used.value.rows, evidence: { ...evidence } }, pending: used.value.pending }
+      return refuse(reason ?? "internal-error", latch) // a failed snapshot always has a reason; the fallback only keeps the operation total
     } finally {
       running = false
     }
   }
+  const read = (ids: readonly string[]): PlacementResult => snapshot(ids, placementOnly, () => undefined).result
+
+  /**
+   * The placement snapshot with the F2 lookup inside it. The lookup runs at step 7 and its results are provisional: `settle` is called here, once, with the reader's OWN
+   * result after finalization, the close and every post-close check, so a read that is not available releases nothing, whatever the lookup read.
+   */
+  const readLookup = (request: LookupRequest, projectID: string): LookupRead => {
+    let plan: ReturnType<typeof placementLookup> | undefined
+    try { plan = placementLookup(request, projectID) } catch { plan = undefined }
+    if (plan === undefined) return { placement: snapshot([], placementOnly, () => undefined).result, lookup: { available: false, reason: "placement-unavailable" } } // not a request: no IDs, no snapshot
+    const lookup = plan
+    const taken = snapshot(lookup.ids, withLookup(request.kind), (view, participant) => lookup.inSnapshot(view, participant.exec))
+    if (!taken.available) return { placement: taken.result, lookup: { available: false, reason: "placement-unavailable" } }
+    if (taken.pending.conflict) return { placement: taken.result, lookup: { available: false, reason: "native-records-conflict" } }
+    return { placement: taken.result, lookup: { available: true, results: taken.pending.settle(taken.result) } }
+  }
+
+  /**
+   * The recipient-batch snapshot (ARS-023 N_B): its own request, no step 6 and so no placement row, R1-R4 at step 7. A lookup that reports a finalize failure stops the
+   * snapshot as the latching lifecycle failure it is (the tracked finalize has already marked the connection, so the reason and the latch agree).
+   */
+  const optionalFailure = (failure: DispatchFailure): OptionalDispatchFailure => {
+    if (failure === "lifecycle-failure") throw new Refusal("lifecycle-failure")
+    return failure
+  }
+  const readRecipients = (session: string, candidates: readonly DispatchCandidate[]): RecipientsResult => {
+    const taken = snapshot<RecipientBatch>(undefined, forRecipients, (_view, participant) => {
+      const outcome: DispatchBatchResult = readReportedRecipients({ prepare: participant.prepare }, session, candidates)
+      return outcome.ok ? { released: true, recipients: [...outcome.recipients] } : { released: false, failure: optionalFailure(outcome.failure) }
+    })
+    if (!taken.available) return { available: false, reason: taken.result.reason, latched: taken.result.latched, evidence: taken.result.evidence }
+    return { available: true, batch: taken.pending, evidence: taken.result.evidence }
+  }
+
   const reader: PlacementReader = {
     engine,
     read,
     dispose: () => { disposed = true },
     state: () => (stopped() ? "disposed" : latched ? "latched" : "ready"),
   }
-  return { bound: true, reader }
+  return { bound: true, reader: { ...reader, readLookup, readRecipients } }
 }

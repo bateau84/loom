@@ -8,7 +8,7 @@ import { injectPlacementFault } from "../src/placement-qualification.js"
 import { HOST_PROFILES, hostCapability, hostProfile } from "../src/host-version.js"
 import {
   bindPlacementReader, bindPlacementReaderOnHost, databaseFileName, isPlacementSql, PLACEMENT_SQL, placementRowsSql,
-  type FileFacts, type FileIdentity, type HostLabels, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable,
+  type FileFacts, type FileIdentity, type HostLabels, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable, type SnapshotBinding,
 } from "../src/placement-reader.js"
 
 const PERSIST_WAL_OP = 10
@@ -70,7 +70,8 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
     loomFds: [] as FileIdentity[],
     paramsSeen: [] as string[][],
   }
-  const respond = (sql: string, params: string[]): unknown[][] => {
+  const respond = (sql: string, bound: SnapshotBinding[]): unknown[][] => {
+    const params = bound as string[] // this mock host only ever sees the reader's own placement statements, whose parameters are Session IDs
     switch (sql) {
       case PLACEMENT_SQL.engineVersion: return [[world.version]]
       case PLACEMENT_SQL.busyTimeout: return [[0]]
@@ -1142,7 +1143,12 @@ describe("static constraints on the module", () => {
 
   test("every statement is prepared in one place, through the allowlist, and nothing else can run SQL, write, delete or open files", () => {
     expect(code.match(/\.prepare\(/g)).toHaveLength(1)
-    expect(code).toContain("if (!isPlacementSql(sql)) throw")
+    // The one prepare site checks the operation's closed list FIRST (and nothing is tracked or prepared when it refuses); every list is ADR-011's own or one of the two extensions.
+    expect(code).toContain("if (!allowed(sql)) throw")
+    expect(code.indexOf("if (!allowed(sql)) throw")).toBeLessThan(code.indexOf("db.prepare(sql)"))
+    expect(code).toContain("const placementOnly: Allowed = isPlacementSql")
+    expect([...code.matchAll(/withConnection\(([^,]+), (\w+),/g)].map(match => match[2])).toEqual(["placementOnly", "allowed"]) // the engine-version probe, and the one snapshot
+    expect([...code.matchAll(/snapshot(?:<RecipientBatch>)?\(([^,]+), ([^,]+),/g)].map(match => `${match[1]} / ${match[2]}`)).toEqual(["ids / placementOnly", "[] / placementOnly", "lookup.ids / withLookup(request.kind)", "undefined / forRecipients"])
     for (const forbidden of [/\.query\(/, /\.run\(/, /\.serialize\(/, /Database\.deserialize/, /openSync|readFile\(|\.promises|writeFile|appendFile|unlink|rename|truncate|mkdir|chmod|copyFile|createWriteStream|\bfs\.open/, /immutable|nolock|ATTACH|wal_checkpoint|wal_autocheckpoint/, /environ/]) expect(code).not.toMatch(forbidden)
     expect(code.match(/new Database\(/g)).toHaveLength(2)
     expect(code).toContain('{ readonly: true, create: false }')
@@ -1153,7 +1159,11 @@ describe("static constraints on the module", () => {
   test("the snapshot path is synchronous: read is not async and the only awaits are the one-time executable hash", async () => {
     const reader = await fixture().bind()
     expect(Object.prototype.toString.call(reader.read)).toBe("[object Function]")
-    const snapshot = code.slice(code.indexOf("const read = "), code.indexOf("const reader: PlacementReader"))
+    // Every operation (read, readLookup, readRecipients) is in this slice: they share the one snapshot lifecycle, and none of them may await, probe the engine or open before the proof.
+    const snapshot = code.slice(code.indexOf("const snapshot = "), code.indexOf("const reader: PlacementReader"))
+    expect(snapshot).toContain("const read = ")
+    expect(snapshot).toContain("const readLookup = ")
+    expect(snapshot).toContain("const readRecipients = ")
     expect(snapshot.length).toBeGreaterThan(500)
     expect(snapshot).not.toMatch(/openMemory|engineVersion/) // no per-read engine probe
     expect(snapshot.indexOf("prove(host, path)")).toBeLessThan(snapshot.indexOf("openReadOnly")) // gate, proof, then the connection

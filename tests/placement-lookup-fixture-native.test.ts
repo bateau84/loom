@@ -1,11 +1,13 @@
 // F2 optional lookup (Action e3d57090). Authority: ARS-024 at 1f0af5e section 8 "F2 production lookup interface" (rules 1-8, T7, V28, V34, V35 and its F2 conformance list), with the
 // owner rulings of handoff 99c7d6c3 (a slug that contains U+FFFD is absence; a parent time mismatch in the guarded child statement is absence, not the private `mismatch`). ADR-014 R1-R8
-// stay in force. This file tests `src/placement-lookup.ts`, an UNCONNECTED unit: no plugin, route, capture or reader wiring reaches it (a test below pins that), and no production module
-// was changed to make it testable (the reader, the profile table and the consumer keep the hashes the evidence gate pins).
+// stay in force. This file tests `src/placement-lookup.ts`, the pure F2 unit, and the reader operation that runs it, `readLookup` of `src/placement-reader.ts`. Only the reader imports the
+// unit (a test below pins that); no plugin, route or capture reaches `readLookup` yet. Admission is `src/placement-admission.ts`, the one predicate `createPlacementCheck` also uses.
 //
-// Two layers. (1) The pure contract (always runs): the adapter's public interface driven with a scripted `exec` seam and the snapshot's rows as test input; admission inside it is the real
-// `createPlacementCheck`. (2) The qualification composition (`tests/helpers/placement-lookup-probe.ts`): the real placement reader on a test-owned synthetic WAL fixture, whose SQLite seam
-// hands the adapter the snapshot's own rows and columns inside the reader's transaction. Test-owned synthetic fixtures only: no native OpenCode database, profile, host or credential.
+// Two layers. (1) The pure contract (always runs): the unit's public interface driven with a scripted `exec` seam and the snapshot's rows as test input, including the R8 negative controls
+// (a different after-close result given to `settle`). (2) The real reader (`tests/helpers/placement-lookup-probe.ts` only records and injects faults at the SQLite seam): the production
+// `readLookup` on a test-owned synthetic WAL fixture, inside the reader's own transaction, with the reader's own admission, tracked prepare, finalization, close and release. Because the
+// reader gives `settle` the same rows it showed the lookup, an R8 DISAGREEMENT cannot be constructed at layer (2); it is exercised at layer (1). Test-owned synthetic fixtures only: no
+// native OpenCode database, profile, host or credential.
 //
 // RESULT MODEL (section 8): per ID a lookup is `slug`, or the private `mismatch` (stored creation time non-null and DIFFERENT from the native one), or ABSENCE, which has no entry. Absence
 // covers a NULL stored time, no row, an invalid slug (including a lone surrogate or U+FFFD), an invalid ID or native time, a requested-but-absent Session and one that was never requested:
@@ -168,12 +170,22 @@ describe("F2 placement lookup, adapter contract (scripted exec seam; no database
     expect(child.calls[0]![1].map(value => typeof value)).toEqual(["string", "number", "string", "number"])
   })
 
-  test("two records of one ID that disagree on the creation time leave no single value to bind: that ID is absent, the others are not affected", () => {
-    const run = drive(ordinaryRequest(record("a", { created: 1 }), record("b", { created: 2 }), record("a", { created: 3 })), [rowFor("a"), rowFor("b")], ({ 1: params }) => coherent(String(params[0])))
-    expect(run.calls).toEqual([[LOOKUP_SQL, ["b", 2]]])
-    expect(entriesOf(run.settled())).toEqual([slugOf("b", "b-slug")])
+  test("two records of one ID that disagree on ANY fact (creation time included) are not one observation: the lookup is a CONFLICT, no statement runs for any ID, and nothing is released; agreeing records are one", () => {
+    // Absence is evidence ("no such Session"); a contradiction is not, so it is never turned into absence for that ID or for the others.
+    const created = drive(ordinaryRequest(record("a", { created: 1 }), record("b", { created: 2 }), record("a", { created: 3 })), [rowFor("a"), rowFor("b")], ({ 1: params }) => coherent(String(params[0])))
+    expect(created.pending.conflict).toBe(true)
+    expect(created.calls).toEqual([])
+    expect(created.settled().size).toBe(0)
+    for (const [name, other] of [["project", { projectID: "prj_other" }], ["directory", { directory: "/elsewhere" }], ["update time", { updated: 99 }], ["creation time", { created: 3 }]] as const) {
+      const run = drive(ordinaryRequest(record("a"), record("b"), record("a", other)), [rowFor("a"), rowFor("b")], ({ 1: params }) => coherent(String(params[0])))
+      expect(run.pending.conflict, name).toBe(true)
+      expect(run.calls, name).toEqual([])
+      expect(run.settled().size, name).toBe(0)
+    }
     const agreeing = drive(ordinaryRequest(record("a", { created: 3 }), record("a", { created: 3 })), [rowFor("a")], () => coherent("a"))
+    expect(agreeing.pending.conflict).toBe(false)
     expect(agreeing.calls).toEqual([[LOOKUP_SQL, ["a", 3]]])
+    expect(drive(childRequest(record("c", { created: 1 }), record("c", { created: 2 })), [rowFor("c")], () => coherent("c")).pending.conflict).toBe(true) // the same ID as child and parent, disagreeing
   })
 
   test("declarations: TEXT slug and INTEGER time_created (ARS-023 H2), plus TEXT parent_id and fork_session_id for the child statement; case-insensitive; anything else gives no statement", () => {
@@ -306,13 +318,14 @@ describe("F2 placement lookup, adapter contract (scripted exec seam; no database
     expect(drive(request, rows, ({ 1: params }) => coherent(String(params[0]))).settled().size).toBe(2)
   })
 
-  test("the module is unconnected and bounded: no production module imports it, it imports only the existing admission and the ID validator, it holds no state, does no I/O and logs nothing", () => {
+  test("the module is bounded and reached only through the reader: only src/placement-reader.ts imports it, it imports only the pure admission and the ID validator (never the reader or the consumer), it holds no state, does no I/O and logs nothing", () => {
     const root = new URL("..", import.meta.url).pathname
     const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"]
     const importers = files.filter(file => /from\s+"[^"]*placement-lookup(\.js)?"/.test(readFileSync(root + file, "utf8")))
-    expect(importers).toEqual([])
+    expect(importers).toEqual(["src/placement-reader.ts"])
     const source = readFileSync(root + "src/placement-lookup.ts", "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
-    expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual(['import { createPlacementCheck } from "./dashboard-placement.js"', 'import { uid } from "./model.js"'])
+    expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual(['import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type AdmissionRow, type NativeRecord } from "./placement-admission.js"', 'import { uid } from "./model.js"'])
+    expect(source).not.toMatch(/dashboard-placement|createPlacementCheck/)
     expect(source).not.toMatch(/placement-reader|bindPlacementReader|PLACEMENT_SQL|placement-qualification|injectPlacementFault|bun:|node:|process\.|console\.|Database|\bfs\b|setTimeout|JSON\.|Bun\./)
     expect(source).not.toMatch(/^(let|var|export let|const \w+ = new (Map|Set))/m)
     expect(source).not.toMatch(/\bawait\b|\basync\b/)
@@ -386,8 +399,9 @@ for (const version of HOST_VERSIONS) {
         const plain = await bindPlain(fixture)
         const { probe, reader, rec } = await bindProbe(fixture)
         const baseline = expectAvailable(plain.reader.read(ASKED))
-        const { placement, results, inSnapshot, admitted } = lookup(probe, reader, ordinary())
+        const { placement, results, inSnapshot, lookup: outcome } = lookup(probe, reader, ordinary())
         expect(entriesOf(results)).toEqual([slugOf("ses_ok", "brave-otter"), slugOf("ses_new", "calm-heron")])
+        expect(outcome).toMatchObject({ available: true })
         expect(inSnapshot).toBe(true)
         expectPlacementUnchanged(placement, baseline)
         expect(Object.keys(expectAvailable(placement).evidence).sort()).toEqual(Object.keys(baseline.evidence).sort()) // no new evidence property
@@ -396,9 +410,9 @@ for (const version of HOST_VERSIONS) {
         expect(probe.stats()).toEqual({ prepared: 2, finalized: 2, bound: [["ses_ok", 1_700_000_000_000], ["ses_new", 1_700_000_100_000]], sql: [LOOKUP_SQL, LOOKUP_SQL] })
         expect(probe.engineRows()).toEqual([[["brave-otter", 0]], [["calm-heron", 0]]]) // the engine projected the slug and the mismatch flag only; the creation time never left SQL
         expect(rec.statements).toEqual([...COMMON_STATEMENTS(ASKED.length), LOOKUP_SQL, LOOKUP_SQL, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit])
-        expect(admitted).toEqual([...ADMITTED].sort()) // R8 on the baseline fixture
-        // The rows the adapter was fed are the rows the reader returned: nothing in between changed them.
-        expect(probe.lastAdmissionRows()).toEqual(expectAvailable(placement).rows)
+        // R8 on the baseline fixture: the statements ran for exactly the IDs the existing after-close decision (the production function over the reader's own result) admits.
+        expect(existingDecision(placement, natives(), ASKED)).toEqual([...ADMITTED].sort())
+        expect([...new Set(probe.stats().bound.map(call => call[0]))].sort()).toEqual([...ADMITTED].sort())
         expect(reader.state()).toBe("ready")
       })
 
@@ -527,7 +541,7 @@ for (const version of HOST_VERSIONS) {
         { name: "51 IDs", ids: Array.from({ length: 51 }, (_, index) => `ses_${index}`), expected: { reason: "invalid-ids", latched: false }, opensNothing: true },
       ]
 
-      type ProbeRun = Readonly<{ placement: PlacementResult; released: readonly string[]; ran: boolean; reached: boolean }>
+      type ProbeRun = Readonly<{ placement: PlacementResult; released: readonly string[]; reached: boolean; statements: number }>
       type Run = Readonly<{ first: ProbeRun; second: ProbeRun; state: string; opens: number; engineFailure: string | undefined }>
       const normalize = (result: PlacementResult) => {
         const copy = JSON.parse(JSON.stringify(result))
@@ -542,9 +556,9 @@ for (const version of HOST_VERSIONS) {
         const ids = c.ids ?? ASKED
         const armed = withOptional ? arm(ordinary(ids)) : undefined
         const one = (faults?: WorldFaults): ProbeRun => {
-          const before = rec.statements.length
+          const before = rec.statements.length, optionalBefore = probe.stats().prepared
           const result = probe.read(reader, ids, armed, faults)
-          return { placement: result.placement, released: [...result.results.keys()], ran: result.inSnapshot, reached: rec.statements.slice(before).includes(PLACEMENT_SQL.journalMode) }
+          return { placement: result.placement, released: [...result.results.keys()], reached: rec.statements.slice(before).includes(PLACEMENT_SQL.journalMode), statements: probe.stats().prepared - optionalBefore }
         }
         const first = one(typeof c.world === "function" ? c.world(flags, fixture) : c.world)
         const second = one()
@@ -569,13 +583,14 @@ for (const version of HOST_VERSIONS) {
           expect(withOptional.opens).toBe(without.opens)
           expect(withOptional.engineFailure).toBe(without.engineFailure)
           if (c.opensNothing) expect(withOptional.opens).toBe(0)
-          // What the optional read does with it: the adapter runs exactly when the reader reached the optional point, and results are released only when placement succeeded.
+          // What the optional read does with it: statements run only when the reader reached the optional point (before the journal-mode check, which every such read then prepares),
+          // and results are released only when placement succeeded.
           const placed = withOptional.first.placement.available
-          expect(withOptional.first.ran).toBe(withOptional.first.reached)
+          if (!withOptional.first.reached) expect(withOptional.first.statements).toBe(0)
           if (placed) expect(withOptional.first.released).toEqual(["ses_ok", "ses_new"])
           else expect(withOptional.first.released).toEqual([]) // withheld, whatever it read
           // And the lookup-free arm never produced anything optional.
-          expect(without.first.ran).toBe(false)
+          expect(without.first.statements).toBe(0)
           expect(without.first.released).toEqual([])
         })
       }
@@ -591,6 +606,7 @@ for (const version of HOST_VERSIONS) {
           expect(placement, kind).toMatchObject({ available: false, reason: "lifecycle-failure", latched: true })
           expect(placement).not.toHaveProperty("rows")
           expect(inSnapshot).toBe(true) // the statements did run: the failure is a cleanup failure, not an absence
+          expect(probe.stats().prepared).toBe(1) // the reader latched at the first failed finalize and prepared nothing more on that connection (an ordinary request had three IDs to read)
           expect(results.size).toBe(0)
           expect(probe.stats().finalized).toBe(probe.stats().prepared) // the engine did finalize every optional statement; the reader is told a finalize failed
           expect({ wal: descriptorsOf(fixture.wal).length, shm: descriptorsOf(fixture.shm).length }).toEqual(before) // and the placement connection was closed regardless
@@ -607,17 +623,17 @@ for (const version of HOST_VERSIONS) {
           ["prepare fails", arm(ordinary(), { statement: { prepare: new Error("p") } }), []],
           ["run fails", arm(ordinary(), { statement: { values: new Error("v") } }), []],
           ["contradictory rows", arm(ordinary(), { statement: { rows: rows => [...rows, ...rows] } }), []],
-          ["admission unavailable", arm(ordinary(ASKED, [])), []],
+          ["admission unavailable (a native record without a directory)", arm(ordinary(ASKED, natives().map(item => (item.id === "ses_ok" ? native("ses_ok", { location: {} }) : item)))), []],
+          ["native records in conflict", arm(ordinary(ASKED, [...natives(), native("ses_ok", { time: { created: 1, updated: 101 } })])), []],
           ["incoherent time (the private mismatch, which is an entry)", arm(stale), ["ses_ok", "ses_new"]],
           ["child statement fails", arm(reported("ses_new", "ses_ok"), { statement: { values: new Error("v") } }), []],
         ]
         const fixture = build()
         const plain = await bindPlain(fixture)
         const { probe, reader } = await bindProbe(fixture)
-        const baseline = text(expectAvailable(plain.reader.read(ASKED)))
         for (const [name, armed, released] of optional) {
-          const { placement, results } = probe.read(reader, ASKED, armed)
-          expect(text(placement), name).toBe(baseline)
+          const { placement, results } = probe.read(reader, askedFor(armed.request), armed)
+          expect(text(placement), name).toBe(text(expectAvailable(plain.reader.read(askedFor(armed.request))))) // the plain read of the same Sessions
           expect(placement, name).toMatchObject({ available: true })
           expect([...results.keys()], name).toEqual([...released])
           expect(reader.state(), name).toBe("ready")
@@ -668,6 +684,21 @@ for (const version of HOST_VERSIONS) {
         expect(results.size).toBe(0)
       })
 
+      test(`something that is not a request never throws, opens no connection and prepares nothing: an unavailable placement with no IDs, and a lookup that says why${TAG}`, async () => {
+        const fixture = build()
+        const { probe, reader, rec } = await bindProbe(fixture)
+        const shared = reader
+        for (const bad of [null, undefined, {}, { kind: "ordinary" }, { kind: "ordinary", sessions: null }, { kind: "reported-child" }, { kind: "bogus" }, "ordinary"] as unknown[]) {
+          const result = shared.readLookup(bad as LookupRequest, PROJECT)
+          expect(result.placement, text(bad)).toMatchObject({ available: false, reason: "invalid-ids", latched: false })
+          expect(result.lookup, text(bad)).toEqual({ available: false, reason: "placement-unavailable" })
+        }
+        expect(rec.opens).toHaveLength(0)
+        expect(probe.stats()).toEqual({ prepared: 0, finalized: 0, bound: [], sql: [] })
+        expect(reader.state()).toBe("ready")
+        expect(lookup(probe, reader, ordinary()).results.size).toBe(2) // the reader is untouched
+      })
+
       test(`a refusal before the optional point (schema) means the optional statements never run${TAG}`, async () => {
         const fixture = build(DEFAULT_ROWS, { updated: "TEXT" })
         const { probe, reader, rec } = await bindProbe(fixture)
@@ -706,31 +737,32 @@ for (const version of HOST_VERSIONS) {
         expect(entriesOf(results).map(entry => entry.id)).toEqual(ASKED.filter(id => verdict.available && verdict.admitted.has(id)))
       })
 
-      test(`validated native comparison inputs: an incomplete or conflicting native record, a native update time newer than the snapshot's, or a read for other IDs than the request's make the admission unavailable, so nothing optional is read${TAG}`, async () => {
+      test(`validated native comparison inputs: an incomplete native record, a native update time newer than the snapshot's, or two records of one Session that disagree make the admission unavailable, so nothing optional is read; a CONFLICT is told from absence by the reader${TAG}`, async () => {
         const fixture = build()
         const { probe, reader } = await bindProbe(fixture)
         const baseline = text(expectAvailable(probe.read(reader, ASKED).placement))
         const swap = (id: string, over: Record<string, unknown>) => natives().map(item => (item.id === id ? native(id, over) : item))
-        const bad: [string, readonly string[], LookupRequest][] = [
-          ["a non-numeric update time", ASKED, ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: "100" } }))],
-          ["a fractional update time", ASKED, ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: 100.5 } }))],
-          ["a missing directory", ASKED, ordinary(ASKED, swap("ses_ok", { location: {} }))],
-          ["a missing project", ASKED, ordinary(ASKED, swap("ses_ok", { projectID: undefined }))],
-          ["two records of one Session that disagree", ASKED, ordinary(ASKED, [...natives(), native("ses_ok", { time: { created: 1, updated: 101 } })])],
-          ["an update time newer than the snapshot's row (the binding contradiction)", ASKED, ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: 101 } }))],
-          ["a request for a Session the placement read was not asked for", ASKED, ordinary([...ASKED, "ses_unasked"])],
-          ["a placement read for Sessions the request does not name (a row the native side does not know)", ASKED, ordinary(ASKED.slice(0, 3))],
-          ["the same Sessions in another order", [...ASKED].reverse(), ordinary()],
+        // [name, request, the reader's lookup outcome]. The reader asks for exactly the request's IDs, so a request/placement ID skew cannot be built here: it is the pure layer's case.
+        const unavailable = { available: true }, conflict = { available: false, reason: "native-records-conflict" }
+        const bad: [string, LookupRequest, typeof unavailable | typeof conflict][] = [
+          ["a non-numeric update time", ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: "100" } })), unavailable],
+          ["a fractional update time", ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: 100.5 } })), unavailable],
+          ["a missing directory", ordinary(ASKED, swap("ses_ok", { location: {} })), unavailable],
+          ["a missing project", ordinary(ASKED, swap("ses_ok", { projectID: undefined })), unavailable],
+          ["an update time newer than the snapshot's row (the binding contradiction)", ordinary(ASKED, swap("ses_ok", { time: { created: 1, updated: 101 } })), unavailable],
+          ["two records of one Session that disagree on the update time", ordinary(ASKED, [...natives(), native("ses_ok", { time: { created: 1, updated: 101 } })]), conflict],
+          ["two records of one Session that disagree on the creation time only", ordinary(ASKED, [...natives(), native("ses_ok", { time: { created: 2, updated: 100 } })]), conflict],
+          ["two records of one Session that disagree on the project", ordinary(ASKED, [...natives(), native("ses_ok", { projectID: "prj_other" })]), conflict],
+          ["a reported child whose child and parent records are one Session that disagrees", reported("ses_ok", "ses_ok", { parent: native("ses_ok", { time: { created: 9, updated: 100 } }) }), conflict],
         ]
-        for (const [name, asked, request] of bad) {
+        for (const [name, request, expected] of bad) {
           const before = probe.stats().prepared
-          const { placement, results, inSnapshot, admitted } = probe.read(reader, asked, arm(request))
-          expect(inSnapshot, name).toBe(true)
-          expect(admitted, name).toBeUndefined()
+          const { placement, results, lookup: outcome } = lookup(probe, reader, request)
+          expect(outcome, name).toMatchObject(expected)
           expect(results.size, name).toBe(0)
           expect(probe.stats().prepared, name).toBe(before)
-          if (asked === ASKED) expect(text(placement), name).toBe(baseline) // the reader's own answer is untouched; refusing the whole snapshot is the consumer's decision, not an optional read's
-          else expect(placement.available, name).toBe(true)
+          expect(placement.available, name).toBe(true) // the snapshot was taken; the reader's own answer is untouched (refusing the whole snapshot is the consumer's decision, not an optional read's)
+          if (request.kind === "ordinary") expect(text(placement), name).toBe(baseline)
         }
       })
 
@@ -782,9 +814,10 @@ for (const version of HOST_VERSIONS) {
         const rows: SessionRow[] = [{ id: "ses_a", updated: 100, slug: "a-slug", time: 1 }, { id: hostile, updated: 100, slug: "h-slug", time: 2 }, { id: "ses_nul\u0000x", updated: 100, slug: "n-slug", time: 3 }]
         const fixture = build(rows)
         const { probe, reader, rec } = await bindProbe(fixture)
-        const { results, placement, admitted } = lookup(probe, reader, ordinary(rows.map(row => row.id)))
+        const request = ordinary(rows.map(row => row.id))
+        const { results, placement } = lookup(probe, reader, request)
         expect(entriesOf(results)).toEqual([slugOf("ses_a", "a-slug")]) // the other two are absent: no entry, nothing bound
-        expect(admitted).toEqual([...rows.map(row => row.id)].sort()) // they ARE admitted by placement: validity is a separate, later check
+        expect(existingDecision(placement, request.kind === "ordinary" ? request.sessions : [], askedFor(request))).toEqual([...rows.map(row => row.id)].sort()) // they ARE admitted by placement: validity is a separate, later check
         expect(probe.stats().bound).toEqual([["ses_a", 1]])
         expect(expectAvailable(placement).rows).toHaveLength(3)
         expect(rec.statements.filter(isLookupSql)).toEqual([LOOKUP_SQL])
@@ -1064,7 +1097,7 @@ for (const version of HOST_VERSIONS) {
 
     // -----------------------------------------------------------------------------------------------------------------------------
     describe("R8 the in-snapshot predicate and the after-close placement decision admit the same IDs, on every fixture", () => {
-      type Fixture8 = Readonly<{ name: string; rows?: readonly SessionRow[]; table?: SessionTable; legacy?: true; request?: (ids: readonly string[]) => LookupRequest; ids?: readonly string[]; unavailable?: true }>
+      type Fixture8 = Readonly<{ name: string; rows?: readonly SessionRow[]; table?: SessionTable; legacy?: true; request?: (ids: readonly string[]) => LookupRequest; ids?: readonly string[]; unavailable?: true; conflict?: true }>
       const hostile = "x') OR 1=1 --"
       const fixtures: readonly Fixture8[] = [
         { name: "the default fixture (admitted, placed, moved, foreign, gone)" },
@@ -1084,7 +1117,7 @@ for (const version of HOST_VERSIONS) {
           request: ids => ordinary(ids, ids.map(id => native(id, id === "ses_ok" ? { time: { created: createdOf(id), updated: 9999 } } : {}))) },
         { name: "an asked Session with no row in the database", ids: [...ASKED, "ses_unasked"] },
         { name: "two native records of one Session that agree", request: ids => ordinary(ids, [...ids.map(id => native(id)), native("ses_ok")]) },
-        { name: "two native records of one Session that disagree: both decisions unavailable", unavailable: true, request: ids => ordinary(ids, [...ids.map(id => native(id)), native("ses_ok", { time: { created: createdOf("ses_ok"), updated: 101 } })]) },
+        { name: "two native records of one Session that disagree: both decisions unavailable", unavailable: true, conflict: true, request: ids => ordinary(ids, [...ids.map(id => native(id)), native("ses_ok", { time: { created: createdOf("ses_ok"), updated: 101 } })]) },
         { name: "a native record with a missing directory: both decisions unavailable", unavailable: true, request: ids => ordinary(ids, ids.map(id => (id === "ses_new" ? native(id, { location: {} }) : native(id)))) },
         { name: "a reported child over its parent", rows: [{ id: "ses_parent", updated: 100, slug: "p-slug", time: 10 }, { id: "ses_child", updated: 100, parent: "ses_parent", slug: "c-slug", time: 11 }], request: () => reported("ses_child", "ses_parent") },
       ]
@@ -1098,60 +1131,54 @@ for (const version of HOST_VERSIONS) {
           const plain = await bindPlain(fixture)
           const { probe, reader } = await bindProbe(fixture)
           const previous = createPlacementCheck({ reader: () => plain.reader, projectID: PROJECT, report: () => {} })(records) // the existing decision, as before this change
-          const { placement, results, inSnapshot, admitted } = probe.read(reader, ids, arm(request))
+          const { placement, results, inSnapshot, lookup: outcome } = probe.read(reader, ids, arm(request))
           expect(inSnapshot).toBe(true)
           const afterClose = existingDecision(placement, records, ids) // an independent, test-side evaluation of the production function over the reader's own result
-          expect(admitted).toEqual(afterClose)
-          expect(admitted).toEqual(previous.available ? [...previous.admitted].sort() : undefined)
+          expect(afterClose).toEqual(previous.available ? [...previous.admitted].sort() : undefined)
+          // The in-snapshot decision is not returned by the reader, so it is shown by what it did: the optional statements were bound for exactly IDs the after-close decision admits.
+          const bound = [...new Set(probe.stats().bound.map(call => String(call[0])))]
           if (f.unavailable) {
             expect(previous.available).toBe(false)
-            expect(admitted).toBeUndefined()
+            expect(afterClose).toBeUndefined()
             expect(results.size).toBe(0) // agreement on unavailable: nothing ran, nothing released
             expect(probe.stats().prepared).toBe(0)
+            // A conflict is the one unavailable cause the reader names; the others are the admission's, and show only as no statement and no result.
+            expect(outcome).toMatchObject(f.conflict ? { available: false, reason: "native-records-conflict" } : { available: true })
           } else {
             expect(previous.available).toBe(true)
-            for (const id of results.keys()) expect(admitted).toContain(id) // a released ID is one both decisions admitted
+            expect(outcome).toMatchObject({ available: true })
+            for (const id of bound) expect(afterClose).toContain(id) // a bound ID is one both decisions admit
+            for (const id of results.keys()) expect(afterClose).toContain(id) // and so is a released one
           }
           expect(placement.available).toBe(true)
           expect(reader.state()).toBe("ready")
         })
       }
 
-      test(`a disagreement discards every result of the call, whichever decision is the stricter, and changes nothing about placement; each negative has its positive control${TAG}`, async () => {
+      test(`an unusable native decision runs no statement and changes nothing about placement, for both request kinds; each negative has its positive control (the disagreement controls are the pure layer's: the reader gives settle the very rows it showed the lookup)${TAG}`, async () => {
         const fixture = build([...DEFAULT_ROWS, { id: "ses_kid", updated: 100, parent: "ses_ok", slug: "kid-slug", time: 5 }])
         const plain = await bindPlain(fixture)
         const { probe, reader } = await bindProbe(fixture)
-        const strict = (over: Partial<PlacementRow>) => (result: PlacementResult): PlacementResult =>
-          result.available ? { ...result, rows: result.rows.map(row => (row.id === "ses_ok" ? { ...row, ...over } : row)) } : result
         const requests: [string, LookupRequest][] = [["ordinary", ordinary([...ASKED, "ses_kid"])], ["reported-child", reported("ses_kid", "ses_ok")]]
         for (const [kind, request] of requests) {
           const baseline = text(expectAvailable(plain.reader.read(askedFor(request))))
-          const cases: [string, Partial<ArmedLookup>][] = [
-            ["the after-close decision refuses an ID the snapshot admitted", { afterClose: strict({ projectID: "prj_other" }) }],
-            ["the after-close decision is unavailable and the snapshot's is not", { afterClose: strict({ timeUpdated: 1 }) }],
-            ["the after-close decision admits an ID the snapshot refused", { afterClose: result => (result.available ? { ...result, rows: [...result.rows, { id: "zzz", projectID: PROJECT, workspaceType: "null", directory: WORK, timeUpdated: 1 }] } : result) }],
-          ]
-          for (const [name, over] of cases) {
-            const seen = probe.engineRows().length
-            const result = lookup(probe, reader, request, over)
-            expect(result.inSnapshot, `${kind}: ${name}`).toBe(true)
-            expect(probe.engineRows().length, `${kind}: ${name}: the statements really ran and read slugs`).toBeGreaterThan(seen)
-            expect(result.results.size, `${kind}: ${name}`).toBe(0)
-            expect(text(entriesOf(result.results)), name).not.toMatch(/-slug|brave-otter|calm-heron/)
-            expect(text(result.placement), `${kind}: ${name}`).toBe(baseline)
-            expect(reader.state(), name).toBe("ready")
-          }
-          // The snapshot's decision unavailable and the after-close one not: the read never ran a statement, and nothing is released.
+          // The native decision is unavailable (a record newer than... older than its row): the read still takes its snapshot, runs no statement and releases nothing.
           const unusable = request.kind === "ordinary"
             ? ordinary(askedFor(request), natives(askedFor(request)).map(item => (item.id === "ses_ok" ? native("ses_ok", { time: { created: 1, updated: 9999 } }) : item)))
             : reported("ses_kid", "ses_ok", { parent: native("ses_ok", { time: { created: 1, updated: 9999 } }) })
           const prepared = probe.stats().prepared
-          const inverse = lookup(probe, reader, unusable, { afterClose: strict({ timeUpdated: 9999 }) })
-          expect(inverse.admitted, kind).toBeUndefined()
+          const inverse = lookup(probe, reader, unusable)
+          expect(inverse.inSnapshot, kind).toBe(true)
           expect(inverse.results.size, kind).toBe(0)
           expect(probe.stats().prepared, kind).toBe(prepared)
-          // Positive control: one native read feeding both decisions releases normally.
-          expect(lookup(probe, reader, request).results.size, kind).toBeGreaterThan(0)
+          expect(text(inverse.placement), kind).toBe(baseline)
+          // Positive control: a usable native decision releases normally, with the same placement answer.
+          const seen = probe.engineRows().length
+          const positive = lookup(probe, reader, request)
+          expect(positive.results.size, kind).toBeGreaterThan(0)
+          expect(probe.engineRows().length, kind).toBeGreaterThan(seen)
+          expect(text(positive.placement), kind).toBe(baseline)
+          expect(reader.state(), kind).toBe("ready")
         }
         expect(probe.stats().prepared).toBe(probe.stats().finalized)
       })
@@ -1379,9 +1406,9 @@ for (const version of HOST_VERSIONS) {
         const prepared = probe.stats().prepared
         for (const [name, child, parent] of [["absent child", "gone_child", "p"], ["absent parent", "c", "gone_parent"], ["both absent", "gone_child", "gone_parent"]] as const) {
           const request = reported(child, parent)
-          const { placement, results, admitted } = lookup(probe, reader, request)
+          const { placement, results, lookup: outcome } = lookup(probe, reader, request)
           expect(results.size, name).toBe(0)
-          expect(admitted, name).toBeDefined() // the snapshot's decision was made: refusal of an absent Session is not "unavailable"
+          expect(outcome, name).toMatchObject({ available: true }) // refusal of an absent Session is absence, not "unavailable" (and not a conflict)
           expect(text(placement), name).toBe(text(expectAvailable(plain.reader.read(askedFor(request)))))
         }
         expect(probe.stats().prepared).toBe(prepared)

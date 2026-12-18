@@ -1,6 +1,7 @@
-// ARS-023 B3-B5, D13 and D18 (r7 with amendment 2, 2b1d7dc), QUALIFICATION ONLY: the reviewed lookup component (src/dispatch-recipient-lookup.ts, unchanged) run inside the
-// one shared ADR-011 reader lifecycle (src/placement-reader.ts, unchanged) by tests/helpers/ars023-dispatch-reader-composition.ts. Nothing here is production wiring, a
-// profile activation, a runtime hook, dashboard wiring, retention or release.
+// ARS-023 B3-B5, D13 and D18 (r7 with amendment 2, 2b1d7dc): the reviewed lookup component (src/dispatch-recipient-lookup.ts, code unchanged) run inside the one shared
+// ADR-011 reader lifecycle by the reader's OWN `readRecipients` operation (src/placement-reader.ts). There is no test wrapper: every case below calls the production
+// operation, so the statement tracking, the immediate finalize latch, the release after the close and the latch set under test are the production ones. Nothing here is
+// production wiring, a profile activation, a runtime hook or dashboard wiring: no plugin, route or capture reaches `readRecipients` yet.
 //
 // EVIDENCE CLASS "fixture", as tests/placement-reader-wal-fixture-native.test.ts: a REAL SQLite database file in WAL mode, built from scratch by the test in a private
 // directory, with a second connection in this process (the "holder") that owns SHARED and the -shm byte-128 lock the way the host does. The shared reader's own file
@@ -14,10 +15,9 @@ import { createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { DISPATCH_BATCH_SIZE, DISPATCH_SQL, type DispatchCandidate } from "../src/dispatch-recipient-lookup.js"
 import {
-  isPlacementSql, PLACEMENT_SQL, placementRowsSql,
-  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementSqlite, type PlacementUnavailable,
+  bindPlacementReaderOnHost, isPlacementSql, PLACEMENT_SQL, placementRowsSql, SNAPSHOT_ALLOWLISTS,
+  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementSqlite, type PlacementUnavailable, type RecipientsResult, type SharedReader,
 } from "../src/placement-reader.js"
-import { bindDispatchReaderOnHost, isCompositionSql, type ComposedRead, type DispatchReader } from "./helpers/ars023-dispatch-reader-composition.js"
 import { SESSION_PART_STATEMENTS } from "./helpers/ars023-host-ddl.js"
 import { SESSION_MESSAGE_COLUMNS, seedPart, subagentData } from "./helpers/ars023-recipient-lookup-fixture.js"
 import {
@@ -27,57 +27,53 @@ import {
 
 const root = new URL("../", import.meta.url).pathname
 const text = (path: string) => readFileSync(root + path, "utf8")
-const sha256 = (path: string) => createHash("sha256").update(readFileSync(root + path)).digest("hex")
+/** sha256 of `src/dispatch-recipient-lookup.ts` after its header block comment, as reviewed at 67430a2d (whole-file sha256 aacc56b2...ee7ff, header included). */
+const REVIEWED_CODE_SHA256 = "4421789fbf2b4160c917b9289defaa7a0b012314b89757202524dcc8b35ea54d"
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Always run: what the composition may and may not be (D18) and which sources it is composed from.
 
 describe("ARS-023 lifecycle composition: sources, allowlist and static surface (always run)", () => {
-  test("the lookup component is the reviewed one, byte for byte (67430a2d: blob 64db739b)", () => {
-    expect(sha256("src/dispatch-recipient-lookup.ts")).toBe("aacc56b28d06019c8f4e5730e97d7842c084ffaa95d1838aa0f4a7f67c0ee7ff")
+  test("the lookup component's CODE is the reviewed one: only its header comment changed from 67430a2d (blob 64db739b, sha256 aacc56b2...), which said it was unconnected", () => {
+    // The reviewed file is unchanged below its first block comment (the header); the digest is over everything after it, so a changed statement or rule fails here.
+    const source = text("src/dispatch-recipient-lookup.ts")
+    const afterHeader = source.slice(source.indexOf("*/") + 2)
+    expect(createHash("sha256").update(afterHeader).digest("hex")).toBe(REVIEWED_CODE_SHA256)
   })
 
-  test("the shared reader is the candidate this composition was qualified against: any change to it is a joint-contract event, not a silent drift", () => {
+  test("the shared reader is the candidate this suite was qualified against: any change to it is a joint-contract event, not a silent drift", () => {
     expect(evaluateGate().readerIsCandidate).toBe(true)
   })
 
-  test("the exact SQL allowlist: the composition admits ADR-011's statements and R1-R4, and nothing else", () => {
+  test("the recipients allowlist is exact: ADR-011's statements WITHOUT the placement rows statement, plus R1-R4, and nothing else", () => {
+    const allowed = SNAPSHOT_ALLOWLISTS.recipients
     const dispatch = Object.values(DISPATCH_SQL)
     expect(dispatch).toHaveLength(4)
     for (const sql of dispatch) {
-      expect(isCompositionSql(sql)).toBe(true)
-      expect(isPlacementSql(sql)).toBe(false) // R1-R4 are not placement statements: the union is what lets them in
+      expect(allowed(sql)).toBe(true)
+      expect(isPlacementSql(sql)).toBe(false) // R1-R4 are not placement statements: the recipients list is what lets them in
     }
-    for (const sql of [...Object.values(PLACEMENT_SQL), ...Array.from({ length: 50 }, (_, index) => placementRowsSql(index + 1))]) expect(isCompositionSql(sql)).toBe(true)
-    expect(isCompositionSql(placementRowsSql(51))).toBe(false)
+    for (const sql of Object.values(PLACEMENT_SQL)) expect(allowed(sql)).toBe(true)
+    // N_B reads no row of the selected Session: step 6 is not in this operation, so neither is its statement (any arity).
+    for (let count = 1; count <= 51; count++) expect(allowed(placementRowsSql(count))).toBe(false)
     for (const sql of [
       "", "SELECT 1", "SELECT slug FROM session_v2", "SELECT data FROM session_part", `${DISPATCH_SQL.partColumns};`, `${DISPATCH_SQL.lookup} `, DISPATCH_SQL.lookup.replace("json_valid(q.data, 1)", "json_valid(q.data)"),
       "INSERT INTO session_part (message_id) VALUES ('x')", "PRAGMA journal_size_limit = 0", "PRAGMA wal_checkpoint", "ATTACH DATABASE 'x' AS y", "SELECT json_each.value FROM json_each('[]')",
-    ]) expect(isCompositionSql(sql)).toBe(false)
+    ]) expect(allowed(sql)).toBe(false)
+    // and the other two operations never admit R1-R4
+    for (const sql of dispatch) { expect(SNAPSHOT_ALLOWLISTS.placement(sql)).toBe(false); expect(SNAPSHOT_ALLOWLISTS.lookup("ordinary")(sql)).toBe(false); expect(SNAPSHOT_ALLOWLISTS.lookup("reported-child")(sql)).toBe(false) }
   })
 
-  test("D18 static: one prepare site in the composition and one in the shared reader; no logging, no I/O, no environment, no write statement, no second lifecycle", () => {
-    const composition = text("tests/helpers/ars023-dispatch-reader-composition.ts")
-    const code = composition.split("\n").filter(line => !/^\s*\/\//.test(line)).join("\n")
-    expect(code.match(/\.prepare\(/g)).toHaveLength(1)
-    expect(code).not.toMatch(/console\.|process\.|Bun\.|require\(|import\(|node:|new Database|\.run\(|\.exec\(|\.query\(|\.iterate\(|\.get\(|\.all\(/)
-    // No second lifecycle: the composition never begins, commits, rolls back, proves, samples or latches (those words belong to the shared reader), and writes no SQL of its own.
-    expect(code).not.toMatch(/\bBEGIN\b|\bCOMMIT\b|\bROLLBACK\b|\bINSERT\b|\bUPDATE\b|\bDELETE\b|\bDROP\b|\bALTER\b|\bPRAGMA\b|\bATTACH\b|\blatched\s*=|descriptorTargets|\.locks\(|\.lstat\(/)
-    // Its only calls on the connection are pass-throughs: one close, one fileControl, one finalize (the reporting of a lookup finalize failure to the shared reader's own finalize path).
-    expect(code.match(/\.close\(/g)).toHaveLength(1)
-    expect(code.match(/\.fileControl\(/g)).toHaveLength(1)
-    expect(code.match(/\.finalize\(/g)).toHaveLength(1)
-    const imports = [...code.matchAll(/from "([^"]+)"/g)].map(match => match[1]).sort()
-    expect(imports).toEqual(["../../src/dispatch-recipient-lookup.js", "../../src/placement-reader.js"])
+  test("D18 static: the reader has ONE prepare site; the component and the lookup are imported by the reader only, and nothing else imports them", () => {
     const reader = text("src/placement-reader.ts")
     expect(reader.match(/=\s*db\.prepare\(sql\)/g)).toHaveLength(1)
-  })
-
-  test("nothing under src/ or the package entry imports the composition, and no tracked non-test file does", () => {
-    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"]
-    expect(files.filter(file => /ars023-dispatch-reader-composition|bindDispatchReaderOnHost/.test(readFileSync(root + file, "utf8")))).toEqual([])
-    const tests = [...new Bun.Glob("tests/**/*.ts").scanSync(root)].filter(file => /ars023-dispatch-reader-composition/.test(readFileSync(root + file, "utf8"))).sort()
-    expect(tests).toEqual(["tests/ars023-dispatch-lifecycle-native.test.ts"])
+    const sources = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"]
+    const importing = (module: string) => sources.filter(file => file !== `src/${module}.ts` && new RegExp(`from "\\./${module}\\.js"|from "\\.\\./src/${module}\\.js"`).test(readFileSync(root + file, "utf8"))).sort()
+    expect(importing("dispatch-recipient-lookup")).toEqual(["src/placement-reader.ts"])
+    expect(importing("placement-lookup")).toEqual(["src/placement-reader.ts"])
+    // The qualification wrapper this suite used to need is gone, and nothing refers to it.
+    expect(sources.filter(file => /ars023-dispatch-reader-composition|bindDispatchReaderOnHost/.test(readFileSync(root + file, "utf8")))).toEqual([])
+    expect([...new Bun.Glob("tests/**/*.ts").scanSync(root)].filter(file => file !== "tests/ars023-dispatch-lifecycle-native.test.ts" && /ars023-dispatch-reader-composition|bindDispatchReaderOnHost/.test(readFileSync(root + file, "utf8")))).toEqual([])
   })
 })
 
@@ -102,12 +98,15 @@ const EXPECTED: readonly (string | null)[] = [C1, C2, null, null, null]
 const RECIPIENT_IDS = /ses_C1|ses_C2|ses_OTHER|ses_CFORK/
 const HEALTHY_STATEMENTS = [
   PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns,
-  placementRowsSql(1), DISPATCH_SQL.partColumns, DISPATCH_SQL.partIndex, DISPATCH_SQL.sessionColumns, DISPATCH_SQL.lookup, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit,
+  DISPATCH_SQL.partColumns, DISPATCH_SQL.partIndex, DISPATCH_SQL.sessionColumns, DISPATCH_SQL.lookup, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit, // N_B: no step 6, so no placement rows statement
 ]
+const isRecipientsSql = SNAPSHOT_ALLOWLISTS.recipients
 const LOOKUP_STATEMENTS = Object.values(DISPATCH_SQL)
 
 /** The shared reader's connection, behind a host-side fault plan. Every field is read when the fault point is reached, so a test arms and disarms it between reads. */
 type Faults = {
+  /** `prepare` throws before it reaches the engine (what a busy or refused connection does to a statement that has not been created). */
+  failPrepare?: (sql: string, nth: number) => unknown
   rows?: (sql: string, rows: unknown[][]) => unknown[][] | undefined
   failValues?: (sql: string, nth: number) => unknown
   /** `after`: the engine finalizes, then the call throws. `leak`: it throws without finalizing (the statement stays live until the connection closes). */
@@ -122,12 +121,14 @@ function faulting(sqlite: PlacementSqlite, faults: Faults, opened: PlacementData
     openReadOnly: path => {
       const db = sqlite.openReadOnly(path)
       opened.push(db)
-      const values = new Map<string, number>(), finalizes = new Map<string, number>()
+      const values = new Map<string, number>(), finalizes = new Map<string, number>(), prepares = new Map<string, number>()
       const bump = (counts: Map<string, number>, key: string) => { const next = (counts.get(key) ?? 0) + 1; counts.set(key, next); return next }
       let closes = 0
       return {
         fileControl: (op, arg) => faults.fileControl?.(op, arg) ?? db.fileControl(op, arg),
         prepare: sql => {
+          const refused = faults.failPrepare?.(sql, bump(prepares, sql))
+          if (refused !== undefined) throw refused
           const statement = db.prepare(sql)
           return {
             values: (...params) => {
@@ -167,17 +168,17 @@ type Context = Readonly<{
   rec: Recorder
   faults: Faults
   world: World
-  reader: DispatchReader
-  /** `held()` as seen at the host's post-close lock sample, or `undefined` if the read never got there. */
-  heldAtPostClose(): number | undefined
-  /** One read with the host-call counters reset. */
-  go(candidates?: readonly DispatchCandidate[], selected?: string): ComposedRead
+  reader: SharedReader
+  /** One `readRecipients` with the host-call counters reset. */
+  go(candidates?: readonly DispatchCandidate[], selected?: string): RecipientsResult
+  /** How many post-close host samples (lock rows) the last read reached: 0 means it never got to the post-close checks. */
+  postCloseSamples(): number
   opened: PlacementDatabase[]
 }>
 afterEach(() => {
   const contexts = live.splice(0)
   // D18, over every case of the matrix: whatever reached SQLite on a placement connection was on the exact allowlist, and no statement outside it was ever prepared.
-  const unlisted = contexts.flatMap(context => context.rec.statements.filter(sql => !isCompositionSql(sql)))
+  const unlisted = contexts.flatMap(context => context.rec.statements.filter(sql => !isRecipientsSql(sql)))
   for (const context of contexts) for (const db of context.opened) { try { db.close(true) } catch { /* already closed, or the leaked connection of a case that closes it itself */ } }
   disposeAllFixtures()
   expect(unlisted).toEqual([])
@@ -215,14 +216,11 @@ async function setup(version: HostVersion): Promise<Context> {
   const opened: PlacementDatabase[] = []
   const real = fixture.host()
   const calls = { locks: 0, descriptors: 0, lstat: 0 }
-  let heldAtPostClose: number | undefined
-  const state: { reader?: DispatchReader } = {}
   const host: PlacementHost = {
     ...real,
     sqlite: faulting(rec.sqlite, faults, opened),
     locks: () => {
       const call = ++calls.locks
-      if (call === 2) heldAtPostClose = state.reader?.held()
       const raw = real.locks()
       return world.locks ? world.locks(call, raw) : raw
     },
@@ -237,16 +235,14 @@ async function setup(version: HostVersion): Promise<Context> {
       return world.lstat ? world.lstat(call, path, raw) : raw
     },
   }
-  const binding = await bindDispatchReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal, app: { version, channel: "latest" } }, host)
-  if (!binding.bound) throw new Error(`the composition did not bind (${binding.reason})`)
-  state.reader = binding.reader
+  const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal, app: { version, channel: "latest" } }, host)
+  if (!binding.bound) throw new Error(`the reader did not bind (${binding.reason})`)
   const context: Context = {
     version, fixture, rec, faults, world, reader: binding.reader, opened,
-    heldAtPostClose: () => heldAtPostClose,
+    postCloseSamples: () => Math.max(0, calls.locks - 1), // the first lock sample is the proof before the open; every later one is after the close
     go: (candidates = CANDIDATES, selected = X) => {
       calls.locks = calls.descriptors = calls.lstat = 0
-      heldAtPostClose = undefined
-      return binding.reader.read(selected, candidates)
+      return binding.reader.readRecipients(selected, candidates)
     },
   }
   live.push(context)
@@ -261,19 +257,21 @@ function expectNoLeak(result: unknown) {
   expect(json(result)).not.toMatch(RECIPIENT_IDS)
   expect(json(result)).not.toContain(CANARY)
 }
-function expectReleased(result: ComposedRead, recipients: readonly (string | null)[] = EXPECTED) {
-  expect(result.placement.available).toBe(true)
-  expect(result.batch).toEqual({ released: true, recipients })
+function expectReleased(result: RecipientsResult, recipients: readonly (string | null)[] = EXPECTED) {
+  expect(result).toMatchObject({ available: true, batch: { released: true, recipients } })
+  expect(result).not.toHaveProperty("rows") // N_B returns no placement row: its authority is the batch, not placement admission
 }
-function expectMandatory(result: ComposedRead, reason: PlacementUnavailable, latched: boolean) {
-  expect(result.placement).toMatchObject({ available: false, reason, latched })
-  expect(result.batch).toEqual({ released: false, cause: "mandatory", reason, latched })
-  expect(result.placement).not.toHaveProperty("rows")
+/** A mandatory outcome: the reader's own reason, and NO batch at all (not even an empty one): whatever R4 read was provisional and is gone. */
+function expectMandatory(result: RecipientsResult, reason: PlacementUnavailable, latched: boolean) {
+  expect(result).toMatchObject({ available: false, reason, latched })
+  expect(result).not.toHaveProperty("batch")
+  expect(result).not.toHaveProperty("rows")
   expectNoLeak(result)
 }
-function expectOptional(result: ComposedRead, failure: "dispatch-input" | "dispatch-schema" | "dispatch-error" | "dispatch-result") {
-  expect(result.placement.available).toBe(true) // the shared snapshot was clean: a lookup failure never turns a placement success into unavailable
-  expect(result.batch).toEqual({ released: false, cause: "optional", failure })
+function expectOptional(result: RecipientsResult, failure: "dispatch-input" | "dispatch-schema" | "dispatch-error" | "dispatch-result") {
+  expect(result.available).toBe(true) // the shared snapshot was clean: a lookup failure never turns a clean snapshot into unavailable
+  if (!result.available) return
+  expect(result.batch).toEqual({ released: false, failure })
   expectNoLeak({ batch: result.batch })
 }
 const lookupPrepared = (context: Context) => context.rec.statements.filter(sql => LOOKUP_STATEMENTS.includes(sql))
@@ -284,14 +282,11 @@ function expectLatchedForGood(context: Context) {
   const opens = context.rec.opens.length, statements = context.rec.statements.length
   for (let attempt = 0; attempt < 2; attempt++) {
     const next = context.go()
-    expect(next.placement).toMatchObject({ available: false, reason: "latched", latched: true })
-    expect(next.batch).toEqual({ released: false, cause: "mandatory", reason: "latched", latched: true })
-    expectNoLeak(next)
+    expectMandatory(next, "latched", true)
   }
   expect(context.reader.state()).toBe("latched")
   expect(context.rec.opens.length).toBe(opens)
   expect(context.rec.statements.length).toBe(statements)
-  expect(context.reader.held()).toBe(0)
 }
 /** After a failure that does not latch: the next read of the same reader releases exactly the accepted results, on a clean host state. */
 function expectCleanRecovery(context: Context, before: ReturnType<typeof walCounts>) {
@@ -299,25 +294,32 @@ function expectCleanRecovery(context: Context, before: ReturnType<typeof walCoun
   expect(walCounts(context.fixture)).toEqual(before)
   expectReleased(context.go())
   expect(walCounts(context.fixture)).toEqual(before)
-  expect(context.reader.held()).toBe(0)
 }
 
 for (const version of HOST_VERSIONS) {
   suite(`ARS-023 B3-B5 / D13 / D18 shared lifecycle, ${version}${TAG}`, () => {
     // -- the healthy path ----------------------------------------------------------------------------------------------------------------
 
-    test(`a clean snapshot releases exactly the accepted results; R1-R4 run once each, between the placement rows and journal_mode, on the shared reader's connection${TAG}`, async () => {
+    test(`a clean snapshot releases exactly the accepted results; R1-R4 run once each, after the schema statements and before journal_mode, on the shared reader's connection, with NO placement rows statement${TAG}`, async () => {
       const context = await setup(version)
       const before = walCounts(context.fixture)
       const result = context.go()
       expectReleased(result)
-      expect(result.placement).toMatchObject({ available: true, rows: [{ id: X, projectID: PROJECT, directory: WORK }], evidence: { release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
-      expect(context.rec.statements).toEqual(HEALTHY_STATEMENTS) // one prepare per statement; nothing else; R4 once
+      expect(result).toMatchObject({ available: true, evidence: { release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
+      expect(context.rec.statements).toEqual(HEALTHY_STATEMENTS) // one prepare per statement; nothing else; R4 once; step 6 is not run
+      expect(context.rec.statements.some(sql => sql.startsWith("SELECT id, project_id"))).toBe(false)
       expect(context.rec.opens).toHaveLength(1)
       expect(context.rec.closes).toBe(1)
-      expect(context.heldAtPostClose()).toBe(1) // the provisional result existed through the close and the post-close checks, and was still unreleased
-      expect(context.reader.held()).toBe(0)
+      expect(context.postCloseSamples()).toBeGreaterThanOrEqual(1) // the release came after the host's post-close samples
       expect(walCounts(context.fixture)).toEqual(before)
+    })
+
+    test(`the recipients operation needs no placement row of the selected Session: with that row deleted the batch is the same, and a Session with no parts yields only null${TAG}`, async () => {
+      const context = await setup(version)
+      context.fixture.write("DELETE FROM session_v2 WHERE id = ?", X) // the selected Session has no row now: N_B reads none, so nothing it releases depends on one
+      expectReleased(context.go())
+      expect(context.rec.statements).toEqual(HEALTHY_STATEMENTS)
+      expectReleased(context.go(CANDIDATES, "ses_unknown"), [null, null, null, null, null])
     })
 
     test(`50 candidates are one snapshot, 51 are not a lookup (dispatch-input after one shared snapshot with no lookup statement prepared)${TAG}`, async () => {
@@ -332,17 +334,15 @@ for (const version of HOST_VERSIONS) {
       expectCleanRecovery(context, walCounts(context.fixture))
     })
 
-    test(`nothing is cached or reused across reads: each read answers from its own snapshot, a changed part is seen by the next read, and the composition holds no result between reads${TAG}`, async () => {
+    test(`nothing is cached or reused across reads: each read answers from its own snapshot, and a changed part is seen by the next read${TAG}`, async () => {
       const context = await setup(version)
       expectReleased(context.go())
-      expect(context.reader.held()).toBe(0)
       expectReleased(context.go([CANDIDATES[4]!]), [null]) // a different batch gets only its own answer
       expectReleased(context.go([CANDIDATES[1]!, CANDIDATES[0]!]), [C2, C1])
       context.fixture.write("UPDATE session_part SET data = json_set(data, '$.state.metadata.sessionID', ?) WHERE message_id = 'm1'", C2)
       expectReleased(context.go(), [C2, C2, null, null, null])
       context.fixture.write("DELETE FROM session_part WHERE message_id = 'm2'")
       expectReleased(context.go(), [C2, null, null, null, null])
-      expect(context.reader.held()).toBe(0)
     })
 
     test(`writes nothing: after 12 reads, healthy and failing, no byte of R or R-wal changed, no file appeared, the holder's lock rows and the sidecar descriptors are as before${TAG}`, async () => {
@@ -384,7 +384,7 @@ for (const version of HOST_VERSIONS) {
         context => { context.faults.rows = (sql, rows) => (sql === DISPATCH_SQL.lookup ? rows.map((row, index) => (index === 4 ? [4, 0, C1] : row)) : undefined) }, context => { context.faults.rows = undefined }, LOOKUP_STATEMENTS],
     ]
     for (const [name, failure, arm, disarm, statements] of optionalCases) {
-      test(`optional failure: ${name} is ${failure}; the placement part stays available, nothing latches, no secret or ID is in the answer, and the next read releases${TAG}`, async () => {
+      test(`optional failure: ${name} is ${failure}; the snapshot stays available, nothing latches, no secret or ID is in the answer, and the next read releases${TAG}`, async () => {
         const context = await setup(version)
         const before = walCounts(context.fixture)
         arm(context)
@@ -392,7 +392,6 @@ for (const version of HOST_VERSIONS) {
         expectOptional(result, failure)
         expect(lookupPrepared(context)).toEqual([...statements]) // a failed guard stops R4: no part row is read
         expect(context.reader.state()).toBe("ready")
-        expect(context.heldAtPostClose()).toBe(0) // an optional failure leaves nothing provisional
         disarm(context)
         expectCleanRecovery(context, before)
       })
@@ -434,11 +433,10 @@ for (const version of HOST_VERSIONS) {
         arm(context)
         const result = context.go()
         expectMandatory(result, reason, latched)
-        // The lookup really ran first (so there was something to discard), except where the fault is a lookup statement's own finalize.
+        // The lookup really ran first, so a result WAS provisionally available and was discarded (the answer above has no batch); except where the fault is a lookup statement's own finalize.
         if (!name.includes("R3")) expect(lookupPrepared(context)).toEqual(LOOKUP_STATEMENTS)
-        // The provisional result existed through the close and the post-close samples, except where the fault is the lookup's own finalize (then the component already refused to produce one).
-        expect(context.heldAtPostClose()).toBe(/\bR[34]\b/.test(name) ? 0 : 1)
-        expect(context.reader.held()).toBe(0)
+        // A post-close finding is found AFTER R4 ran and its result existed: the host's post-close samples were reached, and still nothing was released.
+        if (["post-close-locks", "close-residue", "post-close-identity"].includes(reason)) expect(context.postCloseSamples()).toBeGreaterThanOrEqual(1)
         if (reason === "close-residue" && name.startsWith("both closes")) {
           expect(descriptorsOf(context.fixture.wal).length).toBe(before.wal + 1) // the leaked connection really holds the WAL
           for (const db of context.opened) db.close(true) // the case's own cleanup: the shared latch never releases it
@@ -461,30 +459,31 @@ for (const version of HOST_VERSIONS) {
       const result = context.go()
       expectMandatory(result, "persist-wal", true)
       expect(lookupPrepared(context)).toEqual([])
-      expect(context.heldAtPostClose()).toBe(0)
       context.faults.fileControl = undefined
       expectLatchedForGood(context)
     })
 
-    test(`mandatory failure before the lookup: a placement row-shape refusal runs no lookup statement, does not latch, and the next read releases${TAG}`, async () => {
+    test(`mandatory failure before the lookup: a migration-inventory refusal runs no lookup statement, does not latch, and the next read releases${TAG}`, async () => {
       const context = await setup(version)
       const before = walCounts(context.fixture)
-      context.faults.rows = sql => (sql === placementRowsSql(1) ? [[X, PROJECT, "null", WORK, "not a number"]] : undefined)
-      expectMandatory(context.go(), "row-shape", false)
+      context.faults.rows = sql => (sql === PLACEMENT_SQL.migrations ? [["not-a-migration"]] : undefined)
+      expectMandatory(context.go(), "migration-inventory", false)
       expect(lookupPrepared(context)).toEqual([])
       context.faults.rows = undefined
       expectCleanRecovery(context, before)
     })
 
-    test(`the shared reader's refusals before any connection (invalid selected ID, disposed) are mandatory and prepare nothing${TAG}`, async () => {
+    test(`the shared reader's refusals before any connection (disposed, latched) are mandatory and prepare nothing; an invalid selected Session ID is the component's own dispatch-input after one snapshot, with no lookup statement${TAG}`, async () => {
       const context = await setup(version)
       const statements = context.rec.statements.length
-      expectMandatory(context.go(CANDIDATES, ""), "invalid-ids", false)
-      expect(context.rec.statements.length).toBe(statements)
+      expectOptional(context.go(CANDIDATES, ""), "dispatch-input") // the component owns the exact-text rule: the reader has no placement-ID check here
+      expect(lookupPrepared(context)).toEqual([])
       context.reader.dispose()
       expect(context.reader.state()).toBe("disposed")
+      const afterOne = context.rec.statements.length
+      expect(afterOne).toBeGreaterThan(statements)
       expectMandatory(context.go(), "disposed", true) // the shared reader reports a disposed source as latched
-      expect(context.rec.statements.length).toBe(statements)
+      expect(context.rec.statements.length).toBe(afterOne)
     })
 
     // -- precedence: a mandatory finding beats an optional one, whichever is found first ---------------------------------------------------
@@ -516,15 +515,44 @@ for (const version of HOST_VERSIONS) {
 
     // -- the provisional result is unusable until release; the shared reader keeps its own contract -------------------------------------------
 
-    test(`a reentrant read from inside the shared proof is refused by the shared reader, arms nothing, and leaves the outer read to release${TAG}`, async () => {
+    test(`a reentrant read from inside the shared proof, through ANY operation, is refused by the shared reader, runs no statement, and leaves the outer read to release${TAG}`, async () => {
       const context = await setup(version)
-      let inner: ComposedRead | undefined
-      context.world.locks = (call, raw) => { if (call === 1) inner = context.reader.read(X, CANDIDATES); return raw }
+      const inner: unknown[] = []
+      context.world.locks = (call, raw) => {
+        if (call === 1) inner.push(context.reader.readRecipients(X, CANDIDATES), context.reader.read([X]), context.reader.readLookup({ kind: "ordinary", sessions: [] }, PROJECT))
+        return raw
+      }
       const outer = context.go()
-      expect(inner).toBeDefined()
-      expectMandatory(inner!, "reentrant", false)
+      expect(inner).toHaveLength(3)
+      expectMandatory(inner[0] as RecipientsResult, "reentrant", false)
+      expect(inner[1]).toMatchObject({ available: false, reason: "reentrant", latched: false })
+      expect(inner[2]).toMatchObject({ placement: { available: false, reason: "reentrant" }, lookup: { available: false } })
       expectReleased(outer)
-      expect(context.reader.held()).toBe(0)
+      expect(context.rec.statements).toEqual(HEALTHY_STATEMENTS) // the refused reads prepared nothing
+    })
+
+    test(`an optional statement whose finalize throws is a latch at THAT instant, even when the next statement cannot be prepared at all: lifecycle-failure, latched, and the next read refuses without opening a connection${TAG}`, async () => {
+      // The compound the helper this suite used to need could not show: R4's finalize throws, and the very next statement (PRAGMA journal_mode) is refused at prepare,
+      // so no later finalize of the reader's own exists to report it. The reader's tracked finalize marked the connection when R4's threw.
+      const context = await setup(version)
+      context.faults.failFinalize = sql => (sql === DISPATCH_SQL.lookup ? "after" : undefined)
+      context.faults.failPrepare = sql => (sql === PLACEMENT_SQL.journalMode ? Object.assign(new Error(`${CANARY} database is locked`), { code: "SQLITE_BUSY" }) : undefined)
+      expectMandatory(context.go(), "lifecycle-failure", true) // not "busy" (which does not latch): the finalize failure is the more serious finding
+      expect(context.rec.statements).not.toContain(PLACEMENT_SQL.journalMode) // it really was refused at prepare
+      expect(lookupPrepared(context)).toEqual(LOOKUP_STATEMENTS)
+      context.faults.failFinalize = undefined
+      context.faults.failPrepare = undefined // the host is healthy again, the reader still must not read
+      expectLatchedForGood(context)
+    })
+
+    test(`the same compound for R3 (finalize throws without finalizing) and a busy COMMIT: latched at the finalize, and nothing is left open by the reader's own cleanup${TAG}`, async () => {
+      const context = await setup(version)
+      const before = walCounts(context.fixture)
+      context.faults.failFinalize = sql => (sql === DISPATCH_SQL.sessionColumns ? "leak" : undefined)
+      context.faults.failValues = sql => (sql === PLACEMENT_SQL.commit ? Object.assign(new Error(CANARY), { code: "SQLITE_BUSY" }) : undefined)
+      expectMandatory(context.go(), "lifecycle-failure", true)
+      expect(walCounts(context.fixture)).toEqual(before) // the forced close released the leaked statement and the connection
+      expectLatchedForGood(context)
     })
 
     test(`logs and output: no read, healthy or failing, writes a byte to the console or to stdout/stderr, and no ID or injected message is retained or reported${TAG}`, async () => {
@@ -538,7 +566,7 @@ for (const version of HOST_VERSIONS) {
         try { return run() } finally { process.stdout.write = original.out; process.stderr.write = original.err; Object.assign(console, original.console) }
       }
       const context = await setup(version)
-      const results: ComposedRead[] = []
+      const results: RecipientsResult[] = []
       results.push(watch(() => context.go()))
       context.faults.failValues = sql => (sql === DISPATCH_SQL.lookup ? Object.assign(new Error(`${CANARY} ses_C1`), { code: "SQLITE_IOERR" }) : undefined)
       results.push(watch(() => context.go()))
@@ -548,13 +576,12 @@ for (const version of HOST_VERSIONS) {
       results.push(watch(() => context.go()))
       results.push(watch(() => context.go()))
       expect(written).toEqual([])
-      expect(results.map(result => result.batch.released)).toEqual([true, false, false, false, false])
-      expect(results[1]!.batch).toEqual({ released: false, cause: "optional", failure: "dispatch-error" })
-      expect(results[2]!.batch).toEqual({ released: false, cause: "optional", failure: "dispatch-input" })
-      expect(results[3]!.batch).toMatchObject({ cause: "mandatory", reason: "lifecycle-failure", latched: true })
-      expect(results[4]!.batch).toMatchObject({ cause: "mandatory", reason: "latched" })
+      expect(results[0]).toMatchObject({ available: true, batch: { released: true } })
+      expectOptional(results[1]!, "dispatch-error")
+      expectOptional(results[2]!, "dispatch-input")
+      expectMandatory(results[3]!, "lifecycle-failure", true)
+      expectMandatory(results[4]!, "latched", true)
       for (const result of results.slice(1)) expectNoLeak(result)
-      expect(context.reader.held()).toBe(0)
     })
   })
 }
@@ -563,7 +590,7 @@ for (const version of HOST_VERSIONS) {
 // Deliberately not covered here (each stays an obligation of the integration, owner named; none is closed by this file).
 
 describe("ARS-023 lifecycle composition: obligations that remain (not qualified by this file)", () => {
-  test.todo("a reader operation `recipients` of the real ADR-011 reader (F2 owner, placement-reader.ts): its own snapshot without the step 6 placement rows, the lookup prepared through the reader's `exec` and tracked-statement list, and the release performed by the reader", () => {})
+  test.todo("`readRecipients` on a STOCK host build (Bun 1.4.4 / SQLite 3.53.4 on the real host profile): this file is fixture evidence only; stock tests are a separate, later gate", () => {})
   test.todo("D13 on the real owner path: an injected close throw gives Catalog unavailable next, and nothing binds, no E(X) test or handle uses a discarded result (needs ADR-013, ADR-014, B6 and the owner)", () => {})
   test.todo("B1 per-key exclusion of keys outside the exact-text rule before the lookup (the integration; the component's dispatch-input is the only defence until then)", () => {})
   test.todo("D18 on the production owner: ARS-023 owner code writes nothing to the Store, and no log, URL, browser state or derived report holds a key, ID or slug (D22)", () => {})
