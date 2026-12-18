@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
+  compareMergedKeys,
+  factKey,
   readOccurrencePage,
   type Destination,
   type OccurrenceInput,
@@ -409,5 +411,59 @@ describe("random reads", () => {
     }
     expect(strictlyLater).toBeGreaterThan(50)
     expect(atOrBefore).toBeGreaterThan(100)
+  })
+})
+
+// ARS-023 B8 asks the evidence to leave a call control's target out (a changed target is then compared by its own digest) and to be keyed.
+describe("evidence form", () => {
+  const children = [child("a", 1), child("z", 2)]
+  const calls = (first: Destination | null, second: Destination | null) =>
+    read([fact(1, 5, { target: first }), fact(2, 6, { target: second }), fact(3, 7)], children)
+
+  test("without targets, a changed target of a consumed call is not a changed read, while the default form still reports it", () => {
+    const shown = readOccurrencePage(calls(to("a"), to("a")), undefined, 2, { omitTargets: true })
+    expect(shown.status === "page" && labels(shown.items)).toEqual(["nz", "f1"])
+    const after = shown.status === "page" ? shown.next! : null
+    // f1 now links nothing, but the note for a stays suppressed because f2 still links a: the consumed range is the same sequence.
+    const retargeted = calls(null, to("a"))
+    expect(readOccurrencePage(retargeted, after!, 5, { omitTargets: true }).status).toBe("page")
+    const defaultForm = first(calls(to("a"), to("a")), 2).next!
+    expect(next(retargeted, defaultForm, 5).status).toBe("changed")
+  })
+
+  test("without targets, a note that a target stopped suppressing still changes the read", () => {
+    const shown = readOccurrencePage(calls(to("a"), to("a")), undefined, 2, { omitTargets: true })
+    const after = shown.status === "page" ? shown.next! : null
+    expect(readOccurrencePage(calls(null, null), after!, 5, { omitTargets: true }).status).toBe("changed")
+  })
+
+  test("the placed identity keeps the target in both forms; a position of one form never resumes the other", () => {
+    const withoutTargets = readOccurrencePage(calls(to("a"), to("b")), undefined, 3, { omitTargets: true })
+    const standard = first(calls(to("a"), to("b")), 3)
+    expect(withoutTargets.status === "page" && withoutTargets.items.map(item => item.identity)).toEqual(standard.items.map(item => item.identity))
+    expect(withoutTargets.status === "page" && withoutTargets.next?.prefix).not.toBe(standard.next?.prefix)
+    expect(readOccurrencePage(calls(to("a"), to("b")), standard.next!, 5, { omitTargets: true }).status).toBe("changed")
+  })
+
+  test("a supplied digest forms both the prefix and a split group's hash, and the continuation is checked against it", () => {
+    const seen: unknown[] = []
+    const digest = (list: unknown) => { seen.push(list); return `D${seen.length}:${JSON.stringify(list).length}` }
+    const tie = read([fact(1, 5), fact(2, 5), fact(3, 5)])
+    const shown = readOccurrencePage(tie, undefined, 2, { digest })
+    expect(shown.status === "page" && shown.next && [shown.next.prefix.startsWith("D"), shown.next.group?.startsWith("D")]).toEqual([true, true])
+    expect(seen.length).toBe(2)
+    const stable = (list: unknown) => `S${JSON.stringify(list).length}`
+    const position = readOccurrencePage(tie, undefined, 2, { digest: stable })
+    expect(position.status === "page" && readOccurrencePage(tie, position.next!, 5, { digest: stable }).status).toBe("page")
+    expect(position.status === "page" && readOccurrencePage(tie, position.next!, 5).status).toBe("changed") // another digest never matches
+  })
+
+  test("merged keys: dated before undated, a fact before a note of the same time, then the stable key", () => {
+    expect(factKey(5, 9)).toEqual([0, 5, 0, 9])
+    expect(factKey(null, 9)).toEqual([1, 0, 0, 9])
+    expect(compareMergedKeys(factKey(5, 9), factKey(6, 1))).toBeLessThan(0)
+    expect(compareMergedKeys(factKey(null, 1), factKey(6, 1))).toBeGreaterThan(0)
+    expect(compareMergedKeys(factKey(5, 9), [0, 5, 1, "a"])).toBeLessThan(0)
+    expect(compareMergedKeys(factKey(5, 9), factKey(5, 9))).toBe(0)
   })
 })

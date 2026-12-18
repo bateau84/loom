@@ -56,14 +56,25 @@ export type OccurrencePage =
   | { readonly status: "changed" }
 
 /** (time class, time, rank, stable key): dated before undated, then oldest first, facts before notes, then seq or child ID. */
-type MergedKey = readonly [undated: 0 | 1, time: number, rank: 0 | 1, stable: number | string]
-type Entry = { readonly key: MergedKey; readonly identity: string; readonly subject: Subject; groupStart: number; groupEnd: number }
+export type MergedKey = readonly [undated: 0 | 1, time: number, rank: 0 | 1, stable: number | string]
+/** `identity` keeps a fact's target (a return target compares it). `evidence` is what a continuation hashes: the same without the target when asked. */
+type Entry = { readonly key: MergedKey; readonly identity: string; readonly evidence: string; readonly subject: Subject; groupStart: number; groupEnd: number }
 
-const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+/** How a continuation's evidence is formed. The defaults are ADR-013 rule 5 as first built; ARS-023 B8 asks for the other two. */
+export type OccurrenceEvidence = {
+  /** Leave each fact's call-control target out of the hashed evidence (a changed target is then compared elsewhere). Default: keep it. */
+  readonly omitTargets?: boolean
+  /** The digest of an ordered list of tuples. Default: SHA-256 of its JSON. */
+  readonly digest?: (list: unknown) => string
+}
+
+const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+/** The merged key of a fact. Notes sort after facts of the same time class and time, so two facts never share a full key. */
+export const factKey = (time: number | null, seq: number): MergedKey => [time === null ? 1 : 0, time ?? 0, 0, seq]
 const destination = (target: Destination) => JSON.stringify([target.child, target.lifetime])
 const sameTie = (a: MergedKey, b: MergedKey) => a[0] === b[0] && a[1] === b[1]
 
-function compare(a: MergedKey, b: MergedKey): number {
+export function compareMergedKeys(a: MergedKey, b: MergedKey): number {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return (a[i] as number) < (b[i] as number) ? -1 : 1
   return a[3] === b[3] ? 0 : a[3] < b[3] ? -1 : 1
 }
@@ -83,8 +94,9 @@ function order(input: OccurrenceInput): Entry[] {
     seqs.add(fact.seq)
     const time = timeOf(fact.time, "fact time")
     if (fact.target) linked.add(destination(fact.target))
-    entries.push({ key: [time === null ? 1 : 0, time ?? 0, 0, fact.seq], subject: { kind: "fact", fact },
-      identity: JSON.stringify(["fact", fact.meta, fact.attribution, fact.target && [fact.target.child, fact.target.lifetime]]), groupStart: 0, groupEnd: 0 })
+    entries.push({ key: factKey(time, fact.seq), subject: { kind: "fact", fact },
+      identity: JSON.stringify(["fact", fact.meta, fact.attribution, fact.target && [fact.target.child, fact.target.lifetime]]),
+      evidence: JSON.stringify(["fact", fact.meta, fact.attribution]), groupStart: 0, groupEnd: 0 })
   }
   const children = new Set<string>()
   for (const child of input.children) {
@@ -92,10 +104,10 @@ function order(input: OccurrenceInput): Entry[] {
     children.add(child.child)
     const time = timeOf(child.created, "child created time")
     if (linked.has(destination(child))) continue
-    entries.push({ key: [time === null ? 1 : 0, time ?? 0, 1, child.child], subject: { kind: "note", child },
-      identity: JSON.stringify(["family-note", child.child, child.lifetime]), groupStart: 0, groupEnd: 0 })
+    const identity = JSON.stringify(["family-note", child.child, child.lifetime])
+    entries.push({ key: [time === null ? 1 : 0, time ?? 0, 1, child.child], subject: { kind: "note", child }, identity, evidence: identity, groupStart: 0, groupEnd: 0 })
   }
-  entries.sort((a, b) => compare(a.key, b.key))
+  entries.sort((a, b) => compareMergedKeys(a.key, b.key))
   for (let start = 0, end = 0; start < entries.length; start = end) {
     while (end < entries.length && sameTie(entries[end]!.key, entries[start]!.key)) end++
     for (let i = start; i < end; i++) { entries[i]!.groupStart = start; entries[i]!.groupEnd = end }
@@ -105,16 +117,18 @@ function order(input: OccurrenceInput): Entry[] {
 
 const tied = (entry: Entry) => entry.groupEnd - entry.groupStart > 1
 // ADR-013 rule 5 binds the tie qualification of every consumed group. Identity and key order already imply it, so it is a redundant bind.
-const tuple = (entry: Entry) => [entry.identity, entry.key, tied(entry)]
-const prefixHash = (entries: readonly Entry[], count: number) => digest(entries.slice(0, count).map(tuple))
-const groupHash = (entries: readonly Entry[], member: Entry) => digest(entries.slice(member.groupStart, member.groupEnd).map(tuple))
+type Evidence = Required<OccurrenceEvidence>
+const tuple = (entry: Entry, evidence: Evidence) => [evidence.omitTargets ? entry.evidence : entry.identity, entry.key, tied(entry)]
+const prefixHash = (entries: readonly Entry[], count: number, evidence: Evidence) => evidence.digest(entries.slice(0, count).map(entry => tuple(entry, evidence)))
+const groupHash = (entries: readonly Entry[], member: Entry, evidence: Evidence) =>
+  evidence.digest(entries.slice(member.groupStart, member.groupEnd).map(entry => tuple(entry, evidence)))
 
 /** Whether `after` still describes the first `consumed` occurrences of this recomputed sequence. */
-function resumes(entries: readonly Entry[], after: OccurrencePosition): boolean {
+function resumes(entries: readonly Entry[], after: OccurrencePosition, evidence: Evidence): boolean {
   const n = after.consumed
-  if (!Number.isSafeInteger(n) || n < 1 || n > entries.length || prefixHash(entries, n) !== after.prefix) return false
+  if (!Number.isSafeInteger(n) || n < 1 || n > entries.length || prefixHash(entries, n, evidence) !== after.prefix) return false
   // Inside a group (longer than a page): the whole recomputed group must be exactly the one hashed.
-  if (after.group !== undefined) return groupHash(entries, entries[n - 1]!) === after.group
+  if (after.group !== undefined) return groupHash(entries, entries[n - 1]!, evidence) === after.group
   // At a group's end: nothing unconsumed may share the boundary's tie key. The full merged key is unique, so only the tie key catches a
   // new equal-time member. Anything strictly later is not a change.
   return n === entries.length || !sameTie(entries[n]!.key, after.boundary)
@@ -127,10 +141,11 @@ function resumes(entries: readonly Entry[], after: OccurrencePosition): boolean 
  * A page holds at most `limit` occurrences and never ends inside a tie group unless that group alone is longer than a page, in which
  * case it is split and `next.group` binds the whole group.
  */
-export function readOccurrencePage(input: OccurrenceInput, after: OccurrencePosition | undefined, limit: number): OccurrencePage {
+export function readOccurrencePage(input: OccurrenceInput, after: OccurrencePosition | undefined, limit: number, options: OccurrenceEvidence = {}): OccurrencePage {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("page limit must be a positive integer")
+  const evidence: Evidence = { omitTargets: options.omitTargets ?? false, digest: options.digest ?? sha256 }
   const entries = order(input)
-  if (after && !resumes(entries, after)) return { status: "changed" }
+  if (after && !resumes(entries, after, evidence)) return { status: "changed" }
   const start = after?.consumed ?? 0
   let end = Math.min(start + limit, entries.length)
   if (end < entries.length) {
@@ -141,6 +156,6 @@ export function readOccurrencePage(input: OccurrenceInput, after: OccurrencePosi
     ({ ...entry.subject, index: start + offset, identity: entry.identity, dated: entry.key[0] === 0, tied: tied(entry) }))
   if (end === entries.length) return { status: "page", items, next: null }
   const last = entries[end - 1]!
-  return { status: "page", items, next: { consumed: end, boundary: last.key, prefix: prefixHash(entries, end),
-    ...(entries[end]!.groupStart < end ? { group: groupHash(entries, last) } : {}) } }
+  return { status: "page", items, next: { consumed: end, boundary: last.key, prefix: prefixHash(entries, end, evidence),
+    ...(entries[end]!.groupStart < end ? { group: groupHash(entries, last, evidence) } : {}) } }
 }
