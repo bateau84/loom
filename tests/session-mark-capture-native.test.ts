@@ -1184,8 +1184,8 @@ test("the Store constructor creates no private object by default and no producti
   // The Actions and Plan owner is the one importer of the tie and control modules, and itself imported by nothing (no route, listener or page uses it yet).
   for (const composed of ["session-reference-controls", "session-reference-ties"]) expect(importers(composed)).toEqual([join("src", "session-reference-actions.ts")])
   for (const isolated of ["session-reference-actions", "session-witness-access"]) expect(importers(isolated)).toEqual([])
-  // The one shared helper of the reporter-controls and O3 modules (exact repeats of one read) is imported by those two alone.
-  expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-witness-access.ts")])
+  // The shared exact-repeat helper is imported by the reporter-controls module alone (the O3 owner reads its family through its own native reads).
+  expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)

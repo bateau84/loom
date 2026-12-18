@@ -359,9 +359,9 @@ test("every read of an O2 answer runs inside one owner snapshot, and the answer 
   } finally { w.f.close() }
 })
 
-test("no module of the isolated O2, O3 and control path is asynchronous: no snapshot can be held across an await", () => {
+test("no module of the isolated O2 and control path is asynchronous (the O3 owner awaits only its native family reads, and a test of its own pins that no snapshot is held across them): no snapshot can be held across an await", () => {
   const root = join(import.meta.dir, "..")
-  for (const name of ["session-reference-ties", "session-reference-controls", "session-reference-marks", "session-reference-reads", "session-witness-access"]) {
+  for (const name of ["session-reference-ties", "session-reference-controls", "session-reference-marks", "session-reference-reads"]) {
     const code = readFileSync(join(root, "src", name + ".ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
     expect(code, name).not.toMatch(/\basync\b|\bawait\b|\bPromise\b|\.then\(|\bsetTimeout\b|\bqueueMicrotask\b/)
   }

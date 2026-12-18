@@ -45,8 +45,10 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      through `Store.ownerRead` (ADR-016) and only for an admitted X: every answer for an X that is not admitted (a refusal, a failed read, a refused
  *      L0 snapshot) is decided by `sessionTimelineUnread`, with no Store statement.
  *
- * What it does not own, and passes through unchanged. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable
- * body) is the journal owner's: the answer `{ status: "journal-rule" }` is returned untouched and nothing here builds an O3 body.
+ * What it does not own, and passes through. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable body) is the O3
+ * witness owner's: the answer is `{ status: "journal-rule", refused }` and nothing here builds an O3 body. `refused` is X's refusal
+ * evidence (`RefusedRecord`, ARS-025 section 12.5), taken from X's own admission read of this request and attached to EVERY `journal-rule`, so the O3 owner
+ * needs no second read of X and the evidence never rides the optional family input.
  *
  * X's admission read follows ARS-025 section 4.3: a record that is not admitted, and the positive absence of this profile's own NotFound tag with X's
  * `sessionID` (`isEstablishedSessionLoss`), are completed refusals (5a, never Interrupted); every other rejection, a record without a valid creation
@@ -119,16 +121,34 @@ export type TimelineSource = Pick<RootsSource, "snapshot" | "decide"> & Readonly
  */
 export type TimelineRequest = Readonly<{ handle: unknown; continuation?: unknown; instanceContinuation?: true }>
 
+/**
+ * X's refused admission record (ARS-025 section 12.5, "X's refusal evidence, on every O3 entry"): taken from the record this request's own completed
+ * admission read of X returned, when that record has `id = X` and a valid `time.created` and X was nevertheless not admitted (moved out of scope, or
+ * refused by placement). `parentID` is the record's parent or null, `fork` whether it names a fork. It is route-only, never serialized, and it is the
+ * only thing the O3 body needs from X's native record: X is never read a second time for it.
+ */
+export type RefusedRecord = Readonly<{ created: number; parentID: string | null; fork: boolean }>
+
+/**
+ * The journal rule's answer, with X's refusal evidence beside it on EVERY occurrence (ARS-025 section 12.5): `null` for a positive absence, a transient
+ * failure, an incomplete read, a record of another ID, and for every `journal-rule` decided before X's admission read completed. It does not depend on the
+ * optional family read, so it is present exactly when the family is not.
+ */
+export type RuleHandover = Readonly<{ status: "journal-rule"; refused: RefusedRecord | null }>
+
+/** What the owner hands to the route's `send`: the projection's answer, with `journal-rule` carrying X's refusal evidence. */
+export type TimelineHandover = Exclude<TimelineAnswer, { status: "journal-rule" }> | RuleHandover
+
 /** The route's guarded block of ARS-025 section 12.9: it serializes the answer and writes it in the turn it is called, and never awaits. */
-export type TimelineSend = (answer: TimelineAnswer) => void
+export type TimelineSend = (answer: TimelineHandover) => void
 
 export interface RetainedTimelineOwner {
   /** True until the owner lifetime ends. Callers check it again when they write a response. */
   live(): boolean
   /**
    * Hands the projection's answer to `send`, exactly once, in the synchronous turn of the release that decided it (section 12.9): `{ status: "page", body }`,
-   * or one of the four plain statuses. `journal-rule` is the journal owner's to answer (an O3 body or the unavailable body); every other status is a body of
-   * its own. This call never rejects, and never calls `send` twice.
+   * or one of the four plain statuses. `journal-rule` (with X's refusal evidence beside it) is the O3 owner's to answer (an O3 body or the unavailable body);
+   * every other status is a body of its own. This call never rejects, and never calls `send` twice.
    */
   page(request: TimelineRequest, send: TimelineSend): Promise<void>
 }
@@ -202,22 +222,29 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
   }
 
-  /** X: the record this request's `get` returned, and the placement snapshot's verdict. `refused` is a completed read that did not admit X (5a), `failed` one that did not complete (5b). */
-  async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused" | "failed" }>> {
+  /**
+   * X: the record this request's `get` returned, and the placement snapshot's verdict. `refused` is a completed read that did not admit X (5a), `failed` one
+   * that did not complete (5b). A refusal carries `evidence` only when the record read has `id = X` and a valid creation time (see `RefusedRecord`): a positive
+   * absence and a record of another ID have none. The record is the one this call already read; nothing is read again for it.
+   */
+  async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
     let record: Record<string, unknown>
     // ARS-025 section 4.3: only this profile's own positive absence is a completed refusal (5a); every other rejection is a transient failure (5b).
-    try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return { kind: isEstablishedSessionLoss(error, id, deps.hostVersion?.()) ? "refused" : "failed" } }
+    try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return isEstablishedSessionLoss(error, id, deps.hostVersion?.()) ? { kind: "refused", evidence: null } : { kind: "failed" } }
     signal.throwIfAborted()
-    if (record.id !== id) return { kind: "refused" }
+    if (record.id !== id) return { kind: "refused", evidence: null }
+    const time = record.time
+    const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
+    const validCreated = typeof created === "number" && Number.isSafeInteger(created) && created >= 0
+    const evidence: RefusedRecord | null = validCreated
+      ? { created, parentID: typeof record.parentID === "string" ? record.parentID : null, fork: record.fork !== undefined && record.fork !== null } : null
     try {
-      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused" } }
+      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused", evidence } }
       signal.throwIfAborted()
-      const time = record.time
-      const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
-      if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) return { kind: "failed" }
+      if (!validCreated) return { kind: "failed" }
       const snapshot = source.snapshot([record])
       if (!snapshot.placement.available) return { kind: "failed" }
-      return snapshot.placement.admitted.has(id) ? { kind: "admitted", record, created, lookup: lookupOf(snapshot, id) } : { kind: "refused" }
+      return snapshot.placement.admitted.has(id) ? { kind: "admitted", record, created, lookup: lookupOf(snapshot, id) } : { kind: "refused", evidence }
     } catch { signal.throwIfAborted(); diagnose(); return { kind: "failed" } }
   }
 
@@ -267,7 +294,11 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     return { status: "ok", results }
   }
 
-  async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined, deliver: (answer: TimelineAnswer) => void): Promise<void> {
+  async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined, deliver: (answer: TimelineHandover) => void): Promise<void> {
+    // X's refusal evidence (ARS-025 section 12.5): set once, by X's own admission read below, and attached to EVERY `journal-rule` this answer hands over,
+    // whatever the family read did. Before that read completes there is none.
+    let refused: RefusedRecord | null = null
+    const handOver = (answer: TimelineAnswer): void => deliver(answer.status === "journal-rule" ? { status: "journal-rule", refused } : answer)
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
     const wantsRecipients = tracking && scope !== "instance" && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
@@ -279,14 +310,14 @@ export function createRetainedTimelineOwner(deps: Readonly<{
      * and no Store statement is run for it, whatever the reason X is not admitted, including a refused L0 snapshot (ADR-016).
      */
     const stopped = (owner: { status: "failed" } | { status: "lost" }): void => {
-      if (scope === "instance") return deliver(JOURNAL_RULE)
+      if (scope === "instance") return handOver(JOURNAL_RULE)
       const input: TimelineInput = {
         session: id, self: { handle, title: null }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking: false, fingerprints,
         child: () => undefined, reads: { owner, family: { status: "failed" }, lookups: { status: "failed" } }, generations,
         identity: () => { throw new RangeError("no member is read for a Session that is not admitted") }, entry: () => undefined,
         remember: () => { throw new RangeError("no page is released for a Session that is not admitted") },
       }
-      return deliver(history.sessionTimelineUnread(input))
+      return handOver(history.sessionTimelineUnread(input))
     }
 
     // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates come from ONE real Store read transaction, taken here before any await. It is the
@@ -307,6 +338,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
     if (observation === undefined) return stopped({ status: "failed" })
     const x = await admitX(id)
+    if (x.kind === "refused") refused = x.evidence
     if (x.kind !== "admitted") return stopped({ status: x.kind === "refused" ? "lost" : "failed" })
 
     // A chain without family links asks no family read; a chain without recipients asks no host read (ARS-023 B8, "a later page reads only what the stored modes need").
@@ -319,15 +351,15 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     if (family.status === "ok") for (const child of family.children) reads.push({ id: child.id, created: child.created, ...child.lookup, observation: family.observation })
     let outcome: AnswerOutcome
     try { outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince })) } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
-    if (outcome.kind === "aborted") return deliver(UNAVAILABLE)
+    if (outcome.kind === "aborted") return handOver(UNAVAILABLE)
     // I3b: reads of one ID conflict. Nothing was issued, so X's admission did not complete as an answer.
     if (outcome.kind === "unavailable") return stopped({ status: "failed" })
     const issuedX = outcome.byId.get(id)
     // Step 2: T6 or T7. The page retries.
-    if (issuedX === undefined || issuedX.kind !== "issued") return deliver(UNAVAILABLE)
+    if (issuedX === undefined || issuedX.kind !== "issued") return handOver(UNAVAILABLE)
     // Step 3 (an O3 continuation and X admitted now) and step 4 (a superseded handle, or one this answer superseded: T4 always returns a NEW handle) are a
     // changed view; no handle is named.
-    if (scope === "instance" || issuedX.handle !== handle) return deliver(CHANGED)
+    if (scope === "instance" || issuedX.handle !== handle) return handOver(CHANGED)
 
     // From here on, in this one synchronous step: the evidence of THIS issuance, and nothing older.
     const subject = subjectOf(issuedX.handle, id, x.lookup.cur)
@@ -357,7 +389,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     // The release: ONE synchronous call, with the generation guard evaluated inside it, and the hand-over to the route in the same turn (section 12.9). An
     // answer abandoned by the abort stores nothing.
     signal.throwIfAborted()
-    return deliver(history.sessionRetainedTimeline({
+    return handOver(history.sessionRetainedTimeline({
       session: id, self: { handle, title: releasedTitle(x.record) }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking, fingerprints,
       ...(tracking ? { subject } : {}),
       child: child => subjects.get(child),
@@ -388,7 +420,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
        * it is never begun again, whatever `send` or the reporter then does: a `send` that wrote and then threw is reported, not answered a second time.
        */
       let begun = false
-      const deliver = (answer: TimelineAnswer): void => {
+      const deliver = (answer: TimelineHandover): void => {
         if (begun) return
         begun = true
         try { send(live() ? answer : UNAVAILABLE) } catch { diagnose() }

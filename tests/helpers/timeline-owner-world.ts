@@ -64,6 +64,8 @@ export class World {
   private second: { db: Database; store: Store } | undefined
   readonly abort = new AbortController()
   readonly rows = new Map<string, Row>()
+  /** Sessions whose native record names a fork origin. */
+  readonly forks = new Set<string>()
   /** Rows the owner's path check refuses. */
   readonly hidden = new Set<string>()
   readonly getFails = new Set<string>()
@@ -161,7 +163,7 @@ export class World {
 
   record(id: string): Record<string, unknown> {
     const row = this.rows.get(id)!
-    return { id, projectID: PROJECT, ...(row.parentID === null ? {} : { parentID: row.parentID }), ...(row.title === null ? {} : { title: row.title }),
+    return { id, projectID: PROJECT, ...(row.parentID === null ? {} : { parentID: row.parentID }), ...(row.title === null ? {} : { title: row.title }), ...(this.forks.has(id) ? { fork: { id: "ses_origin" } } : {}),
       time: { created: row.created, updated: row.created + 5 }, location: { directory: DIRECTORY } }
   }
   private async get(id: string) {

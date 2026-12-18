@@ -13,6 +13,14 @@ import { atReadPoint, committedActions, hookedAdapter, injected, readPoints, SEC
 import { actor } from "./helpers/retained-owner.js"
 import { KEY_ID, X, World, at, ms, pad } from "./helpers/timeline-owner-world.js"
 
+/**
+ * What the owner hands `send` for a `journal-rule` (ARS-025 12.5): the O3 owner's input, X's refusal evidence taken from the record this request's own completed
+ * read returned. `null` for every decision that had no such record (a positive absence, a record of another ID or without a valid creation time, a transient
+ * failure, a request decided before X's read completed); `created` for a record that was read and refused (X moved, or not admitted by placement).
+ */
+const rule = (refused: { created: number; parentID?: string | null; fork?: boolean } | null = null) =>
+  ({ status: "journal-rule", refused: refused === null ? null : { created: refused.created, parentID: refused.parentID ?? null, fork: refused.fork ?? false } }) as const
+
 // The retained parent Timeline OWNER (`src/session-timeline-owner.ts`) over the real Store with its real marks, the real registry, the real roots-source
 // bridge (a real Store read snapshot for `decide`), the real native family inventory, the real entry codec and the real retained projection. Only the host is
 // scripted: the native list/get and path check, the shared reader's placement snapshots and recipient batches, and the clock. The owner is never wired to a
@@ -190,11 +198,12 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     const first = await w.page(hx)
     const releases = w.calls.releases, unread = w.unread.length
     w.hidden.add(X)
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
-    expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+    // X's record was read and refused (it moved): its creation time rides beside the rule, on the first and the later page alike, with no second read of X.
+    expect(await w.ask(hx)).toEqual(rule({ created: w.rows.get(X)!.created }))
+    expect(await w.ask(hx, first.continuation)).toEqual(rule({ created: w.rows.get(X)!.created }))
     w.hidden.delete(X)
     w.unplaced.add(X)
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx)).toEqual(rule({ created: w.rows.get(X)!.created })) // read, and refused by placement: the record is evidence too
     w.unplaced.delete(X)
     expect((await w.ask(hx)).status).toBe("page")
     // A refused X is no family read and reads no Store fact (ADR-016): the release block alone decides each refusal through `unread`, and the projection is never asked for a page of it.
@@ -207,7 +216,7 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     const w = open(), hx = paged(w)
     const first = await w.page(hx)
     w.getFails.add(X)
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx)).toEqual(rule())
     expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
     // The continuation is not consumed: the retry answers from the same position once the read works.
     w.getFails.delete(X)
@@ -216,7 +225,7 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     // Another answer superseded X after the request's handle was issued: the request handle is not current, so 5b does not apply and the journal rule decides.
     w.getFails.add(X)
     replace(w, X)
-    expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx, first.continuation)).toEqual(rule())
     w.getFails.delete(X)
     expect(await w.ask(hx, first.continuation)).toEqual({ status: "changed" })
   })
@@ -225,13 +234,13 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     const w = open(), hx = paged(w)
     const first = await w.page(hx)
     w.placementDown = true
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx)).toEqual(rule())
     expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
     w.placementDown = false
     // The Store snapshot of the issuance cannot be opened: the connection is occupied by a transaction that is not the bridge's.
     w.raw.exec("BEGIN")
     try {
-      expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+      expect(await w.ask(hx)).toEqual(rule())
       expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
     } finally { w.raw.exec("ROLLBACK") }
     expect((await w.ask(hx)).status).toBe("page")
@@ -239,13 +248,36 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     for (const message of w.reported) expect([TIMELINE_FAILED_MESSAGE, TIMELINE_CONTRACT_MESSAGE]).toContain(message)
   })
 
+  test("the refusal evidence is the record this request already read: its creation time, parent and fork, on every entry; X is read once per request and never again for it", async () => {
+    const w = open(), hx = paged(w)
+    const first = await w.page(hx)
+    const created = w.rows.get(X)!.created
+    w.rows.get(X)!.parentID = "ses_up"
+    w.forks.add(X)
+    w.hidden.add(X)
+    const evidence = rule({ created, parentID: "ses_up", fork: true })
+    const reads = () => w.calls.get.filter(id => id === X).length
+    for (const [name, request] of [["first page", { handle: hx }], ["retained continuation", { handle: hx, continuation: first.continuation }], ["O3 continuation", { handle: hx, instanceContinuation: true }]] as const) {
+      const before = reads()
+      expect(await w.answer(request), name).toEqual(evidence)
+      expect(reads() - before, name).toBe(1)
+    }
+    // A record that names no parent and no fork says so, and the evidence holds exactly those three fields (nothing of the native record is handed over).
+    w.rows.get(X)!.parentID = null
+    w.forks.delete(X)
+    const bare = await w.ask(hx)
+    expect(bare).toEqual(rule({ created, parentID: null, fork: false }))
+    expect(Object.keys((bare as unknown as { refused: object }).refused)).toEqual(["created", "parentID", "fork"])
+    expect(JSON.stringify(bare)).not.toMatch(/ses_|secret|slug/)
+  })
+
   test("an O3 continuation (the journal owner's table): X admitted now is a changed view, X not admitted is the journal rule, T6/T7 is unavailable; no family read, no host read and no page", async () => {
     const w = open(), hx = paged(w)
     const before = { list: w.calls.list.length, batches: w.calls.batches.length, releases: w.calls.releases, issued: w.calls.issued.length }
     const ask = () => w.answer({ handle: hx, instanceContinuation: true })
     expect(await ask()).toEqual({ status: "changed" })
-    w.hidden.add(X); expect(await ask()).toEqual({ status: "journal-rule" }); w.hidden.delete(X)
-    w.getFails.add(X); expect(await ask()).toEqual({ status: "journal-rule" }); w.getFails.delete(X)
+    w.hidden.add(X); expect(await ask()).toEqual(rule({ created: w.rows.get(X)!.created })); w.hidden.delete(X) // a record read and refused: its evidence rides
+    w.getFails.add(X); expect(await ask()).toEqual(rule()); w.getFails.delete(X) // a failed read has no record: no evidence
     w.lookupAs.set(X, "mismatch"); expect(await ask()).toEqual({ status: "unavailable" }); w.lookupAs.delete(X)
     expect(w.calls.list.length).toBe(before.list)
     expect(w.calls.batches.length).toBe(before.batches)
@@ -260,13 +292,13 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
 const TAG_251 = "Session.NotFoundError", TAG_261 = "SessionNotFoundError"
 const notFound = (tag: string, extra: Record<string, unknown> = {}) => ({ _tag: tag, name: tag, sessionID: X, message: "Session not found", ...extra })
 
-type Cell = { name: string; host: unknown; rejects?: unknown; setup?: (w: World) => void; absent: boolean }
+type Cell = { name: string; host: unknown; rejects?: unknown; setup?: (w: World) => void; absent: boolean; record?: true }
 /** Every row of the table of 4.3, with the profile it is read under. `absent`: a completed refusal (5a); otherwise a transient failure (5b). */
 const CELLS: Cell[] = [
   // Completed refusals.
   { name: "a record of another ID", host: "2.6.1", setup: w => { w.session("ses_other", null, ms(-90)); w.getAs.set(X, "ses_other") }, absent: true },
-  { name: "a record outside this scope (X moved)", host: "2.6.1", setup: w => w.hidden.add(X), absent: true },
-  { name: "a record that placement refuses", host: "2.6.1", setup: w => w.unplaced.add(X), absent: true },
+  { name: "a record outside this scope (X moved)", host: "2.6.1", setup: w => w.hidden.add(X), absent: true, record: true },
+  { name: "a record that placement refuses", host: "2.6.1", setup: w => w.unplaced.add(X), absent: true, record: true },
   { name: "2.6.1 SessionNotFoundError with X's ID", host: "2.6.1", rejects: notFound(TAG_261), absent: true },
   { name: "2.5.1 Session.NotFoundError with X's ID", host: "2.5.1", rejects: notFound(TAG_251), absent: true },
   { name: "the tag with no name at all", host: "2.6.1", rejects: { _tag: TAG_261, sessionID: X }, absent: true },
@@ -313,11 +345,13 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
       const releases = w.calls.releases, unread = w.unread.length
-      // First page, and an O3 continuation: the journal rule either way.
-      expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
-      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      // First page, and an O3 continuation: the journal rule either way. The refusal evidence is the record this request's own read returned: present for a record that was
+      // read and refused, null for a tag, a record of another ID, an invalid or a failed read.
+      const evidence = cell.record ? rule({ created: w.rows.get(X)!.created }) : rule()
+      expect(await w.ask(hx), "first page").toEqual(evidence)
+      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual(evidence)
       // A retained continuation with the request's handle current: a refusal ends the chain, a transient failure is Interrupted and keeps the rows.
-      expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: cell.absent ? "journal-rule" : "interrupted" })
+      expect(await w.ask(hx, first.continuation), "retained continuation").toEqual(cell.absent ? evidence : { status: "interrupted" })
       // The first page and the retained page are decided by `unread` from the admission's own verdict (the O3 continuation reads nothing); no page is asked of the projection.
       expect(w.unread.slice(unread).map(input => input.reads.owner.status)).toEqual(cell.absent ? ["lost", "lost"] : ["failed", "failed"])
       expect(w.seen.slice(releases)).toEqual([])
@@ -329,7 +363,7 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       w.hostVersion = cell.host
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
-      expect(await w.ask(hx, first.continuation), "superseded handle").toEqual({ status: "journal-rule" })
+      expect(await w.ask(hx, first.continuation), "superseded handle").toEqual(cell.record ? rule({ created: w.rows.get(X)!.created }) : evidence) // the replacement's own record, read in this request
     })
   }
 
@@ -347,7 +381,7 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
     const first = await w.page(hx)
     const before = { list: w.calls.list.length, batches: w.calls.batches.length, issued: w.calls.issued.length }
     w.getError.set(X, notFound(TAG_261))
-    expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx, first.continuation)).toEqual(rule())
     expect(w.calls.list.length).toBe(before.list)
     expect(w.calls.batches.length).toBe(before.batches)
     expect(w.calls.issued.length).toBe(before.issued)
@@ -526,9 +560,9 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     const before = calls(), unread = w.unread.length
     try {
       // First page: the journal rule. A retained continuation with the handle current: Interrupted, and the rows shown stay. An O3 continuation: the journal rule.
-      expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
+      expect(await w.ask(hx), "first page").toEqual(rule())
       expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: "interrupted" })
-      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual(rule())
       // A handle that is no longer current outranks Interrupted (step 6), and an unknown continuation is unavailable before anything runs.
       expect(await w.ask("0".repeat(64)), "unknown handle").toEqual({ status: "unavailable" })
       expect(await w.ask(hx, "not-a-continuation"), "unknown continuation").toEqual({ status: "unavailable" })
@@ -564,7 +598,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
     ;(w.raw as { prepare: (sql: string) => unknown }).prepare = (sql: string) => { statements.push(sql); return prepare(sql) }
     try {
-      expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+      expect(await w.ask(hx, first.continuation)).toEqual(rule())
       expect(statements).toEqual([])
     } finally {
       ;(w.raw as { exec: unknown }).exec = exec
@@ -578,7 +612,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     const hx = paged(w)
     Object.assign(fault, { commit: true })
     w.calls.get.length = 0
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx)).toEqual(rule())
     expect([w.calls.get.length, w.calls.list.length, w.calls.batches.length]).toEqual([0, 0, 0])
     expect([fault.retired, w.bridge.retired(), w.raw.inTransaction]).toEqual([0, false, false])
     expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE])
@@ -625,7 +659,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
     // X's refusal still outranks that failure.
     w.hidden.add(X)
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect(await w.ask(hx)).toEqual(rule({ created: w.rows.get(X)!.created }))
     w.hidden.delete(X)
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
   })
@@ -1022,7 +1056,10 @@ describe("no second eligibility, classification or fallback implementation", () 
     expect(code).not.toMatch(/dispatch-recipient-lookup|DISPATCH_BATCH_SIZE|readReportedRecipients|bindPlacementReader|placement-qualification/)
     expect(code).not.toMatch(/session_lifetime_mark|\.retire\(|createHmac|classifyFresh|classifyRecipientLifetime|session-witness|JournalRule|O3 body/)
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
-    expect(sources.filter(file => /from "\.\/session-timeline-owner\.js"/.test(readFileSync(file, "utf8")))).toEqual([])
+    // The one importer is the O3 witness owner, and it takes the refusal record's TYPE only (ARS-025 12.5): no value of this owner is reachable from it.
+    const importers = sources.filter(file => /from "\.\/session-timeline-owner\.js"/.test(readFileSync(file, "utf8")))
+    expect(importers.map(file => file.slice(file.indexOf("src/")))).toEqual(["src/session-witness-access.ts"])
+    expect(readFileSync(importers[0]!, "utf8").match(/^import .* from "\.\/session-timeline-owner\.js"$/gm)).toEqual(['import type { RefusedRecord } from "./session-timeline-owner.js"'])
     // Not activated: no shipping entry point builds one.
     for (const entry of ["plugin.ts", "dashboard-listener.ts", "session-journal.ts"]) expect(readFileSync(join(root, "src", entry), "utf8")).not.toContain("session-timeline-owner")
     expect(readFileSync(join(root, "server.ts"), "utf8")).not.toContain("session-timeline-owner")
@@ -1046,7 +1083,7 @@ describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refus
       await w.ask("0".repeat(64)), await w.ask(hx, "not-a-continuation"),
     ]
   }
-  const REFUSED: TimelineAnswer[] = [{ status: "journal-rule" }, { status: "interrupted" }, { status: "journal-rule" }, { status: "unavailable" }, { status: "unavailable" }]
+  const REFUSED: TimelineAnswer[] = [rule(), { status: "interrupted" }, rule(), { status: "unavailable" }, { status: "unavailable" }]
 
   const conditions: Array<[string, (f: ReturnType<typeof hooked>) => void, undo?: (f: ReturnType<typeof hooked>) => void]> = [
     ["BEGIN IMMEDIATE with an uncommitted INSERT", f => { f.h.real.exec("BEGIN IMMEDIATE"); f.h.real.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}") }, f => f.h.real.exec("ROLLBACK")],
@@ -1100,7 +1137,7 @@ describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refus
     const dropped = await f.w.ask(hx)
     f.h.hooks.exec = undefined
     expect(f.w.calls.issued.length).toBe(issued + 1) // the issuance ran, inside the owned read whose end then failed
-    expect(dropped).toEqual({ status: "journal-rule" }) // the failed decision is a stopped answer, decided with no projection read
+    expect(dropped).toEqual(rule()) // the failed decision is a stopped answer, decided with no projection read
     expect(JSON.stringify(dropped)).not.toMatch(/[0-9a-f]{20,}|ses_/)
     expect(f.w.calls.releases).toBe(releases) // the projection never saw the dropped issuance's references
     expect(f.w.unread.length).toBe(unread + 1)

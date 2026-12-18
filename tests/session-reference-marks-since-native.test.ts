@@ -2,9 +2,9 @@ import { expect, test } from "bun:test"
 import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
 import { createReporterControls } from "../src/session-reference-controls.js"
 import { marksSinceFromStore } from "../src/session-reference-marks.js"
-import { createWitnessAccess, type WitnessFamilyReads } from "../src/session-witness-access.js"
 import type { MarksProbe } from "../src/session-registry.js"
 import type { RetirableSQL } from "../src/store.js"
+import { openO3World, type O3World } from "./helpers/o3-world.js"
 import { actor, authorOf, lifetime, openWorld, type World } from "./helpers/reference-world.js"
 
 // ARS-024 section 3's intervening-mark check, `marksSinceFromStore` (src/session-reference-marks.ts), over a REAL Store with the real private mark tables.
@@ -331,49 +331,43 @@ test("controls.decide: a malformed mark of another key in the range makes the co
   } finally { f.close() }
 })
 
-test("witness access: the family link of a child is judged by the owned probe: a contrary mark after its baseline supersedes it, and 100,001 marks are not a cutoff", () => {
+test("witness access: a child's link is withheld by the contrary-evidence veto of the target's end, and 100,001 marks are not a cutoff", async () => {
   const S = "ses_s", C = "ses_child"
-  const witnessed = { kind: "claim", statement: "WITNESSED" } as const
-  const family = (f: World, created: number, cur: ReturnType<typeof lifetime>): WitnessFamilyReads => ({ children: [f.read(C, created, cur)], hPost: f.boundary() })
-  const setup = (f: World) => {
-    const ls = lifetime(S, "slug", 99), lc = lifetime(C, "slug-a", 101)
-    const issued = f.issue(S, 99, ls)
-    f.witness.bound(S, () => f.store.record(actor(S), undefined, witnessed, { author: authorOf(ls), provenance: "explicit" }), f.bindingOf(S, issued))
-    const child = f.issue(C, 101, lc)
-    f.witness.bound(C, () => f.store.record(actor(C), undefined, witnessed, { author: authorOf(lc), provenance: "explicit" }), f.bindingOf(C, child))
-    return { ls, lc, own: f.handleOf(issued), childHandle: f.handleOf(child) }
+  const setup = (w: O3World) => {
+    const x = w.witnessed(S, 99, 1)
+    const child = w.witnessed(C, 101, 1, S, false, "slug-a")
+    return { x, child, lc: lifetime(C, "slug-a", 101) }
   }
-  const links = (f: World, own: string, input: WitnessFamilyReads) => {
-    const answer = createWitnessAccess({ db: f.connection, store: f.store, registry: f.registry, witness: f.witness, tracking: () => true }).page({ entry: "first", handle: own, family: input })
+  const children = async (w: O3World, x: { handle: string }) => {
+    const answer = await w.ask(w.first(x.handle, w.refusedOf(S)))
     if (answer.status !== "page") throw new Error("not a page: " + answer.status)
-    return answer.body.children.map(link => f.registry.resolve(link.handle))
+    return answer.body.children.map(link => link.handle)
   }
-  // Control: nothing after the baseline but the child's own matching write: the child's link is its current generation 0.
-  const clear = openWorld()
+  // Control: nothing but the child's own matching write: the child's link is its current generation 0.
+  const clear = openO3World()
   try {
-    const { lc, own } = setup(clear)
-    expect(links(clear, own, family(clear, 101, lc))).toMatchObject([{ id: C, g: 0, state: "current" }])
+    const { x, child } = setup(clear)
+    expect(await children(clear, x)).toEqual([child.handle])
   } finally { clear.close() }
-  // One mark of another lifetime after the baseline: the registry issues a new generation that no witnessed row is bound to, so no link leads anywhere.
-  const contrary = openWorld()
+  // One mark of another lifetime after the child's generation was issued: no link, and the answer issued nothing for it.
+  const contrary = openO3World()
   try {
-    const { lc, own } = setup(contrary)
-    const before = contrary.registry.size()
-    contrary.store.record(actor(C), undefined, witnessed, { author: authorOf(lifetime(C, "slug-b", 202)), provenance: "explicit" })
-    expect(links(contrary, own, family(contrary, 101, lc))).toEqual([])
-    expect(contrary.registry.size()).toEqual({ ids: before.ids, generations: before.generations + 1 })
+    const { x } = setup(contrary)
+    const before = contrary.f.registry.size()
+    contrary.f.store.record(actor(C), undefined, { kind: "claim", statement: "WITNESSED" }, { author: authorOf(lifetime(C, "slug-b", 202)), provenance: "explicit" })
+    expect(await children(contrary, x)).toEqual([])
+    expect(contrary.f.registry.size()).toEqual(before)
   } finally { contrary.close() }
-  // 100,001 marks after the baseline, the last one contrary: still a new generation (the answer saw the contrary mark). The viewed child's own direct marks
-  // then exceed the reader's separate bound, so no link is offered, which is that bound's rule and not the probe's.
-  const long = openWorld()
+  // 100,001 marks after the generation, the last one contrary: still no link, whichever of the reader's bounds the answer meets first.
+  const long = openO3World()
   try {
-    const { lc, own } = setup(long)
-    const before = long.registry.size()
-    const first = long.boundary() + 1
-    setBoundary(long, first + 100_100)
-    bulk(long, C, first, 100_001, lc.fp, lc.keyId)
-    mark(long, first + 100_001, C, lifetime(C, "slug-b", 202).fp, lifetime(C, "slug-b", 202).keyId)
-    expect(links(long, own, family(long, 101, lc))).toEqual([])
-    expect(long.registry.size()).toEqual({ ids: before.ids, generations: before.generations + 1 })
+    const { x, lc } = setup(long)
+    const before = long.f.registry.size()
+    const first = long.f.boundary() + 1
+    setBoundary(long.f, first + 100_100)
+    bulk(long.f, C, first, 100_001, lc.fp, lc.keyId)
+    mark(long.f, first + 100_001, C, lifetime(C, "slug-b", 202).fp, lifetime(C, "slug-b", 202).keyId)
+    expect(await children(long, x)).toEqual([])
+    expect(long.f.registry.size()).toEqual(before)
   } finally { long.close() }
 }, 120_000)

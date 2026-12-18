@@ -3,8 +3,9 @@ import * as nodeCrypto from "node:crypto"
 import { rmSync } from "node:fs"
 import { createReporterControls } from "../src/session-reference-controls.js"
 import { createSessionReferenceTies } from "../src/session-reference-ties.js"
-import { createWitnessAccess, WITNESS_CONTINUATION_BOUND, WITNESS_PAGE_LIMIT, type WitnessAnswer } from "../src/session-witness-access.js"
+import { WITNESS_CONTINUATION_BOUND, WITNESS_PAGE_LIMIT, type WitnessAnswer } from "../src/session-witness-access.js"
 import { checkpointBusy, hookedAdapter, injected, ownerReadScenarios, SECRET, spyContainment, whileReading, type Hooked, type OwnerFixture, type OwnerPath } from "./helpers/owner-read-faults.js"
+import { accessOver, askSync } from "./helpers/o3-world.js"
 import { actor, authorOf, lifetime, openWorld, type World } from "./helpers/reference-world.js"
 
 // ADR-016 at O2 (Action list, ties and the Plan reporters' controls) and O3 (the witness page): each owner reads through `Store.ownerRead` on the shared connection
@@ -77,12 +78,12 @@ function witnessed(f: World, rows: number) {
   for (let i = 0; i < rows; i++) f.witness.bound(S, () => f.store.record(actor(S), undefined, { kind: "claim", statement: `claim ${i}` }, { author: authorOf(A), provenance: "explicit" }), binding)
   return handle
 }
-const access = (f: World) => createWitnessAccess({ db: f.connection, store: f.store, registry: f.registry, witness: f.witness, tracking: () => true })
+const access = (f: World) => accessOver(f)
 
 ownerReadScenarios("O3 witness page", () => fixture(f => {
   const handle = witnessed(f, 2), owner = access(f)
   return {
-    run: () => owner.page({ entry: "first", handle, family: null }),
+    run: () => askSync(owner, { entry: "first", handle, refused: null }),
     served: answer => { expect(answer.status).toBe("page"); expect(answer.body.facts.map((fact: { kind: string }) => fact.kind)).toEqual(["claim", "claim"]) },
     refused: answer => expect(answer).toEqual({ status: "unavailable" }),
   }
@@ -94,20 +95,20 @@ test("a dropped O3 page stores no continuation and evicts none: with the table a
   try {
     const handle = witnessed(w, WITNESS_PAGE_LIMIT + 1) // a second page exists, so every first page names a continuation
     const owner = access(w)
-    const first = () => owner.page({ entry: "first", handle, family: null }) as Extract<WitnessAnswer, { status: "page" }>
+    const first = () => askSync(owner, { entry: "first", handle, refused: null }) as Extract<WitnessAnswer, { status: "page" }>
     const tokens = Array.from({ length: WITNESS_CONTINUATION_BOUND }, () => first().body.continuation!)
     expect(new Set(tokens).size).toBe(WITNESS_CONTINUATION_BOUND)
-    const opens = (token: string) => owner.page({ entry: "continuation", handle, continuation: token }).status === "page"
+    const opens = (token: string) => askSync(owner, { entry: "continuation", handle, continuation: token, refused: null }).status === "page"
 
     // The answer is dropped at its end: its read ran (the release was attempted), and it is the one unavailable answer.
     let releases = 0
     hooked.hooks.exec = sql => { if (/^RELEASE loom_owner_txn_\d+$/.test(sql)) { releases++; throw injected() } }
-    expect(owner.page({ entry: "first", handle, family: null })).toEqual({ status: "unavailable" })
+    expect(askSync(owner, { entry: "first", handle, refused: null })).toEqual({ status: "unavailable" })
     expect(releases).toBe(1)
     hooked.hooks.exec = undefined
     // A refusal, with a transaction that is not ours open, is dropped the same way and stores nothing.
     hooked.real.exec("BEGIN")
-    expect(owner.page({ entry: "first", handle, family: null })).toEqual({ status: "unavailable" })
+    expect(askSync(owner, { entry: "first", handle, refused: null })).toEqual({ status: "unavailable" })
     hooked.real.exec("ROLLBACK")
     expect(tokens.every(opens)).toBe(true) // the oldest included: nothing was evicted
 
@@ -124,14 +125,14 @@ test("a continuation that cannot be minted after the read closed cleanly is the 
   try {
     const handle = witnessed(w, WITNESS_PAGE_LIMIT + 1)
     const owner = access(w)
-    const first = () => owner.page({ entry: "first", handle, family: null }) as Extract<WitnessAnswer, { status: "page" }>
+    const first = () => askSync(owner, { entry: "first", handle, refused: null }) as Extract<WitnessAnswer, { status: "page" }>
     const tokens = Array.from({ length: WITNESS_CONTINUATION_BOUND }, () => first().body.continuation!)
-    const opens = (token: string) => owner.page({ entry: "continuation", handle, continuation: token }).status === "page"
+    const opens = (token: string) => askSync(owner, { entry: "continuation", handle, continuation: token, refused: null }).status === "page"
     // The real entropy source failing: the read itself was clean, so this is the only thing that can drop the answer.
     let mints = 0
     const mint = spyOn(nodeCrypto, "randomBytes").mockImplementation((() => { mints++; throw injected() }) as unknown as typeof nodeCrypto.randomBytes)
     let answer: WitnessAnswer
-    try { answer = owner.page({ entry: "first", handle, family: null }) } finally { mint.mockRestore() }
+    try { answer = askSync(owner, { entry: "first", handle, refused: null }) } finally { mint.mockRestore() }
     expect(mints).toBe(1) // the failure was reached: the answer is not unavailable for another reason
     expect(answer).toEqual({ status: "unavailable" })
     expect(JSON.stringify(answer)).not.toContain(SECRET)
@@ -148,7 +149,7 @@ test("an owner whose lifetime ends while the page is read: the read closes clean
     const handle = witnessed(w, WITNESS_PAGE_LIMIT + 1)
     const owner = access(w)
     const opened = whileReading(hooked, () => w.abort.abort()) // the registry's signal is aborted at the first statement of the owned read
-    const answer = owner.page({ entry: "first", handle, family: null })
+    const answer = askSync(owner, { entry: "first", handle, refused: null })
     expect(opened.fired()).toBe(true)
     expect(answer).toEqual({ status: "unavailable" })
     expect(w.connection.inTransaction).toBe(false) // the end itself was clean
