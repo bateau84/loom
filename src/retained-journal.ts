@@ -98,8 +98,14 @@ const repeatedAt = (path: string) => `EXISTS (SELECT 1 FROM json_each(data${path
 const uniqueMembers = `NOT ${repeatedAt("")} AND NOT ${repeatedAt(",'$.data'")}`
 const uniqueQuestionMembers = `NOT EXISTS (SELECT 1 FROM json_tree(data,'$.data.choices') WHERE parent IS NOT NULL AND typeof(key)='text' GROUP BY parent, key HAVING count(*)>1)
   AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.recipient') GROUP BY key HAVING count(*)>1)`
-/** The Store's one recorded-time form: UTC with milliseconds, a real instant. The same rule as `journalTime` below, on the SQL side. */
-const canonicalSQL = `strftime('%Y-%m-%dT%H:%M:%fZ', json_extract(data,'$.created_at'))=json_extract(data,'$.created_at')`
+/**
+ * The Store's one recorded-time form: UTC with milliseconds, a real instant. The same rule as `journalTime` below, on the SQL side.
+ * The round trip through `strftime` is not enough by itself: SQLite 3.53.2 (Bun 1.4.2) accepts hour 24 and prints it back unnormalized,
+ * so `T24:00:00.000Z` would pass here and then fail `journalTime`, which makes the whole journal unavailable. Once the text has round-tripped it is
+ * exactly `YYYY-MM-DDTHH:MM:SS.mmmZ`, so the hour is characters 12 and 13 and must be below 24, as `Date` demands.
+ */
+const recordedAt = `json_extract(data,'$.created_at')`
+const canonicalSQL = `strftime('%Y-%m-%dT%H:%M:%fZ', ${recordedAt})=${recordedAt} AND substr(${recordedAt},12,2)<'24'`
 /**
  * The ONE rule for "a journal fact" (ADR-007 "Whose rows"), shared by the bound, the list, an entry, every typed link target, the pairing
  * counts and a task link. `extra` narrows it further and runs inside the same guard. Everything JSON-shaped sits inside a CASE that is
