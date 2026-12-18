@@ -92,9 +92,12 @@ reads the chain again from the first page and refocuses link 2.
   | `/catalog/sessions` | `{ "continuation"?: string }` |
   | `/catalog/session/timeline` | `{ "handle": string, "continuation"?: string }` |
   | `/catalog/session/statistics` | `{ "handle": string }` |
+  | `/catalog/session` (select) | `{ "handle": string }` |
 
-  The entry, actions, plan and select routes are unchanged by this
-  specification.
+  The entry, actions and plan routes are unchanged by this specification.
+  Select keeps its request and its success and unavailable bodies, and
+  gains the `changed` body that ARS-024 section 6 already requires
+  (section 2.1).
 - **The one unavailable body** is `{"status":"unavailable"}`, byte for byte,
   for every kind of unavailability on every route (`src/session-journal.ts:38`).
 - **Session identity** is ARS-022's `{ "handle": string, "title": string |
@@ -141,7 +144,7 @@ reads the chain again from the first page and refocuses link 2.
 ```ts
 type RootsPage = {
   status: "ok"
-  rows: SessionIdentity[]                      // at most ROW_TARGET (20) admitted roots
+  rows: SessionIdentity[]                      // whole native pages; at most ROW_TARGET − 1 + NATIVE_PAGE_LIMIT = 69 admitted roots
   continuation: string | null                  // owner-sealed; never the native cursor
   coverage: "end-reached" | "more-available" | "scan-incomplete"
   empty: boolean
@@ -160,6 +163,25 @@ type RootsPage = {
   cap, so `scan-incomplete` comes only from the scan bound (`src/session-catalog.ts:290`)
   or an aborted owner.
 
+**Page size.** A response is made of **whole native pages**, as today
+(`src/session-catalog.ts:16–20` and `:286–290` at `168b104`). `ROW_TARGET`
+(20) is a stopping threshold, not a cap. After each native page the owner
+stops at the first of:
+- the native list has ended: `end-reached`;
+- the rows shown in this response number at least 20: `more-available`;
+- this response has read `SCAN_PAGE_BOUND` (6) native pages:
+  `scan-incomplete`.
+
+So a response holds at most 19 rows from earlier native pages plus at most
+`NATIVE_PAGE_LIMIT` (50) from the last: **at most 69 rows**. It may hold
+fewer than 20, including none, when it ends or hits the scan bound.
+
+A native page is never cut. The native cursor resumes only at a native
+page boundary, so rows dropped from a cut page could not be reached by any
+continuation, and the owner keeps no offset within a native page. The
+existing title tests rely on a 69-row response
+(`tests/session-titles-native.test.ts:209–222` at `168b104`).
+
 **`empty`** is `true` only when all of these hold:
 - the request has no `continuation`;
 - its first native read returned no row at all (`RootPage.empty`);
@@ -173,10 +195,34 @@ empty. The page shows "No top-level Sessions to show" only for
 - Every page carries the rail copy "This list may be incomplete. Refresh
   to check for changes."
 - Rows render in wire order; the page never sorts.
+- The page accepts any `rows` length up to its existing bound `MAX_ROWS`
+  (200, `src/dashboard-page.ts:240` and `:598` at `168b104`) and never
+  assumes 20. A longer array is an unexpected answer, as today. Row cues
+  ("Sessions · row n on this page") count the rows of the response, up to
+  69.
 - A handle already shown in this chain is not shown again: equal handles
   are the same lifetime, so this never merges lookalikes.
 - Refresh drops the chain and posts `{}`.
 - Rows are roots only. No child rows, counts or nesting appear.
+
+### 2.1 Select (`/catalog/session`)
+
+Select is a handle-only fresh read (ARS-024 section 6). Its bodies:
+
+| Body | When |
+| --- | --- |
+| `{"status":"ok","title":string\|null}` | X is admitted by this read, and `issue` gives T2 or T3 with the request's own handle |
+| `{"status":"changed"}` | X is admitted by this read, and the handle is superseded, or this read superseded it (T4). No title and no handle |
+| `{"status":"unavailable"}` | Everything else: an unknown handle, T6, T7, X not admitted, a failed read, an ended owner |
+
+- `changed` is byte-identical to the Timeline's `changed` body. The
+  listener sends it as is, never spreading it into an `ok` body.
+- `title` is `releasedTitle` of the record this read admitted.
+- **Frontend.** The page at `168b104` does not call select; it opens a
+  Session through the Timeline. A page that calls it shows "This view
+  changed" for `changed`, and offers the named return or **Back to
+  Sessions**. `changed` and the unavailable body are no title observation
+  (ARS-022 P3); only `ok` is.
 
 ## 3. Timeline: retained answer (`/catalog/session/timeline`)
 
@@ -576,7 +622,7 @@ That is the one interface change this specification requires.
 | Descendants read | 500 (N_max) | ADR-013, S-W may adjust | subtotal only |
 | Eligible entries | B = ARS-020 row budget | ADR-013 | subtotal only |
 | Timeline page | 50 occurrences | `SESSION_TIMELINE_LIMITS.page` | `continuation` |
-| Rail page | 20 rows (`ROW_TARGET`) | ADR-004 | `continuation` |
+| Rail page | Whole native pages: stop after the native page that reaches 20 rows (`ROW_TARGET`); at most 69 rows (19 + `NATIVE_PAGE_LIMIT` 50); at most 6 native pages (`SCAN_PAGE_BOUND`) | ADR-004; `src/session-catalog.ts:16–20` | `continuation`; `scan-incomplete` at the scan bound |
 | Continuations kept | 64 per table | today | an evicted one is unavailable |
 | Title | 512 UTF-16 units | ARS-022 | longer is `null` |
 | Request body | 1,024 bytes | listener | 404 |
@@ -614,6 +660,14 @@ characters. Entry handles are shortened as `"e_…"`.
 ```json
 {"status":"ok","rows":[{"handle":"h_X…","title":"Fix cache expiry"},{"handle":"h_Y…","title":null}],
  "continuation":"c_rail_1","coverage":"more-available","empty":false}
+```
+
+**Select.**
+
+```json
+{"status":"ok","title":"Fix cache expiry"}
+{"status":"changed"}
+{"status":"unavailable"}
 ```
 
 **Rail, confirmed empty.**
