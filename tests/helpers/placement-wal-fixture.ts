@@ -38,7 +38,7 @@ export const PIN = Object.freeze({
    */
   readerSha256: "1e9f6c865320e8ec261e83ccc871fa7fce21ce920834fcbf8dafa524abbeb7ce",
   hostVersionSha256: "0b865ba03feb20a6f61fd6bb2dd195d81df829a42580311b8e8e8be2f3138b5c",
-  consumerSha256: "e9829cbaa304ee4ad0b4247620b1b73dea84d0a160717b459b1e1994e5810eff",
+  consumerSha256: "a60d58dc1a6df1fa2492a53cae2f1588a35eb72902eafae688561031e41c7c50",
 })
 
 /**
