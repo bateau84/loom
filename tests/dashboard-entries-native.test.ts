@@ -6,7 +6,7 @@ import type { Actor } from "../src/model.js"
 import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import { rawRow } from "./helpers/retained-owner.js"
-import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
+import type { RouteSite } from "./helpers/route-site.js"
 
 // ADR-007 on the page (t3-5): the real page script, the real listener, the real Session journal and entry owner, the real Plan
 // route and the real handle codec over a real Store and ledger. Only the native Session reads and the browser are simulated.
@@ -18,7 +18,7 @@ const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + sec
 const at = <T>(time: string, work: () => T): T => { setSystemTime(new Date(time)); try { return work() } finally { setSystemTime() } }
 const observers = new WeakMap<object, Observer>()
 /** One tool call through the real observer, started at `time` and finished a second later. */
-function call(site: WitnessedJournal, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
+function call(site: RouteSite, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
   if (!observers.has(site)) observers.set(site, new Observer(site.store))
   const observer = observers.get(site)!
   const event = { sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } }
@@ -27,21 +27,21 @@ function call(site: WitnessedJournal, session: string, agent: string, id: string
   return { started: started!, finished: finished! }
 }
 /** DS-004 "Isolated Part A": the fixed end of the coverage note, identical for every Session. */
-const DISPATCH_COVERAGE = "Dispatch prompt unavailable. Return unavailable. Only calls finished in supported standalone runs can show a reported recipient. The match is best effort. Plugins can change the report. It does not prove delivery, execution or completion. Host outcomes describe tool calls, not whether the assigned work succeeded."
+const DISPATCH_COVERAGE = "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
 const DISPATCH_START = "Tool call · Dispatch started"
-const observerOf = (site: WitnessedJournal) => { if (!observers.has(site)) observers.set(site, new Observer(site.store)); return observers.get(site)! }
+const observerOf = (site: RouteSite) => { if (!observers.has(site)) observers.set(site, new Observer(site.store)); return observers.get(site)! }
 const hostEvent = (session: string, agent: string, id: string, tool: string) => ({ sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } })
 /** Only the host's start of a call, as the real observer records it; `finish` records only its end. Each takes the recorded time in seconds. */
-const begin = (site: WitnessedJournal, session: string, agent: string, id: string, tool: string, time: number) =>
+const begin = (site: RouteSite, session: string, agent: string, id: string, tool: string, time: number) =>
   at(iso(time), () => observerOf(site).before(hostEvent(session, agent, id, tool) as never))
-const finish = (site: WitnessedJournal, session: string, agent: string, id: string, tool: string, time: number, status: "completed" | "error" = "completed") =>
+const finish = (site: RouteSite, session: string, agent: string, id: string, tool: string, time: number, status: "completed" | "error" = "completed") =>
   at(iso(time), () => observerOf(site).after({ ...hostEvent(session, agent, id, tool), status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
-const claim = (site: WitnessedJournal, session: string, time: number, statement: string, agent = "coder", kind: "claim" | "result" | "concern" = "claim") =>
+const claim = (site: RouteSite, session: string, time: number, statement: string, agent = "coder", kind: "claim" | "result" | "concern" = "claim") =>
   at(iso(time), () => site.store.record(actor(session, agent), undefined, { kind, statement }))
-const classify = (site: WitnessedJournal, id: string) => site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
+const classify = (site: RouteSite, id: string) => site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
 
 /** `fillers` claims, then one tool call and a QA that cites the call's finish, all in `ses_0`. */
-function journey(site: WitnessedJournal, fillers = 45) {
+function journey(site: RouteSite, fillers = 45) {
   for (let i = 0; i < fillers; i++) claim(site, "ses_0", i, `Filler ${i}`)
   const pair = call(site, "ses_0", "coder", "c1", "bash", 100, "error")
   const qa = at(iso(110), () => site.store.record(actor("ses_0", "reviewer"), undefined,
@@ -678,7 +678,7 @@ for (const width of [1280, 320]) {
 }
 
 test("Plan to Timeline reads the Session and its opened entries again: an answer whose question was restricted meanwhile is withheld, a removed row is the changed view, and a failed read keeps the Plan", async () => {
-  const seed = (site: WitnessedJournal) => {
+  const seed = (site: RouteSite) => {
     const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
       answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
     const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record

@@ -4,7 +4,7 @@ import type { Action, Actor, PlanNode } from "../src/model.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { entriesOf, FakeNode, hex, json, linksIn, openTab, until, withSite, withinNode as within, type Tab, titleOf, named } from "./helpers/fake-browser.js"
 import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
-import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
+import type { RouteSite } from "./helpers/route-site.js"
 
 // DS-004 "Plan · what was intended" and ADR-006 on the page (M2, t2-3): the real page script, the real listener, owner
 // module and EngineeringHistory projection over a real Store and witness. Only the native Session list and the browser
@@ -13,7 +13,7 @@ import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
 const actor = (session: string, agent = "planner"): Actor => ({ session_id: session, agent })
 const node = (id: string, title: string, extra: Partial<PlanNode> = {}): PlanNode => ({ id, kind: "task", title, ...extra })
 const at = <T>(iso: string, work: () => T): T => { setSystemTime(new Date(iso)); try { return work() } finally { setSystemTime() } }
-const classify = (site: WitnessedJournal, recordID: string) =>
+const classify = (site: RouteSite, recordID: string) =>
   site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(recordID)
 const UNAVAILABLE = () => new Response(UNAVAILABLE_BODY, { status: 200, headers: { "Content-Type": "application/json" } })
 
@@ -34,7 +34,7 @@ const showingPlans = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.v
 const showingTimeline = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.visible("timeline-pane")
 
 // One Session, a hierarchy with every saved detail, an Action that has only a name, and a third that has no Plan.
-function seedActions(site: WitnessedJournal, session: string) {
+function seedActions(site: RouteSite, session: string) {
   const a = at("2026-12-10T10:00:00.000Z", () => site.store.create("Fix cache: expiry (v2) <b>& CASE", "Make the TTL honest.\nSecond line", actor(session)))
   site.store.savePlan(a.id, 0, [
     node("m1", "Milestone — ÆØÅ \"quoted\" <i>x</i>", { kind: "phase" }),
@@ -739,7 +739,7 @@ const openDetail = async (tab: Tab, panel: number, nth: number) => {
 }
 const TASK_TEXT = ["ALPHA-THREE-OUTCOME", "BETA-TWO-CONTEXT", "ALPHA-ONE-OUTCOME"]
 
-function seedTwoPlans(site: WitnessedJournal) {
+function seedTwoPlans(site: RouteSite) {
   const a = at("2026-12-10T10:00:00.000Z", () => site.store.create("Alpha plan", "goal A", actor("ses_0")))
   site.store.savePlan(a.id, 0, [node("a1", "Alpha one", { outcome: "ALPHA-ONE-OUTCOME" }), node("a2", "Alpha two"), node("a3", "Alpha three", { outcome: "ALPHA-THREE-OUTCOME", criteria: ["c"] })], actor("ses_0"))
   const b = at("2026-12-10T11:00:00.000Z", () => site.store.create("Beta plan", "goal B", actor("ses_0")))
