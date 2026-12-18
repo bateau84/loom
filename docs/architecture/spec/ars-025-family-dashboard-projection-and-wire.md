@@ -271,6 +271,25 @@ dispatch: null | { outcome: "completed" | "error" | null,
   this answer, and its identity is that member's.
 - With `family: "unavailable"`, every `reported_recipient` is `null` and
   there is no note.
+- **Recipient class.** The class is `recipientLifetime` (ADR-014 section
+  7). It is computed only on this fresh read, against the child's **last**
+  generation, and **without** ARS-024 section 7.3's positional downgrade
+  (ARS-024 section 7.3, "Scope of the downgrade"):
+
+  | Child c's current generation G | Reported-child mark on the finish | Class | `reported_recipient` |
+  | --- | --- | --- | --- |
+  | g = 0, or `sep(G)` holds | comparable and equal to c's `cur` | matched, if B6's other conditions hold | c's identity |
+  | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` ≤ `openHw` | unestablished | `null` |
+  | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` > `openHw` | unestablished | `null` |
+  | any | comparable and unequal | different | `null` |
+  | any | none; c's `cur` unknown; or c admitted under a generation that is not its last | unestablished | `null` |
+
+  An unbound call keeps its `dispatch.outcome`, its start and finish facts
+  keep their own attribution, and c's family note is unaffected when c is
+  in F. The third row is the case of question `0ac746f9`: the isolated
+  projection at `19b344a` (`src/retained-timeline.ts:187`) classifies it
+  through `classifyFresh`, which applies the downgrade, and must give
+  unestablished instead.
 
 The `parent` and `children` keys of today's body are **removed**. The
 header grid of family links goes. Family navigation is the notes and

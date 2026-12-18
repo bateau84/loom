@@ -494,6 +494,28 @@ ADR-014 section 4's table, which had no position. An item after `openHw`
 of the current generation is matched when nothing else downgrades it
 (V7, p = 35). ADR-014's table now points here.
 
+**Scope of the downgrade: author marks only** (question `0ac746f9`).
+- The downgrade replaces only ADR-014 section 4's condition. That table
+  classifies **author** marks: an item's own direct or copied author mark
+  against the Session it is attributed to (ARS-023 B9 U1, and this
+  specification's section 9 rule 2).
+- It does **not** replace ADR-014 section 7's condition on
+  `recipientLifetime` (ARS-023 B9 U3), which classifies a
+  **reported-child** mark. That mark is written by X's finish from the
+  child ID the after-hook reported, not by the child's own activity. No
+  vector shows that its ledger position after `openHw` proves which
+  generation of the child the finish read. Author-mark evidence is
+  therefore not reported-child evidence.
+- In registry terms, section 7's "equal-tag live generations" means that
+  the child's current generation G has g ≥ 1 and `sep(G)` does not hold.
+  Then `recipientLifetime` is **never matched, at any position**: a
+  comparable equal mark is unestablished, before and after `openHw`, and
+  a comparable unequal mark is different. When g = 0 or `sep(G)` holds,
+  ADR-014 section 7's other conditions decide as written.
+- `recipientLifetime` has one consumer: the owner instance's fresh
+  retained Timeline read (ADR-014 section 7, "Consumer"). O2 windows and
+  O3 never classify a reported-child mark and never yield a recipient.
+
 An unestablished history (ADR-014 section 4) stops **equal** from meaning
 matched on fresh routes too: an item whose own mark is comparable and
 equal is unestablished, never matched (V16). A comparable **unequal** mark

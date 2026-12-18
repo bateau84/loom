@@ -895,7 +895,11 @@ that admitted c into E(X), is comparable to and equal with the
 `reported-child` mark, and c's ID has **no conflict**, **no equal-tag live
 generations**, and c's admitted lifetime is the **current** generation of
 any live record for it. Live evidence takes precedence over any stored
-match (`b1750ffb`). The HMAC includes the ID, so a later after-hook rewrite that
+match (`b1750ffb`). ARS-024 section 7.3's positional downgrade does **not**
+apply here. In ARS-024's registry, "equal-tag live generations" means
+that c's current generation has g ≥ 1 and is not separable (`sep(G)`);
+then the answer is never matched, at any position (ARS-024 section 7.3,
+"Scope of the downgrade"). The HMAC includes the ID, so a later after-hook rewrite that
 makes the persisted part name another child (ARS-023 H6) gives
 **different**.
 - **Consumer.** Exactly one: the owner instance's journal read, when it
