@@ -1289,7 +1289,7 @@ slice above changes what opening a Session shows. The first slice delivered:
 - [Session lifetimes and historical uncertainty (BR-013)](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md).
   Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` supersedes
   absolute Identity B and narrowly amends Dispatch A under the
-  [private fingerprint exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception).
+  [private fingerprint exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) (section "Private Session fingerprint exception").
   Family A remains as accepted in `9d6784a9`. The earlier order preference
   (`2e97ff52`) yields to the disclosure limit (ADR-013 §9 at `4a51f9e`).
 

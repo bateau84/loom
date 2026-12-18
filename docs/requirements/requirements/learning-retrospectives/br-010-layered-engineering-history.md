@@ -353,7 +353,7 @@ by the site.
   `e3d57090-6332-4e77-9edf-b81ef452a3a5`): children belong in the parent
   Timeline, not the menu or header; dispatch belongs among tool calls.
   This refines the 2026-12-17 parent-only direction and preserves
-  [B1 family eligibility](../../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md#family-links-b1)
+  [B1 family eligibility](../../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) (section "Family links (B1)")
   (`6f9cb905-1ac4-4529-8bc1-7b56a01acc9a`).
 
 - Operator's 2026-12-17 choice to release exact current OpenCode titles to the

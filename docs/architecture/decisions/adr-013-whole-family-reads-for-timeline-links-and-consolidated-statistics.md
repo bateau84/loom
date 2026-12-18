@@ -162,7 +162,7 @@ If X has a **known replacement** (ADR-014 section 4):
   its fallback (O3), unchanged.
 - [ADR-006](adr-006-session-action-associations-and-plans.md): Actions and
   Plan for an issued handle without fresh admission (O2), unchanged.
-- [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md#family-links-b1):
+- [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md) (section "Family links (B1)"):
   journal, entries, B1, the fact rule, one snapshot, consumed-range
   continuation.
 - [ADR-011](adr-011-database-workspace-admission.md): placement, and the

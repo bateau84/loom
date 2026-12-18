@@ -189,7 +189,7 @@ Out of scope, owned elsewhere:
 - [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md),
   [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md),
   [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
-  and [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)
+  and [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) (section "Private Session fingerprint exception")
   at `ed95113b`.
 - DS-004 at `5922dc8a`: "Isolated Part A · calls without recipients" and
   "Family path and reported recipients".

@@ -173,6 +173,6 @@ navigation checks; these cases do not replace genuine installed proof.
 
 ## References
 
-- [Existing recorded measures (ARS-020)](../../../architecture/spec/ars-020-session-skill-load-statistics.md#scope).
+- [Existing recorded measures (ARS-020)](../../../architecture/spec/ars-020-session-skill-load-statistics.md) (section "Scope").
   Reference for what is counted, not for the earlier direct-child display.
 - [Progressive history navigation checks (QS-006)](../../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
