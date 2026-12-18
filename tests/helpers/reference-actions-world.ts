@@ -31,7 +31,7 @@ export function openActionsWorld(options: Options = {}) {
   const lookupAs = new Map<string, "absent" | "mismatch">()
   const getFails = new Set<string>()
   const getAs = new Map<string, string>()
-  const hooks: { get?: (id: string) => void; beforeDecide?: () => void; afterDecide?: () => void; issue?: () => void; current?: (handle: string) => void } = {}
+  const hooks: { get?: (id: string) => void; beforeDecide?: () => void; afterDecide?: () => void; issue?: () => void; current?: (handle: string) => void; live?: () => void; report?: (message: string) => void } = {}
   const state = { keyOn: options.keyOn ?? true, placementDown: false, readerCalls: [] as Array<{ op: "read" | "readLookup"; ids: string[] }>, gets: [] as string[], snapshots: [] as string[][], issued: [] as Array<{ ids: string[]; reads: readonly AdmittedRead[] }>, outcomes: [] as Array<ReturnType<SessionRegistry["issueAnswer"]>>, decides: 0, planRosters: 0 }
 
   const record = (id: string): Record<string, unknown> => {
@@ -71,6 +71,7 @@ export function openActionsWorld(options: Options = {}) {
   const base = createSessionRegistry({ signal: w.abort.signal, ledgerBoundary: () => bridge.ledgerBoundary() })
   const registry: SessionRegistry = {
     ...base,
+    live: () => { hooks.live?.(); return base.live() },
     observe: () => { events.push("observe"); return base.observe() },
     issueAnswer: input => { events.push(`issue:${input.reads.map(read => read.id).sort().join(",")}`); state.issued.push({ ids: input.reads.map(read => read.id), reads: input.reads }); hooks.issue?.(); const outcome = base.issueAnswer(input); state.outcomes.push(outcome); return outcome },
     resolve: handle => { events.push("resolve"); return base.resolve(handle) },
@@ -93,7 +94,7 @@ export function openActionsWorld(options: Options = {}) {
   const reported: string[] = []
   const sent: string[] = []
   const owner: SessionReferenceActions = createSessionReferenceActions({
-    registry, source, db: w.connection, store: w.store, history, entries, tracking: options.tracking ?? true, report: message => reported.push(message),
+    registry, source, db: w.connection, store: w.store, history, entries, tracking: options.tracking ?? true, report: message => { reported.push(message); hooks.report?.(message) },
     get: async id => {
       state.gets.push(id); events.push(`get:${id}`)
       hooks.get?.(id)

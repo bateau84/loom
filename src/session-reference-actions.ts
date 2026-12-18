@@ -76,6 +76,8 @@ export interface SessionReferenceActions {
   plan(handle: unknown, action: unknown, send: (json: string) => void): Promise<void>
 }
 
+/** The only text the owner reports about a failed answer. */
+const FAILURE = "Dashboard Session Actions failed"
 const token = () => randomBytes(32).toString("hex")
 const createdOf = (record: Record<string, unknown>): number | undefined => {
   const time = record.time
@@ -110,7 +112,7 @@ export function createSessionReferenceActions(deps: Readonly<{
   isLocal(session: Record<string, unknown>): Promise<boolean>
   /** The owner's once-per-instance decision (ARS-025 section 1). Off: every `attribution` is null and no label is shown. */
   tracking: boolean
-  /** Receives a fixed message only; never native text, identifiers or paths. */
+  /** Receives the one fixed message only; never native text, identifiers, paths or a failure's name. It may throw: the answer does not depend on it. */
   report(message: string): void
 }>): SessionReferenceActions {
   const { registry, source, tracking } = deps
@@ -124,8 +126,13 @@ export function createSessionReferenceActions(deps: Readonly<{
   if (registry.signal.aborted) forget()
   else registry.signal.addEventListener("abort", forget, { once: true })
 
-  const failed = (error: unknown): string => {
-    if (registry.live()) deps.report(`Dashboard Session Actions failed (${error instanceof Error ? error.name : "error"})`)
+  /**
+   * The one failure path of both answers: a fixed diagnostic and the one unavailable body. The failure's own name, message and type are never
+   * read (a native error can carry a path or an identifier in any of them), and a reporter that throws, or a registry that cannot say whether the
+   * owner is live, changes nothing: the answer is the unavailable body either way.
+   */
+  const failed = (): string => {
+    try { if (registry.live()) deps.report(FAILURE) } catch { /* A diagnostic that cannot be delivered must not take the answer with it. */ }
     return UNAVAILABLE_BODY
   }
   const label = (tie: TieAttribution): Attribution => (!tracking ? null : tie === "attributed" ? "best-effort" : "provisional")
@@ -172,7 +179,7 @@ export function createSessionReferenceActions(deps: Readonly<{
           if (positions.size > ACTIONS_CONTINUATION_BOUND) positions.delete(positions.keys().next().value!)
         }
         return JSON.stringify({ session: { handle }, tracking, actions, continuation: next })
-      } catch (error) { return failed(error) }
+      } catch { return failed() }
     },
 
     async plan(handle, action, send) {
@@ -289,8 +296,8 @@ export function createSessionReferenceActions(deps: Readonly<{
             plan: releasedPlan(decided.plan, shownLinks, target => released.get(target)),
           }))
           return "sent"
-        } catch (error) {
-          deliver(failed(error))
+        } catch {
+          deliver(failed())
           return "sent"
         }
       }
@@ -303,7 +310,7 @@ export function createSessionReferenceActions(deps: Readonly<{
           // Nothing is awaited from here until `send`.
           if (finalBlock(prepared) === "sent") return
         }
-      } catch (error) { failed(error) }
+      } catch { failed() }
       deliver(UNAVAILABLE_BODY)
     },
   }

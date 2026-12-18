@@ -560,7 +560,7 @@ test("PLAN, owned reads: a transaction lost inside the FINAL read releases nothi
     expect(answer.bodies).toEqual([UNAVAILABLE])
     expect(f.hooked.shared.inTransaction).toBe(false)
     expect(containment.calls).toBe(0)
-    expect(f.reported).toEqual(["Dashboard Session Actions failed (Error)"]) // one fixed message, never the connection's text
+    expect(f.reported).toEqual(["Dashboard Session Actions failed"]) // one fixed message, never the connection's text
     f.reported.length = 0
     f.hooked.hooks.exec = undefined; f.hooked.hooks.prepare = undefined
     served(f, await f.plan(handle, actionHandle))
@@ -644,6 +644,93 @@ test("LIST: a full Action handle table is unavailable for an answer that needs a
     expect(f.owner.list(handles.at(-1))).toBe(UNAVAILABLE) // 50 new handles would pass the bound: none of them is taken
     expect(f.owner.list(handles.at(-1))).toBe(UNAVAILABLE) // and nothing was evicted to make room
     expect(f.list(handles[0]).body.actions.map((a: any) => a.handle)).toEqual(filled[0]!.actions.map((a: any) => a.handle))
-    expect(f.reported).toEqual(["Dashboard Session Actions failed (Error)", "Dashboard Session Actions failed (Error)"])
+    expect(f.reported).toEqual(["Dashboard Session Actions failed", "Dashboard Session Actions failed"])
   } finally { f.close() }
 }, 60000)
+
+// ---- A failing answer is a diagnostic that cannot fail and cannot leak ----------------------------------------------------------------------------
+
+// The reporter is the host's callback. The answer's promise is "one unavailable body": it must hold when the callback throws, and the message it receives is a
+// fixed one, never the thrown error's name or text (a native error can carry a path or an identifier in either).
+const FAILED = "Dashboard Session Actions failed"
+const PRIVATE = /ses_|\/home|secret|PRIVSENT|injected|leak/
+/** An error whose name and message both carry private text, as a native failure can. */
+const leaky = () => Object.assign(new Error("ses_PRIVSENT /home/secret message"), { name: "ses_leak /home/secret name" })
+const unavailable = (f: ActionsWorld, answer: { bodies: string[] }) => {
+  expect(answer.bodies).toEqual([UNAVAILABLE]) // exactly one send, the one unavailable body
+  expect(answer.bodies[0]).not.toMatch(PRIVATE)
+  expect(f.reported.every(message => message === FAILED), JSON.stringify(f.reported)).toBe(true)
+  for (const message of f.reported) expect(message).not.toMatch(PRIVATE)
+}
+
+for (const mode of ["once", "persistent"] as const) {
+  test(`PLAN: a final owned read that fails while the reporter throws (${mode}) still sends exactly one unavailable body and resolves; the diagnostic is fixed`, async () => {
+    const { f, handle, actionHandle } = pair()
+    try {
+      let calls = 0
+      f.hooks.report = () => { calls++; if (mode === "persistent" || calls === 1) throw leaky() }
+      const lost = atReadPoint(f.hooked, 2, 2, () => f.hooked.real.exec("ROLLBACK")) // the transaction of the FINAL read is lost
+      const answer = await f.plan(handle, actionHandle) // resolves: a rejection would fail the await
+      expect(lost.fired()).toBe(true)
+      unavailable(f, answer)
+      expect(calls).toBeGreaterThan(0)
+      expect(f.reported).toEqual(Array(calls).fill(FAILED))
+      // The same owner answers the next request: nothing was left half-done.
+      f.hooks.report = undefined; f.hooked.hooks.exec = undefined; f.hooked.hooks.prepare = undefined
+      expect(links((await f.plan(handle, actionHandle)).body)).toBe("LL")
+    } finally { f.close() }
+  })
+}
+
+test("PLAN: an exception whose name and message are private, with a reporter that always throws, is one unavailable body, one send, a resolved Promise", async () => {
+  const { f, handle, actionHandle } = pair()
+  try {
+    f.hooks.report = () => { throw leaky() }
+    f.hooks.afterDecide = () => { throw leaky() } // after the owned read ended, inside the final block
+    const answer = await f.plan(handle, actionHandle)
+    unavailable(f, answer)
+    expect(f.reported).toEqual([FAILED]) // reported once, and the reporter's throw did not repeat it
+  } finally { f.close() }
+})
+
+test("PLAN: a throwing reporter does not change an answer that needs no report: a failure before the final read (the preflight) is one unavailable body as well", async () => {
+  const { f, handle, actionHandle } = pair()
+  try {
+    f.hooks.report = () => { throw leaky() }
+    f.hooks.beforeDecide = () => { throw leaky() } // inside the final block, before the owned read opens
+    const answer = await f.plan(handle, actionHandle)
+    unavailable(f, answer)
+  } finally { f.close() }
+})
+
+test("LIST: a failure with a reporter that throws is the unavailable body and does not throw; the diagnostic is fixed and private text never reaches it", () => {
+  for (const mode of ["quiet", "once", "persistent"] as const) {
+    const { f, handle } = pair()
+    try {
+      let calls = 0
+      f.hooks.report = () => { calls++; if (mode === "persistent" || (mode === "once" && calls === 1)) throw leaky() }
+      let first = true
+      f.hooks.live = () => { if (first) { first = false; throw leaky() } } // the list's own first registry read fails
+      const text = f.owner.list(handle) // would throw if the reporter's throw escaped
+      expect(text, mode).toBe(UNAVAILABLE)
+      expect(f.reported, mode).toEqual([FAILED])
+      expect(text).not.toMatch(PRIVATE)
+      f.hooks.live = undefined; f.hooks.report = undefined
+      expect(f.list(handle).body.actions, mode).toHaveLength(1) // and the owner still answers
+    } finally { f.close() }
+  }
+})
+
+test("PLAN: a `send` that throws after the write is swallowed: it is called exactly once, the Promise resolves, and nothing is reported or retried", async () => {
+  for (const unavailableAnswer of [false, true]) {
+    const { f, handle, actionHandle } = pair()
+    try {
+      if (unavailableAnswer) f.hooks.afterDecide = () => f.w.abort.abort() // the owner ended: the one unavailable body
+      const sent: string[] = []
+      await f.owner.plan(handle, actionHandle, body => { sent.push(body); throw leaky() })
+      expect(sent, String(unavailableAnswer)).toHaveLength(1)
+      expect(sent[0] === UNAVAILABLE, String(unavailableAnswer)).toBe(unavailableAnswer)
+      expect(f.reported, String(unavailableAnswer)).toEqual([])
+    } finally { f.close() }
+  }
+})
