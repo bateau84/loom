@@ -4,7 +4,7 @@
 import { test, expect, describe } from "bun:test"
 import { createHmac } from "node:crypto"
 import {
-  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory, issuedCount, ledgerChangePoint,
+  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory, issuedCount, ledgerChangePoint, ledgerLowerBound,
   type FingerprintResult, type HistoryEntry, type SessionFingerprint, type SessionFingerprintInput,
 } from "../src/session-fingerprint.js"
 import { uid } from "../src/model.js"
@@ -233,6 +233,15 @@ describe("direct history: ledger-author marks only, in seq order, adjacent repea
     expect(historyOf([mark(2, FP.A, { kind: "copied" }), mark(9, FP.A)]).entries.map((entry) => entry.firstSeq)).toEqual([9])
     const none = historyOf([])
     expect([none.entries, none.last, none.epoch, none.recurrence]).toEqual([[], undefined, 0, false])
+  })
+
+  test("each entry also keeps the seq of the last mark of its run, distinct from firstSeq", () => {
+    const runs = historyOf([mark(4, FP.A), mark(5, FP.A), mark(9, FP.A), mark(12, FP.B), mark(20, FP.A)])
+    expect(runs.entries.map((entry) => [entry.firstSeq, entry.lastSeq])).toEqual([[4, 9], [12, 12], [20, 20]])
+    // Unsorted input; copied, other-key and non-qualifying marks neither extend nor split a run.
+    const noisy = historyOf([mark(30, FP.A), mark(2, FP.A), mark(99, FP.A, { kind: "copied" }), mark(17, fpOf("B", OTHER_KEY)), mark(40, FP.A, { subject: "focus" }), mark(12, FP.A)])
+    expect(noisy.entries.map((entry) => [entry.firstSeq, entry.lastSeq])).toEqual([[2, 30]])
+    expect(historyOf([mark(7, FP.B)]).entries.map((entry) => [entry.firstSeq, entry.lastSeq])).toEqual([[7, 7]])
   })
 
   test("adjacent repeats collapse and are neither a change nor a conflict", () => {
@@ -690,6 +699,132 @@ describe("issued count and ledger change point", () => {
     const first = ledgerChangePoint(run, lifetime, 0) as { seq: number }
     first.seq = -1
     expect(ledgerChangePoint(run, lifetime, 0)).toEqual(point(9))
+  })
+
+  const bound = (seq: number) => ({ kind: "bound", seq }) as const
+
+  describe("ledger lower bound (the lastSeq of the n-th non-L run), distinct from the upper change point", () => {
+    test("n = 0 and S0 have no mark-based lower bound; n >= 1 is the lastSeq of the n-th non-L entry, not its firstSeq", () => {
+      const run = history(mark(1, FP.A), mark(2, FP.A), mark(5, FP.B), mark(8, FP.B), mark(9, FP.B), mark(12, FP.C))
+      expect(ledgerLowerBound(run, S2(FP.A), 0)).toEqual(NONE)
+      expect(ledgerLowerBound(run, S2(FP.A), 1)).toEqual(bound(9)) // the B run, 5..9
+      expect(ledgerChangePoint(run, S2(FP.A), 1)).toEqual(point(12))
+      expect(ledgerLowerBound(run, S2(FP.A), 2)).toEqual(bound(12))
+      expect(ledgerChangePoint(run, S2(FP.A), 2)).toEqual(NONE)
+      expect(ledgerLowerBound(run, S2(FP.B), 1)).toEqual(bound(2)) // the A run, 1..2
+      for (const n of [0, 1, 7]) expect(ledgerLowerBound(run, S0, n)).toEqual(NONE)
+    })
+
+    test("repeated non-L runs are each counted, and L's runs between them are skipped", () => {
+      const run = history(mark(1, FP.B), mark(2, FP.A), mark(3, FP.B), mark(4, FP.A), mark(5, FP.B), mark(6, FP.B))
+      expect(issuedCount(run, S2(FP.A))).toEqual(count(3))
+      expect([1, 2, 3].map((n) => ledgerLowerBound(run, S2(FP.A), n))).toEqual([bound(1), bound(3), bound(6)])
+      expect([0, 1, 2, 3].map((n) => ledgerChangePoint(run, S2(FP.A), n))).toEqual([point(1), point(3), point(5), NONE])
+      // Whenever both exist the lower bound precedes the next run, so lo < up.
+      for (const n of [1, 2]) {
+        const lo = ledgerLowerBound(run, S2(FP.A), n)
+        const up = ledgerChangePoint(run, S2(FP.A), n)
+        expect(lo.kind === "bound" && up.kind === "point" && lo.seq < up.seq).toBe(true)
+      }
+    })
+
+    test("S1 counts every run, so the n-th run's lastSeq is the bound", () => {
+      const run = history(mark(2, FP.A), mark(3, FP.A), mark(8, FP.B))
+      expect([0, 1, 2].map((n) => ledgerLowerBound(run, S1, n))).toEqual([NONE, bound(3), bound(8)])
+      expect(ledgerLowerBound(run, S1, 3)).toEqual(UNESTABLISHED)
+    })
+
+    test("an n larger than the non-L runs held is unestablished, never none (restored older Store, lost key)", () => {
+      const run = history(mark(1, FP.A), mark(4, FP.B))
+      expect(ledgerLowerBound(run, S2(FP.A), 1)).toEqual(bound(4))
+      expect(ledgerLowerBound(run, S2(FP.A), 2)).toEqual(UNESTABLISHED)
+      expect(ledgerChangePoint(run, S2(FP.A), 2)).toEqual(UNESTABLISHED)
+      expect(ledgerLowerBound(history(), S2(FP.A), 1)).toEqual(UNESTABLISHED)
+      expect(ledgerLowerBound(history(), S2(FP.A), 0)).toEqual(NONE)
+    })
+
+    test("copied delayed marks and foreign-key marks never move a lower bound", () => {
+      const base = [mark(1, FP.A), mark(3, FP.B)]
+      const noisy = [...base, mark(40, FP.B, { kind: "copied" }), mark(50, FP.C, { subject: "plan" }), mark(60, fpOf("B", OTHER_KEY)), mark(70, FP.B, { role: "selection" })]
+      expect(ledgerLowerBound(directHistory(ID, KEY_ID, noisy), S2(FP.A), 1)).toEqual(bound(3))
+      expect(ledgerLowerBound(directHistory(ID, KEY_ID, noisy), S2(FP.A), 2)).toEqual(UNESTABLISHED)
+      // A foreign-key mark between two marks of one run does not split or extend it.
+      expect(ledgerLowerBound(history(mark(1, FP.B), mark(2, fpOf("C", OTHER_KEY)), mark(3, FP.B)), S2(FP.A), 1)).toEqual(bound(3))
+    })
+
+    test("malformed data, mixed keys and unusable L are unestablished", () => {
+      const run = history(mark(1, FP.A), mark(2, FP.B))
+      for (const bad of [undefined, null, {}, { fp: new Uint8Array(3), keyId: KEY_ID }, fpOf("A", OTHER_KEY), { fp: FP.A.fp, keyId: fpOf("A", OTHER_KEY).keyId }]) {
+        expect(ledgerLowerBound(run, S2(bad), 1)).toEqual(UNESTABLISHED)
+      }
+      for (const n of [-1, 0.5, NaN, 2 ** 53, "1", 1n, null, undefined]) expect(ledgerLowerBound(run, S2(FP.A), n)).toEqual(UNESTABLISHED)
+      for (const broken of [
+        directHistory(ID, KEY_ID, [mark(1, FP.A), mark(1, FP.B)]), // duplicate seq
+        directHistory(ID, KEY_ID, [mark(7, FP.A), mark(7, fpOf("B", OTHER_KEY))]), // duplicate seq across keys
+        directHistory(ID, KEY_ID, [mark(1, FP.A), mark(0, FP.B)]), // malformed seq
+        directHistory(ID, KEY_ID, [mark(1, FP.A), mark(2, FP.B, { fp: new Uint8Array(4) })]), // malformed fp
+      ]) {
+        expect(broken).toEqual(UNESTABLISHED)
+        expect(ledgerLowerBound(broken, S2(FP.A), 0)).toEqual(UNESTABLISHED)
+        expect(ledgerLowerBound(broken, S1, 1)).toEqual(UNESTABLISHED)
+        expect(ledgerLowerBound(broken, S0, 1)).toEqual(NONE) // S0 never rests on marks
+      }
+      for (const lifetime of [{ strength: "S3", fingerprint: FP.A }, {}] as unknown as Parameters<typeof issuedCount>[1][]) expect(ledgerLowerBound(run, lifetime, 1)).toEqual(UNESTABLISHED)
+    })
+
+    test("inputs are read only and results are fresh values", () => {
+      const run = history(mark(1, FP.A), mark(4, FP.B), mark(6, FP.B))
+      if (run.kind !== "history") throw new Error("expected a history")
+      const snapshot = () => JSON.stringify(run.entries.map((entry) => [hex(entry.fp), entry.firstSeq, entry.lastSeq]))
+      const before = snapshot()
+      const first = ledgerLowerBound(run, S2(FP.A), 1) as { seq: number }
+      first.seq = -1
+      expect(ledgerLowerBound(run, S2(FP.A), 1)).toEqual(bound(6))
+      expect(snapshot()).toBe(before)
+    })
+  })
+
+  // ADR-014 79c8f60 section 4 interleaving examples, as bound arithmetic only. Which items are inside or outside, matched or attributed, is
+  // an access decision made elsewhere. E4 (live generations) needs owner state and has no mark arithmetic, so it is not computed here.
+  describe("interleaving examples E1, E1', E2, E3 and E5: the bounds they state", () => {
+    test("E1: token for A after A@5 (n = 0); peer B@6, an A-like @7, and A's delayed finish copying its start @8: up = 6, no lower bound", () => {
+      const run = history(mark(5, FP.A), mark(6, FP.B), mark(7, FP.A), mark(8, FP.A, { kind: "copied" }))
+      expect(run.kind === "history" && run.entries.map((entry) => [entry.firstSeq, entry.lastSeq])).toEqual([[5, 5], [6, 6], [7, 7]])
+      expect(issuedCount(run, S2(FP.A))).toEqual(count(1))
+      expect(ledgerLowerBound(run, S2(FP.A), 0)).toEqual(NONE)
+      expect(ledgerChangePoint(run, S2(FP.A), 0)).toEqual(point(6))
+      // At issuance the history was [A@5], so n was 0, and A's own later marks changed nothing.
+      expect(issuedCount(history(mark(5, FP.A)), S2(FP.A))).toEqual(count(0))
+    })
+
+    test("E1': token issued at an empty history, then B@1 and an A-like @2: up = 1; differs from [A, B, A]", () => {
+      const run = history(mark(1, FP.B), mark(2, FP.A))
+      expect(ledgerLowerBound(run, S2(FP.A), 0)).toEqual(NONE)
+      expect(ledgerChangePoint(run, S2(FP.A), 0)).toEqual(point(1))
+      expect(ledgerChangePoint(history(mark(5, FP.A), mark(6, FP.B), mark(7, FP.A)), S2(FP.A), 0)).toEqual(point(6))
+    })
+
+    test("E2: A@1, an unmarked row @2, B@3: A's old token (n = 0) has up = 3; B's token (n = 1) has lo = 1 and no upper bound", () => {
+      const run = history(mark(1, FP.A), mark(3, FP.B))
+      expect(ledgerLowerBound(run, S2(FP.A), 0)).toEqual(NONE)
+      expect(ledgerChangePoint(run, S2(FP.A), 0)).toEqual(point(3))
+      expect(ledgerLowerBound(run, S2(FP.B), 1)).toEqual(bound(1))
+      expect(ledgerChangePoint(run, S2(FP.B), 1)).toEqual(NONE)
+    })
+
+    test("E3: [B@1], token for A with n = 1 has lo = 1; a later C@4 gives up = 4, and so does A's own @2 followed by a B-like @4", () => {
+      expect(ledgerLowerBound(history(mark(1, FP.B)), S2(FP.A), 1)).toEqual(bound(1))
+      const withC = history(mark(1, FP.B), mark(4, FP.C))
+      expect([ledgerLowerBound(withC, S2(FP.A), 1), ledgerChangePoint(withC, S2(FP.A), 1)]).toEqual([bound(1), point(4)])
+      const bLike = history(mark(1, FP.B), mark(2, FP.A), mark(4, FP.B))
+      expect(issuedCount(bLike, S2(FP.A))).toEqual(count(2)) // the B-like mark is a second non-L run, even if B's delayed commit
+      expect([ledgerLowerBound(bLike, S2(FP.A), 1), ledgerChangePoint(bLike, S2(FP.A), 1)]).toEqual([bound(1), point(4)])
+    })
+
+    test("E5: B@6 after A's token (n = 0) bounds A's token above at 6, and an A-like author at 7 changes nothing", () => {
+      const run = history(mark(6, FP.B), mark(7, FP.A))
+      expect([ledgerLowerBound(run, S2(FP.A), 0), ledgerChangePoint(run, S2(FP.A), 0)]).toEqual([NONE, point(6)])
+    })
   })
 
   test("results carry no key, fingerprint, id or slug", () => {

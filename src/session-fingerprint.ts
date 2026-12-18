@@ -1,5 +1,5 @@
 /**
- * ADR-014 (revision a136c15) sections 1, 4 and 6 (issued count and ledger change point only), F1 core: input validation, canonical encoding, keyed comparison and classification of
+ * ADR-014 (revision 79c8f60) sections 1, 4 and 6 (issued count and ledger bounds from marks only), F1 core: input validation, canonical encoding, keyed comparison and classification of
  * private Session fingerprints. Pure: keys and marks are supplied by the caller, and nothing here stores, loads, creates or rotates a
  * key, reads or writes a mark, captures, routes, issues a handle or touches a database.
  *
@@ -90,12 +90,15 @@ function usableFingerprint(value: unknown): SessionFingerprint | undefined {
 
 // ---- ADR-014 section 4: recurrence and classification (synthetic marks in, verdicts out; no Store) ----
 
-/** One run of equal fingerprints in ledger order: the fingerprint and the `seq` of the run's first direct mark. */
-export type HistoryEntry = Readonly<{ fp: Uint8Array; firstSeq: number }>
+/**
+ * One run of equal fingerprints in ledger order: the fingerprint and the `seq` of the run's first and last direct marks. `firstSeq` is
+ * what an upper bound may use and `lastSeq` what a lower bound may use (ADR-014 79c8f60 section 4); they are equal for a one-mark run.
+ */
+export type HistoryEntry = Readonly<{ fp: Uint8Array; firstSeq: number; lastSeq: number }>
 
 /**
  * The stored direct history of one Session ID under one key: its direct ledger-author marks in ledger `seq` order, adjacent repeats
- * collapsed into runs. Each entry keeps its `firstSeq`, so a later change point can be placed without re-reading marks. The entries
+ * collapsed into runs. Each entry keeps its `firstSeq` and `lastSeq`, so bounds can be placed without re-reading marks. The entries
  * themselves are kept (not only counts): [A, B] and [C, B] share `epoch`, `last` and `recurrence`, yet current A differs between them.
  * `epoch` is the number of changes, `last` the final entry, `recurrence` whether a fingerprint recurs after a different one in stored
  * evidence alone. The answer's own current fingerprint is evaluated separately by `attributionContext`.
@@ -133,7 +136,8 @@ export function directHistory(sessionId: unknown, keyId: unknown, marks: readonl
   const entries: HistoryEntry[] = []
   for (const { seq, fp } of found) {
     const previous = entries[entries.length - 1]
-    if (previous === undefined || !timingSafeEqual(previous.fp, fp)) entries.push({ fp: Uint8Array.from(fp), firstSeq: seq })
+    if (previous === undefined || !timingSafeEqual(previous.fp, fp)) entries.push({ fp: Uint8Array.from(fp), firstSeq: seq, lastSeq: seq })
+    else entries[entries.length - 1] = { fp: previous.fp, firstSeq: previous.firstSeq, lastSeq: seq }
   }
   const distinct = new Set(entries.map((entry) => Buffer.from(entry.fp).toString("hex")))
   return {
@@ -193,6 +197,8 @@ export type IssuingLifetime =
 export type IssuedCount = Readonly<{ kind: "count"; n: number }> | Readonly<{ kind: "unestablished" }>
 /** `none`: no entry beyond the issued ones belongs to another lifetime. `point.seq` is a ledger `seq`, a necessary condition and nothing more. */
 export type LedgerChangePoint = Readonly<{ kind: "point"; seq: number }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unestablished" }>
+/** `none`: no mark-based lower bound exists (n = 0, or S0). `bound.seq` is a ledger `seq`, a necessary condition and nothing more. */
+export type LedgerLowerBound = Readonly<{ kind: "bound"; seq: number }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unestablished" }>
 
 /** The entries that are not L, in ledger order, or undefined when L cannot be compared with this history. */
 function otherEntries(history: DirectHistory, lifetime: IssuingLifetime): readonly HistoryEntry[] | undefined {
@@ -227,4 +233,19 @@ export function ledgerChangePoint(history: DirectHistory, lifetime: IssuingLifet
   if (others === undefined || typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > others.length) return { kind: "unestablished" }
   const first = others[n]
   return first === undefined ? { kind: "none" } : { kind: "point", seq: first.firstSeq }
+}
+
+/**
+ * The mark-based ledger lower bound for a token of lifetime L with issued count `n` (ADR-014 79c8f60 section 4): the `lastSeq` of the
+ * n-th entry that is not L, so every mark of that run lies at or before it. It is the counterpart of `ledgerChangePoint`, which uses the
+ * `firstSeq` of the entry after those n. n = 0 and S0 have no mark-based lower bound. As there, an invalid `n`, an `n` larger than the
+ * non-L entries now held (the baseline is not in the evidence: bounds unestablished, which is not none), an unusable or foreign-key L,
+ * an unestablished history (S2/S1) or an unknown strength class is unestablished. A necessary condition only: it decides no access, and
+ * the live-generation bounds that the ADR combines with it are owner state, not computed here.
+ */
+export function ledgerLowerBound(history: DirectHistory, lifetime: IssuingLifetime, n: unknown): LedgerLowerBound {
+  if (lifetime.strength === "S0") return { kind: "none" }
+  const others = otherEntries(history, lifetime)
+  if (others === undefined || typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > others.length) return { kind: "unestablished" }
+  return n === 0 ? { kind: "none" } : { kind: "bound", seq: others[n - 1]!.lastSeq }
 }
