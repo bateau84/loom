@@ -6,6 +6,7 @@ import type { Actor } from "../src/model.js"
 import { entriesOf, FakeNode, json, openTab as openSharedTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import { rawRow } from "./helpers/retained-owner.js"
+import { activityFixture } from "./helpers/recorded-activity-fixtures.js"
 import type { RouteSite } from "./helpers/route-site.js"
 
 // ADR-007 on the page (t3-5): the real page script, the real listener, the real Session journal and entry owner, the real Plan
@@ -88,14 +89,19 @@ const plainFailure = (tab: Tab) => {
   expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
 }
 
-// ---- Tracked answers: isolated contract fixtures ----------------------------------------------------------------------------------------------------------------
-// With tracking on (never in this composition), ARS-025 sends a task link in a Plan (section 11.3) and, in an answer's entry, the link to the question of another Session
-// with the copied choice (section 4.4). These cases serve exactly that, case by case, to the real page over the real Timeline, entry and Plan routes: the owner's
-// answer for the very request is taken as it is, and only the keys that tracking adds are set (`tracking: true`; every attribution the weakest, "provisional", which adds
-// no information; the link a case names). The Session and entry handles the links hold are the ones the real routes issued (`handleOf`, `factOf`), so a link opens a real
-// entry. They show how the page behaves when such an answer is sent; they do not show that the owner sends one (tests/entry-question-link-native.test.ts owns the
-// owner's rules for the question link).
-const ACTIONS = "/catalog/session/actions", PLAN = "/catalog/session/plan", ENTRY = "/catalog/session/entry", TIMELINE = "/catalog/session/timeline"
+// ---- A tracking instance: one isolated contract fixture per test ---------------------------------------------------------------------------------------------------
+// The production composition has tracking OFF (no key is lent), so its answers carry no task link (ARS-025 section 11.3) and no question link of another Session with its
+// copied choice (section 4.4). A test of the page on those links serves the answers of a TRACKING instance instead, and the instance is one mode for the whole test: every
+// retained Timeline page, entry, Related Actions, Plan and Recorded activity answer it serves says `tracking: true`, with an attribution on every fact, note, entry, tie and Action (section 12.3:
+// the presentation is decided once and never flips). Each answer is the owner's own answer for the very request, with only what tracking adds set: the attribution (the
+// weakest, "provisional", unless the test names an entry as matched, which is "best-effort"), the task links a test names, and the question link and copied choice it names.
+// The Session and entry handles the links hold are the ones the real routes issued (`handleOf`, `factOf`), so a link opens a real entry. It shows how the page behaves when
+// such answers are sent; it does not show that the owner sends them (tests/entry-question-link-native.test.ts owns the owner's rules for the question link).
+//
+// What a test varies besides that is the real state of the Store, never the fixture: a question is restricted with `classify`, and the fixture only follows the ledger, as the
+// owner does (section 4.4: a restricted question gives `question: null` and no copied choice, while the answer's own text and reason stay). The tracking-off control of the
+// same links is a separate test over the real routes, with no fixture.
+const ACTIONS = "/catalog/session/actions", PLAN = "/catalog/session/plan", ENTRY = "/catalog/session/entry", TIMELINE = "/catalog/session/timeline", STATISTICS = "/catalog/session/statistics"
 /** The handle the owner issued for the root titled `title`, read from its own rail (outside the tab, so it adds no request to it). */
 const handleOf = async (origin: string, title: string): Promise<string> => (await post(origin, "/catalog/sessions", {})).rows.find((row: any) => row.title === title).handle
 /** The first fact of `kind` in a Session's retained Timeline, read page by page from the owner's own route. */
@@ -103,39 +109,51 @@ async function factOf(origin: string, handle: string, kind: string): Promise<{ e
   for (let continuation: string | undefined, pages = 0; pages < 20; pages++) {
     const page = await post(origin, TIMELINE, continuation === undefined ? { handle } : { handle, continuation })
     const found = page.occurrences.find((item: any) => item.occurrence === "fact" && item.fact.kind === kind)
-    if (found) return found.fact
+    if (found) return { entry: found.fact.entry, recorded_at: found.fact.recorded_at }
     if (page.continuation === null) break
     continuation = page.continuation
   }
   throw new Error(`no ${kind} fact in the Session`)
 }
-/**
- * The Related Actions and Plan answers of a TRACKING instance: the owner's own answers with `tracking: true`, the weakest attribution on every tie and on the Action, and
- * each link of `links` (by task ID) as the report's `entry`. `shape` may then change the Plan answer, for a case that corrupts it.
- */
-const trackedPlans = (origin: string, links: Record<string, { session: string; entry: string }>, shape?: (answer: any) => void): Intercept => (path, body) => {
-  if (path !== ACTIONS && path !== PLAN) return
-  return post(origin, path, JSON.parse(body)).then(answer => {
-    if (answer.status === "unavailable") return json(answer)
-    if (path === ACTIONS) return json({ ...answer, tracking: true, actions: answer.actions.map((item: any) => ({ ...item, ties: item.ties.map((tie: any) => ({ ...tie, attribution: "provisional" })) })) })
-    const nodes = answer.plan.nodes.map((node: any) => links[node.id] && node.progress?.last_report ? { ...node, progress: { ...node.progress, last_report: { ...node.progress.last_report, entry: links[node.id] } } } : node)
-    const tracked = { ...answer, tracking: true, action: { ...answer.action, attribution: "provisional" }, plan: { ...answer.plan, nodes } }
-    shape?.(tracked)
-    return json(tracked)
-  })
+type TaskLinks = Record<string, { session: string; entry: string }>
+type TrackingInstance = {
+  /** Task ID to the entry of its deciding report, as the Plan's `last_report.entry`. */
+  links?: TaskLinks
+  /** Entry handles whose attribution is "best-effort" (a matched mark); every other entry is "provisional". */
+  matched?: string[]
+  /** An answer entry whose question is in another Session: the copied choice and the link to it, while the question (the ledger row `id`) is not restricted. */
+  question?: { id: string; label: string; link: { session: string; entry: string; recorded_at: string } }
+  /** Changes the Plan answer, for a test that corrupts it. */
+  shape?: (answer: any) => void
 }
-/**
- * An answer entry as a TRACKING instance sends it when the question it answers is in another Session and its link is released (section 4.4): the copied choice `label` as
- * its text, and the link to that question. `sends` switches it off, and the owner's real answer (the question link and the copied choice withheld) is then served.
- */
-function linkedAnswer(origin: string, question: { session: string; entry: string; recorded_at: string }, label: string) {
-  const state = { sends: false }
-  const intercept: Intercept = (path, body) => {
-    if (path !== ENTRY || !state.sends) return
-    return post(origin, path, JSON.parse(body)).then(answer => answer.entry?.kind !== "answer" ? json(answer)
-      : json({ ...answer, entry: { ...answer.entry, attribution: "best-effort", text: label, question: { session: question.session, entry: question.entry, kind: "question", recorded_at: question.recorded_at } } }))
+function trackingInstance(origin: string, site: RouteSite, options: TrackingInstance = {}): Intercept {
+  const matched = new Set(options.matched ?? [])
+  const attribution = (entry: string) => matched.has(entry) ? "best-effort" : "provisional"
+  const restricted = (id: string) => (site.db.query("SELECT json_extract(data,'$.data.semantic_v1') AS mark FROM ledger WHERE id=?").get(id) as { mark: unknown } | null)?.mark != null
+  return (path, body) => {
+    if (path !== TIMELINE && path !== ENTRY && path !== ACTIONS && path !== PLAN && path !== STATISTICS) return
+    const request = JSON.parse(body)
+    return post(origin, path, request).then(answer => {
+      if (answer.status !== undefined) return json(answer) // unavailable and changed carry no mode
+      // The Session's recorded activity (section 7) is a tracking body too: the shared fixture of a tracking instance, for the Session the owner named.
+      if (path === STATISTICS) return json({ ...activityFixture("valid/inclusive-tracking.json"), session: answer.session })
+      if (path === TIMELINE) {
+        if (answer.scope !== "retained") throw new Error("the tracking instance serves retained pages: another scope would mix its mode with the owner's")
+        return json({ ...answer, tracking: true, occurrences: answer.occurrences.map((item: any) => item.occurrence === "fact" ? { ...item, attribution: attribution(item.fact.entry) } : { ...item, attribution: "provisional" }) })
+      }
+      if (path === ENTRY) {
+        const question = options.question
+        const linked = question !== undefined && answer.entry.kind === "answer" && !restricted(question.id)
+        return json({ ...answer, entry: { ...answer.entry, attribution: attribution(request.entry), ...(linked ? { text: question.label, question: { session: question.link.session, entry: question.link.entry, kind: "question", recorded_at: question.link.recorded_at } } : {}) } })
+      }
+      if (path === ACTIONS) return json({ ...answer, tracking: true, actions: answer.actions.map((item: any) => ({ ...item, ties: item.ties.map((tie: any) => ({ ...tie, attribution: "provisional" })) })) })
+      const links = options.links ?? {}
+      const nodes = answer.plan.nodes.map((node: any) => links[node.id] && node.progress?.last_report ? { ...node, progress: { ...node.progress, last_report: { ...node.progress.last_report, entry: links[node.id] } } } : node)
+      const tracked = { ...answer, tracking: true, action: { ...answer.action, attribution: "provisional" }, plan: { ...answer.plan, nodes } }
+      options.shape?.(tracked)
+      return json(tracked)
+    })
   }
-  return { state, intercept }
 }
 
 test("the retained journal's list says the tool, host status, skill, lens and the start of each agent's text, and opens each entry in place with focus kept on its button", async () => {
@@ -319,26 +337,51 @@ for (const width of [1280, 320]) {
   })
 }
 
-test("a link to an entry of another Session follows the answer to its question: the label is learned, the return is named, and a restricted question withholds the copied choice", async () => {
+/** Session 2 asks Session 1 a question and Session 1 answers it with a reason: the Answer entry of Session 1 names a question that is in another Session. */
+function askAndAnswer(site: RouteSite) {
+  const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
+    answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
+  const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record
+  return { question, answer }
+}
+const TRACKED_COVERAGE = "Loom tracks Session identity only in supported standalone runs"
+
+// The control: the owner as composed, with tracking off. No question link of another Session and no copied choice is ever released (ARS-025 sections 4.4 and 12.3), so
+// restricting the question changes nothing; the answerer's own reason stays and the page says why the choice is not shown.
+test("with tracking off the owner withholds the question link of another Session and its copied choice, restricted or not, and keeps the answerer's reason", async () => {
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
-    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
-      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
-    at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" }))
-    const asker = await handleOf(origin, "Session 2")
-    const answered = linkedAnswer(origin, { session: asker, ...await factOf(origin, asker, "question") }, "TTL-LABEL")
-    const tab = await openTab(origin, answered.intercept)
+    const { question } = askAndAnswer(site)
+    const tab = await openTab(origin)
     await openSession(tab, "Session 1", 1)
     expect(kindsOf(tab)).toEqual(["Answer"])
+    const withheld = async (when: string) => {
+      await openEntry(tab, 0)
+      const text = detailOf(tab, 0).textContent
+      expect(text, when).toContain("The chosen option is shown with its question.")
+      expect(text, when).toContain("TTL fits our clock")
+      expect(anchorsIn(detailOf(tab, 0)), when).toEqual([])
+      expect(tab.dom.all().join("\n"), when).not.toMatch(/TTL-LABEL|LRU-LABEL/)
+      expect(tab.dom.all().join("\n"), when).not.toContain(TRACKED_COVERAGE)
+      buttonOf(tab, 0).click() // Closed again: the next read is a fresh one.
+    }
+    await withheld("not restricted")
+    classify(site, question.id)
+    await withheld("restricted")
+  })
+})
+
+// The same links on a tracking instance (ARS-025 section 4.4): one fixture, one mode, for the whole test. Restricting the question is the only change between the first read
+// and the last, made in the Store; the fixture is never switched off.
+test("with tracking on, a link to an entry of another Session follows the answer to its question: the label is learned, the return is named, and a restricted question withholds the copied choice in the same mode", async () => {
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const { question } = askAndAnswer(site)
+    const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
+    const asked = await factOf(origin, two, "question"), answered = await factOf(origin, one, "answer")
+    const tab = await openTab(origin, trackingInstance(origin, site, { matched: [asked.entry, answered.entry], question: { id: question.id, label: "TTL-LABEL", link: { session: two, ...asked } } }))
+    await openSession(tab, "Session 1", 1)
+    expect(kindsOf(tab)).toEqual(["Answer"])
+    expect(tab.dom.all().join("\n")).toContain(TRACKED_COVERAGE)
     expect(within(entriesOf(tab)[0]!, "div", "what")!.children).toHaveLength(0) // The list never carries a copied choice's text.
-    // The owner as composed (tracking off): the question is in another Session and no key is lent, so the copied choice and the link are withheld, the answerer's reason stays.
-    await openEntry(tab, 0)
-    expect(detailOf(tab, 0).textContent).toContain("The chosen option is shown with its question.")
-    expect(detailOf(tab, 0).textContent).toContain("TTL fits our clock")
-    expect(detailOf(tab, 0).textContent).not.toContain("TTL-LABEL")
-    expect(anchorsIn(detailOf(tab, 0))).toEqual([])
-    buttonOf(tab, 0).click() // Closed again: the next read is a fresh one.
-    // A tracking instance that released the link: the label is learned and the question is a link.
-    answered.state.sends = true
     await openEntry(tab, 0)
     const text = detailOf(tab, 0).textContent
     expect(text).toContain("TTL-LABEL")
@@ -352,18 +395,17 @@ test("a link to an entry of another Session follows the answer to its question: 
     expect(kindsOf(tab)).toEqual(["Question"])
     expect(tab.dom.active).toBe(entriesOf(tab)[0])
     await until("question opened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
-    const asked = detailOf(tab, 0).textContent
-    expect(asked).toContain("Which cache policy?")
-    expect(asked).toContain("lru: LRU-LABEL")
-    expect(asked).toContain("Blocking: no")
-    expect(asked).toContain("Asked of: a Session")
+    const asks = detailOf(tab, 0).textContent
+    expect(asks).toContain("Which cache policy?")
+    expect(asks).toContain("lru: LRU-LABEL")
+    expect(asks).toContain("Blocking: no")
+    expect(asks).toContain("Asked of: a Session")
     tab.click("return")
     await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
     expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 0))[0])
-    // The question is restricted afterwards, and the owner withholds the copied choice and the link (the real answer, served again): the next time the answer opens they
-    // are gone and the wording is fixed.
+    // The question is restricted afterwards, in the Store only: the next time the answer opens, the instance (still tracking) sends no link and no copied choice, and the
+    // wording is fixed.
     classify(site, question.id)
-    answered.state.sends = false
     buttonOf(tab, 0).click(); buttonOf(tab, 0).click() // Close, then open again: a fresh read.
     await until("reopened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
     const withheld = detailOf(tab, 0).textContent
@@ -372,6 +414,7 @@ test("a link to an entry of another Session follows the answer to its question: 
     expect(withheld).toContain("TTL fits our clock") // The answerer's own reason stays.
     expect(anchorsIn(detailOf(tab, 0))).toEqual([])
     expect(tab.dom.all().join("\n")).not.toMatch(/TTL-LABEL|LRU-LABEL/) // Neither label is on the page any more.
+    expect(tab.dom.all().join("\n")).toContain(TRACKED_COVERAGE) // The presentation did not flip.
   })
 })
 
@@ -388,7 +431,7 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     // The deciding reports link to their entries only on a tracking instance (ARS-025 section 11.3): t1's to Session 2's completion (the reporter is another Session), t2's to
     // Session 1's own reopening. The owner as composed sends no link at all, and the report lines would stand without one.
     const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
-    const tab = await openTab(origin, trackedPlans(origin, { t1: { session: two, entry: (await factOf(origin, two, "completion-reported")).entry }, t2: { session: one, entry: (await factOf(origin, one, "reopened")).entry } }))
+    const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: two, entry: (await factOf(origin, two, "completion-reported")).entry }, t2: { session: one, entry: (await factOf(origin, one, "reopened")).entry } } }))
     await openSession(tab, "Session 1", 2)
     tab.click("go-plan")
     await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "a"))
@@ -708,7 +751,7 @@ test("a Plan answer's last_report accepts only an entry of exactly a Session han
     site.store.savePlan(action.id, 0, [{ id: "w", kind: "task", title: "Work" }], actor("ses_0"))
     at(iso(1), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "w"), statement: "done" }))
     const session = await handleOf(origin, "Session 1")
-    return trackedPlans(origin, { w: { session, entry: (await factOf(origin, session, "completion-reported")).entry } }, shape)
+    return trackingInstance(origin, site, { links: { w: { session, entry: (await factOf(origin, session, "completion-reported")).entry } }, shape })
   }
   for (const [name, change] of cases) {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
@@ -760,7 +803,7 @@ for (const width of [1280, 320]) {
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
       // The task link of leg 2 is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
       const one = await handleOf(origin, "Session 1")
-      const tab = await openTab(origin, trackedPlans(origin, { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } }), width)
+      const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
       await openSession(tab, "Session 1", 49)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
       // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
@@ -814,29 +857,25 @@ for (const width of [1280, 320]) {
 
 test("Plan to Timeline reads the Session and its opened entries again: an answer whose question was restricted meanwhile is withheld, a removed row is the changed view, and a failed read keeps the Plan", async () => {
   const seed = (site: RouteSite) => {
-    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
-      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
-    const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record
+    const { question, answer } = askAndAnswer(site)
     const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
     site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
     return { question, answer }
   }
   const reads = (tab: Tab) => ({ timeline: timelinePosts(tab).length, entry: entryPosts(tab).length, actions: tab.sent.filter(request => request.path === "/catalog/session/actions").length })
-  // The question is restricted while the reader looks at the Plan. The copied choice is shown only by a tracking instance (ARS-025 section 4.4), so the first read is that
-  // instance's answer and, once the question is restricted, the owner stops sending it and the page is served the real answer, which withholds it.
+  // The question is restricted while the reader looks at the Plan. The copied choice is shown only by a tracking instance (ARS-025 section 4.4), so this case is one: the
+  // instance stays tracking throughout and the restriction is made in the Store alone, which the instance follows by withholding the choice and the link.
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
     const { question } = seed(site)
-    const asker = await handleOf(origin, "Session 2")
-    const answered = linkedAnswer(origin, { session: asker, ...await factOf(origin, asker, "question") }, "TTL-LABEL")
-    answered.state.sends = true
-    const tab = await openTab(origin, answered.intercept)
+    const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
+    const asked = await factOf(origin, two, "question"), answered = await factOf(origin, one, "answer")
+    const tab = await openTab(origin, trackingInstance(origin, site, { matched: [asked.entry, answered.entry], question: { id: question.id, label: "TTL-LABEL", link: { session: two, ...asked } } }))
     await openSession(tab, "Session 1", 1)
     await openEntry(tab, 0)
     expect(detailOf(tab, 0).textContent).toContain("TTL-LABEL")
     tab.click("go-plan")
     await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "button"))
     classify(site, question.id)
-    answered.state.sends = false
     const before = reads(tab)
     tab.click("go-timeline")
     await until("timeline", () => tab.dom.visible("timeline-pane") && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
@@ -1012,7 +1051,7 @@ for (const width of [1280, 320]) {
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
       // The task link is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
       const one = await handleOf(origin, "Session 1")
-      const tab = await openTab(origin, trackedPlans(origin, { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } }), width)
+      const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
       await openSession(tab, "Session 1", 49)
       // The entry at the top of the viewport, and how far into it: what the reader is reading.
       const reading = () => { const at0 = entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0); return { index: at0, top: tab.dom.rect(entriesOf(tab)[at0]!).top } }

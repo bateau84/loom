@@ -28,14 +28,17 @@ function gates(origin: string) {
   let count = 0
   let wants: (path: string, body: any, n: number) => boolean = () => false
   const held: Held[] = []
+  /** Sessions the owner would not admit: their recorded activity is the subject-unavailable body (ARS-025 section 7), as for any Session outside this site's scope. */
+  const outside = new Set<string>()
   const intercept: Intercept = (path, body) => {
     const n = ++count // Every request passes through here in the order the page sent it: this is its number.
     if (!wants(path, JSON.parse(body), n)) return path === STATISTICS ? real({ n, path, body, resolve: () => {} }).then(answer => json(answer)) : undefined
     return new Promise<Response>(resolve => held.push({ n, path, body, resolve }))
   }
-  const real = async (request: Held) => recorded(request.path, await (await fetch(`${origin}${request.path}`, { method: "POST", headers: headers(origin), body: request.body })).json())
+  const real = async (request: Held) => request.path === STATISTICS && outside.has(JSON.parse(request.body).handle) ? { status: "unavailable" }
+    : recorded(request.path, await (await fetch(`${origin}${request.path}`, { method: "POST", headers: headers(origin), body: request.body })).json())
   return {
-    intercept, held,
+    intercept, held, outside,
     hold: (predicate: (path: string, body: any, n: number) => boolean) => { wants = predicate },
     /** Completes a held request with the owner's real answer, changed by `change`. */
     answer: async (request: Held, change?: (body: any) => any) => { const body = await real(request); await complete(request, json(change ? change(body) : body)) },
@@ -589,12 +592,24 @@ test("with the bound reached, the state with the lowest request number is droppe
   })
 })
 
-test("two Sessions with one title are two Sessions: both listed, both openable, told apart by position, and neither is 'This view changed'", async () => {
-  // The two children are family notes of their parent (ARS-025 sections 2 and 3), created one after the other, after every fact; the rail lists the roots only.
+test("two Sessions with one title are two Sessions: both listed, both openable, told apart by position, each one's destination and return its own, and neither is 'This view changed'", async () => {
+  // The two children are family notes of their parent (ARS-025 sections 2 and 3), created one after the other, after every fact; the rail lists the roots only. They share a
+  // title and differ in what they recorded: the first one claim, the second a result and a concern.
   const rows: NativeRow[] = [{ id: "ses_p", title: "Fix cache" }, { id: "ses_1", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 11) },
     { id: "ses_2", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 11, 0, 0, 1) }, { id: "ses_x", title: "Session 1" }, { id: "ses_y", title: "Session 1" }]
   await withSite(nativeInventory(rows), async (origin, site) => {
-    for (const id of ["ses_p", "ses_1", "ses_2"]) site.record(id, "coder")
+    site.record("ses_p", "coder")
+    site.record("ses_1", "coder", "claim")
+    site.record("ses_2", "reviewer", "result")
+    site.record("ses_2", "reviewer", "concern")
+    const evidence = [["Claim"], ["Result", "Concern"]]
+    const kindsOf = (tab: Tab) => entriesOf(tab).map(item => withinNode(item, "span", "kind")!.textContent)
+    // The children's handles as the owner issued them, in the order of their notes, read outside the tab: the destination of each link must be exactly its own.
+    const [parent] = await handlesOf(origin) as [string]
+    const notes = (await (await fetch(`${origin}${TIMELINE}`, { method: "POST", headers: headers(origin), body: JSON.stringify({ handle: parent }) })).json() as any).occurrences.filter((item: any) => item.occurrence === "note")
+    const children: string[] = notes.map((note: any) => note.child.handle)
+    expect(children).toHaveLength(2)
+    expect(new Set([parent, ...children]).size).toBe(3)
     const control = gates(origin)
     const tab = await openTab(origin, control.intercept)
     await until("list", () => tab.dom.labels().length === 3)
@@ -606,17 +621,75 @@ test("two Sessions with one title are two Sessions: both listed, both openable, 
     expect(linksIn(tab, "children").map(titleOf)).toEqual(["Run tests", "Run tests"])
     expect(linksIn(tab, "children").map(cueIn)).toEqual(["Open child Session · link 1", "Open child Session · link 2"])
     expect(tab.dom.get("stats").descendants().filter(node => node.tag === "a")).toEqual([]) // The records link to no Session.
-    // The second of the two opens its own journal, and its return names the parent.
-    linksIn(tab, "children")[1]!.click()
-    await until("second child", () => titleOf(tab.dom.get("h-session")) === "Run tests" && tab.dom.visible("return"))
-    expect(tab.dom.views()).toEqual(["session"])
-    // A child has no rail row, and neither of the two roots that share the title "Session 1" (nor the parent) is taken for it: no row is current.
-    expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, null, null])
-    expect(tab.dom.cues()).toEqual([1, 2, 3].map(row => `Sessions · row ${row} on this page`))
-    tab.click("return")
-    await until("back at the parent", () => titleOf(tab.dom.get("h-session")) === "Fix cache")
-    expect(tab.dom.active).toBe(linksIn(tab, "children")[1]!)  // The exact invoking link, not its twin.
+    // Each of the two opens its own journal, with its own evidence, through its own handle, and its return names the parent and focuses the very link used, not its twin.
+    for (const index of [0, 1]) {
+      const link = linksIn(tab, "children")[index]!
+      link.focus(); link.click()
+      await until(`child ${index + 1}`, () => titleOf(tab.dom.get("h-session")) === "Run tests" && tab.dom.visible("return") && kindsOf(tab).length === evidence[index]!.length)
+      expect(JSON.parse(tab.sent.filter(request => request.path === TIMELINE).at(-1)!.body).handle, `link ${index + 1}`).toBe(children[index]!)
+      expect(kindsOf(tab), `link ${index + 1}`).toEqual(evidence[index]!)
+      expect(tab.dom.views()).toEqual(["session"])
+      expect(tab.dom.text("return"), `link ${index + 1}`).toBe("Back to Session " + named("Fix cache"))
+      // A child has no rail row, and neither of the two roots that share the title "Session 1" (nor the parent) is taken for it: no row is current.
+      expect(tab.dom.links().map(row => row.getAttribute("aria-current"))).toEqual([null, null, null])
+      expect(tab.dom.cues()).toEqual([1, 2, 3].map(row => `Sessions · row ${row} on this page`))
+      tab.click("return")
+      await until(`back at the parent from ${index + 1}`, () => titleOf(tab.dom.get("h-session")) === "Fix cache" && linksIn(tab, "children").length === 2)
+      expect(tab.dom.active, `link ${index + 1}`).toBe(linksIn(tab, "children")[index]!)
+    }
   })
+})
+
+// ARS-025 section 1 and DS-004 "Session titles and lookalikes": the instance-only (O3) answer is an accepted missing-title observation for its Session and for every family link
+// it includes (section 4.2: `parent` and `children`, titles always null), and it competes under P3 like any other: the request SENT last decides, whichever completes last.
+// The O3 answer here is the explicit contract fixture of section 4.2 for a Session X, naming the real handles the owner issued for a root R (its parent link) and R's child C
+// (its child link); the owner sends such links only for a Session outside this site's scope (section 12.5), so this is page evidence, not owner evidence. The competing answer is the
+// real retained Timeline of R, which observes R (its Session) and C (its family note). Both requests are sent from the list, before either completes.
+test("the missing titles of an instance-only answer's parent and child links compete with a retained answer by the request sent last, whichever completes last", async () => {
+  const rows: NativeRow[] = [{ id: "ses_r", title: "Root" }, { id: "ses_c", title: "Kid", parentID: "ses_r", created: Date.UTC(2026, 11, 11) }, { id: "ses_x", title: "Ex" }]
+  for (const sentLast of ["the instance-only answer", "the retained answer"] as const) {
+    for (const completion of ["newer first", "older first"] as const) {
+      await withSite(nativeInventory(rows), async (origin, site) => {
+        for (const id of ["ses_r", "ses_c", "ses_x"]) site.record(id, "coder")
+        const [root, ex] = await handlesOf(origin) as [string, string]
+        const notes = (await (await fetch(`${origin}${TIMELINE}`, { method: "POST", headers: headers(origin), body: JSON.stringify({ handle: root }) })).json() as any).occurrences.filter((item: any) => item.occurrence === "note")
+        expect(notes).toHaveLength(1)
+        const kid: string = notes[0].child.handle
+        const control = gates(origin)
+        const tab = await openTab(origin, control.intercept)
+        await until("list", () => tab.dom.labels().length === 2)
+        expect(tab.dom.labels()).toEqual(["Root", "Ex"])
+        control.outside.add(ex) // X is answered by the instance-only fixture below, so its recorded activity is the owner's subject-unavailable body too.
+        control.hold(path => path === TIMELINE)
+        for (const name of sentLast === "the instance-only answer" ? ["Root", "Ex"] : ["Ex", "Root"]) {
+          tab.open(name)
+          await until(`${name} in flight`, () => control.held.some(request => JSON.parse(request.body).handle === (name === "Ex" ? ex : root)))
+        }
+        const [older, newer] = control.held as [Held, Held]
+        expect(older.n).toBeLessThan(newer.n)
+        // X's own journal, as an instance-only answer: titles null for X, its parent link (R) and its child link (C); its facts are the owner's own, as the section 4.2 wire.
+        const witnessed = (body: any) => ({ session: { handle: ex, title: null }, scope: "this-instance", tracking: false, parent: { handle: root, title: null }, children: [{ handle: kid, title: null }],
+          facts: body.occurrences.filter((item: any) => item.occurrence === "fact").map((item: any) => ({ kind: item.fact.kind, recorded_at: item.fact.recorded_at, agent: item.fact.agent, attribution: null })), continuation: null })
+        const change = (request: Held) => JSON.parse(request.body).handle === ex ? witnessed : undefined
+        for (const request of completion === "newer first" ? [newer, older] : [older, newer]) await control.answer(request, change(request))
+        const family = (tab: Tab) => linksIn(tab, "family").map(titleOf)
+        const sentOrder = `${sentLast} sent last, ${completion}`
+        if (sentLast === "the instance-only answer") {
+          // X's O3 request is the newest: R, C and X have no title, on the rail, the heading and both family links, even though R's older answer named R and C.
+          await until("X", () => tab.dom.views()[0] === "session" && linksIn(tab, "family").length === 2)
+          expect(titleOf(tab.dom.get("h-session")), sentOrder).toBe(NO_TITLE)
+          expect(family(tab), sentOrder).toEqual([NO_TITLE, NO_TITLE])
+          expect(linksIn(tab, "family").map(cueIn), sentOrder).toEqual(["Open parent Session", "Open child Session · link 1"])
+          expect(tab.dom.labels(), sentOrder).toEqual([NO_TITLE, NO_TITLE])
+        } else {
+          // R's retained request is the newest: R and C are named again, whichever answer came last; X's O3 answer, older than R's but newer than the list, left X unnamed.
+          await until("R", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Root" && linksIn(tab, "children").length === 1)
+          expect(linksIn(tab, "children").map(titleOf), sentOrder).toEqual(["Kid"])
+          expect(tab.dom.labels(), sentOrder).toEqual(["Root", NO_TITLE])
+        }
+      })
+    }
+  }
 })
 
 test("a title is only text: markup makes no element, bidirectional controls stay in their own isolate, the whole of a long title is shown, and the tab and history carry none", async () => {
