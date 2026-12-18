@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-022 — Session identity with the exact native title"
-description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof. Amendment A1 (proposed, held with ADR-014 F5) replaces the 64-hex Session handle with a stateless sealed Session token of 68–270 base64url characters, one per lifetime and epoch, within the unchanged 1,024-byte request limit."
+description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof. Amendment A1 (proposed, held with ADR-014 F5) replaces the 64-hex Session handle with a stateless sealed Session token of 68–270 base64url characters, one per lifetime between detected changes, within the unchanged 1,024-byte request limit."
 tags: [loom, dashboard, sessions, titles, disclosure, specification]
 timestamp: 2026-12-17T00:00:00Z
 ---
@@ -334,7 +334,8 @@ SessionToken = string matching ^[A-Za-z0-9_-]{68,270}$
 - Canonical unpadded base64url: decoding and re-encoding reproduces the
   string exactly.
 - Opaque to the page. The contents are ADR-014 section 6: version, flags,
-  change epoch, lifetime tags, O2 match tag and the native ID, sealed with
+  issued change count, lifetime tags of a fixed strength class, O2 match
+  tag and the native ID, sealed with
   AES-256-GCM under per-instance keys (the entry-handle construction,
   `src/session-catalog.ts:166–198`). The plaintext is 23–174 bytes, so the
   token is 68–270 characters.
@@ -377,13 +378,15 @@ handles (64 hexadecimal characters).
 
 #### 8.4 Stability
 
-Within one owner instance, a Session lifetime in one change epoch has
-exactly one token on every route and page: the plaintext holds only values
-fixed for that lifetime and epoch, and the nonce is derived from it. The
-token changes only when:
+Within one owner instance, a Session lifetime has exactly one token on
+every route and page between detected changes: the plaintext holds only the
+ID, tags of a strength class that is fixed for that lifetime and instance,
+and the issued change count, and the nonce is derived from it (ADR-014
+section 6, "Why the class cannot flicker"). Whether a slug is available
+never changes the token within an instance. The token changes only when:
 - the instance restarts;
-- the change epoch changes (a detected replacement);
-- a slug tag becomes available or unavailable for that Session.
+- another lifetime of the same ID writes a direct mark (a detected
+  change).
 
 A changed token is another Session for the page (P1). The existing "This
 view changed" rule then applies.
@@ -423,8 +426,8 @@ with full family chains.
 
 - The native ID inside a token is encrypted and authenticated, so it is
   never released as a field, and the provenance rule above holds.
-- Equal tokens reveal only "the same Session lifetime and epoch in this
-  instance", which a handle revealed before.
+- Equal tokens reveal only "the same Session lifetime between detected
+  changes in this instance", which a handle revealed before.
 - Tokens contain no title. Keys exist only in owner memory and are zeroed
   on shutdown. Headers are unchanged.
 
@@ -441,7 +444,8 @@ handle belongs to an earlier page epoch and is rejected as today.
 - Every position of 8.2 carries a token; continuations, entry handles and
   Action handles are unchanged.
 - The 550-byte entry request is accepted under the 1,024-byte limit.
-- One token per Session and epoch across catalog, journal, entry,
+- One token per Session between detected changes, for a Session with and
+  one without a valid slug, across catalog, journal, entry,
   statistics, Actions and Plan responses; a restart changes every token.
 - Tampered, truncated, other-instance and non-canonical tokens give the
   unavailable body byte for byte.

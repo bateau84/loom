@@ -8,6 +8,19 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 in one change. It applies the BR owner's rulings on selection, citations and the O2 boundary (`ses_d77b995adffeGs6zx0rkGMS02e`) and critic follow-up `1cf29c30` (concerns `f42b854d`, `b1750ffb`), and reconciles the F1 candidate `dedc9ccf`. Changes:
+  - canonical encoding;
+  - coherent creation time before any slug, with a strict fork filter;
+  - focus triggers, with a selection block resting only on the current focus mark and the author fingerprint;
+  - membership-preserving history;
+  - change points per evidence basis, with the remaining ambiguity stated rather than ordered;
+  - fixed token strength classes;
+  - backup verifiers that suppress private tables by name;
+  - live-mismatch precedence for `recipientLifetime`;
+  - DS-004 outcome terms.
+
+  Supersedes the uncommitted draft of handoff `b67078be`. Documentation only.
+
 - Folded the BR owner's X1–X3 resolutions (`ses_d77b995adffeGs6zx0rkGMS02e`) and critic follow-up `fb647e69` (concerns `13a45bcb`, `30fb03e9`) into one amendment of [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) and [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md), and added proposed amendment A1 to [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md):
   - X1: live mismatches held in memory until restart, no fifth persistent role. X2: stateless sealed Session tokens, deterministic per lifetime and epoch, 68–270 characters, no capacity cutoff, no issuance watermark. X3: selection and historical ties preserved, qualified; an established conflict blocks inheritance before validation.
   - Admission inside the snapshot before any fingerprint; ledger-only direct history with the current fingerprint separate; author-mark basis; focus digests against older writers; per-row witness bindings; O2 and O3 bounded by the change point; no catalog truncation; backup verifiers never print private tables; success field `result.metadata.sessionID`.

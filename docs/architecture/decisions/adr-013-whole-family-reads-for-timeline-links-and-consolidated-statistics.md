@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
-description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Occurrence identity includes outcome, tie class and destination epoch for facts, and epoch and conflict for notes. Attribution and stateless sealed Session tokens (ARS-022 amendment A1) follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
+description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Occurrence identity includes DS-004 outcome terms, tie class and the destination token for facts, and epoch and conflict for notes. Attribution and stateless sealed Session tokens (ARS-022 amendment A1) follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -33,10 +33,11 @@ critic follow-up `fb647e69` with concern `30fb03e9`).
 - **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
   proposals.
 - **Handles.** ADR-014's stateless sealed Session tokens (68–270
-  characters; BR owner X2; ARS-022 amendment A1): deterministic per
-  lifetime and epoch, no owner map and no capacity cutoff.
-- **Occurrence identity** now includes a fact's outcome and Action tie
-  class, and a note's change epoch and conflict state (`30fb03e9`).
+  characters; BR owner X2; ARS-022 amendment A1): the same for one
+  lifetime between detected changes, no owner map and no capacity cutoff.
+- **Occurrence identity** now includes a fact's outcome in DS-004's terms
+  and its Action tie class, and a note's change epoch and conflict state
+  (`30fb03e9`, `b1750ffb`).
 - **Kept:** the corrections of revision 6 (lifetime-bound occurrence
   identity and the tie-group check).
 
@@ -230,12 +231,14 @@ product qualification):
      notes included, form a final group.
    - **Occurrence identity** (DS `1698843d`: "by occurrence, relationship
      and destination, never by child alone"):
-     - a fact: its consumed-range meta; its **outcome** (for a call: running,
-       completed or failed, as shown); its ADR-014 attribution class; the
-       class of any Action **tie** it shows (matched, unestablished or
-       excluded); and the call control's target. The target is the
-       destination's Session token, which carries the destination's lifetime
-       tags and **epoch** (ADR-014 section 6), or `unbound`;
+     - a fact: its consumed-range meta; its **outcome** exactly as DS-004
+       `5922dc8a` shows it (a `subagent` start's "Host outcome": completed,
+       error or unknown; a finish's "Host status": completed or error; never
+       "running"); its ADR-014 attribution class; the class of any Action
+       **tie** it shows (matched, unestablished or excluded); and the call
+       control's target. The target is the destination's Session token,
+       which changes when a change for the destination is detected (ADR-014
+       section 6), or `unbound`;
      - a note: (`family-note`, child ID, the child's lifetime tags, its
        change **epoch**, its **conflict** state, and its attribution
        qualification).
@@ -355,9 +358,10 @@ product qualification):
 
 8. **Owner-only, lifetime-bound handles (ADR-014 section 6).**
    - **Server.** Session tokens are sealed with the existing entry-handle
-     construction and carry the ID, the lifetime tags, the change epoch and
-     the O2 match tag (ADR-014 section 6). They are 68–270 characters and
-     the same for one lifetime and epoch on every route. Nothing is stored
+     construction and carry the ID, the lifetime tags of a fixed strength
+     class, the issued change count and the O2 match tag (ADR-014 section
+     6). They are 68–270 characters and the same for one lifetime between
+     detected changes on every route. Nothing is stored
      per Session or per visit, so there is no capacity cutoff. Every
      admitted child gets a token; a child with an incomplete native record
      makes the family read unavailable, never shorter. Tokens expire at
