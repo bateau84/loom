@@ -77,19 +77,40 @@ subtotal. Discovery through a branch can stop at a missing, out-of-scope or
 otherwise ineligible ancestor; neither promote its descendants nor bridge
 around it or disclose the gap’s protected details. Where browsing is bounded
 or unavailable, do not present an unestablished list as exhaustive or claim
-that there are no children. Preserve separately admitted reads; changing this
-navigation does not change capture, retention or source admission.
+that there are no children. Preserve separately admitted reads.
+
+**Immediate family limit (Family A).** Count raw immediate child rows in the
+project before eligibility filtering. Up to and including 2,000, offer all
+eligible children on a successful read, across pages as needed. Above 2,000,
+withhold that parent's child links and family notes as a whole, not just
+the excess. Entire branches can become unreachable. Do not restore them via
+dispatch links, the menu or a distant ancestor. Keep independently eligible
+events and own figures. Combined figures (BR-012)
+depending on this read become unavailable. Hidden rows may affect availability
+at this limit, but never disclose their identities, counts, the reason for
+withholding or a distinct threshold signal.
 
 **Dispatch in the Timeline.** Show each evidenced dispatch among the caller's
 other tool calls at its evidenced call time. Preserve uncertain order; a
 finish time alone dates only the finish. Matching tool entries, receipts and
 later outcomes do not add calls. Repeated calls to one Session remain
-distinct, including failed attempts. Only a proven, permitted call-to-child
-association satisfying B1 can make that call a link to the child. Otherwise
-leave it unbound. Reuse does not change the creation parent. Keep child
+distinct, including failed attempts. Reuse does not change the creation parent. Keep child
 journals separate from the caller's events.
 
-**Specification choice:** For each eligible immediate child without such a
+**Reported recipient (Dispatch A).** For historical and new persisted
+subagent calls, link the exact eligible retained call to its **Reported
+recipient** when the native report unambiguously identifies an eligible
+immediate creation child under B1 and the family limit above. The sole
+additional native permission is a read-only, in-engine check of that
+persisted report (`session_part`) and the parent and fork evidence for
+this match. No prompt or result text may pass to Loom through this check;
+no retained receipt, raw original, native write or wider access is granted.
+This label reports what the call named, not actual delivery, execution,
+completion, assignment text or return. Missing, ambiguous, conflicting or
+ineligible evidence leaves the call unbound without disclosing the reason.
+An exact match for one call cannot bind another.
+
+**Specification choice:** For each independently browsable immediate child without such a
 link, provide one family-only link within the Timeline. Place it by proven
 creation time as creation, otherwise mark its placement unknown apart from
 dated events. Never infer dispatch or target from title, agent, nearby call,
@@ -112,9 +133,11 @@ or launch receipt is not proof of delivery, effective instructions, execution
 or completion. Show eligible methods and evidence without borrowing another
 caller's permissions. Where a source is missing, restricted, changed or
 cannot establish attribution, qualify coverage without exposing protected
-contents or their existence. Do not imply that unrecorded or unavailable work
-did not occur. History reading neither changes source access nor authorizes
-new capture, retention or external disclosure. Make the sequence readable
+contents or their existence, subject only to Family A's accepted effect
+on availability. Do not imply that unrecorded or unavailable work
+did not occur. Beyond the reported-recipient check and forward Session
+separation (BR-013), no
+new access, capture, retention or disclosure is authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
 Proximity alone establishes neither overlap nor causation. Preserve native
@@ -196,6 +219,15 @@ both on first read and on redisplay after access changes, while independently
 eligible Timeline remains usable. Where an applicable source decision
 independently identifies a value as a restricted copy, verify that reusing
 the value in a Plan or Action does not make it readable.
+
+Verify exactly 2,000 versus 2,001 raw children, including a hidden row
+crossing the limit. Compare against other unavailable reads for revealing
+differences. Verify no partial child list, substitute route or lost parent
+events above the limit. On both historical and new calls, verify the exact
+reported link, then vary the call, fork, parent or generation. Check for
+unbound calls and independent family notes, no prompt or result text crossing
+the lookup boundary and no new retained receipt. A reported link does not
+meet the separate exact assignment proof.
 
 Compare current and retained Timelines with permitted history: two calls to
 one child separated by another tool, a failed call, an unbound call and a
@@ -290,10 +322,16 @@ by the site.
 
 ## Depends on
 
+- [Forward Session separation (BR-013)](br-013-separate-session-generations.md).
+
 - [BR-011 — Local read-only access](br-011-local-history-startup.md): the title
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator acceptance of Family A and Dispatch A on 2026-12-18, recorded
+  by General as `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8` on the Action below.
+  These are behavioral targets, not evidence of host support.
 
 - Operator feedback after testing `168b104d` (2026-12-18, Action
   `e3d57090-6332-4e77-9edf-b81ef452a3a5`): children belong in the parent

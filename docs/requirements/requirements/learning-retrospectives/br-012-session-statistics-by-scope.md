@@ -55,6 +55,18 @@ only part of the journal changes what the summary means.
   for that tool/load scope. Judge team coverage separately by eligible entries.
   No descendant counted is not zero descendant work and
   does not establish that there are no descendants.
+- **Family A limits.** If the selected Session or any parent reached in
+  its traversal exceeds 2,000 raw immediate child rows (BR-010),
+  that combined answer is unavailable, including for every ancestor whose
+  traversal reaches that parent. More than 20,000 raw child rows across
+  one traversal makes only that combined answer unavailable; this second
+  limit changes no Timeline links or other independent reads. Both limits
+  count before eligibility filtering. Equality alone triggers neither.
+  Hidden rows may affect availability only as allowed at these thresholds;
+  reveal no hidden identity, count, cause or distinct threshold signal.
+  Do not release a prefix subtotal on either overflow. Keep independently
+  supported own figures marked selected Session only, descendant coverage
+  unknown. Otherwise show unavailable.
 - **Coverage.** When a combined tally is supported but completeness is
   not, show it as a subtotal for the Sessions actually counted. An
   unsupported, interrupted or bounded read does not on its own establish
@@ -62,7 +74,12 @@ only part of the journal changes what the summary means.
   of an omitted eligible member and only where disclosure permits. Claim
   complete coverage only when both eligible membership and the corresponding
   tally are established; finishing the returned lists does not by itself
-  prove native membership is complete. Distinguish not counted (the read
+  prove native membership is complete. Successive per-parent reads plus
+  one consistent boundary for eligible facts establish, at most, a recorded
+  subtotal for the selected Session and counted descendants together, not
+  complete family membership. Apply that qualification even when no limit
+  was reached; it does not itself assert an omission.
+  Distinguish not counted (the read
   establishes that no facts were counted for that scope) from unavailable
   (the read cannot establish a tally), where the distinction can be disclosed.
   Neither is zero. Use a nonrevealing qualification where more detail would
@@ -99,6 +116,15 @@ before paging, plus a separate descendant-only agent where present. Follow
 the immediate-child links, verify each new scope’s breakdown, and return
 without losing the parent context. A Plan switch must not change the scope.
 
+Compare 2,000 and 2,001 immediate rows at a nested parent and 20,000 and
+20,001 traversal rows with each parent below its limit. Include hidden rows
+crossing each threshold. Check affected ancestors, unaffected navigation
+at the traversal limit, own-only labeling and nonrevealing output. Add an
+eligible child to an already-read parent while another branch is read:
+one consistent tally over counted contributors cannot justify a family
+total. At an eligible counting budget exactly filled with nothing left,
+do not claim omission.
+
 Exercise recorded tool calls with no load, no qualifying facts, a supported
 subtotal at a counting limit, and a descendant read that stops without
 evidence of omission. Distinguish a Session outside the statistics budget
@@ -110,6 +136,10 @@ navigation checks; these cases do not replace genuine installed proof.
 
 ## Derived from
 
+- Operator's Family A acceptance, 2026-12-18, recorded by General on the
+  Action below in `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`. The successive-read
+  qualification (U2) applies the existing membership requirement.
+
 - Operator feedback after testing `168b104d`, 2026-12-18, same Action:
   “all statistics in a parent session must consolidate statistics from a
   child session as well.” This includes the displayed Session team counts.
@@ -119,6 +149,8 @@ navigation checks; these cases do not replace genuine installed proof.
   Session page and include sub-Sessions in their scope.
 
 ## Depends on
+
+- [Separate Session generations (BR-013)](br-013-separate-session-generations.md).
 
 - [Session discovery and family links (BR-010)](br-010-layered-engineering-history.md).
 - [Protected source and derived-report access (OC-003)](../../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md).
