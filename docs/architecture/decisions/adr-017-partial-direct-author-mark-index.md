@@ -27,6 +27,22 @@ activated.
 
   The batch concerns `26e5ac6d` and `905fba3b` are retired by rejecting
   the batch, not by proving it safe.
+- **Alignment with the composition base `fd1d394c`** (critic QA
+  `aae1f392`, which approved the `4b02de8` documents, and its minor
+  concern `92eb25c4`). No decision, policy or scope change.
+  - Between `94aade3` and `fd1d394c`, the only change in any source file
+    this record cites is `src/session-reference-marks.ts`, made by
+    `2e6b430`. That commit changed `marksSinceFromStore` to read every key
+    with no row cutoff. Its statement-table row and I3 now describe
+    `fd1d394c`. Every other `94aade3` reference names code that is
+    unchanged at `fd1d394c`.
+  - `SessionMarkCleanupError` is named only for a failed cleanup, not for
+    every failed initial `RELEASE` (Decision item 3, I1).
+- **What the approval covers.** QA `62e9c47a` and `aae1f392` approve the
+  decision for an isolated opt-in implementation only, and only
+  statically. They approve no evidence, activation, release or latency
+  budget. None of I1–I9 has run. An implementation may rely on this
+  decision only as far as I1–I9, actually run, show it.
 - It amends [ADR-014](adr-014-session-generations.md) section 2 (one more
   private object) and the schema inspection of F3a, and
   [ARS-024](../spec/ars-024-session-reference-registry.md) L6. It changes
@@ -75,12 +91,19 @@ The installer runs it with `IF NOT EXISTS` like the other objects.
      shape is intact for an existing Store, but it is not a successful
      fresh install: an install that ends with five objects rolls back
      whole.
-   - **Failure classes**, unchanged from `installSessionMarkSchema`:
+   - **Failure classes**, unchanged from `installSessionMarkSchema`
+     (`src/session-lifetime-marks.ts:143–154,221–225` at `fd1d394c`):
      - a local DDL failure, or a result that does not validate, rolls
        the whole install back and is `defective`;
      - a mandatory failure (busy, I/O, full, corruption) is rethrown
        after the rollback;
-     - a failed rollback or release is `SessionMarkCleanupError`.
+     - a failure of the initial `RELEASE` is first unwound. When the
+       unwind succeeds, the failure keeps the local or mandatory class
+       above;
+     - `SessionMarkCleanupError` is a failed cleanup only: the probe of
+       the transaction state, the cleanup `ROLLBACK TO` or the cleanup
+       `RELEASE`. The Store boundary maps it to `SessionMarkWriteError`
+       (`src/session-mark-capture.ts:214–225`).
 
      These install classes are distinct from the failure classes of a
      later mark write (ADR-014 rule 3.2).
@@ -241,8 +264,10 @@ there.
 
 ## Statement semantics
 
-Every statement on `session_lifetime_mark` at `94aade3`, whether the index
-can serve it, and what its consumer depends on. Where the index is usable
+Every statement on `session_lifetime_mark` at `fd1d394c`, whether the
+index can serve it, and what its consumer depends on. Line numbers in
+`src/session-reference-marks.ts` are at `fd1d394c`. The other files are
+identical at `94aade3` and `fd1d394c`. Where the index is usable
 the query plan differs **by design**. What must not differ is the row
 multiset and, for consumers, their outcome (Confirmation I3).
 
@@ -250,13 +275,13 @@ multiset and, for consumers, their outcome (Confirmation I3).
 | --- | --- | --- | --- |
 | Bridge probe `MARKS_SQL` (`src/roots-source-bridge.ts:123–124`) | Yes | `ORDER BY subject_id`; no bound | `directHistory`, then the contrary check (the L6 target) |
 | Entry `DIRECT_SQL` (`src/entry-question-link.ts:80`, read at `:96–97`) | Yes | No `ORDER BY`. Reads `ENTRY_MARK_READ_LIMIT + 1` and answers `unavailable` above the limit; a truncated prefix is never used | The entry answer's viewer and target marks (`src/entry-question-link.ts:211,250`) |
-| `directAuthorMarks` (`src/session-reference-marks.ts:36–43`) | Yes | No `ORDER BY`. Reads `REFERENCE_READ_LIMITS.marks + 1` and answers `limit` above it | Reporter controls (`src/session-reference-controls.ts:87`), O2 ties (`src/session-reference-ties.ts:145`), O3 witness access (`src/session-witness-access.ts:110`) |
-| `marksSinceFromStore` (`src/session-reference-marks.ts:156–173`) | Yes | No `ORDER BY`; `LIMIT 100001`, `unknown` above 100,000; an order-insensitive verdict | The O3 and reporter-control probe. Its key filtering and limit are unchanged: concern `e1b19bf9` stays separate |
+| `directAuthorMarks` (`src/session-reference-marks.ts:44–53`) | Yes | No `ORDER BY`. Reads `REFERENCE_READ_LIMITS.marks + 1` and answers `limit` above it | Reporter controls (`src/session-reference-controls.ts:87`), O2 ties (`src/session-reference-ties.ts:145`), O3 witness access (`src/session-witness-access.ts:110`) |
+| `marksSinceFromStore` (`MARKS_SINCE_SQL`, `src/session-reference-marks.ts:37–38`, read at `:174–185`) | Yes | No `ORDER BY` and **no row cutoff**. One statement over the Session's direct ledger author marks in `(hw, hPre]`, of **every key**. `directHistory` validates them all, then `compareFingerprints` compares only the baseline's key. The verdict does not depend on order | The O3 and reporter-control probe. The index adds no key filter and no limit to it. Concern `e1b19bf9` stays separate |
 | Family statistics `directMarks` (`src/family-statistics.ts:150–156`) | Yes | No `ORDER BY`. Reads `ENGINEERING_HISTORY_LIMITS.records + 1` and throws `RangeError` above it, so the read fails | `prepareSession` and `directHistory` (`src/family-statistics.ts:230,258`) |
 | Retained Timeline `directMarks` (`src/retained-timeline.ts:324–328`) | Yes | No `ORDER BY`; no bound | `prepareSession` and the Timeline's direct history (`src/retained-timeline.ts:243,306`) |
-| Session's marks across subjects (`src/session-reference-marks.ts:97–99`) | No: its `WHERE` does not imply `kind = 'direct'` | Unchanged | — |
+| Session's marks across subjects (`src/session-reference-marks.ts:105–107`) | No: its `WHERE` does not imply `kind = 'direct'` | Unchanged | — |
 | Row marks joined to the ledger (`src/family-statistics.ts:160–165`, `src/retained-timeline.ts:310–321`) | No: neither `WHERE` implies `kind = 'direct'`, and the Session is bound on `ledger`, not on the mark | Unchanged | — |
-| Point reads by `(subject, subject_id, role)` (`src/session-lifetime-marks.ts:454`, `src/entry-question-link.ts:81`, `src/session-reference-marks.ts:181`) | No: the primary key is the better path | Unchanged | — |
+| Point reads by `(subject, subject_id, role)` (`src/session-lifetime-marks.ts:454`, `src/entry-question-link.ts:81`, `src/session-reference-marks.ts:193`) | No: the primary key is the better path | Unchanged | — |
 | Focus triggers (`src/session-lifetime-marks.ts:80–88`) | No | — | Focus rows are not in the index, so the triggers do no index maintenance |
 | Mark inserts (`writeSessionMarks`, `writeReportedChildSessionMark`) | Maintained | — | One index insert for each direct ledger author mark only |
 
@@ -328,9 +353,13 @@ choices are not mine to make:
 ## Confirmation
 
 All checks run offline in private, disposable stores. There is no live
-data, no native database write and no activation. Before is `94aade3`.
-After is `94aade3` plus the index definition and the two-shape inspection,
-and nothing else.
+data, no native database write and no activation. **Before** is the
+integration base without the index: `fd1d394c`, or the later base the
+implementation is integrated on. **After** is that same base plus the
+index definition and the two-shape inspection, and nothing else. For
+`marksSinceFromStore`, before is `fd1d394c`'s probe, not the `94aade3`
+form. References to `94aade3` below name code that is unchanged at
+`fd1d394c`.
 
 - **I1. Schema inspection and install.**
   - **Fresh install.** An absent Store gets **exactly** the six objects,
@@ -341,9 +370,14 @@ and nothing else.
       objects, rolls all six back and is `defective`;
     - a mandatory failure (busy, I/O, full, corruption) rolls all six
       back and is rethrown;
-    - a failed rollback or release is `SessionMarkCleanupError`.
+    - a failure of the initial `RELEASE` whose unwind succeeds keeps the
+      local or mandatory class;
+    - a failed cleanup step (state probe, `ROLLBACK TO` or cleanup
+      `RELEASE`) is `SessionMarkCleanupError`, and the Store reports
+      `SessionMarkWriteError`.
 
-    No partial shape remains after any of these.
+    No partial schema is committed after any of these, including after
+    the Store's containment of a failed cleanup.
   - **Five-object Store.** It inspects as `intact` and runs no DDL:
     `PRAGMA schema_version` is unchanged on a second open, and its marks
     are written and read as before.
@@ -387,9 +421,11 @@ and nothing else.
     multiplicity. Row order is not compared, because it is plan order.
   - **Over the bound.** Compare the consumer's overflow outcome, never
     a truncated prefix: `unavailable` for the entry read, `limit` for
-    `directAuthorMarks`, `unknown` for `marksSinceFromStore`, and a
-    failed read for family statistics. Cover counts below, at and above
-    each bound.
+    `directAuthorMarks`, and a failed read for family statistics. Cover
+    counts below, at and above each bound. `marksSinceFromStore` has no
+    bound at `fd1d394c`, so it has no overflow case. Compare its complete
+    multiset and its verdict at every count, including above 100,000
+    marks in the range.
   - **Consumer outcomes.** Each consumer's results are equal: probe
     verdicts, entry answers, O2 ties, O3 witness access, reporter
     controls, statistics and Timeline direct history. That shows none of
@@ -400,8 +436,12 @@ and nothing else.
     `unknown`, unrelated rows absent, the exact upper endpoint flipping
     to `contrary`. Add a mark whose row was inserted after a mark with a
     higher `subject_id`.
-  - `marksSinceFromStore` keeps its key filtering and its limit
-    unchanged. Concern `e1b19bf9` is not addressed here.
+  - `marksSinceFromStore` is compared like for like with `fd1d394c`
+    without the index. That means one statement over every key, with no
+    row cutoff, judged by `directHistory` and `compareFingerprints`.
+    Include a valid other-key mark and a malformed other-key mark in the
+    range. No key filter, cutoff or limit is reintroduced. The other
+    statements keep their bounds. Concern `e1b19bf9` stays separate.
 - **I4. Write cost and footprint.**
   - The capture write path (ledger insert and mark savepoint) p50, p95,
     p99 and maximum, before and after, with 0, 10,000 and 100,000

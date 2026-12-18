@@ -15,10 +15,13 @@ timestamp: 2026-12-18T00:00:00Z
 - It extends the containment ruling `6deb66de` (decision `156cf669`).
 
 **Implementation status** (local and unpublished; not activated). The
-evidence is reviewer assessment `9281a028` for the core and the bridge,
-and reviewer handoff `20360b83` for the owner wiring. `20360b83`
-supersedes assessment `f754563d`. Both are static reviews of the code and
-of the producer's retained logs; neither reviewer reran anything.
+evidence:
+- reviewer assessment `9281a028`: a static review of the core and the
+  bridge;
+- reviewer handoff `20360b83`, which supersedes assessment `f754563d`: a
+  static review of the owner wiring and of the producer's retained logs;
+- reviewer assessment `ad5ca12c`: an independent **execution** of
+  Confirmation 1–11 at `fd1d394c`.
 
 - **Implemented.** All of this is in the composition chain that `782a073`
   contains:
@@ -65,17 +68,31 @@ of the producer's retained logs; neither reviewer reran anything.
       delta is comments and three test deadlines (60, 20 and 20 s), with
       no fixture or assertion reduced. The entry tests pass 93 of 93, and
       the typecheck is clean.
+  - **Confirmation 1–11, executed** (`ad5ca12c`, pass, at `fd1d394c`).
+    These ran on local synthetic WAL databases for the isolated owners
+    and the bridge, including F5 capture's `decide`
+    (`tests/session-capture-native.test.ts:178,276,431,557`):
+    - 15 focused test files each exit 0, and their combined run passes
+      697 tests with 0 failures and 7,572 assertions;
+    - the entry counterexample (case 4) is red against `79d6c05`'s
+      source, as required;
+    - all ten mutants named in case 11 are killed by an assertion;
+    - a separate check shows consecutive exact traces, and a real ended
+      containment that does not latch, recovers and lets a peer
+      checkpoint.
+
+    The run used Bun 1.4.4 and SQLite 3.53.4 with the frozen 2.4.2
+    plugin, offline in a sandbox. Its exit records are in evidence
+    `1fc06128`, kept by reviewer Session `ses_d74f61101ffeJDvRf3l1LczBdO`
+    until the parent integration.
+- **Met:** Confirmation 1–11 for the isolated owners and the roots bridge,
+  F5 capture's `decide` included, at `fd1d394c`, as `ad5ca12c` executed
+  them. This is not approval of the listener, activation or release.
 - **Not shown by that evidence** (still owed):
-  - a run by anyone other than the producer. The logs live in evidence
-    workspace `118773d4`, kept by the producer Session
-    `ses_d7586e075ffekUDG58zLHUIQuU`;
   - a broad suite or a green combined run (critic QA `caca5218` says the
     `16cbfa8`/`427f2faf` pin correction is not one). Timing is separate;
-  - live data, route activation, a performance guarantee and release
-    acceptance;
-  - owner-level review of Confirmation 1, 5, 7 and 8, and of the case 11
-    mutants other than the removal of `ownerRead`. No review names them at
-    owner level; they rest on the core's evidence;
+  - listener wiring, route activation, live data, a performance guarantee
+    and release acceptance;
   - the items under "Outside this decision (flagged)" below.
 
 The ADR text below states the whole contract. Read it as the accepted

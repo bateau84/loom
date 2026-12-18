@@ -2070,9 +2070,11 @@ is present at the composition base `fd1d394c`, including the O2 sites
 (`src/session-witness-access.ts:199`). Reviewer handoff `20360b83`
 supersedes assessment `f754563d`. It passes the wiring with its
 follow-up proofs (`c8e8f6c`), their composition (`16cbfa8`) and
-`25dccd76`, by static and retained-log review only. Nothing was rerun or
-activated (ADR-016 implementation status; ARS-024 Confirmation, ADR-016
-row). Changes for 11.3 must keep
+`25dccd76`, by static and retained-log review. Reviewer assessment
+`ad5ca12c` then executed ADR-016 Confirmation 1–11 at `fd1d394c` for the
+isolated owners and the bridge (697 pass, 0 fail). Nothing is activated,
+and the listener and release are not approved (ADR-016 implementation
+status; ARS-024 Confirmation, ADR-016 row). Changes for 11.3 must keep
 the in-snapshot forms it needs. The bridge and the reader supply are
 the F5 capture seam's (ARS-024 section 14.1). Their changes in 12.1 and
 12.3 are made by, or agreed with, that seam's owner, and are reviewed

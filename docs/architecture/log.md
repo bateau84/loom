@@ -8,6 +8,18 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Recorded reviewer assessment `ad5ca12c` in the ADR-016 status ([ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) implementation status, the ADR-016 row of the [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) gate table, [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 12.10, both indexes).
+  - It executed ADR-016 Confirmation 1–11 at `fd1d394c` for the isolated owners and the roots bridge, F5 capture's `decide` included: 697 pass, 0 fail, 7,572 assertions, and all ten mutants killed.
+  - Only those proofs are marked met. A green combined run, listener wiring, activation and release stay owed. No other change.
+
+- Consolidated the approved documentation on `docs/o3-option-a-composition-e3d57090`. The ADR-016 status `bd8c907` is fast-forwarded, the F3a hold 1 and C6 reconciliation `b15d937` is merged, and the approved [ADR-017](/docs/architecture/decisions/adr-017-partial-direct-author-mark-index.md) line `4b02de8` is merged with `69b0b0c`'s S-W measurements. Documentation only. Option A, the gate evidence and each reviewer's scope are unchanged; the F3a, C1–C9 and ADR-016 rows are taken verbatim from their sources.
+  - The [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) entry in the spec index now names the L1 memory measurement and the L6 continuity-check cost with ADR-017's proposed index. The decisions index gains the ADR-017 entry.
+- Aligned ADR-017 with the composition base `fd1d394c`, for critic QA `aae1f392` and its minor concern `92eb25c4`. No decision change.
+  - `marksSinceFromStore` at `fd1d394c` (`2e6b430`) reads every key in `(hw, hPre]` with no row cutoff. The statement table and I3 now say so. I3 compares it like for like without the index and reintroduces no cutoff or key filter. The `94aade3` `LIMIT 100001` and its `unknown` overflow case are removed from the oracle.
+  - `SessionMarkCleanupError` means a failed cleanup step only. A failed initial `RELEASE` whose unwind succeeds keeps its local or mandatory class. "No partial shape" means that no partial schema is committed.
+  - Confirmation's before and after are the integration base without and with the index.
+  - The Status says the approval covers an isolated opt-in implementation only and relies on I1–I9, none of which has run.
+
 - Reconciled the F3a hold 1 wording on branch `docs/f3a-hold1-c6-reconcile-e3d57090`, from `782a073`.
   - [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s hold 1 reopen proof and F3a row, and the F3a row of [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md)'s gate table, now say that hold 1 is met in the scope of critic QA `caca5218` (result `9a1cab7c` at `016bc3da`, 34 pass and 0 fail).
   - The proof's tests are carried as the patch-equivalent cherry-picks `d91f90f`/`dd6225a`/`5441333`, matched by `git patch-id --stable`. `016bc3da` is not an ancestor of `74a96be` or `782a073`.
