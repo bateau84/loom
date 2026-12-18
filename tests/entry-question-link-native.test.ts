@@ -840,7 +840,7 @@ const DIRECT_MARKS = "role='author' AND kind='direct' AND session_id=?"
 
 /** The injected faults, off until `armed`; `fired` proves each one really ran. */
 function faultAdapter() {
-  const state = { armed: false, lost: false, fired: { directMarks: 0, release: 0, cleanup: 0 }, interleave: undefined as (() => void) | undefined }
+  const state = { armed: false, lost: false, fired: { directMarks: 0, release: 0, cleanup: 0 }, interleave: undefined as ((sql: string) => void) | undefined }
   const adapter = (raw: RetirableSQL): RetirableSQL => ({
     retire: () => raw.retire(),
     get inTransaction() { return raw.inTransaction },
@@ -850,7 +850,7 @@ function faultAdapter() {
       return raw.exec(sql)
     },
     prepare: sql => {
-      if (state.interleave && sql.includes("FROM ledger") === false) state.interleave()
+      state.interleave?.(sql) // every read point, the ledger boundary and the journal's ledger reads included
       const prepared = raw.prepare(sql)
       if (!state.armed || !sql.includes(DIRECT_MARKS)) return prepared
       return { get: prepared.get, run: prepared.run, all: () => {
@@ -897,25 +897,67 @@ describe("ADR-016: a transaction lost in a swallowed direct-mark read and reopen
     expect(w.open(handle, claim)).toEqual(control) // the next answer is the control's, to the byte
   })
 
-  test("a foreign transaction on the connection: the entry answer runs no statement, leaves that transaction and its row alone, and shows nothing of it", () => {
-    const statements: string[] = []
-    const w = new World({ adapter: raw => ({ retire: () => raw.retire(), get inTransaction() { return raw.inTransaction }, exec: sql => { statements.push(sql); return raw.exec(sql) }, prepare: sql => { statements.push(sql); return raw.prepare(sql) } }) })
-    const { claim } = citing(w)
-    const handle = w.viewerHandle()
-    const content = w.content(VIEWER, claim.id)
-    w.raw.exec("BEGIN IMMEDIATE")
-    w.raw.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}")
-    statements.length = 0
-    const error = thrownBy(() => w.links().answer({ handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content }))
-    expect((error as Error).message).toMatch(/^Session roots source: [A-Za-z ]+$/)
-    expect(statements).toEqual([])
-    expect([w.contained, w.bridge.retired(), w.raw.inTransaction]).toEqual([0, false, true])
-    expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(1) // its own uncommitted row, still there
-    const other = new Database(w.path)
-    try { expect((other.query("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(0) } finally { other.close(true) }
-    w.raw.exec("ROLLBACK")
-    expect(entryOf(w.open(handle, claim))).toMatchObject({ kind: "claim", attribution: "best-effort" })
-  })
+  // ADR-016 Confirmation 2 for the entry answer. Everything the answer needs (the request's handle, the viewer's admission with its observation, the
+  // boundary, the opened entry's content) is built BEFORE the foreign state is set up, so the only thing left to fail is the answer itself. A wrapper around
+  // the bridge's `decide` proves the owner really reached it, and that its run callback never ran. The adapter records every statement it is asked to run,
+  // prepared or executed; the state it reports is switchable, so `undefined` and a throwing getter are reported by the adapter and not by the test.
+  const foreignRows: Array<{ label: string; setup: (w: World, h: { state: "real" | "undefined" | "throws" }) => void; open: boolean; message: RegExp }> = [
+    { label: "a plain BEGIN", setup: w => { w.raw.exec("BEGIN") }, open: true, message: /not free for a snapshot$/ },
+    { label: "BEGIN IMMEDIATE with an uncommitted INSERT", setup: w => { w.raw.exec("BEGIN IMMEDIATE"); w.raw.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}") }, open: true, message: /not free for a snapshot$/ },
+    { label: "an adapter whose inTransaction is undefined", setup: (_w, h) => { h.state = "undefined" }, open: false, message: /not free for a snapshot$/ },
+    { label: "an adapter whose inTransaction getter throws", setup: (_w, h) => { h.state = "throws" }, open: false, message: /not free for a snapshot$/ },
+    { label: "a retired adapter", setup: w => { w.raw.retire() }, open: false, message: /not free for a snapshot$/ },
+  ]
+  for (const row of foreignRows) {
+    test(`${row.label}: the entry answer reaches decide and runs no statement, never contains, and shows nothing of it; hPre is refused the same way`, () => {
+      const h = { statements: [] as string[], state: "real" as "real" | "undefined" | "throws" }
+      const w = new World({ adapter: raw => ({
+        retire: () => raw.retire(),
+        get inTransaction() { if (h.state === "undefined") return undefined as unknown as boolean; if (h.state === "throws") throw injected(); return raw.inTransaction },
+        exec: sql => { h.statements.push(sql); return raw.exec(sql) },
+        prepare: sql => { h.statements.push(sql); return raw.prepare(sql) },
+      }) })
+      const { claim } = citing(w)
+      const handle = w.viewerHandle()
+      const control = w.open(handle, claim)
+      // Everything the route builds, before the foreign state exists.
+      const input = { handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content: w.content(VIEWER, claim.id) }
+      const reached = { decide: 0, run: 0 }
+      const links = w.links({ source: { decide: run => { reached.decide++; return w.bridge.source.decide(snapshot => { reached.run++; return run(snapshot) }) } } })
+      row.setup(w, h)
+      h.statements.length = 0
+      const error = thrownBy(() => links.answer(input))
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/^Session roots source: /)
+      expect((error as Error).message).toMatch(row.message) // the owner's refusal outcome: the bridge's fixed error, which names nothing
+      expect((error as Error).cause).toBeUndefined()
+      expect(JSON.stringify([(error as Error).message, (error as Error).stack])).not.toMatch(/secret|ses_leak|injected|uncommitted/)
+      expect(reached).toEqual({ decide: 1, run: 0 }) // the answer WAS invoked and reached the bridge; its decision never ran
+      expect(h.statements).toEqual([]) // not one statement on the Store adapter: no read of the answer, no savepoint, no release, no rollback
+      // hPre is refused the same way, with no statement either.
+      const pre = thrownBy(() => w.bridge.ledgerBoundary())
+      expect((pre as Error).message).toMatch(/^Session roots source: /)
+      expect(h.statements).toEqual([])
+      expect([w.contained, w.bridge.retired()]).toEqual([0, false]) // nothing was contained, nothing latched
+      if (row.open) {
+        expect(w.raw.inTransaction).toBe(true) // the other transaction is left as it was
+        if (row.label.includes("INSERT")) {
+          expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(1) // its own uncommitted row, still there
+          const other = new Database(w.path)
+          try { expect((other.query("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(0) } finally { other.close(true) } // and uncommitted for everybody else
+        }
+        w.raw.exec("ROLLBACK")
+      }
+      if (row.label === "a retired adapter") { expect(() => w.raw.exec("SELECT 1")).toThrow(); return } // nothing can follow a retirement
+      h.state = "real"
+      h.statements.length = 0
+      const next = links.answer({ ...input, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content: w.content(VIEWER, claim.id) })
+      expect(next).toEqual(control) // the next answer is the control's: the uncommitted row (if any) never appeared
+      expect(reached.run).toBe(1)
+      expect(h.statements.length).toBeGreaterThan(0)
+      expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(0)
+    })
+  }
 
   test("a nested failure that is swallowed (the cited finish's detail cannot be read, its cleanup failed) leaves nothing open: the finish is left out and the answer is released", () => {
     const { state, adapter } = faultAdapter()
@@ -937,22 +979,99 @@ describe("ADR-016: a transaction lost in a swallowed direct-mark read and reopen
     expect(entryOf(w.open(handle, claim))).toMatchObject({ kind: "claim", attribution: "best-effort" })
   })
 
-  test("a second writer committing at every read point of the answer changes nothing it reads; the next answer is decided on what the writer committed", () => {
+  // ADR-016 Confirmation 10 for the entry answer. The peer is a second Store on its own connection of the same file. Its commit is one the answer's
+  // outcome DEPENDS on: another lifetime's direct author mark for the question's Session (the asker), which turns the cross-Session question link into
+  // `withheld: not-matched` (ARS-024 section 7.3, a recurrence in the target's own history is never matched). The control (no peer), the reference (the peer
+  // committed before anything of the answer) and the actual answers differ, so a commit that leaked into the snapshot would be seen. The peer commits ONCE,
+  // before the k-th statement the answer prepares, for every k: the ledger boundary read (hPost) is k = 0 and is where the snapshot is fixed, so a commit
+  // made before it is part of the snapshot and every later one is not.
+  const shape = (answer: EntryAnswer) => answer.status === "released" ? { status: answer.status, question: answer.question, attribution: (answer.entry as Record<string, unknown>).attribution, text: (answer.entry as Record<string, unknown>).text } : { status: answer.status }
+  const peerOf = (w: World) => {
+    const other = new Database(w.path)
+    other.exec("PRAGMA busy_timeout=2000")
+    const store = new Store(sqliteConnection(other))
+    let n = 0
+    return {
+      commit: (session: string, fp: number) => { n++; store.startObservation(actor(session), { phase: "started", tool: "bash", message_id: "msg", call_id: `peer-${n}`, correlation_key: `peer-key-${n}`, observer_epoch: "epoch", input_digest: "d".repeat(64), capture_gap: false }, { author: ev(fp) }) },
+      commits: () => n,
+      close: () => other.close(true),
+    }
+  }
+  /** One world, one cross-Session question, and the answer run with the peer's commit placed at `at`: never, before everything, at the hPre read of the answer's admissions, or before the k-th statement of the answer. */
+  function crossSession(at: "never" | "before" | "hPre" | number) {
     const { state, adapter } = faultAdapter()
     const w = new World({ adapter })
-    const { claim } = citing(w)
+    const answer = w.answer(VIEWER, w.ask(ASKER, VIEWER, A).id)
     const handle = w.viewerHandle()
-    const control = w.open(handle, claim)
+    const peer = peerOf(w)
+    try {
+      let prepared = 0
+      const build = () => ({ handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content: w.content(VIEWER, answer.id), question: { session_id: ASKER, boundary: w.boundary(), admission: w.admit(ASKER, A) } })
+      if (at === "before") peer.commit(ASKER, B)
+      if (at === "hPre") state.interleave = () => { if (peer.commits() === 0) peer.commit(ASKER, B) } // the first statement of the admissions is the ledger boundary read
+      const input = build()
+      state.interleave = undefined
+      const point = typeof at === "number" ? at : -1 // any other placement only counts the statements the answer prepares
+      state.interleave = () => { if (prepared++ === point) peer.commit(ASKER, B) }
+      const original = w.links().answer(input)
+      const statements = prepared
+      state.interleave = undefined
+      expect(w.connection.inTransaction).toBe(false)
+      expect([w.contained, w.bridge.retired()]).toEqual([0, false])
+      const next = w.links().answer(build())
+      return { original: shape(original), next: shape(next), statements, commits: peer.commits() }
+    } finally { peer.close() }
+  }
+
+  test("the peer's commit is outcome-changing: the control withholds nothing, the reference withholds the link as not-matched", () => {
+    const control = crossSession("never")
+    const reference = crossSession("before")
+    expect(control.original).toMatchObject({ status: "released", question: { link: "cross-session" } })
+    expect(reference.original).toMatchObject({ status: "released", question: { link: "withheld", why: "not-matched" } })
+    expect(control.original).not.toEqual(reference.original)
+    expect(control.next).toEqual(control.original)
+    expect(reference.next).toEqual(reference.original)
+  })
+
+  test("a commit at the hPre ledger read is before the snapshot: the answer is decided on it, like the reference", () => {
+    const reference = crossSession("before")
+    const atHPre = crossSession("hPre")
+    expect(atHPre.commits).toBe(1)
+    expect(atHPre.original).toEqual(reference.original)
+    expect(atHPre.next).toEqual(reference.next)
+  })
+
+  test("a commit before the first read of the snapshot (hPost) is part of it; a commit before every later statement of the answer is in neither the answer nor its decision, and the next answer has it", () => {
+    const control = crossSession("never")
+    const reference = crossSession("before")
+    expect(control.statements).toBeGreaterThan(6) // hPost, the issuance's reads, the journal reads, the marks: a real sweep
+    let isolated = 0
+    for (let k = 0; k < control.statements; k++) {
+      const run = crossSession(k)
+      expect(run.commits).toBe(1) // the peer committed exactly once, at this point
+      if (k === 0) expect(run.original).toEqual(reference.original) // before hPost's read: the snapshot's first read has it
+      else { expect(run.original).toEqual(control.original); isolated++ } // after it: the answer is the control's, whatever the commit
+      expect(run.next).toEqual(reference.next) // and the next snapshot has it, in every case
+    }
+    expect(isolated).toBe(control.statements - 1)
+  })
+
+  test("the same sweep with a peer commit that cannot change this answer's outcome (a row of an unrelated table) leaves every answer the control's, so the sweep above is not vacuous", () => {
+    const { state, adapter } = faultAdapter()
+    const w = new World({ adapter })
+    const answer = w.answer(VIEWER, w.ask(ASKER, VIEWER, A).id)
+    const handle = w.viewerHandle()
+    const build = () => ({ handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content: w.content(VIEWER, answer.id), question: { session_id: ASKER, boundary: w.boundary(), admission: w.admit(ASKER, A) } })
+    const control = shape(w.links().answer(build()))
     const writer = new Database(w.path)
     writer.exec("PRAGMA busy_timeout=2000")
     try {
       let commits = 0
-      state.interleave = () => { if (state.lost) return; writer.query("INSERT INTO actions(id,data) VALUES(?,?)").run(`w${++commits}`, "{}") }
-      const during = w.open(handle, claim)
+      state.interleave = () => { writer.query("INSERT INTO actions(id,data) VALUES(?,?)").run(`w${++commits}`, "{}") }
+      const during = shape(w.links().answer(build()))
       state.interleave = undefined
-      expect(commits).toBeGreaterThan(2)
+      expect(commits).toBeGreaterThan(6)
       expect(during).toEqual(control)
-      expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(commits) // and the next snapshot has them all
     } finally { writer.close(true) }
   })
 })

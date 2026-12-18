@@ -140,7 +140,7 @@ describe("clean read (ADR-016 Confirmation 1)", () => {
   })
 })
 
-describe("one snapshot (ADR-016 Confirmation 7, at the Store primitive)", () => {
+describe("one snapshot (ADR-016 Confirmation 10, at the Store primitive)", () => {
   test("a second writer committing at every read point changes nothing the read sees; its rows are there for the next read, and it was never blocked", () => {
     const f = open()
     const writer = f.second()
@@ -267,7 +267,7 @@ describe("foreign, busy and unknown connections are refused with no statement (A
   })
 })
 
-describe("a nested failure that is swallowed cannot leave the connection open (ADR-016 Confirmation 3)", () => {
+describe("a nested failure that is swallowed cannot leave the connection open (ADR-016 Confirmation 5)", () => {
   /** An inner `withOwnerSnapshots` failure whose own cleanup then fails too, as `EngineeringHistory` swallows into an `unavailable` value. */
   function injectInnerFailure(f: Fixture, options: { failRead: boolean }) {
     const fired = { read: 0, cleanup: 0 }
@@ -323,7 +323,7 @@ describe("a nested failure that is swallowed cannot leave the connection open (A
   })
 })
 
-describe("a transaction lost inside the read (ADR-016 Confirmation 4)", () => {
+describe("a transaction lost inside the read (ADR-016 Confirmation 6)", () => {
   const reopenings: Array<[string, (f: Fixture) => void]> = [
     ["lost", () => {}],
     ["lost, then reopened by a nested snapshot whose cleanup succeeded", f => { withOwnerSnapshots([f.shared], () => f.count()) }],
@@ -352,7 +352,61 @@ describe("a transaction lost inside the read (ADR-016 Confirmation 4)", () => {
   }
 })
 
-describe("a failed end that the fallback ROLLBACK confirms (ADR-016 Confirmation 5)", () => {
+describe("SQLite rolls the transaction back by itself inside the read (ADR-016 Confirmation 6, second bullet)", () => {
+  // The read swallows a failing statement that SQLite answered with a rollback of the whole transaction: `INSERT OR ROLLBACK` of a duplicate key. Nothing
+  // in the test ends the transaction: no ROLLBACK statement was issued, the adapter reports "no transaction" on SQLite's word alone, the row written
+  // earlier in the same transaction is gone, and the savepoint the owned read opened no longer exists. A check that only asks "is the connection in a
+  // transaction?" would accept the value; the exact-name RELEASE cannot.
+  const reopenings: Array<[string, (f: Fixture) => void, boolean]> = [
+    ["rolled back by SQLite, not reopened", () => {}, false],
+    ["rolled back by SQLite, then reopened by a nested snapshot whose cleanup succeeded", f => { withOwnerSnapshots([f.shared], () => f.count()) }, false],
+    ["rolled back by SQLite, then reopened by a nested snapshot whose cleanup failed (the transaction is open again)", f => {
+      f.hooks.exec = sql => { if (sql.startsWith("ROLLBACK TO loom_owner_read")) throw nested() }
+      expect(thrown(() => withOwnerSnapshots([f.shared], () => { throw new Error("inner") }))).toBeInstanceOf(Error)
+      f.hooks.exec = undefined
+      expect(f.shared.inTransaction).toBe(true)
+    }, true],
+  ]
+  for (const [label, reopen, stillOpen] of reopenings) {
+    test(`${label}: no value, a confirmed end, nothing retired or contained, the rolled-back write is gone, and the next answer succeeds`, () => {
+      const f = open()
+      f.db.exec("CREATE TABLE auto_probe(id INTEGER PRIMARY KEY); INSERT INTO auto_probe(id) VALUES(1)")
+      f.trace.length = 0
+      let proof: { failure: unknown; openAfterFailure: boolean | undefined; explicitRollbacks: string[]; rowInsideBefore: number; openAtReturn?: boolean | undefined } | undefined
+      const error = thrown(() => f.store.ownerRead(() => {
+        f.count() // the snapshot's first read
+        f.shared.prepare("INSERT INTO auto_probe(id) VALUES(2)").run() // a write of this transaction, which SQLite will take back
+        const rowInsideBefore = (f.shared.prepare("SELECT count(*) AS n FROM auto_probe").get() as { n: number }).n
+        const failure = thrown(() => f.shared.prepare("INSERT OR ROLLBACK INTO auto_probe(id) VALUES(1)").run())
+        const seen = { failure, openAfterFailure: f.shared.inTransaction, explicitRollbacks: f.trace.filter(sql => /^ROLLBACK/.test(sql)), rowInsideBefore }
+        reopen(f)
+        proof = { ...seen, openAtReturn: f.shared.inTransaction }
+        return "a value read across two snapshots"
+      }))
+      // SQLite did it: a constraint error, no transaction afterwards, and not one ROLLBACK statement had been issued by anybody.
+      expect(proof).toBeDefined()
+      expect(proof!.failure).toBeInstanceOf(Error)
+      expect(String((proof!.failure as Error).message)).toMatch(/UNIQUE constraint failed: auto_probe\.id/)
+      expect(proof!.rowInsideBefore).toBe(2)
+      expect(proof!.openAfterFailure).toBe(false)
+      expect(proof!.explicitRollbacks).toEqual([])
+      expectFixed(error)
+      expect(f.shared.inTransaction).toBe(false)
+      const release = f.trace.find(sql => /^RELEASE loom_owner_txn_\d+$/.test(sql))
+      expect(release).toBe(f.trace[0]!.replace("SAVEPOINT", "RELEASE")) // the exact name was asked for, and SQLite had no such savepoint any more
+      expect(thrown(() => f.real.exec(release!))).toMatchObject({ message: expect.stringContaining("no such savepoint") })
+      // The fallback ROLLBACK is the owner's own, and it runs only when something is left open.
+      expect(f.trace.slice(f.trace.indexOf(release!) + 1).includes("ROLLBACK")).toBe(true)
+      expect(proof!.openAtReturn).toBe(stillOpen) // a reopened transaction is what the fallback ROLLBACK really ended; otherwise nothing was open at all
+      expect(f.containment.calls).toBe(0)
+      expect((f.shared.prepare("SELECT id FROM auto_probe ORDER BY id").all() as Array<{ id: number }>).map(row => row.id)).toEqual([1]) // the rolled-back row is gone
+      expect(checkpointBusy(f)).toBe(0)
+      expectUsable(f)
+    })
+  }
+})
+
+describe("a failed end that the fallback ROLLBACK confirms (ADR-016 Confirmation 7)", () => {
   test("RELEASE fails: no value, one ROLLBACK, closed, nothing retired or contained, the next answer succeeds", () => {
     const f = open()
     f.hooks.exec = sql => { if (sql.startsWith("RELEASE loom_owner_txn_")) throw nested() }
@@ -419,7 +473,7 @@ describe("a failed end that the fallback ROLLBACK confirms (ADR-016 Confirmation
   })
 })
 
-describe("an end that cannot be confirmed is contained once, by the Store (ADR-016 Confirmation 6)", () => {
+describe("an end that cannot be confirmed is contained once, by the Store (ADR-016 Confirmation 7)", () => {
   const states: Array<[string, () => boolean | undefined]> = [
     ["inTransaction stays true", () => true],
     ["inTransaction is undefined", () => undefined],

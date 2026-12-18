@@ -20,6 +20,7 @@ import { installSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE, sessionKeyId } f
 import { createSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
 import { createRootsCatalog, type RootsPage, type RootsSnapshot } from "../src/session-roots-catalog.js"
 import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
+import { withOwnerSnapshots } from "../src/semantic-reader.js"
 import { SessionWitness } from "../src/session-witness.js"
 import { Store, type RetirableSQL, type SQL } from "../src/store.js"
 import { DEFAULT_ROWS, rebuildSessions, type SessionRow } from "./helpers/placement-lookup-probe.js"
@@ -330,6 +331,55 @@ describe("decide: hPost, the probes and the decision run in ONE Store read snaps
     expect(inner).toBeInstanceOf(RangeError)
     expect(log.map(labelOf)).toEqual(["O", "S", "E"]) // the second call's own savepoint, hPost and RELEASE; nothing from the kept function
     free(s)
+  })
+
+  test("a transaction that SQLite itself rolled back inside the snapshot (a swallowed INSERT OR ROLLBACK that failed) is never released, reopened by a nested snapshot or not: no value, a confirmed end, nothing retired or latched, and the bridge answers again (ADR-016 Confirmation 6)", () => {
+    const reopenings: Array<[string, (conn: SQL) => void, boolean]> = [
+      ["not reopened", () => {}, false],
+      ["reopened by a nested snapshot whose cleanup succeeded", conn => { withOwnerSnapshots([conn], () => 1) }, false],
+      ["reopened by a nested snapshot whose cleanup failed, so a transaction is open again", conn => {
+        expect(thrownBy(() => withOwnerSnapshots([conn], () => { throw new Error("inner") }))).toBeInstanceOf(Error)
+        expect(conn.inTransaction).toBe(true)
+      }, true],
+    ]
+    for (const [label, reopen, stillOpen] of reopenings) {
+      const s = openStore()
+      s.db.exec("CREATE TABLE auto_probe(id INTEGER PRIMARY KEY); INSERT INTO auto_probe(id) VALUES(1)")
+      const log: string[] = []
+      let failCleanup = false, contained = 0
+      const conn = traced(s.connection, log, { before: sql => { if (failCleanup && sql.startsWith("ROLLBACK TO loom_owner_read")) throw new Error(CANARY) } })
+      const bridge = createRootsSourceBridge({ reader: () => undefined, projectID: PROJECT, key: () => KEY, store: conn, contain: () => { contained++; return s.store.containUnclosedTransaction() } })
+      let proof: { failure: unknown; openAfterFailure: boolean; explicitRollbacks: number; rowsBefore: number; openAtReturn?: boolean } | undefined
+      const error = thrownBy(() => bridge.source.decide(snapshot => {
+        conn.prepare("INSERT INTO auto_probe(id) VALUES(2)").run()
+        const rowsBefore = (conn.prepare("SELECT count(*) AS n FROM auto_probe").get() as { n: number }).n
+        const failure = thrownBy(() => conn.prepare("INSERT OR ROLLBACK INTO auto_probe(id) VALUES(1)").run())
+        proof = { failure, openAfterFailure: conn.inTransaction as boolean, explicitRollbacks: log.filter(entry => entry === "R").length, rowsBefore }
+        failCleanup = stillOpen
+        reopen(conn)
+        failCleanup = false
+        proof.openAtReturn = conn.inTransaction as boolean
+        return { hPost: snapshot.hPost }
+      }))
+      // SQLite did it: the constraint error, no transaction afterwards, and no ROLLBACK statement from anybody.
+      expect(proof, label).toBeDefined()
+      expect(String((proof!.failure as Error).message), label).toMatch(/UNIQUE constraint failed: auto_probe\.id/)
+      expect([proof!.rowsBefore, proof!.openAfterFailure, proof!.explicitRollbacks, proof!.openAtReturn], label).toEqual([2, false, 0, stillOpen])
+      // The decision's value is not returned.
+      expectFixed(error)
+      expect((error as Error).message, label).toBe("Session roots source: the Store snapshot did not close cleanly")
+      expect(s.db.inTransaction, label).toBe(false)
+      const open = log.find(entry => entry === "O"), end = log.indexOf("E")
+      expect(open, label).toBe("O")
+      expect(end, label).toBeGreaterThan(0) // the exact name was asked for (and SQLite had no such savepoint any more)
+      expect(log.slice(end + 1).includes("R"), label).toBe(true)
+      expect([contained, bridge.retired()], label).toEqual([0, false]) // a confirmed end retires and latches nothing
+      expect((s.db.query("SELECT id FROM auto_probe ORDER BY id").all() as Array<{ id: number }>).map(row => row.id), label).toEqual([1])
+      expect(freshView(s).busy, label).toBe(0)
+      log.length = 0
+      expect(bridge.source.decide(snapshot => snapshot.hPost), label).toBe(0) // and the next answer is served, in one clean owned read
+      expect(log.map(labelOf), label).toEqual(["O", "S", "E"])
+    }
   })
 
   test("an independent second writer cannot change what the snapshot reads, and is not blocked by it; its row is read by the next snapshot", () => {
