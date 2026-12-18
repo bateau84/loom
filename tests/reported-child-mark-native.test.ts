@@ -711,7 +711,9 @@ describe("W7 and the boundary: no progress subscription, one caller, no activati
     for (const file of sources.filter(file => file !== "src/session-mark-owner.ts")) expect(code(file), file).not.toMatch(/session-fingerprint-read/)
     // Deliberate pin update at the family union: the two read-only readers of the private rows (the Timeline projection and the family statistics
     // owner) import the mark module beside the capture module and the reported-child writer; the F3a owner binding imports the capture types.
-    expect(importers("session-lifetime-marks")).toEqual(["src/family-statistics.ts", "src/reported-child-mark.ts", "src/retained-timeline.ts", "src/session-mark-capture.ts"])
+    // Deliberate pin update at the F4 union: the isolated read-only reference reader (src/session-reference-marks.ts, ARS-024 section 7 inputs) is
+    // the third reader; tests/session-mark-capture-native.test.ts pins its import shape and that only the three isolated O2/O3 owners import it.
+    expect(importers("session-lifetime-marks")).toEqual(["src/family-statistics.ts", "src/reported-child-mark.ts", "src/retained-timeline.ts", "src/session-mark-capture.ts", "src/session-reference-marks.ts"])
     expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/session-mark-owner.ts", "src/store.ts"])
   })
 })

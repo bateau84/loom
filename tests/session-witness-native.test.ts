@@ -628,7 +628,11 @@ test("no tool, route, log or other module can reach the witness or its projectio
   expect(readFileSync(join(root, "src/session-witness-access.ts"), "utf8")).toMatch(/import type \{ AdmittedRow, SessionWitness \} from "\.\/session-witness\.js"/)
   expect(sources.filter(path => path !== "src/session-witness-access.ts" && /session-witness-access/.test(readFileSync(join(root, path), "utf8")))).toEqual([])
   const referencing = sources.filter(path => /sessionTimeline|sessionWitness|SessionWitness/.test(readFileSync(join(root, path), "utf8"))).sort()
-  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
+  // Deliberate pin update at the Timeline-owner union: `src/session-timeline-owner.ts` matches only through the SUBSTRING `sessionTimeline` of the
+  // base-selection and retained-projection methods it calls on EngineeringHistory (`sessionTimelineCandidates`, `sessionRetainedTimeline`,
+  // `sessionTimelineUnread`), never the witness's own `sessionTimeline`. It imports no witness module (the importers pin above and
+  // tests/session-timeline-owner-native.test.ts both hold that) and nothing imports it.
+  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-timeline-owner.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
   // The packaged entry and the listener reach the journal only through its closed `respond` seam.
   expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
   expect(readFileSync(join(root, "src/dashboard-listener.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline|session-witness/)
