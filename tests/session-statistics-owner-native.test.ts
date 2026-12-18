@@ -240,7 +240,13 @@ function world(options: Options) {
       if (result?.kind !== "issued") throw new Error("fixture: the registry did not issue")
       return result.handle
     },
-    read: (handle: unknown) => stats.read({ handle }),
+    /** The answer the owner handed to `send`. The owner must call `send` exactly once, and `read` must not settle before it did. */
+    read: async (handle: unknown): Promise<StatisticsAnswer> => {
+      const sent: StatisticsAnswer[] = []
+      await stats.read({ handle }, answer => { sent.push(answer) })
+      if (sent.length !== 1) throw new Error(`the owner called send ${sent.length} times`)
+      return sent[0]!
+    },
   }
   return w
 }
@@ -832,6 +838,85 @@ describe("failures, fallbacks and the active lifetime", () => {
       expect(await w.read(w.handleOf(FAMILY.root))).toEqual(UNAVAILABLE)
       expect(w.reports).toEqual([message])
     }
+  })
+})
+
+describe("ARS-025 section 12.9: the generation guard of the final snapshot and `send` are one synchronous turn", () => {
+  /** The answer another route would give in the first microtask after the guard: a new lifetime of `id` (T4), a real issuance through the real bridge and registry. */
+  function supersedeNext(w: World, rows: NativeRow[], id: string, log: string[]) {
+    queueMicrotask(() => { rows.find(row => row.id === id)!.created = created(rows.find(row => row.id === id)!) + 1; w.handleOf(id); log.push(`superseded:${id}`) })
+  }
+  /** The first time the owner's final snapshot asks whether a generation is still current (the statistics' own check, inside that snapshot) for a handle `which` accepts. */
+  function armAtGuard(w: World, which: (handle: string) => boolean, act: (handle: string) => void) {
+    const ask = w.registry.current.bind(w.registry)
+    let fired = false
+    w.registry.current = handle => { if (!fired && which(handle)) { fired = true; act(handle) } return ask(handle) }
+    return () => fired
+  }
+
+  test("X superseded by another route's answer in the first microtask after the guard: `send` already ran, with figures under a handle that was current when written", async () => {
+    const rows = familyRows()
+    const w = world({ rows })
+    w.load(FAMILY.root, 2)
+    const handle = w.handleOf(FAMILY.root)
+    const log: string[] = []
+    const fired = armAtGuard(w, h => h === handle, () => { log.push("guard"); supersedeNext(w, rows, FAMILY.root, log) })
+    let currentAtWrite: boolean | undefined, inTransactionAtWrite: boolean | undefined, sent: StatisticsAnswer | undefined
+    await w.stats.read({ handle }, answer => { log.push(`send:${answer.status}`); currentAtWrite = w.registry.current(handle); inTransactionAtWrite = w.owner.inTransaction === true; sent = answer })
+    expect(fired()).toBe(true)
+    expect(log, "the guard, then the write, and only then the other route's answer").toEqual(["guard", "send:ok", `superseded:${FAMILY.root}`])
+    expect(currentAtWrite).toBe(true)
+    expect(inTransactionAtWrite, "the owned read has ended and been confirmed before the write").toBe(false)
+    expect(counted(sent!).body.session.handle).toBe(handle)
+    expect(w.registry.current(handle), "the supersession really happened").toBe(false)
+    // The old handle now gets its own window's answer, never the new lifetime's figures.
+    expect(await w.read(handle)).toEqual({ status: "changed" })
+  })
+
+  test("control: a consumer that writes after the owner's Promise settles holds figures under a handle that is already superseded (the gap the hand-over closes)", async () => {
+    const rows = familyRows()
+    const w = world({ rows })
+    w.load(FAMILY.root, 2)
+    const handle = w.handleOf(FAMILY.root)
+    armAtGuard(w, h => h === handle, () => supersedeNext(w, rows, FAMILY.root, []))
+    expect((await w.read(handle)).status).toBe("ok") // what a route would hold after `await`, had the owner returned it
+    expect(w.registry.current(handle)).toBe(false)
+  })
+
+  test("a counted descendant superseded in the microtask after its guard check: the figures are sent first, under X's handle alone, and the descendant is superseded only afterwards (V27b)", async () => {
+    const rows = familyRows()
+    const w = world({ rows })
+    w.load(FAMILY.root, 2); w.load(FAMILY.kid, 3)
+    const handle = w.handleOf(FAMILY.root)
+    const log: string[] = []
+    let descendant = ""
+    const fired = armAtGuard(w, h => h !== handle && w.registry.resolve(h)?.id === FAMILY.kid, h => { descendant = h; log.push("guard"); supersedeNext(w, rows, FAMILY.kid, log) })
+    let currentAtWrite: boolean[] = [], sent: StatisticsAnswer | undefined
+    await w.stats.read({ handle }, answer => { log.push(`send:${answer.status}`); currentAtWrite = [w.registry.current(handle), w.registry.current(descendant)]; sent = answer })
+    expect(fired()).toBe(true)
+    expect(log).toEqual(["guard", "send:ok", `superseded:${FAMILY.kid}`])
+    expect(currentAtWrite, "X's handle and the descendant's were both current when written").toEqual([true, true])
+    expect(counted(sent!).tools.skill_loads, "the descendant's loads are in the figures: they were qualified by a guard that held").toBe(5)
+    expect([...JSON.stringify(sent).matchAll(HEX64)].map(match => match[0]), "no handle but X's leaves the owner").toEqual([handle])
+    expect(w.registry.current(descendant)).toBe(false)
+  })
+
+  test("`send` is called exactly once, even for a dependency that throws or an owner that ended; a `send` that throws is reported once and never retried", async () => {
+    const w = world({ rows: familyRows() })
+    w.load(FAMILY.root, 1)
+    const handle = w.handleOf(FAMILY.root)
+    const sent: string[] = []
+    await w.stats.read({ handle }, answer => { sent.push(answer.status) })
+    await w.stats.read({ handle: "nope" }, answer => { sent.push(answer.status) })
+    expect(sent).toEqual(["ok", "unavailable"])
+    let throwing = 0
+    await w.stats.read({ handle }, () => { throwing++; throw new Error(CANARY) })
+    expect(throwing).toBe(1)
+    expect(w.reports).toEqual([STATISTICS_FAILED_MESSAGE])
+    w.abort.abort()
+    const ended: StatisticsAnswer[] = []
+    await w.stats.read({ handle }, answer => { ended.push(answer) })
+    expect(ended).toEqual([UNAVAILABLE])
   })
 })
 

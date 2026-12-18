@@ -59,15 +59,25 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  * it is not admitted (refused or failed), `unavailable` for T6 or T7.
  *
  * Lifecycle. One registry, one `AbortSignal`, one owner instance key and one continuation table (bound `JOURNAL_CONTINUATION_BOUND`, oldest forgotten
- * first). A continuation is the stored position of one Session; it is revisitable (a retry after `interrupted`, or going back, reads the same position
- * again) and is never consumed. After the abort every call is `unavailable`, the table is dropped, an answer in flight is abandoned before it issues
- * a handle or stores a continuation. Nothing else outlives a call: no admission, evidence, reference, handle or title is kept between requests.
+ * first). A continuation is the stored position of one Session, bound to EXACTLY the request handle it was issued under (ARS-025 section 5, "Exact binding
+ * first"): it opens only with that handle, never with another handle of the same Session (another generation's, or a later one), and that is decided before
+ * any read, as step 1 of section 4.1 (`unavailable`), never as a loss, a `changed` or a fallback. It is revisitable (a retry after `interrupted`, or going
+ * back, reads the same position again) and is never consumed. After the abort every call is `unavailable`, the table is dropped, an answer in flight is
+ * abandoned before it issues a handle or stores a continuation. Nothing else outlives a call: no admission, evidence, reference, handle or title is kept
+ * between requests.
+ *
+ * Hand-over (ARS-025 section 12.9). The answer is not returned: it is given to the route's `send`, once, in the SAME synchronous turn as the release that
+ * decided it. For the released page that turn holds the projection's release table, its `GenerationGuard` checks (`callerCurrent` for X and `handleCurrent`
+ * for every handle the page names) and `remember`; no Promise resolution lies between those checks and `send`, so another route's issuance cannot supersede
+ * a generation between the guard and the write. Every other outcome is handed over the same way. `send` is the route's guarded block: it serializes and
+ * writes in that same turn. The owner ended before the block: `send` gets the unavailable answer (the route's existing abort handling may still decide
+ * not to write it). A throw from `send` is reported once as the fixed failure message and is not retried.
  *
  * Non-disclosure (OC-003). The answer is the projection's closed body: no native ID, record, cursor, fingerprint, key, slug, ledger position, digest
  * or count. A dependency failure is reported as ONE of two fixed messages (a failed read, or a broken contract of the projection), and nothing that was
  * thrown is read.
  *
- * Interface the accepting caller must supply (and nothing more):
+ * Interface the accepting caller must supply (and nothing more; `page` takes the route's `send`, see "Hand-over"):
  *   - `registry`      the owner's one registry; `source.decide` and the registry's `ledgerBoundary` come from one `createRootsSourceBridge`;
  *   - `inventory`     `NativeFamilyInventory`, for the one family read;
  *   - `get`, `isLocal` X's admission read and the owner's path check;
@@ -109,14 +119,18 @@ export type TimelineSource = Pick<RootsSource, "snapshot" | "decide"> & Readonly
  */
 export type TimelineRequest = Readonly<{ handle: unknown; continuation?: unknown; instanceContinuation?: true }>
 
+/** The route's guarded block of ARS-025 section 12.9: it serializes the answer and writes it in the turn it is called, and never awaits. */
+export type TimelineSend = (answer: TimelineAnswer) => void
+
 export interface RetainedTimelineOwner {
   /** True until the owner lifetime ends. Callers check it again when they write a response. */
   live(): boolean
   /**
-   * The projection's answer: `{ status: "page", body }`, or one of the four plain statuses. `journal-rule` is the journal owner's to answer (an O3 body
-   * or the unavailable body); every other status is a body of its own. This call never throws.
+   * Hands the projection's answer to `send`, exactly once, in the synchronous turn of the release that decided it (section 12.9): `{ status: "page", body }`,
+   * or one of the four plain statuses. `journal-rule` is the journal owner's to answer (an O3 body or the unavailable body); every other status is a body of
+   * its own. This call never rejects, and never calls `send` twice.
    */
-  page(request: TimelineRequest): Promise<TimelineAnswer>
+  page(request: TimelineRequest, send: TimelineSend): Promise<void>
 }
 
 export const TIMELINE_FAILED_MESSAGE = "Dashboard Session timeline read failed"
@@ -127,7 +141,8 @@ const CHANGED: TimelineAnswer = Object.freeze({ status: "changed" })
 const JOURNAL_RULE: TimelineAnswer = Object.freeze({ status: "journal-rule" })
 
 type BaseSelection = ReturnType<Projection["sessionTimelineCandidates"]>
-type Stored = Readonly<{ session: string; position: DispatchPosition }>
+/** A continuation: the position, and the one request handle it was issued under. The handle names the Session and its generation; nothing else is kept. */
+type Stored = Readonly<{ handle: string; position: DispatchPosition }>
 /** A native child that placement admitted, with what its snapshot said about it, before any handle exists. */
 type Child = Readonly<{ id: string; created: number; record: Readonly<Record<string, unknown>>; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>
 type Family =
@@ -165,9 +180,9 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   else signal.addEventListener("abort", () => continuations.clear(), { once: true })
 
   /** Called by the projection once, in the synchronous release that follows the abort check, so an abandoned answer never reaches it. */
-  const remember = (session: string) => (position: DispatchPosition): string => {
+  const remember = (handle: string) => (position: DispatchPosition): string => {
     const key = randomBytes(32).toString("hex")
-    continuations.set(key, { session, position })
+    continuations.set(key, { handle, position })
     if (continuations.size > JOURNAL_CONTINUATION_BOUND) continuations.delete(continuations.keys().next().value!)
     return key
   }
@@ -177,7 +192,6 @@ export function createRetainedTimelineOwner(deps: Readonly<{
    * thrown. A refusal is not a failure and reports nothing: a host `get` or path check that did not admit X, a placement source that is unavailable.
    */
   const diagnose = (message: string = TIMELINE_FAILED_MESSAGE) => { if (live()) deps.report(message) }
-  const failed = (message: string = TIMELINE_FAILED_MESSAGE): TimelineAnswer => { diagnose(message); return UNAVAILABLE }
   const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
     const known: RootsLookup | undefined = snapshot.lookups.get(id)
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
@@ -248,7 +262,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     return { status: "ok", results }
   }
 
-  async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined): Promise<TimelineAnswer> {
+  async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined, deliver: (answer: TimelineAnswer) => void): Promise<void> {
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
     const wantsRecipients = tracking && scope !== "instance" && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
@@ -259,15 +273,15 @@ export function createRetainedTimelineOwner(deps: Readonly<{
      * The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released
      * and no Store statement is run for it, whatever the reason X is not admitted, including a refused L0 snapshot (ADR-016).
      */
-    const stopped = (owner: { status: "failed" } | { status: "lost" }): TimelineAnswer => {
-      if (scope === "instance") return JOURNAL_RULE
+    const stopped = (owner: { status: "failed" } | { status: "lost" }): void => {
+      if (scope === "instance") return deliver(JOURNAL_RULE)
       const input: TimelineInput = {
         session: id, self: { handle, title: null }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking: false, fingerprints,
         child: () => undefined, reads: { owner, family: { status: "failed" }, lookups: { status: "failed" } }, generations,
         identity: () => { throw new RangeError("no member is read for a Session that is not admitted") }, entry: () => undefined,
         remember: () => { throw new RangeError("no page is released for a Session that is not admitted") },
       }
-      return history.sessionTimelineUnread(input)
+      return deliver(history.sessionTimelineUnread(input))
     }
 
     // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates come from ONE real Store read transaction, taken here before any await. It is the
@@ -300,15 +314,15 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     if (family.status === "ok") for (const child of family.children) reads.push({ id: child.id, created: child.created, ...child.lookup, observation: family.observation })
     let outcome: AnswerOutcome
     try { outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince })) } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
-    if (outcome.kind === "aborted") return UNAVAILABLE
+    if (outcome.kind === "aborted") return deliver(UNAVAILABLE)
     // I3b: reads of one ID conflict. Nothing was issued, so X's admission did not complete as an answer.
     if (outcome.kind === "unavailable") return stopped({ status: "failed" })
     const issuedX = outcome.byId.get(id)
     // Step 2: T6 or T7. The page retries.
-    if (issuedX === undefined || issuedX.kind !== "issued") return UNAVAILABLE
+    if (issuedX === undefined || issuedX.kind !== "issued") return deliver(UNAVAILABLE)
     // Step 3 (an O3 continuation and X admitted now) and step 4 (a superseded handle, or one this answer superseded: T4 always returns a NEW handle) are a
     // changed view; no handle is named.
-    if (scope === "instance" || issuedX.handle !== handle) return CHANGED
+    if (scope === "instance" || issuedX.handle !== handle) return deliver(CHANGED)
 
     // From here on, in this one synchronous step: the evidence of THIS issuance, and nothing older.
     const subject = subjectOf(issuedX.handle, id, x.lookup.cur)
@@ -335,9 +349,10 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     let lookups: LookupRead
     try { lookups = base !== undefined && familyRead.status === "ok" ? await readLookups(id, base) : { status: "ok", results: [] } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
 
-    // The release: ONE synchronous call, with the generation guard evaluated inside it. An answer abandoned by the abort stores nothing.
+    // The release: ONE synchronous call, with the generation guard evaluated inside it, and the hand-over to the route in the same turn (section 12.9). An
+    // answer abandoned by the abort stores nothing.
     signal.throwIfAborted()
-    return history.sessionRetainedTimeline({
+    return deliver(history.sessionRetainedTimeline({
       session: id, self: { handle, title: releasedTitle(x.record) }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking, fingerprints,
       ...(tracking ? { subject } : {}),
       child: child => subjects.get(child),
@@ -345,8 +360,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
       generations,
       identity: (member): SessionIdentity => ({ handle: member.handle!, title: titles.get(member.child) ?? null }),
       entry: fact => deps.entries.seal({ session: id, seq: fact.seq, record_id: fact.record_id, sha256: fact.sha256 }),
-      remember: remember(id),
-    })
+      remember: remember(handle),
+    }))
   }
 
   /**
@@ -362,29 +377,34 @@ export function createRetainedTimelineOwner(deps: Readonly<{
 
   return {
     live,
-    async page(request) {
-      if (!live()) return UNAVAILABLE
+    async page(request, send) {
+      /** The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. */
+      const deliver = (answer: TimelineAnswer): void => {
+        try { send(live() ? answer : UNAVAILABLE) } catch { diagnose() }
+      }
+      if (!live()) return deliver(UNAVAILABLE)
       const handle = request.handle
       const reference = typeof handle === "string" ? registry.resolve(handle) : undefined
       // Step 1: an unknown handle (malformed, never issued, another owner instance), after the abort included.
-      if (typeof handle !== "string" || reference === undefined) return UNAVAILABLE
+      if (typeof handle !== "string" || reference === undefined) return deliver(UNAVAILABLE)
       let after: DispatchPosition | undefined
       let scope: "first" | "retained" | "instance" = "first"
       if (request.instanceContinuation === true) scope = "instance"
       else if (request.continuation !== undefined) {
         const stored = typeof request.continuation === "string" ? continuations.get(request.continuation) : undefined
-        // Unknown or evicted, or the position of another Session: the same unavailable answer.
-        if (stored === undefined || stored.session !== reference.id) return UNAVAILABLE
+        // Step 1, before any read: unknown or evicted, or issued under another handle (another Session's, or another generation of this one): the same
+        // unavailable answer. Exact binding first (section 5): never a loss, a `changed` or a fallback.
+        if (stored === undefined || stored.handle !== handle) return deliver(UNAVAILABLE)
         scope = "retained"
         after = stored.position
       }
       try {
-        const result = await answer(handle, reference.id, scope, after)
-        return live() ? result : UNAVAILABLE
+        await answer(handle, reference.id, scope, after, deliver)
       } catch (error) {
         // An abort abandons the answer: not a failure, nothing reported. A broken input contract of the projection is the caller's bug, reported apart.
-        if (!live()) return UNAVAILABLE
-        return failed(error instanceof RangeError || error instanceof TypeError ? TIMELINE_CONTRACT_MESSAGE : TIMELINE_FAILED_MESSAGE)
+        if (!live()) return deliver(UNAVAILABLE)
+        diagnose(error instanceof RangeError || error instanceof TypeError ? TIMELINE_CONTRACT_MESSAGE : TIMELINE_FAILED_MESSAGE)
+        return deliver(UNAVAILABLE)
       }
     },
   }

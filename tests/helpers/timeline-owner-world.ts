@@ -10,7 +10,7 @@ import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
 import { createEntryHandles } from "../../src/session-catalog.js"
 import { installSessionMarkSchema, sessionKeyId } from "../../src/session-lifetime-marks.js"
 import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../../src/session-registry.js"
-import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineAnswer, type TimelinePage } from "../../src/session-timeline-owner.js"
+import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineAnswer, type TimelinePage, type TimelineRequest } from "../../src/session-timeline-owner.js"
 import { sqliteConnection } from "../../src/sqlite-connection.js"
 import { Store, type RetirableSQL } from "../../src/store.js"
 
@@ -45,6 +45,8 @@ export type Hooks = {
   batch?: (index: number, size: number) => void
   /** Runs inside the projection's base read L0, when it is called: after the boundary has been read and before the candidate scan. */
   l0?: () => void
+  /** Runs when the owner's registry is asked whether a generation is still current (the release's generation guard), before the registry answers. */
+  current?: (handle: string) => void
 }
 
 /** What every scripted dependency was asked, in order: the evidence that nothing was reused between requests. */
@@ -118,7 +120,8 @@ export class World {
       sessionTimelineUnread: (input: Parameters<typeof real.sessionTimelineUnread>[0]) => { this.unread.push(input); return real.sessionTimelineUnread(input) },
       sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
     }
-    const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) } }
+    const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) },
+      current: handle => { this.hooks.current?.(handle); return this.registry.current(handle) } }
     this.owner = createRetainedTimelineOwner({
       registry,
       inventory: createNativeFamilyInventory({ project: PROJECT, list: query => this.list(query), isLocal: async record => !this.hidden.has(record.id as string), signal: this.abort.signal }),
@@ -260,7 +263,14 @@ export class World {
     if (issued?.kind !== "issued") throw new Error("fixture: not issued")
     return issued.handle
   }
-  ask(handle: unknown, continuation?: unknown): Promise<TimelineAnswer> { return this.owner.page({ handle, ...(continuation === undefined ? {} : { continuation }) }) }
+  /** The answer the owner handed to `send` for one request. The owner must call `send` exactly once, and `page` must not settle before it did. */
+  async answer(request: TimelineRequest): Promise<TimelineAnswer> {
+    const sent: TimelineAnswer[] = []
+    await this.owner.page(request, answer => { sent.push(answer) })
+    if (sent.length !== 1) throw new Error(`the owner called send ${sent.length} times`)
+    return sent[0]!
+  }
+  ask(handle: unknown, continuation?: unknown): Promise<TimelineAnswer> { return this.answer({ handle, ...(continuation === undefined ? {} : { continuation }) }) }
   async page(handle: unknown, continuation?: unknown): Promise<TimelinePage> {
     const answer = await this.ask(handle, continuation)
     if (answer.status !== "page") throw new Error(`expected a page, got ${answer.status}`)
