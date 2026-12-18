@@ -21,6 +21,35 @@ const only = <T>(values: readonly T[]): T => { expect(values).toHaveLength(1); r
 const KEYS = { list: ["session", "tracking", "actions", "continuation"], action: ["handle", "title", "goal", "state", "ties", "plan"], plan: ["session", "tracking", "action", "plan"] }
 const tieLine = (action: { ties: Array<{ tie: string; attribution: string | null }> }) => action.ties.map(t => `${t.tie}=${t.attribution}`).join("+")
 
+// The list is ordered by creation time, then Action ID (a random UUID). The Store stamps `created_at` to the millisecond, so Actions made in one loop can share it and
+// then come back in an order no test can name. A case that names an order therefore states the times itself, and computes the expected order from those values alone.
+type Seeded = { id: string; title: string; at: string }
+/** `n` seconds after a fixed past instant, in the one ISO form the Store writes. */
+const instant = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString()
+/** An Action whose creation time is `at`: created through the Store, then stamped. */
+const createdAt = (f: ActionsWorld, title: string, at: string): Seeded => {
+  const action = f.w.store.create(title, "g", actor("ses_creator"))
+  expect(f.w.db.query("UPDATE actions SET data=json_set(data,'$.created_at',?) WHERE id=?").run(at, action.id).changes).toBe(1)
+  expect(f.w.store.action(action.id).created_at).toBe(at)
+  return { id: action.id, title, at }
+}
+/** The order the list owes: creation time, then Action ID by code unit. Computed from the seeded values, never from what the list returned. */
+const owed = (actions: readonly Seeded[]): Seeded[] =>
+  [...actions].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+/**
+ * `count` Actions named "Action 00", "Action 01", ... each tied to the viewer by `tie`, each with its own creation time except the last `tied`, which share one. With
+ * `count` = 50 + k and `tied` > k, the equal-time group straddles the page boundary: the 50th and 51st Actions of the owed order have the same time, so only the Action ID
+ * can say which of them ends the first page.
+ */
+function seedPaged(f: ActionsWorld, count: number, tied: number, tie: (actionId: string) => unknown): Seeded[] {
+  const distinct = count - tied
+  return Array.from({ length: count }, (_, i) => {
+    const action = createdAt(f, `Action ${String(i).padStart(2, "0")}`, instant(Math.min(i, distinct)))
+    tie(action.id)
+    return action
+  })
+}
+
 /** A Session V with one marked Action (tied by the Plan it saved), its reporters R (marked report) and U (unmarked report), and V's handle. */
 function standard(options: { tracking?: boolean; keyOn?: boolean; sealEntries?: boolean } = {}) {
   const f = openActionsWorld(options)
@@ -49,10 +78,14 @@ test("LIST: the closed bodies, each tie with its own label, an Action handle per
     expect(Object.keys(body)).toEqual(KEYS.list)
     expect(body).toMatchObject({ session: { handle }, tracking: true, continuation: null })
     expect(Object.keys(body.session)).toEqual(["handle"])
-    expect(body.actions.map((a: any) => `${a.title}:${tieLine(a)}`)).toEqual(["Fix cache expiry:activity=best-effort+plan-save=best-effort", "Regression coverage:activity=provisional"])
+    // The two Actions are created in one millisecond as often as not, so their order is the Action IDs' and not the test's: each is read by its title.
+    expect(body.actions).toHaveLength(2)
+    const byTitle = (title: string) => only<any>(body.actions.filter((a: any) => a.title === title))
+    expect(tieLine(byTitle("Fix cache expiry"))).toBe("activity=best-effort+plan-save=best-effort")
+    expect(tieLine(byTitle("Regression coverage"))).toBe("activity=provisional")
     for (const a of body.actions) { expect(Object.keys(a)).toEqual(KEYS.action); for (const t of a.ties) expect(Object.keys(t)).toEqual(["tie", "attribution"]) }
-    expect(body.actions[0].plan).toEqual({ state: "saved", revision: 1 })
-    expect(body.actions[1].plan).toEqual({ state: "none" })
+    expect(byTitle("Fix cache expiry").plan).toEqual({ state: "saved", revision: 1 })
+    expect(byTitle("Regression coverage").plan).toEqual({ state: "none" })
     // 64 lowercase hex Action handles, never an Action ID; the same list names the same handles; no native or ledger identity anywhere.
     for (const a of body.actions) expect(a.handle).toMatch(/^[0-9a-f]{64}$/)
     expect(f.list(handle).body.actions.map((a: any) => a.handle)).toEqual(body.actions.map((a: any) => a.handle))
@@ -109,23 +142,30 @@ test("LIST: a continuation opens only with the exact Session handle it was issue
     f.session(V)
     const A = f.fp(V), B = lifetime(V, "slug-b", 200)
     const old = f.issue(V)
-    for (let i = 0; i < 52; i++) explicit(f, V, f.w.store.create(`Action ${String(i).padStart(2, "0")}`, "g", actor("ses_creator")).id, A)
+    // 52 Actions; the last six share one creation time, so the 50th and 51st are tied and the page boundary falls inside that group.
+    const order = owed(seedPaged(f, 52, 6, id => explicit(f, V, id, A)))
+    expect(order[49]!.at).toBe(order[50]!.at)
     f.replace(V, "slug-b", 200)
     const current = f.issue(V)
     for (let i = 0; i < 2; i++) explicit(f, V, f.w.store.create(`Later ${i}`, "g", actor("ses_creator")).id, B)
+    const titles = (body: any) => body.actions.map((a: any) => a.title)
     const first = f.list(old).body
     expect(first.actions).toHaveLength(50)
     expect(first.continuation).toMatch(/^[0-9a-f]{64}$/)
     const second = f.list(old, first.continuation).body
-    expect(second.actions.map((a: any) => a.title)).toEqual(["Action 50", "Action 51"])
     expect(second.continuation).toBeNull()
+    // Both pages in the owed order, whichever Action ID ends the tied group's first part: every Action once, none twice, none missing.
+    expect(titles(first)).toEqual(order.slice(0, 50).map(a => a.title))
+    expect(titles(second)).toEqual(order.slice(50).map(a => a.title))
+    expect([...titles(first), ...titles(second)]).toEqual(order.map(a => a.title))
+    expect(new Set([...first.actions, ...second.actions].map((a: any) => a.handle)).size).toBe(52)
     // The same Session under another handle, a token nobody issued and a non-string token: unavailable, before any statement.
     f.hooked.trace.length = 0
     for (const bad of [{ handle: current, continuation: first.continuation }, { handle: old, continuation: "f".repeat(64) }, { handle: old, continuation: 7 }, { handle: old, continuation: { token: first.continuation } }]) {
       expect(f.owner.list(bad.handle, bad.continuation)).toBe(UNAVAILABLE)
     }
     expect(f.hooked.trace).toEqual([])
-    expect(f.list(old, first.continuation).body.actions).toHaveLength(2) // the token is revisitable
+    expect(titles(f.list(old, first.continuation).body)).toEqual(titles(second)) // the token is revisitable, and gives the same page
   } finally { f.close() }
 }, 30000)
 
@@ -619,13 +659,25 @@ test("LIST: the continuation table keeps ACTIONS_CONTINUATION_BOUND tokens and a
   const f = openActionsWorld()
   try {
     f.session(V)
-    for (let i = 0; i < 51; i++) unmarked(f, V, f.w.store.create(`Action ${String(i).padStart(2, "0")}`, "g", actor("ses_creator")).id)
+    // 51 Actions whose last six share one creation time: the 50th and 51st are tied, so which Action is the second page's one is the Action IDs' to say.
+    const order = owed(seedPaged(f, 51, 6, id => unmarked(f, V, id)))
+    expect(order[49]!.at).toBe(order[50]!.at)
     const handle = f.issue(V)
-    const tokens = Array.from({ length: ACTIONS_CONTINUATION_BOUND + 1 }, () => f.list(handle).body.continuation as string)
+    const titles = (body: any) => body.actions.map((a: any) => a.title)
+    const pages = Array.from({ length: ACTIONS_CONTINUATION_BOUND + 1 }, () => f.list(handle).body)
+    for (const page of pages) expect(titles(page)).toEqual(order.slice(0, 50).map(a => a.title))
+    const tokens = pages.map(page => page.continuation as string)
     expect(new Set(tokens).size).toBe(tokens.length)
+    // One more token than the table keeps: the oldest is gone, with no statement made, and the next-oldest and the newest each open the one Action left in the owed order.
+    f.hooked.trace.length = 0
     expect(f.owner.list(handle, tokens[0])).toBe(UNAVAILABLE)
-    expect(f.list(handle, tokens[1]).body.actions.map((a: any) => a.title)).toEqual(["Action 50"])
-    expect(f.list(handle, tokens.at(-1)).body.actions).toHaveLength(1)
+    expect(f.hooked.trace).toEqual([])
+    const left = [order[50]!.title]
+    for (const token of [tokens[1], tokens.at(-1)]) {
+      const last = f.list(handle, token).body
+      expect(titles(last)).toEqual(left)
+      expect(last.continuation).toBeNull()
+    }
   } finally { f.close() }
 }, 30000)
 
