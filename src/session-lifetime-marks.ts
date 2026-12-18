@@ -1,5 +1,5 @@
 /**
- * ADR-014 (79c8f60, previously a136c15) slice F3a, isolated preparation only: the two private tables, the focus invalidation triggers,
+ * ADR-014 (79c8f60; F3a is unchanged at e6a6cf9) slice F3a, isolated preparation only: the two private tables, the focus invalidation triggers,
  * key creation and transactional mark writes of sections 1, 2 and 3 (rules 3.2 and 3.3), including `ledger_hw` on Plan and focus marks.
  *
  * NOT CONNECTED. Nothing imports this module. The Store constructor does not call `installSessionMarkSchema`, no startup or live Store is
@@ -13,11 +13,14 @@
  * slug or a creation time. Failures are fixed codes. SQLite's own messages for the failures rethrown here name no value.
  *
  * Failure classes (ADR-014 rule 3.2):
- *  - optional: no capability or schema, key off, invalid input, a constraint, a bind error, a missing or changed subject, or a Plan or
- *    focus mark outside its write transaction. The mark is not written, the savepoint is rolled back and the record the caller is
- *    writing is kept;
+ *  - optional: no capability or schema, key off, invalid input, a constraint, a bind error, a missing or changed subject, a subject
+ *    written by another Session than the mark names, or a Plan or focus mark outside its write transaction. The mark is not written,
+ *    the savepoint is rolled back and the record the caller is writing is kept;
  *  - mandatory, unchanged: busy, I/O, full, corruption, read-only and every other SQLite or unknown failure is rethrown, so the whole
- *    write fails exactly as it would without tracking.
+ *    write fails exactly as it would without tracking;
+ *  - cleanup: undoing or closing a savepoint is part of the all-or-none promise. If it fails, an earlier insert of the group may still
+ *    stand in the caller's transaction, so the failure is never swallowed: `SessionMarkCleanupError` is thrown and the caller must roll
+ *    its transaction back. The one exception is a transaction SQLite already ended (for example when full), which leaves nothing behind.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { uid } from "./model.js"
@@ -105,12 +108,42 @@ function isLocalTrackingFailure(error: unknown): boolean {
   if (primary === undefined) return error instanceof TypeError
   return primary === SQLITE_ERROR || primary === SQLITE_CONSTRAINT
 }
-/** Cleanup after a failure must never replace the failure being reported. SQLite may already have rolled the transaction back (for example when full). */
-function bestEffort(db: SQL, statement: string): void {
-  try { db.exec(statement) } catch { /* the original failure is the one that matters */ }
+/**
+ * Thrown when undoing or closing a savepoint (or a transaction this module began) failed. A mark group may then be partly written inside
+ * the caller's transaction, so the caller must roll that transaction back. The message is fixed; `cause` is the SQLite failure of the
+ * cleanup statement and `original` the failure that made the cleanup necessary, if any. Neither names a stored value.
+ */
+export class SessionMarkCleanupError extends Error {
+  readonly code = "SESSION_MARK_CLEANUP_FAILED"
+  readonly original?: unknown
+  constructor(cleanup: unknown, original?: unknown) {
+    super("Session mark cleanup failed; roll the transaction back", { cause: cleanup })
+    this.name = "SessionMarkCleanupError"
+    if (original !== undefined) this.original = original
+  }
 }
-const rollbackSavepoint = (db: SQL, name: string) => bestEffort(db, `ROLLBACK TO ${name}`)
-const releaseSavepoint = (db: SQL, name: string) => bestEffort(db, `RELEASE ${name}`)
+/**
+ * Undoes and closes one savepoint. Never suppresses a failure. A transaction that SQLite itself already ended (full, I/O) took the
+ * savepoint and every partial insert with it, so there is nothing to clean; that is only acceptable when the caller is about to
+ * rethrow a mandatory failure (`endedIsFailure` false). For an optional skip the caller's record must survive, so an ended
+ * transaction is a failure there.
+ */
+function unwindSavepoint(db: SQL, name: string, original: unknown, endedIsFailure: boolean): void {
+  if (db.inTransaction === false) {
+    if (endedIsFailure) throw new SessionMarkCleanupError(new Error("transaction ended"), original)
+    return
+  }
+  try {
+    db.exec(`ROLLBACK TO ${name}`)
+    db.exec(`RELEASE ${name}`)
+  } catch (cleanup) { throw new SessionMarkCleanupError(cleanup, original) }
+}
+/** Rolls back a transaction this module began. A failure other than an already-ended transaction is thrown, never swallowed. */
+function rollbackOwnTransaction(db: SQL, original: unknown): void {
+  try { db.exec("ROLLBACK") } catch (cleanup) {
+    if (db.inTransaction !== false) throw new SessionMarkCleanupError(cleanup, original)
+  }
+}
 
 // ---- schema -------------------------------------------------------------------------------------------------------------------------
 
@@ -141,12 +174,18 @@ export function inspectSessionMarkSchema(db: SQL): SessionMarkSchemaState {
 /**
  * Creates the two tables and three triggers, all or nothing, with `IF NOT EXISTS` and no `user_version` change (section 1). It runs
  * inside the caller's transaction when there is one (the Store constructor's single `BEGIN IMMEDIATE`) and otherwise in its own, through
- * a savepoint. A missing object is created; an existing object is never altered, dropped or rewritten: a mismatch is reported as
- * `defective`, not repaired. Creating a missing trigger over an existing mark table also drops every focus mark (see below). A local DDL
- * failure leaves the Store as it was and also reports `defective`. Mandatory failures (busy, I/O, full, corruption) are rethrown.
+ * a savepoint. A missing object is created; an existing object is never altered, dropped or rewritten.
+ *
+ * The result is validated against the exact definitions **before** the savepoint is released. If anything differs, for example an
+ * existing `session_lifetime_mark` that lacks `subject_id`, over which a new trigger would be created and would then break every
+ * writer's ordinary focus write, the whole installation is rolled back and `defective` is returned: the Store is exactly as it was.
+ * A local DDL failure does the same. Creating a missing trigger over an intact mark table also drops every focus mark (see below).
+ * Mandatory failures (busy, I/O, full, corruption) are rethrown, and so is a failed rollback or release
+ * (`SessionMarkCleanupError`).
  */
 export function installSessionMarkSchema(db: SQL): "intact" | "defective" {
   db.exec(`SAVEPOINT ${SAVEPOINT_SCHEMA}`)
+  let failed = false, failure: unknown, verdict: SessionMarkSchemaState = "defective"
   try {
     const existing = new Set((db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'").all() as { name: string }[]).map(row => row.name))
     for (const definition of SESSION_MARK_DEFINITIONS) db.exec(withIfNotExists(definition.sql))
@@ -155,14 +194,20 @@ export function installSessionMarkSchema(db: SQL): "intact" | "defective" {
     // safe (rule 3.3), so every focus mark is dropped when a trigger had to be created over an existing mark table.
     const created = SESSION_MARK_DEFINITIONS.filter(definition => definition.type === "trigger" && !existing.has(definition.name))
     if (created.length > 0 && existing.has(SESSION_LIFETIME_MARK_TABLE)) db.exec(`DELETE FROM ${SESSION_LIFETIME_MARK_TABLE} WHERE subject='focus'`)
-    db.exec(`RELEASE ${SAVEPOINT_SCHEMA}`)
-  } catch (error) {
-    rollbackSavepoint(db, SAVEPOINT_SCHEMA)
-    releaseSavepoint(db, SAVEPOINT_SCHEMA)
+    verdict = inspectSessionMarkSchema(db) // Inside the savepoint: what is about to be released is what was checked.
+  } catch (error) { failed = true; failure = error }
+  schemaChecked.delete(db) // The schema generation may have moved and moved back; never trust an earlier answer.
+  if (failed || verdict !== "intact") {
+    unwindSavepoint(db, SAVEPOINT_SCHEMA, failure, false)
+    if (!failed || isLocalTrackingFailure(failure)) return "defective"
+    throw failure
+  }
+  try { db.exec(`RELEASE ${SAVEPOINT_SCHEMA}`) } catch (error) {
+    unwindSavepoint(db, SAVEPOINT_SCHEMA, error, false)
     if (isLocalTrackingFailure(error)) return "defective"
     throw error
   }
-  return inspectSessionMarkSchema(db) === "intact" ? "intact" : "defective"
+  return "intact"
 }
 
 const schemaChecked = new WeakMap<SQL, { generation: number; state: SessionMarkSchemaState }>()
@@ -195,7 +240,7 @@ const isBytes = (value: unknown, length: number): value is Uint8Array => value i
  * Creates the one key row when it is missing, and loads it. ADR-014 section 1: the creating process does so when its reader is first
  * bound, in its **own** `BEGIN IMMEDIATE` (`INSERT OR IGNORE`, then `SELECT`), never nested in another Store transaction, so two
  * processes agree on one key. Every failure is optional: it turns fingerprints off for this process and never throws or touches a record
- * write. A stored row whose `key_id` is not the HMAC of its key is `key-invalid`: it is never repaired or replaced (there is no
+ * write; the single exception is a rollback of its own transaction that fails and leaves it open (`SessionMarkCleanupError`). A stored row whose `key_id` is not the HMAC of its key is `key-invalid`: it is never repaired or replaced (there is no
  * rotation), so older marks stay incomparable rather than different. The returned arrays are copies the caller owns and should zero.
  */
 export function ensureSessionFingerprintKey(db: SQL): SessionKeyResult {
@@ -217,7 +262,7 @@ export function ensureSessionFingerprintKey(db: SQL): SessionKeyResult {
     if (!timingSafeEqual(expected, row.key_id)) return { status: "off", reason: "key-invalid" }
     return { status: "ready", key: Uint8Array.from(row.key), keyId: expected }
   } catch (error) {
-    if (began) bestEffort(db, "ROLLBACK")
+    if (began) rollbackOwnTransaction(db, error)
     return { status: "off", reason: sqlitePrimaryCode(error) === SQLITE_BUSY ? "busy" : "storage-error" }
   }
 }
@@ -247,7 +292,7 @@ export type SessionMarkInput = Readonly<{
  * writer never supplies it: `writeSessionMarks` reads it in the writing transaction.
  */
 export type SessionMark = SessionMarkInput & Readonly<{ ledgerHw: number | null }>
-export type MarkSkipReason = "invalid-mark" | "schema-unavailable" | "subject-missing" | "not-in-transaction" | "constraint" | "bind"
+export type MarkSkipReason = "invalid-mark" | "schema-unavailable" | "subject-missing" | "session-mismatch" | "not-in-transaction" | "constraint" | "bind"
 export type MarkWriteResult = Readonly<{ status: "written"; count: number }> | Readonly<{ status: "skipped"; reason: MarkSkipReason }>
 
 /**
@@ -288,15 +333,27 @@ function validMark(mark: unknown, stored = false): mark is SessionMark {
   return false
 }
 
-/** The mark must describe a subject that exists now: a mark never outlives or precedes the row it describes. */
-function subjectExists(db: SQL, mark: SessionMarkInput): boolean {
-  if (mark.subject === "ledger") return !!db.prepare("SELECT 1 FROM ledger WHERE seq=?").get(mark.subjectId)
+/**
+ * The mark must describe a subject that exists now, and an `author` mark must name the Session that wrote that subject: the ledger row's
+ * `session_id`, the Plan revision's `saved_by.session_id`, or (for focus) the focus row's own Session. Reference, selection and copied
+ * marks name other Sessions by design and are only bound to the subject's existence. A subject that records no Session, or another one,
+ * is a mismatch: an author mark must never attribute a record to a Session that did not write it.
+ */
+function subjectCheck(db: SQL, mark: SessionMarkInput): "ok" | "subject-missing" | "session-mismatch" {
+  const author = mark.role === "author"
+  if (mark.subject === "ledger") {
+    const row = db.prepare("SELECT session_id FROM ledger WHERE seq=?").get(mark.subjectId) as { session_id?: unknown } | undefined
+    if (!row) return "subject-missing"
+    return author && row.session_id !== mark.sessionId ? "session-mismatch" : "ok"
+  }
   if (mark.subject === "plan") {
     const [revision, ...rest] = (mark.subjectId as string).split(":")
-    return !!db.prepare("SELECT 1 FROM plans WHERE action_id=? AND revision=?").get(rest.join(":"), Number(revision))
+    const row = db.prepare("SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.saved_by.session_id') END AS saved_by FROM plans WHERE action_id=? AND revision=?").get(rest.join(":"), Number(revision)) as { saved_by?: unknown } | undefined
+    if (!row) return "subject-missing"
+    return author && row.saved_by !== mark.sessionId ? "session-mismatch" : "ok"
   }
   // A cleared selection stores the JSON text `null` and has no mark (rule 3.3): only a live selection can be described.
-  return !!db.prepare("SELECT 1 FROM focus WHERE session_id=? AND data<>'null'").get(mark.subjectId)
+  return db.prepare("SELECT 1 FROM focus WHERE session_id=? AND data<>'null'").get(mark.subjectId) ? "ok" : "subject-missing"
 }
 
 /**
@@ -311,7 +368,8 @@ function subjectExists(db: SQL, mark: SessionMarkInput): boolean {
  * The caller must not insert ledger rows between the save and this call.
  *
  * Optional failures return `skipped` with a fixed reason and leave nothing behind; the caller keeps its record. Mandatory SQLite
- * failures are rethrown after the savepoint is rolled back as far as SQLite allows. Existing rows are never replaced. Call it once per
+ * failures are rethrown after the savepoint is rolled back. If the rollback or release itself fails, `SessionMarkCleanupError` is
+ * thrown instead, never a `skipped` result, and the caller must roll its transaction back. Existing rows are never replaced. Call it once per
  * group of marks that must stand or fall together; independent marks use separate calls. The F3b `reported-child` mark is refused.
  */
 export function writeSessionMarks(db: SQL, marks: readonly SessionMarkInput[]): MarkWriteResult {
@@ -322,9 +380,8 @@ export function writeSessionMarks(db: SQL, marks: readonly SessionMarkInput[]): 
   // Read before the savepoint: a savepoint opened in autocommit would itself start a transaction and hide that there was none.
   if (needsHighWater && db.inTransaction !== true) return { status: "skipped", reason: "not-in-transaction" }
   db.exec(`SAVEPOINT ${SAVEPOINT_MARKS}`)
-  const abandon = (reason: MarkSkipReason): MarkWriteResult => {
-    rollbackSavepoint(db, SAVEPOINT_MARKS)
-    releaseSavepoint(db, SAVEPOINT_MARKS)
+  const abandon = (reason: MarkSkipReason, original?: unknown): MarkWriteResult => {
+    unwindSavepoint(db, SAVEPOINT_MARKS, original, true) // Throws if it cannot: a partly written group must not look skipped.
     return { status: "skipped", reason }
   }
   try {
@@ -335,20 +392,21 @@ export function writeSessionMarks(db: SQL, marks: readonly SessionMarkInput[]): 
       if (typeof highWater !== "number" || !Number.isSafeInteger(highWater) || highWater < 0) return abandon("schema-unavailable")
     }
     for (const mark of marks) {
-      if (!subjectExists(db, mark)) return abandon("subject-missing")
+      const subject = subjectCheck(db, mark)
+      if (subject !== "ok") return abandon(subject)
       db.prepare(`INSERT INTO ${SESSION_LIFETIME_MARK_TABLE}(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES(?,?,?,?,?,?,?,?,?)`)
         .run(mark.subject, mark.subjectId, mark.role, mark.sessionId, mark.fp, mark.keyId, mark.kind, mark.basis, mark.subject === "ledger" ? null : highWater)
     }
     db.exec(`RELEASE ${SAVEPOINT_MARKS}`)
     return { status: "written", count: marks.length }
   } catch (error) {
+    if (error instanceof SessionMarkCleanupError) throw error
     if (!isLocalTrackingFailure(error)) {
-      rollbackSavepoint(db, SAVEPOINT_MARKS)
-      releaseSavepoint(db, SAVEPOINT_MARKS)
+      unwindSavepoint(db, SAVEPOINT_MARKS, error, false)
       throw error
     }
     const primary = sqlitePrimaryCode(error)
-    return abandon(primary === SQLITE_CONSTRAINT ? "constraint" : primary === undefined ? "bind" : "schema-unavailable")
+    return abandon(primary === SQLITE_CONSTRAINT ? "constraint" : primary === undefined ? "bind" : "schema-unavailable", error)
   }
 }
 

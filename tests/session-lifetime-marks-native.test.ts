@@ -8,10 +8,10 @@ import { sqliteConnection } from "../src/sqlite-connection.js"
 import { assertClassification, classificationAdmitted } from "../src/semantic-reader.js"
 import {
   SESSION_MARK_DEFINITIONS, SESSION_PRIVATE_TABLES, ensureSessionFingerprintKey, inspectSessionMarkSchema, installSessionMarkSchema,
-  planMarkSubjectId, readSessionMark, sessionKeyId, writeSessionMarks, type MarkSkipReason, type SessionMarkInput,
+  SessionMarkCleanupError, planMarkSubjectId, readSessionMark, sessionKeyId, writeSessionMarks, type MarkSkipReason, type SessionMarkInput,
 } from "../src/session-lifetime-marks.js"
 
-// ADR-014 (a136c15) F3 preparation. Every case uses real Store instances over disposable SQLite files, the real bun:sqlite adapter and the
+// ADR-014 (79c8f60; F3a unchanged at e6a6cf9) F3a preparation. Every case uses real Store instances over disposable SQLite files, the real bun:sqlite adapter and the
 // real Store write paths for focus and ledger rows. Marks and keys are synthetic. Failure injection fakes only an external SQLite failure
 // (I/O, corruption), never the module under test. Nothing here is wired: the Store constructor does not create the private objects.
 
@@ -802,12 +802,254 @@ test("every optional failure keeps the record it accompanies committed, for ledg
   } finally { g.close() }
 })
 
+// ---- release review of 4b3e8c5: validate before release, never swallow cleanup, bind authors ------------------------------------------------
+
+const ioFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_IOERR", errno: 10 })
+const fullFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_FULL", errno: 13 })
+const constraintFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_CONSTRAINT_CHECK", errno: 275 })
+/** The real connection with chosen statements failed. `insert` sees each mark INSERT (1-based) before it runs; `exec` sees every exec. */
+function faulty(f: Fixture, fault: { exec?: (statement: string) => void; insert?: (n: number) => void }): SQL {
+  let inserts = 0
+  return {
+    get inTransaction() { return f.connection.inTransaction },
+    exec: statement => { fault.exec?.(statement); return f.connection.exec(statement) },
+    prepare: statement => {
+      const real = f.connection.prepare(statement)
+      if (!statement.startsWith("INSERT INTO session_lifetime_mark")) return real
+      return { get: (...a) => real.get(...a), all: (...a) => real.all(...a), run: (...a) => { fault.insert?.(++inserts); return real.run(...a) } }
+    },
+  }
+}
+const cleanupError = (fn: () => unknown): SessionMarkCleanupError | undefined => {
+  try { fn() } catch (error) { if (error instanceof SessionMarkCleanupError) return error; throw error }
+  return undefined
+}
+
+test("an incompatible existing private object is never given triggers: install is rolled back whole and ordinary focus writes keep working", () => {
+  const damage: Array<[string, string[]]> = [
+    ["mark table without subject_id", ["CREATE TABLE session_lifetime_mark(subject TEXT, role TEXT)"]],
+    ["mark table with an extra column", ["CREATE TABLE session_lifetime_mark(subject TEXT NOT NULL, subject_id NOT NULL, role TEXT NOT NULL, session_id TEXT, fp BLOB, key_id BLOB, kind TEXT, basis TEXT, ledger_hw INTEGER, slug TEXT)"]],
+    ["foreign key table", ["CREATE TABLE session_fingerprint_key(x)"]],
+    ["altered trigger with the tables missing", ["CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN SELECT 1; END"]],
+  ]
+  for (const [label, statements] of damage) {
+    for (const inCallerTransaction of [false, true]) {
+      const f = open()
+      try {
+        const action = select(f, "A")
+        for (const statement of statements) f.db.exec(statement)
+        const before = schemaSnapshot(f)
+        const version = f.db.query("PRAGMA user_version").get()
+        if (inCallerTransaction) f.db.exec("BEGIN IMMEDIATE")
+        expect(installSessionMarkSchema(f.connection), label).toBe("defective")
+        expect(f.db.inTransaction, label).toBe(inCallerTransaction) // The caller's transaction is untouched; autocommit leaves none.
+        expect(schemaSnapshot(f), label).toEqual(before) // Not one table, index or trigger was kept: the Store is exactly as found.
+        if (inCallerTransaction) f.db.exec("COMMIT")
+        // The failure this prevents: a trigger over a table without subject_id fails every writer's focus write.
+        f.store.select("B", { action_id: action.id })
+        f.store.select("A", undefined)
+        f.store.select("A", { action_id: action.id })
+        f.store.observe(actor("A"), undefined, { phase: "after-defective-install" })
+        expect(rows(f, "SELECT session_id FROM focus ORDER BY session_id").map(r => r.session_id), label).toEqual(["A", "B"])
+        expect(f.db.query("PRAGMA user_version").get(), label).toEqual(version)
+        expect(inspectSessionMarkSchema(f.connection), label).toBe("defective")
+        expect(schemaSnapshot(f).filter(r => r.type === "trigger" && String(r.name).startsWith("session_lifetime_mark_focus_")).length, label).toBe(label.startsWith("altered") ? 1 : 0)
+      } finally { f.close() }
+    }
+  }
+})
+
+test("an older writer that is already open keeps its focus writes working across a rejected install", async () => {
+  const { Store: Old } = await import("./fixtures/historical-3f08da9/store.js")
+  const dir = mkdtempSync(join(tmpdir(), "loom-session-marks-rejected-"))
+  const path = join(dir, "ledger.sqlite")
+  try {
+    const oldDb = new Database(path)
+    const old = new Old(oldDb)
+    const action = old.create("Legacy", "Stored only", { session_id: "P", agent: "primary" })
+    const other = new Database(path)
+    other.exec("CREATE TABLE session_lifetime_mark(subject TEXT, role TEXT)")
+    expect(installSessionMarkSchema(sqliteConnection(other))).toBe("defective")
+    other.close(true)
+    old.select("Q", { action_id: action.id })
+    old.select("P", undefined)
+    old.select("P", { action_id: action.id })
+    expect((oldDb.query("SELECT count(*) AS n FROM focus").get() as { n: number }).n).toBe(2)
+    expect(oldDb.query("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger'").get()).toEqual({ n: 0 })
+    oldDb.close(true)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("a failed install rollback or release is thrown, not reported as defective, and the caller's rollback restores the Store", () => {
+  for (const failing of ["ROLLBACK TO", "RELEASE"]) {
+    const f = open()
+    try {
+      f.db.exec("CREATE TABLE session_lifetime_mark(subject TEXT, role TEXT)")
+      const before = schemaSnapshot(f)
+      f.db.exec("BEGIN IMMEDIATE")
+      const connection = faulty(f, { exec: statement => { if (statement.startsWith(failing)) throw ioFailure() } })
+      const thrown = cleanupError(() => installSessionMarkSchema(connection))
+      expect(thrown, failing).toBeInstanceOf(SessionMarkCleanupError)
+      expect(thrown!.code).toBe("SESSION_MARK_CLEANUP_FAILED")
+      expect(thrown!.message).toBe("Session mark cleanup failed; roll the transaction back")
+      expect((thrown!.cause as { code?: string }).code).toBe("SQLITE_IOERR")
+      if (failing === "ROLLBACK TO") expect(schemaSnapshot(f).length, failing).toBeGreaterThan(before.length) // The unreleased DDL is still pending: that is why it is thrown.
+      f.db.exec("ROLLBACK")
+      expect(schemaSnapshot(f), failing).toEqual(before)
+      expect(sqliteCode(() => f.store.select("A", undefined)), failing).toBeUndefined()
+    } finally { f.close() }
+  }
+})
+
+test("a mark group is never partly kept when its cleanup fails: the cleanup failure is thrown after one insert and the caller's rollback removes it", () => {
+  const cases: Array<[string, (n: number) => void, (statement: string) => void, string]> = [
+    ["optional failure after one insert, then ROLLBACK TO fails", n => { if (n === 2) throw constraintFailure() }, s => { if (s.startsWith("ROLLBACK TO")) throw ioFailure() }, "ROLLBACK TO"],
+    ["optional failure after one insert, then RELEASE fails", n => { if (n === 2) throw constraintFailure() }, s => { if (s.startsWith("RELEASE")) throw ioFailure() }, "RELEASE"],
+    ["mandatory failure after one insert, then ROLLBACK TO fails", n => { if (n === 2) throw ioFailure() }, s => { if (s.startsWith("ROLLBACK TO")) throw fullFailure() }, "ROLLBACK TO"],
+    ["mandatory failure after one insert, then RELEASE fails", n => { if (n === 2) throw ioFailure() }, s => { if (s.startsWith("RELEASE")) throw fullFailure() }, "RELEASE"],
+    ["the closing RELEASE of a complete group fails (an optional class), then the cleanup fails too", () => {}, (() => { let release = 0; return (s: string) => { if (s.startsWith("RELEASE") && ++release === 1) throw Object.assign(new Error("injected"), { code: "SQLITE_ERROR", errno: 1 }); if (s.startsWith("ROLLBACK TO")) throw ioFailure() } })(), "ROLLBACK TO"],
+  ]
+  for (const [label, insert, execFault, failing] of cases) {
+    const f = prepared()
+    try {
+      const cleanups: string[] = []
+      const exec = (statement: string) => { if (/^(ROLLBACK TO|RELEASE)/.test(statement)) cleanups.push(statement.split(" ")[0] === "RELEASE" ? "RELEASE" : "ROLLBACK TO"); execFault(statement) }
+      f.db.exec("BEGIN IMMEDIATE")
+      const record = f.store.observe(actor("A"), undefined, { phase: "caller-record" })
+      const seq = (f.db.query("SELECT seq FROM ledger WHERE id=?").get(record.id) as { seq: number }).seq
+      const group = [ledgerMark(seq, "author"), ledgerMark(seq, "ref:origin", { sessionId: "B" })]
+      const thrown = cleanupError(() => writeSessionMarks(faulty(f, { insert, exec }), group))
+      expect(thrown, label).toBeInstanceOf(SessionMarkCleanupError) // Never a `skipped` result and never the bare failure.
+      expect(String((thrown!.cause as { code?: string }).code), label).toMatch(/^SQLITE_(IOERR|FULL)$/)
+      if (failing === "ROLLBACK TO" && !label.startsWith("the closing")) expect(count(f), label).toBe(1) // The partial group really is there: the throw is what protects it.
+      expect(cleanups.filter(c => c === "ROLLBACK TO").length, label).toBe(1) // Cleanup is attempted once, not re-run on its own failure.
+      expect(f.db.inTransaction, label).toBe(true)
+      f.db.exec("ROLLBACK") // The caller's rollback takes the partial group and its own record away.
+      expect(count(f), label).toBe(0)
+      expect(rows(f, "SELECT id FROM ledger WHERE id=?", record.id), label).toEqual([])
+      expect(f.db.inTransaction, label).toBe(false)
+    } finally { f.close() }
+  }
+})
+
+test("a skip decided after one insert (missing subject, wrong author) that cannot be cleaned up is thrown once, not skipped or retried", () => {
+  for (const [label, second] of [["missing subject", (seq: number) => ledgerMark(seq + 50, "ref:origin", { sessionId: "B" })], ["wrong author", (seq: number) => ledgerMark(seq, "author", { sessionId: "B", fp: bytes(4) })]] as const) {
+    for (const failing of ["ROLLBACK TO", "RELEASE"]) {
+      const f = prepared()
+      try {
+        f.db.exec("BEGIN IMMEDIATE")
+        const record = f.store.observe(actor("A"), undefined, { phase: "caller-record" })
+        const seq = (f.db.query("SELECT seq FROM ledger WHERE id=?").get(record.id) as { seq: number }).seq
+        // The author mark of the first position is valid; the second position decides the skip only after the first was inserted.
+        const group = label === "wrong author" ? [ledgerMark(seq, "ref:origin", { sessionId: "B" }), second(seq)] : [ledgerMark(seq, "author"), second(seq)]
+        let attempts = 0
+        const thrown = cleanupError(() => writeSessionMarks(faulty(f, { exec: statement => { if (statement.startsWith("ROLLBACK TO")) attempts++; if (statement.startsWith(failing)) throw ioFailure() } }), group))
+        expect(thrown, `${label} ${failing}`).toBeInstanceOf(SessionMarkCleanupError)
+        expect(attempts, `${label} ${failing}`).toBe(1)
+        if (failing === "ROLLBACK TO") expect(count(f), `${label} ${failing}`).toBe(1) // The first mark really was left behind.
+        f.db.exec("ROLLBACK")
+        expect(count(f), `${label} ${failing}`).toBe(0)
+      } finally { f.close() }
+    }
+  }
+})
+
+test("a schema verdict cached for a generation that a rollback erased is not reused when a later install reaches the same generation", () => {
+  const f = open()
+  try {
+    const generation = () => (f.db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+    f.db.exec("BEGIN IMMEDIATE")
+    for (let i = 0; i < SESSION_MARK_DEFINITIONS.length; i++) f.db.exec(`CREATE TABLE unrelated_${i}(x)`)
+    const reached = generation()
+    expect(readSessionMark(f.connection, "focus", "A", "author")).toEqual({ status: "absent" }) // Caches "absent" for this generation.
+    f.db.exec("ROLLBACK") // The generation goes back; the cached answer names one that no longer exists.
+    expect(installSessionMarkSchema(f.connection)).toBe("intact")
+    expect(generation()).toBe(reached) // Precondition of the case: the install reached the very same generation number.
+    select(f, "A")
+    expect(txWrite(f, [focusMark("A")])).toEqual({ status: "written", count: 1 })
+  } finally { f.close() }
+})
+
+test("a transaction SQLite already ended is not a cleanup failure for a mandatory error, but is for an optional skip", () => {
+  const f = prepared()
+  try {
+    f.db.exec("BEGIN IMMEDIATE")
+    const record = f.store.observe(actor("A"), undefined, { phase: "full-record" })
+    const seq = (f.db.query("SELECT seq FROM ledger WHERE id=?").get(record.id) as { seq: number }).seq
+    const group = [ledgerMark(seq, "author"), ledgerMark(seq, "ref:origin", { sessionId: "B" })]
+    // SQLITE_FULL: SQLite has rolled the whole transaction back by the time the error is seen. The original failure is what the caller must see.
+    const ended = (failure: () => Error) => (n: number) => { if (n === 2) { f.db.exec("ROLLBACK"); throw failure() } }
+    expect(sqliteCode(() => writeSessionMarks(faulty(f, { insert: ended(fullFailure) }), group))).toBe("SQLITE_FULL")
+    expect(f.db.inTransaction).toBe(false)
+    expect(count(f)).toBe(0)
+    // An optional failure that finds its transaction gone has lost the caller's record, so it cannot be reported as a skipped mark.
+    f.db.exec("BEGIN IMMEDIATE")
+    const second = f.store.observe(actor("A"), undefined, { phase: "gone-record" })
+    const seq2 = (f.db.query("SELECT seq FROM ledger WHERE id=?").get(second.id) as { seq: number }).seq
+    const thrown = cleanupError(() => writeSessionMarks(faulty(f, { insert: ended(constraintFailure) }), [ledgerMark(seq2, "author"), ledgerMark(seq2, "ref:origin", { sessionId: "B" })]))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError)
+    expect(rows(f, "SELECT id FROM ledger WHERE id=?", second.id)).toEqual([])
+  } finally { f.close() }
+})
+
+test("a key transaction that cannot be rolled back is thrown, not left open behind an `off` result", () => {
+  const f = prepared()
+  try {
+    const connection = faulty(f, { exec: statement => { if (statement === "COMMIT") throw ioFailure(); if (statement === "ROLLBACK") throw ioFailure() } })
+    const thrown = cleanupError(() => ensureSessionFingerprintKey(connection))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError)
+    expect((thrown!.original as { code?: string }).code).toBe("SQLITE_IOERR")
+    expect(f.db.inTransaction).toBe(true) // Reported, not hidden: the caller knows it must roll back.
+    f.db.exec("ROLLBACK")
+    expect(count(f)).toBe(0)
+    expect(ensureSessionFingerprintKey(f.connection).status).toBe("ready") // And an ordinary failure still only turns the key off.
+    expect(ensureSessionFingerprintKey(faulty(f, { exec: statement => { if (statement === "BEGIN IMMEDIATE") throw ioFailure() } }))).toEqual({ status: "off", reason: "storage-error" })
+  } finally { f.close() }
+})
+
+test("an author mark must name the Session that wrote its subject: ledger session_id and Plan saved_by.session_id, missing or different is refused", () => {
+  const f = prepared()
+  try {
+    const seq = record(f, "A")
+    const action = f.store.create("Binding", "goal", actor("S"))
+    f.store.savePlan(action.id, 0, NODES, actor("S"))
+    const unsigned = f.store.create("Unsigned", "goal", actor("S"))
+    f.db.prepare("INSERT INTO plans(action_id,revision,data) VALUES(?,1,?)").run(unsigned.id, JSON.stringify({ revision: 1, nodes: NODES })) // No saved_by.
+    f.db.prepare("INSERT INTO plans(action_id,revision,data) VALUES(?,1,?)").run(f.store.create("Broken", "goal", actor("S")).id, "not json")
+    const broken = (f.db.query("SELECT action_id FROM plans WHERE data='not json'").get() as { action_id: string }).action_id
+    const mismatch = { status: "skipped", reason: "session-mismatch" } as const
+    // Ledger author: the row was written by A.
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq, "author", { sessionId: "B" })])).toEqual(mismatch)
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq, "author", { sessionId: "a" })])).toEqual(mismatch) // Exact comparison, no case folding.
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq, "author", { sessionId: "A" }), ledgerMark(seq, "ref:origin", { sessionId: "B" }), ledgerMark(seq, "selection", { sessionId: "B" })])).toEqual({ status: "written", count: 3 })
+    // A group with one wrong author is not partly written.
+    const seq2 = record(f, "A")
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq2, "ref:origin", { sessionId: "B" }), ledgerMark(seq2, "author", { sessionId: "B" })])).toEqual(mismatch)
+    expect(count(f, `subject_id=${seq2}`)).toBe(0)
+    // A missing row is a missing subject, not a mismatch.
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq2 + 50, "author", { sessionId: "A" })])).toEqual({ status: "skipped", reason: "subject-missing" })
+    // References are not bound to the writer: they name other Sessions, and only their subject must exist.
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq2, "ref:other", { sessionId: "Z" })])).toEqual({ status: "written", count: 1 })
+    expect(writeSessionMarks(f.connection, [ledgerMark(seq2 + 50, "ref:other", { sessionId: "Z" })])).toEqual({ status: "skipped", reason: "subject-missing" })
+    // Plan author: the revision was saved by S.
+    const plan = (id: string, session: string): SessionMarkInput => ({ ...planMark(planMarkSubjectId(id, 1), 6), sessionId: session })
+    expect(txWrite(f, [plan(action.id, "T")])).toEqual(mismatch)
+    expect(txWrite(f, [plan(unsigned.id, "S")])).toEqual(mismatch) // The revision names no Session.
+    expect(txWrite(f, [plan(broken, "S")])).toEqual(mismatch) // Unreadable data names none either.
+    expect(txWrite(f, [{ ...planMark(planMarkSubjectId(action.id, 9), 6) }])).toEqual({ status: "skipped", reason: "subject-missing" })
+    expect(count(f, "subject='plan'")).toBe(0)
+    expect(txWrite(f, [plan(action.id, "S")])).toEqual({ status: "written", count: 1 })
+    expect(f.db.inTransaction).toBe(false)
+  } finally { f.close() }
+})
+
 // ---- private handling -----------------------------------------------------------------------------------------------------------------------
 
 test("no function logs, and no result or error carries a key, fingerprint, Session identifier, slug or creation time", () => {
   const spies = [spyOn(console, "log"), spyOn(console, "info"), spyOn(console, "warn"), spyOn(console, "error"), spyOn(console, "debug"),
     spyOn(process.stdout, "write").mockImplementation(() => true), spyOn(process.stderr, "write").mockImplementation(() => true)]
   const f = prepared()
+  const unprepared = open() // A second, unprepared Store: its key request fails closed. Closed below with the first.
   try {
     const SLUG = "SLUG-SENTINEL-silver-falcon", CREATED = 1734480123456, SESSION = "SESSION-SENTINEL-1"
     select(f, SESSION)
@@ -823,7 +1065,7 @@ test("no function logs, and no result or error carries a key, fingerprint, Sessi
       writeSessionMarks(f.connection, [ledgerMark(seq + 9, "author", { sessionId: SESSION, fp })]), // Subject missing.
       writeSessionMarks(f.connection, [ledgerMark(0, "author", { sessionId: SESSION, fp })]), // Invalid.
       readSessionMark(f.connection, "ledger", seq, "ref:absent"),
-      installSessionMarkSchema(f.connection), inspectSessionMarkSchema(f.connection), ensureSessionFingerprintKey(open().connection),
+      installSessionMarkSchema(f.connection), inspectSessionMarkSchema(f.connection), ensureSessionFingerprintKey(unprepared.connection),
     ]
     const errors: string[] = []
     for (const thrown of [() => planMarkSubjectId("bad id", 1), () => planMarkSubjectId(SESSION, 0), () => sessionKeyId(new Uint8Array(3))]) {
@@ -839,5 +1081,5 @@ test("no function logs, and no result or error carries a key, fingerprint, Sessi
     expect(file.includes(Buffer.from(SLUG))).toBe(false)
     expect(file.includes(Buffer.from(String(CREATED)))).toBe(false)
     expect(SESSION_PRIVATE_TABLES).toEqual(["session_fingerprint_key", "session_lifetime_mark"])
-  } finally { for (const spy of spies) spy.mockRestore(); f.close() }
+  } finally { for (const spy of spies) spy.mockRestore(); unprepared.close(); f.close() }
 })
