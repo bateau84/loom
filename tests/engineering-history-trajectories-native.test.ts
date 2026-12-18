@@ -186,6 +186,10 @@ test("registered JSON, Markdown and HTML preserve focused trajectory identities,
   } finally { await fixture.close() }
 })
 
+// Of the 6.1-6.6 s this takes, about 3.7 s is building the 24,000-record fixture, about 2.3-2.6 s is the six measured registered-tool callbacks
+// (the QS-006 figures, recorded in `current` and untouched by the deadline) and teardown is under 0.2 s. That is past the runner's 5 s default.
+// The deadline is a hang detector, not a performance bound: it is about four to five times the slowest default-mode run seen and leaves room for
+// the optional baseline comparison, which adds a second host and nine more callbacks. The fixture is not scaled down and nothing it measures changes.
 test("24,000-record controlled trajectory measures actual selective callbacks and exact selected originals", async () => {
   const fixture = await engineeringTrajectoryFixture()
   let baselineHost: Host | undefined
@@ -264,4 +268,4 @@ test("24,000-record controlled trajectory measures actual selective callbacks an
     if (process.env.LOOM_HISTORY_MEASURE === "1") console.log("ENGINEERING_TRAJECTORY_MEASUREMENT " + JSON.stringify({ ...result,
       current: { ...current, steps: undefined }, baseline: baseline ? { ...baseline, steps: undefined } : null }))
   } finally { await baselineHost?.close(); await fixture.close() }
-})
+}, 30000)
