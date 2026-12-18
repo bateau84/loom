@@ -86,6 +86,28 @@ describe("one handle space across every Session-handle route", () => {
     expect((await w.post("/catalog/sessions", { continuation: 5 })).status).toBe(400)
   })
 
+  test("a continuation is any string or it is a 400: the word malformed is an unknown continuation like any other, on the roots, Timeline and Actions routes", async () => {
+    const w = await open()
+    family(w, { id: "ses_a", created: 1000, title: "Alpha" })
+    await w.claim("ses_a", "CLAIM-ONE")
+    const { handle } = (await w.post("/catalog/sessions", {})).json.rows[0]
+    const routes = [["/catalog/sessions", {}], ["/catalog/session/timeline", { handle }], ["/catalog/session/actions", { handle }]] as const
+    for (const [path, base] of routes) {
+      // Control: the route answers for this handle without a continuation, so the answers below come from an owner that was asked, not from a refused request.
+      const control = await w.post(path, base)
+      expect([path, control.status, control.text === UNAVAILABLE]).toEqual([path, 200, false])
+      // Every unknown string is the owners' one unavailable body: the literal word, its other spellings, and the empty string.
+      for (const continuation of ["malformed", "Malformed", "malformed ", "undefined", "a".repeat(64), ""]) {
+        const answer = await w.post(path, { ...base, continuation })
+        expect([path, continuation, answer.status, answer.text]).toEqual([path, continuation, 200, UNAVAILABLE])
+      }
+      // Anything that is not a string is the listener's 400, before any owner is asked.
+      for (const continuation of [5, null, true, ["malformed"], { malformed: true }]) {
+        expect([path, JSON.stringify(continuation), (await w.post(path, { ...base, continuation })).status]).toEqual([path, JSON.stringify(continuation), 400])
+      }
+    }
+  })
+
   test("until the placement reader binds, and for good when it never does, every route answers unavailable and the page is still served", async () => {
     const w = await open({ bind: "never" })
     family(w, { id: "ses_a", created: 1000, title: "Alpha" })
