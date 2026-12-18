@@ -8,6 +8,12 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Aligned [DS-004 witness eligibility](design-spec/ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced),
+  its [index](design-spec/index.md) and [SC-011](scenarios/sc-011-recover-journal-access.md)
+  with [BR-013](../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md).
+  With tracking off, eligible local activity stays readable without verified
+  attribution, but moved family targets stay unlinked. Tracking-on rules remain unchanged.
+
 - Clarified [instance-only navigation and exact return](design-spec/ds-004-loom-ltd-journal.md#instance-only-family-navigation-o3)
   in DS-004, its [index](design-spec/index.md) and [SC-011](scenarios/sc-011-recover-journal-access.md).
   Untimed witness links stay in Timeline. Accepted subject unavailability

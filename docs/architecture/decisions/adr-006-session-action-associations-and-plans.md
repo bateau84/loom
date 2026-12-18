@@ -156,6 +156,12 @@ linked or interpreted.
 
 ## Routes and wire
 
+> **Proposed amendment, review pending:** for handles issued by the Session
+> registry, [ARS-025 section 11](../spec/ars-025-family-dashboard-projection-and-wire.md)
+> adds `tracking`, a per-tie `attribution` and `action.attribution`, and
+> links Plan tasks only as fresh reporter controls (ARS-024 section 9). The
+> bodies below stay the current implemented wire until that integration.
+
 Both: `POST`, JSON body of at most 1 KiB, the ADR-004 gate and limits; every
 unavailability (forged, stale or foreign handle, ended owner, failed read) is
 `{"status":"unavailable"}` byte for byte; a malformed body that passed the

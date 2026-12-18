@@ -9,6 +9,9 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+**Update**: Operator choice A (`7a815ba3`) qualifies [BR-013 witness fallback](../requirements/learning-retrospectives/br-013-separate-session-generations.md#acceptance-criteria)
+with tracking off only. Updated the [reader index](index.md). Tracking-on V17b stands.
+
 **Update**: Operator adjustment `b5ac80ef` replaces absolute Identity B with
 [best-effort tracking](../requirements/learning-retrospectives/br-013-separate-session-generations.md).
 The [private fingerprint grant](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)

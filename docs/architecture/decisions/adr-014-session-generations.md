@@ -250,6 +250,15 @@ and no `learning.*` store changes.
 
 The primary key is (`subject`, `subject_id`, `role`).
 
+**Proposed index** ([ADR-017](adr-017-partial-direct-author-mark-index.md),
+on qualification branches only, not integrated). A fresh install would also create the non-unique,
+non-covering partial index `session_lifetime_mark_direct_author` on
+(`session_id`, `subject_id`), holding only direct ledger author marks.
+Schema inspection would then accept two intact shapes: the five objects
+above, or those five plus exactly that index. A five-object Store is
+never changed. The index is an access path only: it changes no row,
+order or rule in this section.
+
 **Rules by record.** The record kinds come from the static inventory of
 `168b104d` (`ses_d77256b41ffesYAwrSnoc5IRGl`).
 
@@ -717,7 +726,7 @@ No other join is allowed.
 | References | The referenced Session's current fingerprint | A link needs **matched**; otherwise no link and no reason, with the activity kept |
 | **Action ties: three separate bases** | Current fingerprint, or the token's lifetime | **Explicit**: an author mark with `basis = explicit`. **Implicit**: an author mark with `basis = implicit` **and** the record's selection mark. **Plan revision**: the saving author mark. Each basis is classified separately; every mark it needs must be matched. **Matched**: an established tie. **Unestablished**, which includes every legacy record and every record without marks: the historical Action and Plan navigation is **preserved** with its recorded context (`action_id`, `node_id`, Plan revision), labelled "Provisional · Session attribution not established". It is never asserted to belong to today's occupant, and it is never authority for a **new** tie or link (BR owner, X3; DS-004 `5922dc8a`). **Different**, a conflict or a live mismatch: excluded as a tie |
 | **O2** (valid issued token, until restart, including a superseded one) | The token's lifetime L, generation g and evidence (section 6) | No fresh placement and no native read. **Every tie shown must be independently eligible** under ADR-006's unchanged release rules ("Release block", "Independent exclusions"). Each tie on each basis (explicit, implicit, Plan revision, current selection) follows section 4, "Per item under a token": different or outside → excluded; inside and matched → attributed; inside otherwise → qualified. A superseded token still serves its own lifetime's items inside its bounds, and never anything after its retirement. **Missing marks alone never revoke O2**. Without evidence, marks attribute nothing and only live bounds apply (L9). A fresh reporter link needs current admission and a matched reference |
-| **O3** (witness fallback) | Each witnessed row's own occurrence binding (section 3.1) | The serving instance's witnessed rows only, without fresh admission. **The same per-item rule as O2**, using the row's binding and occurrence position: a binding to another lifetime → excluded; outside the token's bounds → excluded even when the binding equals L (`b5deb003`); inside and bound to L → shown; an unbound row inside → shown qualified when independently eligible under ADR-005 section B. **Missing marks alone never revoke O3**. There is no bare-ID continuity: only a token reaches O3. No title and no retained substitute |
+| **O3** (witness fallback) | Each witnessed row's own occurrence binding (section 3.1) | The serving instance's witnessed rows only, without fresh admission. **The same per-item rule as O2**, using the row's binding and occurrence position: a binding to another lifetime → excluded; outside the token's bounds → excluded even when the binding equals L (`b5deb003`); inside and bound to L → shown; an unbound row inside → shown qualified when independently eligible under ADR-005 section B. **Missing marks alone never revoke O3**. There is no bare-ID continuity: only a token reaches O3. No title and no retained substitute. ARS-024 sections 7.2 and 7.4 give the current per-row and link rules. **K on:** an unbound row under a null fingerprint is excluded (V17b), and witness family links need the target's own capture binding. **K off** (user decision `7a815ba3`): unbound rows inside the reference's live window are shown with attribution null; under a refused replacement with a different creation time they are excluded; links go only to targets freshly admitted in the same answer, so moved targets stay unlinked. This adds no capture read, no access and no retention |
 | Family membership (ADR-013) | — | **Native evidence only, decided once per answer**: the child row names X, is not a fork, and is admitted. Dispatch and reported-child marks are never family evidence |
 | Family notes | — | Every member of E(X) without a **usable** bound call gets a note, as ADR-013 rule 1 says. If X has a **known replacement**, notes stay, on their own native evidence, with the attribution qualification. They are never withheld because of dispatch |
 | Statistics (BR-012) | Each member's current fingerprint | Two partitions: **attributed** and **attribution not established**, kept separate from the U2 subtotal qualification. Different rows are excluded. If X, or a node reached in the walk, has a known replacement, the descendant join through that node is unsupported. The combined figures that depend on it become own-only with descendant coverage unknown, as for a Family A overflow, and no tally is claimed for it |
@@ -1042,7 +1051,10 @@ and no record is rewritten.
   older supported version accepts the triggers is verified in F3.
 - **L9:** an instance with K off (S0), a handle used without evidence, or
   unestablished mark bounds has no mark-based bounds.
-  Only live observations bound O2 and O3 there.
+  Only live observations bound O2 and O3 there. With K off, O3's unbound
+  witnessed rows inside those live bounds stay shown with attribution null,
+  and witness family links reach only targets freshly admitted in the same
+  answer (user decision `7a815ba3`; ARS-024 sections 7.2 and 7.4).
 - **L10:** a direct mark whose capture read preceded another lifetime's
   occupancy but committed after it reads, by `seq`, as contrary evidence.
   It then sets an upper bound early, and the earlier token withholds later
@@ -1341,10 +1353,29 @@ classification, routes or `recipientLifetime`.
            `ledger_semantic_*` objects and the classification table
            (`src/semantic-reader.ts:52`). The new tables and the `focus`
            triggers are outside both. That is static evidence only.
-         - **Reopen proof required** (owed; not yet written). Use a frozen
-           copy of `5d84e8b`'s Store and its local imports, byte-identical,
-           with recorded provenance, in the manner of the existing frozen
-           fixtures.
+         - **Reopen proof.** It uses a frozen copy of `5d84e8b`'s Store and
+           its local imports, byte-identical, with recorded provenance, in
+           the manner of the existing frozen fixtures. The steps below
+           state what it must show.
+           - **Met** in the scope of critic QA `caca5218`: result
+             `9a1cab7c` ran `bun test
+             ./tests/session-mark-install-native.test.ts` at `016bc3da`
+             (34 pass, 0 fail, 403 expectations). That covers the frozen
+             `5d84e8b` writer, plus the published `168b104d` Store as a
+             second version-compatible writer.
+           - **On the composition line**, the proof's commits are
+             present as patch-equivalent cherry-picks, not by ancestry:
+             `d91f90f`, `dd6225a` and `5441333` match `f616505`,
+             `d221803` and `016bc3da` by `git patch-id --stable`, and
+             `016bc3da` is not an ancestor of `74a96be` or `782a073`. The
+             test file and both fixtures are byte-identical at `016bc3da`,
+             `74a96be` and `782a073` (checked statically).
+           - **Not rerun on the composition.** The product code differs
+             only by `Store.ownerRead` and by comments, but `9a1cab7c`
+             remains a result for `016bc3da`. A composition that carries
+             neither set of commits must add the tests. The run on the
+             composition that is integrated is owed with that integration
+             (ARS-024 Confirmation, F3a row).
            1. The current build opens a v2 Store twice: once with the
               opt-in, which installs the objects and writes a focus mark,
               and once without it, as a control.
@@ -1419,7 +1450,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | Slice | Content | Status |
 | --- | --- | --- |
 | F1, F2 | As above | **Allowed** |
-| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above). QA `24d63d34`, a static review at `7411801`/`79d6c05`, found that holds 2 and 3 have the named tests they need: coverage only, not an independent execution. Hold 1 stays open for the reopen proof by the version-compatible earlier writer `5d84e8b` |
+| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above). QA `24d63d34`, a static review at `7411801`/`79d6c05`, found that holds 2 and 3 have the named tests they need: coverage only, not an independent execution. Critic QA `3a57df2c` then found holds 2 and 3 met at `35a03b8`, through a static review of the logs. Hold 1 is met in the scope of critic QA `caca5218`: result `9a1cab7c` at `016bc3da`, whose tests are carried on the composition line as the patch-equivalent `d91f90f`/`dd6225a`/`5441333`, not by ancestry. The run on the integrated composition is owed. Integration itself is still held by the ARS-024 gate |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
 | F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted for integration and the integration holds above are met. Its pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`), which approves the model only |
 | F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling). The capture side (registry instance, issuance at capture, witness binding, finish binding) is specified in ARS-024 section 14. Its gate is ARS-024 Confirmation, "Integration gate for F5": met and owed evidence, and the critic's integration decision still owed. The return, family identity and server issuance ride with F4 |
