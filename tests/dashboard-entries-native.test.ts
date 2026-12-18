@@ -27,7 +27,7 @@ function call(site: WitnessedJournal, session: string, agent: string, id: string
   return { started: started!, finished: finished! }
 }
 /** DS-004 "Isolated Part A": the fixed end of the coverage note, identical for every Session. */
-const DISPATCH_COVERAGE = "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
+const DISPATCH_COVERAGE = "Dispatch prompt unavailable. Return unavailable. Only calls finished in supported standalone runs can show a reported recipient. The match is best effort. Plugins can change the report. It does not prove delivery, execution or completion. Host outcomes describe tool calls, not whether the assigned work succeeded."
 const DISPATCH_START = "Tool call · Dispatch started"
 const observerOf = (site: WitnessedJournal) => { if (!observers.has(site)) observers.set(site, new Observer(site.store)); return observers.get(site)! }
 const hostEvent = (session: string, agent: string, id: string, tool: string) => ({ sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } })
@@ -407,8 +407,9 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     expect(entriesOf(tab).map((_, index) => buttonOf(tab, index) !== undefined)).toEqual(Array(50).fill(true))
     away(inventory, false)
     tab.click("more")
-    await until("changed", () => tab.dom.views()[0] === "changed")
-    expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
+    // The owner at this commit answers a continuation of the other scope with the unavailable body; the page ends the chain and says so (ARS-025 4.1).
+    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
+    expect(tab.dom.get("journal").children).toHaveLength(0)
   })
   // The page's list still names it; opening it now is the fallback: the witnessed facts (kind, time, agent), qualified without a reason.
   await moved(async (tab, inventory) => {
@@ -434,7 +435,8 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     await until("fallback", () => tab.dom.visible("scope-note") && entriesOf(tab).length === 50)
     away(inventory, true)
     tab.click("more")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
+    expect(tab.dom.get("journal").children).toHaveLength(0)
   })
 })
 
@@ -831,7 +833,7 @@ test("a journal is read on while it holds fewer facts than its bound, not for a 
   await withSite(nativeInventory(sessions(1)), async origin => {
     const tab = await openTab(origin, synthetic(origin, 2100))
     await openSession(tab, "Session 1", 1)
-    await reopen(tab, { through: last, ties: 1 })
+    await reopen(tab, { reached: 2100 })
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 2100)
     expect(timelinePosts(tab).length).toBeGreaterThanOrEqual(2100)
     expect(tab.dom.views()).toEqual(["session"])
@@ -840,21 +842,21 @@ test("a journal is read on while it holds fewer facts than its bound, not for a 
   await withSite(nativeInventory(sessions(1)), async origin => {
     const tab = await openTab(origin, synthetic(origin, 50, { emptyAt: 7 }))
     await openSession(tab, "Session 1", 1)
-    await reopen(tab, { through: new Date(Date.UTC(2026, 11, 1) + 40 * 60000).toISOString(), ties: 1 })
+    await reopen(tab, { reached: 41 })
     await until("changed", () => tab.dom.views()[0] === "changed")
     expect(timelinePosts(tab).length).toBeLessThan(20)
   })
-  // Equal times: the reader had read 3 entries that share one recorded time, as the state keeps them. A state that says more than the
-  // journal has (here 60,000, above the 50,000 the first candidate honoured) is a range that cannot be reached again, not one entry.
+  // The reader had read 3 entries that share one recorded time. A state that says more than the journal has (here 60,000) is a range that
+  // cannot be reached again, not one entry.
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
     for (let i = 0; i < 3; i++) claim(site, "ses_0", 0, `Same time ${i}`)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 3)
-    const through = (tab.history.state as { through: string }).through
-    expect((tab.history.state as { ties: number }).ties).toBe(3)
-    await reopen(tab, { through, ties: 3 })
+    // The history entry keeps only how many occurrences were loaded, a hint for how many pages to read again.
+    expect((tab.history.state as { reached: number }).reached).toBe(3)
+    await reopen(tab, { reached: 3 })
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 3)
-    await reopen(tab, { through, ties: 60000 })
+    await reopen(tab, { reached: 60000 })
     await until("changed", () => tab.dom.views()[0] === "changed")
   })
 })
@@ -993,9 +995,10 @@ test("a start already read says unknown until its finish is recorded: the next p
     expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown"])
     finish(site, "ses_0", "general", "p1", "subagent", 101) // Its finish pairs after the page was shown.
     tab.click("more")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    // The owner at this commit answers a changed continuation with the unavailable body: the chain ends, and nothing is appended to it.
+    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
     expect(tab.dom.get("journal").children).toHaveLength(0) // The stale control is gone, not kept above or appended to.
-    tab.click("restart")
+    tab.click("back")
     await until("fresh", () => tab.dom.views()[0] === "list")
     tab.open("Session 1")
     await until("fresh journal", () => entriesOf(tab).length === 50)

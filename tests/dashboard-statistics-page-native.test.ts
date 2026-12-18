@@ -2,7 +2,7 @@ import { test, expect, setSystemTime } from "bun:test"
 import { Observer } from "../src/context.js"
 import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import type { Actor } from "../src/model.js"
-import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, json, linksIn, loadRest, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -353,7 +353,7 @@ test("the records arrive without moving focus or what was focused, and the page 
     expect(tab.dom.active).toBe(heading)
     // The reader opens a child by its link; the child's records are still outstanding when focus lands on its heading, and their arrival does not move it.
     expect(posts(tab).length).toBe(1)
-    const child = tab.dom.get("children").descendants().find(node => node.tag === "a")!
+    const child = linksIn(tab, "children")[0]!
     child.focus()
     child.click()
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
@@ -392,7 +392,7 @@ const held = (origin: string, gate: Array<() => void>, only?: () => boolean): In
 }
 const release = (gate: Array<() => void>) => gate.splice(0).forEach(open => open())
 const statsLink = (tab: Tab, label: string) => tab.dom.get("stats-members").descendants().find(node => node.tag === "a" && titleOf(node) === label)!
-const familyLink = (tab: Tab, label: string) => tab.dom.get("children").descendants().find(node => node.tag === "a" && titleOf(node) === label)!
+const familyLink = (tab: Tab, label: string) => linksIn(tab, "children").find(node => titleOf(node) === label)!
 
 test("a child in the records opens its own journal, and the way back returns to the link in the records, not to the Child Sessions link", async () => {
   await withSite(nativeInventory(SESSIONS), async (origin, site) => {
@@ -593,6 +593,7 @@ test("navigating while the records of a return are still being read leaves focus
     crowd(site); family(site)
     const gate: Array<() => void> = [], hold = { on: false }
     const { tab } = await deepReturn(origin, site, gate, hold)
+    await loadRest(tab) // The bridge's family notes come with the last page.
     familyLink(tab, "Session 3").click()
     await until("Session 3", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     hold.on = false
@@ -696,7 +697,7 @@ test("a Session the page no longer trusts leaves none of its records on the page
     const tab = await openTab(origin, path => bad && path === "/catalog/session/timeline" ? json({ status: "ok", surprise: true }) : undefined)
     await openSession(tab, "Session 1")
     await loaded(tab)
-    tab.dom.get("children").descendants().find(node => node.tag === "a")!.click()
+    linksIn(tab, "children")[0]!.click()
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     await loaded(tab)
     expect(members(tab).length).toBe(1)

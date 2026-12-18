@@ -333,7 +333,7 @@ test("a Plan revised since the list was read is the changed view, never a splice
     expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.active()).toBe("h-changed")
     expect(tab.history.index).toBe(1) // No Plan entry was made for a view that was never shown.
-    expect(tab.dom.all().join("\n")).not.toMatch(/First revision task|Second revision task|Only/)
+    expect(tab.dom.all().join("\n")).not.toMatch(/First revision task|Second revision task|(^|\n)Only(\n|$)/)
     tab.click("restart"); await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 1)
     tab.open("Session 1"); await until("session", () => tab.dom.views()[0] === "session")
     tab.click("go-plan"); await until("current revision", () => showingPlans(tab) && taskNames(tab).length === 1)

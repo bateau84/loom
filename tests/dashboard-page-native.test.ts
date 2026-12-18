@@ -41,7 +41,7 @@ test("every control is a native button or link in reading order, with no web app
     const html = await (await fetch(`${origin}/`)).text()
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
-    expect(buttons).toEqual(["browse", "prev", "next", "more-actions", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
+    expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "more-actions", "timeline-notice-action", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
     expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
@@ -320,7 +320,7 @@ test("confirmed empty, unreadable and unreachable are different states, each wit
   const inventory = nativeInventory([])
   await withSite(inventory, async origin => {
     const tab = await openTab(origin)
-    await until("empty", () => tab.dom.text("coverage").includes("No Sessions found in this project"))
+    await until("empty", () => tab.dom.text("coverage").includes("No top-level Sessions to show"))
     expect(tab.dom.views()).toEqual(["list"])
     // The catalog cannot be read: not "no Sessions".
     inventory.state.fail = true
@@ -514,7 +514,8 @@ const DISPATCH_START = "Tool call · Dispatch started"
 const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
   "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
   "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
-  "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
+  "Dispatch prompt unavailable. Return unavailable. Only calls finished in supported standalone runs can show a reported recipient. The match is best effort. " +
+  "Plugins can change the report. It does not prove delivery, execution or completion. Host outcomes describe tool calls, not whether the assigned work succeeded."
 
 /**
  * A crafted answer for the Session the page asked about (the page's own wire checks are under test). It is the fallback form
@@ -524,7 +525,20 @@ const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project
 const crafted = (title: string, extra: Record<string, unknown> | ((request: { handle: string; continuation?: string }) => Record<string, unknown>)): Intercept => (path, body) => {
   if (path !== "/catalog/session/timeline") return
   const request = JSON.parse(body) as { handle: string; continuation?: string }
-  return json({ session: { handle: request.handle, title }, scope: "this-instance", parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
+  // A witnessed body names no title (ARS-025 4.2): "title" is the Session's name in the test, not in the wire.
+  void title
+  const answer: Record<string, any> = { session: { handle: request.handle, title: null }, scope: "this-instance", tracking: false, parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) }
+  // A witnessed fact carries its attribution, null without tracking: the tests that are not about it write the fact without.
+  if (answer.scope === "this-instance" && Array.isArray(answer.facts)) answer.facts = answer.facts.map((fact: any) => fact && typeof fact === "object" && !("attribution" in fact) ? { ...fact, attribution: null } : fact)
+  return json(answer)
+}
+
+/** A retained journal answer in the ARS-025 wire: `occurrences` as given, every other key as a plain first page has it. */
+const occurrenceOf = (fact: unknown, over: Record<string, unknown> = {}) => ({ occurrence: "fact", dated: true, tied: false, attribution: null, fact, ...over })
+const craftedRetained = (body: Record<string, unknown> | ((request: { handle: string; continuation?: string }) => Record<string, unknown>)): Intercept => (path, text) => {
+  if (path !== "/catalog/session/timeline") return
+  const request = JSON.parse(text) as { handle: string; continuation?: string }
+  return json({ session: { handle: request.handle, title: "Session 1" }, scope: "retained", tracking: false, family: "links", occurrences: [], continuation: null, ...(typeof body === "function" ? body(request) : body) })
 }
 
 test("a Session's journal lists entries in recorded order with the configured agent, how each was known and a named time zone", async () => {
@@ -770,7 +784,7 @@ test("a named return after several pages restores the whole range read, the tie 
     const reread = tab.sent.slice(sentBefore).filter(request => request.path === "/catalog/session/timeline").map(request => JSON.parse(request.body))
     expect(reread.map(body => body.continuation !== undefined)).toEqual([false, true, true])
     expect(tab.dom.visible("more")).toBe(false)
-    expect((tab.history.state as { through?: string }).through).toBe(before.times.at(-1) ?? undefined)
+    expect((tab.history.state as { reached?: number }).reached).toBe(121) // 120 entries and the one Child Session note
     // Browser Back to the parent from the child behaves the same way, with the range, after another visit.
     linksIn(tab, "children")[0]!.click()
     await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
@@ -816,9 +830,10 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.db.exec("CREATE TABLE schema_generation_probe(x)")
     tab.click("return")
-    await until("changed view", () => tab.dom.views()[0] === "changed")
+    // The owner at this commit answers a first page it cannot give with the unavailable body: a return to it offers Back to Sessions (ARS-025 section 6).
+    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
     expect(entriesOf(tab)).toEqual([])
-    expect(tab.active()).toBe("h-changed")
+    expect(tab.dom.visible("back")).toBe(true)
   })
 })
 
@@ -841,9 +856,9 @@ test("a continuation over a range that changed while reading is the changed view
     // Changed: the clock was set back, and work committed inside the range read, before the continuation.
     site.record("ses_0", "architect", "concern", secs(25))
     tab.click("more")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    // The owner at this commit answers a continuation over a changed range with the unavailable body: the chain ends and nothing is appended (ARS-025 4.1).
+    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
     expect(entriesOf(tab)).toEqual([])
-    expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
   })
 })
 
@@ -1068,23 +1083,27 @@ test("a named return keeps the invoking link visible and focused; a link already
     tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
     tab.click("more"); await until("third page", () => entriesOf(tab).length === 109)
     const link = () => linksIn(tab, "children")[0]!
-    // At the top, with the link in view: leave and return, and the viewport is unchanged.
-    tab.dom.window.scrollTo(0, 0)
+    const inView = () => tab.dom.rect(link()).top >= 0 && tab.dom.rect(link()).top < tab.dom.viewportHeight
+    // The Child Session control sits with its note, in the Timeline: with it in view, leave and return, and the viewport is unchanged.
+    tab.dom.window.scrollTo(0, tab.dom.scrollY + tab.dom.rect(link()).top - 100)
+    expect(inView()).toBe(true)
+    const place = tab.dom.scrollY
     link().click()
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("return")
     await until("restored", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
     expect(tab.dom.active).toBe(link())
-    expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
-    expect(tab.dom.scrollY).toBe(0)
-    // Deep in the journal: the invoking link is still the focused control and is brought into view.
-    tab.dom.window.scrollTo(0, 400 + 90 * 80)
+    expect(inView()).toBe(true)
+    expect(tab.dom.scrollY).toBe(place)
+    // Far from it: the invoking link is still the focused control and is brought into view.
+    tab.dom.window.scrollTo(0, 0)
+    expect(inView()).toBe(false)
     link().click()
     await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("return")
     await until("restored again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
     expect(tab.dom.active).toBe(link())
-    expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
+    expect(inView()).toBe(true)
   })
 })
 
@@ -1118,7 +1137,7 @@ test("when the range read before cannot be reached again the view is the changed
 })
 
 test("the page rejects an answer that is not oldest first, so a date cannot be split or a tie hidden", async () => {
-  const fact = (at: string) => ({ kind: "claim", recorded_at: at, agent: "reviewer" })
+  const fact = (at: string) => ({ kind: "claim", recorded_at: at, agent: "reviewer", attribution: null })
   const backwards = [fact("2026-12-10T12:00:05.000Z"), fact("2026-12-10T12:00:00.000Z")]
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, crafted("Session 1", { facts: backwards }))
@@ -1136,8 +1155,10 @@ test("the page rejects an answer that is not oldest first, so a date cannot be s
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 1)
     tab.click("more")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    // The page sees that the next page does not continue what it holds: the chain ends and a fresh first page is offered (ARS-025 4.1).
+    await until("changed notice", () => tab.dom.visible("timeline-notice"))
     expect(entriesOf(tab)).toEqual([])
+    expect(tab.dom.text("timeline-notice-text")).toBe("This view changed. Reload the current version.")
   })
   // Equal times across a page boundary are still marked on both sides (the owner never produces this split except
   // for a group longer than a page, and the page does not depend on that).
@@ -1192,7 +1213,7 @@ test("entries group under one heading per local date and distinguish what Loom o
   })
 })
 
-test("Parent and Child links open that Session's own journal with a named return that restores the originating link", async () => {
+test("a Child Session control opens that Session's own journal with a named return that restores the originating control", async () => {
   const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0" }, { id: "ses_2", parentID: "ses_0", fork: true }, { id: "ses_3" }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     for (const id of ["ses_0", "ses_1", "ses_2", "ses_3"]) site.record(id, "agent-" + id.slice(-1))
@@ -1200,36 +1221,35 @@ test("Parent and Child links open that Session's own journal with a named return
     await until("list", () => tab.dom.labels().length === 4)
     tab.open("Session 1")
     await until("parent journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1)
-    expect(tab.dom.visible("family")).toBe(true)
-    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, true, false])
+    // The family is part of the Timeline: no separate grid of Parent and Child links.
+    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, false, false])
     expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 2"]) // The fork and the unrelated Session are not children.
-    // Open the child: its own journal, its Parent link and a return named for where the reader came from.
+    // Open the child: its own journal and a return named for where the reader came from. A child's journal names no Parent link.
     linksIn(tab, "children")[0]!.click()
     await until("child journal", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 1)
     expect(tab.active()).toBe("h-session")
     expect(entriesOf(tab)[0]!.textContent).toContain("agent-1")
-    expect(linksIn(tab, "parent").map(titleOf)).toEqual(["Session 1"])
-    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([true, false, true])
+    expect(linksIn(tab, "parent")).toEqual([])
+    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, false, true])
     // The return names where it leads in two parts: fixed words, then the Session's title on its own line.
     expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
     expect(titleOf(tab.dom.get("return"))).toBe("Session 1")
     expect(tab.history.index).toBe(2)
     expect(JSON.parse(tab.sent.at(-1)!.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
     expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, "true", null, null]) // The rail marks the Session on screen.
-    // The return goes to the originating journal and puts focus back on the link that opened the child.
+    // The return goes to the originating journal and puts focus back on the control that opened the child.
     tab.click("return")
     await until("returned", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.dom.views()[0] === "session")
     await until("focus restored", () => tab.dom.active === linksIn(tab, "children")[0])
     expect(tab.history.index).toBe(1)
     expect(tab.dom.visible("return")).toBe(false)
-    // Forward goes to the child again; its own Parent link opens the parent as a new destination with its own named return.
+    // Forward goes to the child again; Back from it returns to the same control.
     tab.history.forward()
     await until("forward to child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.active() === "h-session")
-    linksIn(tab, "parent")[0]!.click()
-    await until("parent again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.history.index === 3)
-    expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 2"))
     tab.history.back()
-    await until("child with parent link focused", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.active === linksIn(tab, "parent")[0])
+    await until("back to the parent's control", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.dom.active === linksIn(tab, "children")[0])
+    linksIn(tab, "children")[0]!.click()
+    await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     // Back to Sessions from a Session reached through a link lands on the list as a new destination and keeps Back and Forward in order.
     const index = tab.history.index
     tab.click("back")
@@ -1242,22 +1262,22 @@ test("Parent and Child links open that Session's own journal with a named return
   })
 })
 
-test("a family link may open a Session the list does not show, which the rail does not mark and from which the way back is still safe", async () => {
-  // The parent is a local Session the catalog list does not reach on its first page (ADR-007: a linked Session must be admitted in the same request).
+test("a Child Session control may open a Session the list does not show, which the rail does not mark and from which the way back is still safe", async () => {
+  // The child is a local Session the catalog list does not reach on its first page (ADR-007: a linked Session must be admitted in the same request).
   const fillers = Array.from({ length: 55 }, (_, i): NativeRow => ({ id: `ses_f${i}` }))
-  await withSite(nativeInventory([{ id: "ses_0", parentID: "ses_elsewhere" }, ...fillers, { id: "ses_elsewhere" }]), async (origin, site) => {
+  await withSite(nativeInventory([{ id: "ses_0" }, ...fillers, { id: "ses_elsewhere", parentID: "ses_0" }]), async (origin, site) => {
     site.record("ses_0", "coder"); site.record("ses_elsewhere", "architect")
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 50)
     expect(tab.dom.labels()).not.toContain("Session 57")
     tab.open("Session 1")
     await until("journal", () => entriesOf(tab).length === 1)
-    expect(linksIn(tab, "parent").map(titleOf)).toEqual(["Session 57"])
-    linksIn(tab, "parent")[0]!.click()
+    expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 57"])
+    linksIn(tab, "children")[0]!.click()
     await until("outside the list", () => titleOf(tab.dom.get("h-session")) === "Session 57" && entriesOf(tab).length === 1)
     expect(entriesOf(tab)[0]!.textContent).toContain("architect")
     expect(tab.dom.links().map(link => link.getAttribute("aria-current")).every(current => current === null)).toBe(true) // The rail marks nothing.
-    expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 1"])
+    expect(linksIn(tab, "children")).toEqual([]) // The child names no Parent link; the way back is the named return.
     // With no link for it in the list, Back to Sessions lands on the list heading rather than failing.
     tab.click("back")
     await until("list heading", () => tab.dom.views()[0] === "list" && tab.active() === "h-list")
@@ -1280,9 +1300,9 @@ test("every control in the journal is a native link or button in reading order, 
     await until("journal and records", () => entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
     const session = tab.dom.get("view-session")
     const controls = session.descendants().filter(node => node.tag === "a" || node.tag === "button").filter(node => tab.dom.rendered(node))
-    // Family links, then the records' child links (each says its group and row outside its title), then the entries and the way back.
+    // The records' child links (each says its group and row outside its title), then the entries and the way back. The Child Session controls come with
+    // their notes in the Timeline, at the end of it, and are not on the first page.
     expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual([
-      `a:${named("Session 2")}Child Sessions · row 1`, `a:${named("Session 3")}Child Sessions · row 2`,
       `a:${named("Session 2")}Skill-load records · child row 1`, `a:${named("Session 3")}Skill-load records · child row 2`,
       ...Array.from({ length: 50 }, (_, i) => `button:eb-${i}`), "button:more", "a:back"])
     for (const control of controls) {
@@ -1295,8 +1315,6 @@ test("every control in the journal is a native link or button in reading order, 
     expect(entriesOf(tab).every(item => item.getAttribute("tabindex") === "-1")).toBe(true)
     expect(tab.dom.root.descendants().every(node => !/^[1-9]/.test(node.getAttribute("tabindex") ?? ""))).toBe(true)
     // The section is a named navigation and ordered list under dated headings, so order and attribution survive without styles.
-    expect(tab.dom.get("family").tag).toBe("nav")
-    expect(tab.dom.get("family").getAttribute("aria-label")).toBe("Related Sessions")
     expect(tab.dom.get("journal").children.map(node => node.tag)).toEqual(["h2", "ol"])
   })
 })
@@ -1351,27 +1369,31 @@ test("later activity is appended with focus on its first entry, and a failure or
     gone.open("Session 1")
     await until("first page in second tab", () => entriesOf(gone).length === 50)
     gone.click("more")
-    await until("changed", () => gone.dom.views()[0] === "changed")
+    // The owner answers the unavailable body: the chain ends and History unavailable replaces the rows (ARS-025 4.1).
+    await until("history unavailable", () => gone.dom.visible("journal-unavailable"))
+    expect(entriesOf(gone)).toEqual([])
     expect(sent).toBeGreaterThan(0)
   })
 })
 
 test("the page accepts only the exact journal answer: every other shape is one plain failure with nothing rendered", async () => {
-  const good = { session: { handle: hex("a"), title: "Session 1" }, parent: null, children: [], facts: [{ kind: "claim", recorded_at: "2026-12-10T12:00:00.000Z", agent: "reviewer" }], continuation: null }
+  const good = { session: { handle: hex("a"), title: null }, scope: "this-instance", tracking: false, parent: null, children: [],
+    facts: [{ kind: "claim", recorded_at: "2026-12-10T12:00:00.000Z", agent: "reviewer", attribution: null }], continuation: null }
   const fact = good.facts[0]!
   const bad: Array<[string, unknown]> = [
-    ["extra top-level key", { ...good, record_id: "x" }], ["missing key", { session: good.session, parent: null, children: [], facts: [] }],
+    ["extra top-level key", { ...good, record_id: "x" }], ["missing key", { session: good.session, scope: "this-instance", parent: null, children: [], facts: [] }],
+    ["a title in a witnessed body", { ...good, session: { handle: hex("a"), title: "Session 1" } }], ["attribution that tracking does not allow", { ...good, facts: [{ ...fact, attribution: "best-effort" }] }],
     ["the retired label", { ...good, session: { handle: hex("a"), label: "Session 1" } }], ["a title with a line break", { ...good, session: { handle: hex("a"), title: "Session\n1" } }],
     ["short handle", { ...good, session: { handle: "abc", title: "Session 1" } }],
     ["extra link key", { ...good, parent: { handle: hex("b"), title: "Session 2", id: "ses_x" } }], ["a parent title that is not text", { ...good, parent: { handle: hex("b"), title: { text: "<b>x</b>" } } }],
     ["a child title over 512 units", { ...good, children: [{ handle: hex("b"), title: "x".repeat(513) }] }],
     ["children not an array", { ...good, children: "Session 2" }], ["children over bound", { ...good, children: Array.from({ length: 51 }, () => ({ handle: hex("c"), title: "Session 3" })) }],
     ["facts over bound", { ...good, facts: Array.from({ length: 51 }, () => fact) }], ["extra fact key", { ...good, facts: [{ ...fact, record_id: "x" }] }],
-    ["missing fact key", { ...good, facts: [{ kind: "claim", recorded_at: fact.recorded_at }] }], ["unknown kind", { ...good, facts: [{ ...fact, kind: "tool-finished:error" }] }],
+    ["missing fact key", { ...good, facts: [{ kind: "claim", recorded_at: fact.recorded_at, agent: "reviewer" }] }], ["unknown kind", { ...good, facts: [{ ...fact, kind: "tool-finished:error" }] }],
     ["prototype kind", { ...good, facts: [{ ...fact, kind: "constructor" }] }], ["agent with space", { ...good, facts: [{ ...fact, agent: "bad agent" }] }],
     ["agent over 64", { ...good, facts: [{ ...fact, agent: "x".repeat(65) }] }], ["markup agent", { ...good, facts: [{ ...fact, agent: "<img src=x onerror=alert(1)>" }] }],
     ["not an ISO time", { ...good, facts: [{ ...fact, recorded_at: "yesterday" }] }], ["non-UTC time", { ...good, facts: [{ ...fact, recorded_at: "2026-12-10T12:00:00+01:00" }] }],
-    ["invalid date", { ...good, facts: [{ ...fact, recorded_at: "2026-13-45T25:61:61.000Z" }] }], ["native continuation", { ...good, continuation: "ses_native_cursor" }],
+    ["invalid date", { ...good, facts: [{ ...fact, recorded_at: "2026-13-45T25:61:61.000Z" }] }], ["a continuation with a space", { ...good, continuation: "not a handle" }], ["a continuation over 256 characters", { ...good, continuation: "d".repeat(257) }],
     ["array body", []], ["text body", "ses_secret"],
   ]
   // Every case answers for the Session that was asked about, except the two that are about the Session link itself.
@@ -1392,24 +1414,25 @@ test("the page accepts only the exact journal answer: every other shape is one p
   // The same exactness holds for a later page, and a handle other than the one asked about is never displayed.
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
-      ? { facts: [fact], continuation: hex("d") } : { session: { handle: hex("e"), title: "Session 1" }, facts: [fact] }))
+      ? { facts: [fact], continuation: hex("d") } : { session: { handle: hex("e"), title: null }, facts: [fact] }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 1)
     tab.click("more")
+    // A page that names another Session is not the answer to the request: the changed view, and nothing of the other handle is shown.
     await until("changed on a different Session", () => tab.dom.views()[0] === "changed")
     expect(entriesOf(tab)).toEqual([])
   })
 })
 
-// ARS-023 A2: a retained tool call carries `dispatch`, null or (on an exact `subagent` start only) the closed object. Anything else is the one plain failure.
+// ARS-023 A2 and ARS-025 section 3: a retained tool call carries `dispatch`, null or (on an exact `subagent` start only) the closed object. Anything else is the one plain failure.
 test("the page accepts only the exact dispatch wire of a retained tool call, and shows an outcome line only for an accepted dispatch start", async () => {
   const entry = (letter: string) => letter.repeat(40)
   const start = { kind: "tool-started", recorded_at: "2026-12-10T12:00:00.000Z", agent: "general", entry: entry("a"), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: null } }
   const finished = { kind: "tool-finished", recorded_at: "2026-12-10T12:00:01.000Z", agent: "general", entry: entry("b"), tool: "subagent", status: "completed", dispatch: null }
-  const retained = (...facts: unknown[]) => ({ scope: "retained", facts })
+  const retained = (...facts: unknown[]) => ({ occurrences: facts.map(fact => occurrenceOf(fact)) })
   const answer = async (body: Record<string, unknown>) => withSite(nativeInventory(rowsOf(1)), async origin => {
-    const tab = await openTab(origin, crafted("Session 1", body))
+    const tab = await openTab(origin, craftedRetained(body))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("answer", () => tab.dom.views()[0] === "unavailable" || tab.dom.views()[0] === "session" && (entriesOf(tab).length > 0 || tab.dom.visible("journal-empty")))
@@ -1422,6 +1445,7 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
     expect(read.kinds, String(outcome)).toEqual([DISPATCH_START, "Tool finished", "Tool started"])
     expect(read.lines, String(outcome)).toEqual(["Tool: subagentHost outcome: " + line, "Tool: subagent · Host status: completed", "Tool: bash"])
   }
+  const recipient = { handle: hex("b"), title: "Session 2" }
   const bad: Array<[string, unknown[]]> = [
     ["a tool start with no dispatch key", [{ ...start, dispatch: undefined }]],
     ["a tool finish with no dispatch key", [{ ...finished, dispatch: undefined }]],
@@ -1434,14 +1458,17 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
     ["an outcome spelled unknown on the wire", [{ ...start, dispatch: { outcome: "unknown", reported_recipient: null } }]],
     ["a missing outcome", [{ ...start, dispatch: { reported_recipient: null } }]],
     ["a missing reported recipient", [{ ...start, dispatch: { outcome: "completed" } }]],
-    ["a recipient that is not null", [{ ...start, dispatch: { outcome: "completed", reported_recipient: { handle: "a".repeat(32), title: "Session 2" } } }]],
+    ["a recipient with a short handle", [{ ...start, dispatch: { outcome: "completed", reported_recipient: { handle: "a".repeat(32), title: "Session 2" } } }]],
+    ["a recipient with an extra key", [{ ...start, dispatch: { outcome: "completed", reported_recipient: { ...recipient, id: "ses_x" } } }]],
     ["an extra key", [{ ...start, dispatch: { outcome: "completed", reported_recipient: null, reason: "x" } }]],
     ["a dispatch that is not an object", [{ ...start, dispatch: "completed" }]], ["a dispatch that is an array", [{ ...start, dispatch: [] }]],
   ]
   for (const [name, facts] of bad) expect((await answer(retained(...facts))).views, name).toBe("unavailable")
+  // A reported recipient is a Session identity admitted in the answer; it is a control only while the answer carries family navigation.
+  expect((await answer(retained({ ...start, dispatch: { outcome: "completed", reported_recipient: recipient } }))).views).toBe("session")
+  expect((await answer({ ...retained({ ...start, dispatch: { outcome: "completed", reported_recipient: recipient } }), family: "unavailable" })).views).toBe("unavailable")
   // The witness fallback has no outcome and takes no `dispatch` key (ARS-023 A3 P7).
   expect((await answer({ scope: "this-instance", facts: [{ kind: "tool-started", recorded_at: start.recorded_at, agent: "general", dispatch: null }] })).views).toBe("unavailable")
-  expect((await answer({ scope: "this-instance", facts: [{ kind: "tool-started", recorded_at: start.recorded_at, agent: "general" }] })).lines).toEqual([""])
 })
 
 test("a failed read of a link's destination keeps the reader on the journal with the link focused", async () => {
@@ -1479,7 +1506,7 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(entriesOf(tab)[0]!.textContent).toContain("x".repeat(64)) // Never truncated.
     linksIn(tab, "children")[0]!.click()
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("return"))
-    expect(tab.dom.rendered(linksIn(tab, "parent")[0])).toBe(true)
+    expect(tab.dom.rendered(tab.dom.get("return"))).toBe(true)
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list" && tab.dom.rendered(tab.dom.links()[1]))
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
@@ -1488,7 +1515,7 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(style).toMatch(/@media\(max-width:760px\)\{[^@]*\.events>li\{grid-template-columns:36px minmax\(0,1fr\)/)
     expect(style).toMatch(/main\{[^}]*overflow-wrap:anywhere/)
     expect(style).not.toMatch(/overflow-x/)
-    expect(style).toMatch(/\.family a\{[^}]*min-height:44px/)
+    expect(style).toMatch(/\.child a\{[^}]*min-height:44px/)
     expect(style).toMatch(/:focus-visible\{outline:3px solid/)
   })
 })

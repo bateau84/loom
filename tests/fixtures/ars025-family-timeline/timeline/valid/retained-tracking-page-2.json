@@ -1,0 +1,49 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+    "title": "Fix cache expiry"
+  },
+  "scope": "retained",
+  "tracking": true,
+  "family": "links",
+  "occurrences": [
+    {
+      "occurrence": "note",
+      "dated": true,
+      "tied": false,
+      "attribution": null,
+      "created_at": "2026-12-18T10:02:00.000Z",
+      "child": {
+        "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "title": "Run tests"
+      }
+    },
+    {
+      "occurrence": "fact",
+      "dated": true,
+      "tied": false,
+      "attribution": "best-effort",
+      "fact": {
+        "kind": "tool-finished",
+        "recorded_at": "2026-12-18T10:05:00.000Z",
+        "agent": "coder",
+        "entry": "e4_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "tool": "subagent",
+        "status": "completed",
+        "dispatch": null
+      }
+    },
+    {
+      "occurrence": "note",
+      "dated": false,
+      "tied": false,
+      "attribution": null,
+      "created_at": null,
+      "child": {
+        "handle": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "title": null
+      }
+    }
+  ],
+  "continuation": null
+}

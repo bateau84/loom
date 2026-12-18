@@ -1,0 +1,32 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+    "title": "Fix cache expiry"
+  },
+  "scope": "retained",
+  "tracking": true,
+  "family": "links",
+  "occurrences": [
+    {
+      "occurrence": "fact",
+      "dated": true,
+      "tied": false,
+      "attribution": "best-effort",
+      "fact": {
+        "kind": "tool-started",
+        "recorded_at": "2026-12-18T10:00:00.000Z",
+        "agent": "coder",
+        "entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "tool": "bash",
+        "dispatch": {
+          "outcome": "completed",
+          "reported_recipient": {
+            "handle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "title": "Run tests"
+          }
+        }
+      }
+    }
+  ],
+  "continuation": null
+}

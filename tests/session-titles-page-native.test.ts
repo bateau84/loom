@@ -209,13 +209,12 @@ test("a catalog page is a title observation of every Session it lists, ordered l
   }
 })
 
-test("every mounted name of a Session updates in place from another route, without navigation or a change of focus: rail, heading, family link and named return", async () => {
+test("every mounted name of a Session updates in place from another route, without navigation or a change of focus: rail, heading and named return", async () => {
   const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_h", title: "Old", parentID: "ses_s" }]
   const inventory = nativeInventory(rows)
   await withSite(inventory, async (origin, site) => {
     for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
     site.record("ses_s", "coder")
-    const [parentHandle] = await handlesOf(origin) as [string, string]
     const control = gates(origin)
     const tab = await openTab(origin, control.intercept)
     await until("list", () => tab.dom.labels().length === 2)
@@ -223,18 +222,16 @@ test("every mounted name of a Session updates in place from another route, witho
     await until("parent journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1 && tab.dom.visible("stats-body"))
     linksIn(tab, "children")[0]!.click()                       // Open the child from its parent: a destination with a named return that names the parent.
     await until("child journal", () => titleOf(tab.dom.get("h-session")) === "Old" && entriesOf(tab).length === 50 && tab.dom.visible("return"))
-    const names = () => ({ rail: tab.dom.labels(), heading: titleOf(tab.dom.get("h-session")), back: titleOf(tab.dom.get("return")), parent: titleOf(linksIn(tab, "parent")[0]!) })
-    expect(names()).toEqual({ rail: ["Parent", "Old"], heading: "Old", back: "Parent", parent: "Parent" })
+    const names = () => ({ rail: tab.dom.labels(), heading: titleOf(tab.dom.get("h-session")), back: titleOf(tab.dom.get("return")) })
+    expect(names()).toEqual({ rail: ["Parent", "Old"], heading: "Old", back: "Parent" })
     expect(tab.dom.text("return")).toBe("Back to Session " + named("Parent"))
     const before = { index: tab.history.index, views: tab.dom.views(), entries: JSON.stringify(tab.history.entries) }
     tab.dom.get("more").focus()
-    // The next page of the child's journal says its PARENT has a new title: every name of the parent changes in place.
-    control.hold(moreOf)
-    tab.click("more")
-    await until("in flight", () => control.held.length === 1)
-    await control.answer(control.held[0]!, body => ({ ...body, parent: { handle: parentHandle, title: "Parent, renamed" } }))
-    control.hold(() => false)
-    expect(names()).toEqual({ rail: ["Parent, renamed", "Old"], heading: "Old", back: "Parent, renamed", parent: "Parent, renamed" })
+    // The parent is renamed in OpenCode and the reader asks the rail to read again: every name of the parent changes in place.
+    inventory.state.rows[0]!.title = "Parent, renamed"
+    tab.click("rail-refresh")
+    await until("renamed", () => tab.dom.labels()[0] === "Parent, renamed")
+    expect(names()).toEqual({ rail: ["Parent, renamed", "Old"], heading: "Old", back: "Parent, renamed" })
     expect(tab.dom.text("return")).toBe("Back to Session " + named("Parent, renamed"))
     // No navigation, no new history entry and no stolen focus; and the history still names the parent by handle only, never by title.
     expect([tab.history.index, tab.dom.views()]).toEqual([before.index, before.views])
@@ -320,7 +317,7 @@ const mismatches: Array<[string, "entry" | "journal", (kay: string) => (body: an
   ["an entry reply for another kind of entry", "entry", () => body => ({ ...titled(null)(body), entry: { ...body.entry, kind: "result" } })],
   ["an entry reply that names another Session", "entry", kay => body => ({ ...body, session: { handle: kay, title: "Evil" } })],
   ["a journal page that names another Session", "journal", kay => body => ({ ...body, session: { handle: kay, title: "Evil" } })],
-  ["a journal page of the other scope", "journal", () => body => ({ ...titled(null)(body), scope: "this-instance", parent: null, children: [], facts: [], continuation: null })],
+  // (A later page of the other scope is not a mismatch: ARS-025 4.1 makes a witnessed page the answer for a retained chain, and it names no title. It has its own test.)
 ]
 for (const [name, route, reply] of mismatches) {
   test(`a reply that is not the answer to its request is not observed, even after the reader has left: ${name}`, async () => {
@@ -553,8 +550,8 @@ test("with the bound reached, the state with the lowest request number is droppe
     control.hold(moreOf)
     tab.click("more")
     await until("newer in flight", () => control.held.length === 2)
-    // A's next page names C: the table is full, so B (the lowest number) is dropped, and every name of B shows no title.
-    await control.answer(control.held[1]!, body => ({ ...body, parent: { handle: c, title: "Gamma" } }))
+    // A's next page names C (as a child, in a note): the table is full, so B (the lowest number) is dropped, and every name of B shows no title.
+    await control.answer(control.held[1]!, body => ({ ...body, children: [{ handle: c, title: "Gamma" }] }))
     expect(tab.dom.labels()).toEqual(["Alpha", NO_TITLE, "Gamma"])
     expect(a).toMatch(/^[a-f0-9]{64}$/)
     // B's older answer cannot name it again: its number is not above the floor the drop raised.
@@ -580,7 +577,7 @@ test("two Sessions with one title are two Sessions: both listed, both openable, 
     tab.openRow(0)
     await until("parent", () => titleOf(tab.dom.get("h-session")) === "Fix cache" && tab.dom.visible("stats-body"))
     expect(linksIn(tab, "children").map(titleOf)).toEqual(["Run tests", "Run tests"])
-    expect(linksIn(tab, "children").map(cueIn)).toEqual(["Child Sessions · row 1", "Child Sessions · row 2"])
+    expect(linksIn(tab, "children").map(cueIn)).toEqual(["Open child Session · link 1", "Open child Session · link 2"])
     const recordLinks = tab.dom.get("stats-members").descendants().filter(node => node.tag === "a")
     expect(recordLinks.map(cueIn)).toEqual(["Skill-load records · child row 1", "Skill-load records · child row 2"])
     // The second of the two opens its own journal, and its return names the parent.
