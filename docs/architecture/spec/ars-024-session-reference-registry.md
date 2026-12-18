@@ -20,6 +20,13 @@ integration holds are still owed. Answers critic QA `d8db8b65` (concerns
 `1b356114`, `eb77a495`) on ADR-014 `79c8f60`, following `82f14f97`,
 `b5deb003` and `464d24ea`.
 
+**Amendment for L6** ([ADR-017](../decisions/adr-017-partial-direct-author-mark-index.md),
+proposed, not implemented). The opt-in private mark schema gains one
+partial index of direct ledger author marks, created only at a fresh
+install, so that the intervening-mark probe walks only its own Session's
+marks. No transition, window, release rule, wire, interface or statement
+text changes.
+
 **Delta for the F5 capture side** (architect result `66bf027f`, on
 `7411801` and `79d6c05`). New section 14 specifies how capture issues and
 binds. It covers one registry per plugin lifetime, shared by routes and
@@ -206,7 +213,13 @@ cannot carry it safely either.
    Nothing the request carries can change that.
 
 **Important limits.**
-- Memory grows by one record per distinct lifetime named, until restart.
+- Memory grows by one record per distinct lifetime named, until restart:
+  measured at 678–679 bytes of heap per generation (L1).
+- Each continuity check scans every Session's mark rows written since
+  the generation's baseline, so a 50-Session page took about 1.2 s at
+  100,000 marks. A partial index is proposed so that a check walks only
+  its own Session's marks (ADR-017). A Session that wrote many marks
+  itself stays as costly. There is no scan cutoff (L6).
 - A lifetime whose first issuance had an optional miss stays unverified
   for the life of the instance (L2).
 - A cross-Session control (a question link or a Plan task reporter) needs
@@ -379,7 +392,9 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
     answer's Store snapshot, one indexed probe per Session, and gives
     `contrary`, `clear` or `unknown`. `unknown` covers a read failure, or
     a malformed qualifying mark in the range. It is not read when the
-    baseline is null;
+    baseline is null. On a five-object Store the probe is indexed by
+    ledger position only; on a six-object Store it is indexed by Session
+    (L6, ADR-017). The result is the same either way;
   - `lookup`, F2's private result for the ID: `slug`, `absent` or
     `mismatch` (section 8).
 
@@ -1330,9 +1345,22 @@ Each `[trace]` case is re-pinned to the result below.
 ## 12. Limits
 
 - **L1.** Memory grows by one generation per distinct lifetime named, until
-  restart. There is no cap. The figure of about 0.5 KB per generation is
-  an unverified estimate; S-W measures it with 100,000 lifetimes before
-  release.
+  restart. There is no cap.
+  - **Measured: 678–679 bytes of JavaScript heap per generation**
+    (reviewer assessment `7a9c33bb`, at `31ab45d`). Four double-GC heap
+    deltas from runs of 100,000 unique T1 issuances were 67,822,023 to
+    67,872,979 bytes. The runs used a separate real registry warmed with
+    5,000 issuances, 30-character IDs, 32- and 8-byte evidence, a
+    synthetic zero high-water mark and the random mint.
+  - So 100,000 lifetimes hold about 68 MB, and 2,000 lifetimes (the
+    former `HANDLE_BOUND`) about 1.4 MB.
+  - The earlier figure of about 0.5 KB was an estimate. The measurement is
+    about a third higher and still grows per lifetime, never per visit.
+    It is a sizing correction, not a failed limit (concern `6ae3ee91`),
+    and it does not meet the Reconsider condition for memory. No cap
+    follows from it.
+  - Only T1 was measured. A T4 generation adds no ID entry and is
+    expected to cost no more; that is not measured.
 - **L2.** A generation whose first issuance had `cur = null` stays
   unverified for the instance (V11). A same-time slug change during an
   unverified period is not detected (V10). Both err toward withholding on
@@ -1344,6 +1372,84 @@ Each `[trace]` case is re-pinned to the result below.
   withholds (ADR-014 L10).
 - **L5.** Unmarked items near a change are qualified, or excluded by
   `openHw`. They are never ordered by guesswork (ADR-014 L7).
+- **L6. Continuity-check cost grows with ledger activity since the
+  baseline.**
+  - **What runs.** A continuity check calls `marksSince` (section 3) when
+    the creation time is equal, the baseline is known and the current
+    fingerprint is not different. That is every ordinary T2. The probe
+    reads `session_lifetime_mark` over `(cmpHw, hPre]`
+    (`src/roots-source-bridge.ts:123–124`, `:167`). `cmpHw` is set once
+    per generation (`src/session-registry.ts:176–181`), so the range only
+    grows while that generation lasts.
+  - **What it scans today.** The table's only index is its primary key
+    `(subject, subject_id, role)`. The probe therefore walks every
+    ledger-subject mark in the range, of every Session and every role,
+    and filters Session, role and kind row by row. `EXPLAIN QUERY PLAN`
+    on the product's SQLite 3.53.4 (assessment `5545a993`) reports
+    `SEARCH session_lifetime_mark USING INDEX
+    sqlite_autoindex_session_lifetime_mark_1 (subject=? AND subject_id>?
+    AND subject_id<?)`.
+  - **Who pays.**
+    - Capture issues only for an observation that issues (sections 14.2
+      and 14.5). A finish takes its binding from its start and issues
+      nothing, so `7a9c33bb` had 1,020 issuances for 2,040 bound rows.
+    - Every answer issues for each Session it names (section 6). A warm
+      family Timeline can name 2,001 (concern `26e5ac6d`).
+  - **How it grows.** One probe costs time linear in the mark rows of its
+    window. The baseline is fixed per generation and starts again at a
+    replacement (T4). The cumulative cost grows quadratically only for
+    repeated probing of one stable generation while marks keep being
+    written, for example one long-lived author captured again and again.
+  - **Measured, short history** (`7a9c33bb`, concern `6ae3ee91`). With
+    one author issued 1,020 times in serial paired hooks, the median
+    `issueAnswer` rose from 0.354 ms (pairs 21–120) to 1.388 ms (pairs
+    521–1020) on one host build, and from 0.265 ms to 1.332 ms on the
+    other. These are `issueAnswer` medians, not probe latencies.
+  - **Measured, product path** (assessment `5545a993`, concern
+    `99416605`, at `31ab45d`, stock 2.6.1 `25c545e4`). Isolated host, real
+    gated core, a native-created roots page, synthetic ledgers with the
+    capture path's role mix. Nearest-rank p50 over 110 samples, in ms:
+
+    | Marks, writers | Probe alone | Capture start components | Roots page, 50 Sessions |
+    | --- | --- | --- | --- |
+    | 10,000, one | 5.652 | 6.359 | 110.710 |
+    | 10,000, 21 | 2.125 | 3.763 | 112.676 |
+    | 100,000, one | 50.708 | 65.379 | 1,244.418 |
+    | 100,000, 21 | 25.489 | 31.252 | 1,209.648 |
+
+    At 100,000 marks the synchronous `issueAnswer` took 1,236 and
+    1,201 ms of the page. The p95, p99 and maximum are in `5545a993`.
+  - **Measured, remedy feasibility** (evaluator `4eb11f2c`, at
+    `94aade3`). Ordered probe, `directHistory` and fingerprint
+    evaluation on the actual adapter and owned read, descriptive
+    medians:
+    - 50 requests at 100,000 marks: 347.6–433.3 ms on the primary key;
+      26.8–27.4 ms with the partial index of ADR-017.
+    - A warm 2,001-request family at 100,000 marks: an estimated
+      14–17 s on the primary key; 54.4–66.1 ms with the index.
+
+    A tested batched statement still took 6.4–6.7 s for 2,001 requests
+    and is rejected (ADR-017).
+  - **Remedy (proposed, not implemented): [ADR-017](../decisions/adr-017-partial-direct-author-mark-index.md).**
+    On a six-object Store the probe walks only its own Session's direct
+    author marks, with the same rows, order and verdicts. A five-object
+    Store keeps today's path and cost.
+  - **Remaining limit: a hot author.** A probe still costs time linear in
+    its **own** Session's direct author marks since the baseline. For a
+    Session that wrote all marks itself, one full-range probe at 100,000
+    marks took 54.800 ms without the index and 58.403 ms with it
+    (`4eb11f2c`; the ranges overlap). The index does not improve this.
+    Capture's one-writer start components (65 ms p50 at 100,000 marks,
+    `5545a993`) are not expected to fall much (not measured). Whether
+    this is acceptable for activation is the requirements owner's
+    decision.
+  - **Not measured.** Histories beyond 100,000 marks, contention, real
+    host dispatch and HTTP routes; the index's write cost and its timings
+    on real owners (ADR-017 Confirmation).
+  - **No scan cutoff.** A bound that answered `unknown` or `clear` past
+    some size would withhold or wrongly confirm by history size alone. X2
+    rules that out, and section 3 gives `unknown` only for a read failure
+    or a malformed qualifying mark.
 
 ## 13. Production interface (stable)
 
@@ -2047,12 +2153,35 @@ critic's decision on the rows marked owed.
     zero added reads (C6), and the route makes no lookup by binding or by
     ID;
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
-  section 14's per-write snapshot and `decide`;
-- the S-W memory measurement;
+  section 14's per-write snapshot and `decide`. Assessment `7a9c33bb`
+  measured it at `31ab45d` for 1,020 serial paired hooks per host build
+  (capture measurement only: no model, no host dispatch, no routes), and
+  `5545a993` measured the capture start components at 10,000 and
+  100,000 marks (L6);
+- the S-W memory measurement: **met** by `7a9c33bb` for T1 (L1);
+- the S-W larger-history check (L6): **measured** by `5545a993` at
+  `31ab45d` with the method this section set (the product SQLite plan,
+  10,000 and 100,000 marks with one writer and with 21, the capture role
+  mix, a 50-Session page, reference full-scan comparison). It found a
+  material synchronous page cost (concern `99416605`). Critic QA
+  `7778b24d` approved the scoped L6 disposition. No accepted requirement
+  sets a latency budget for capture or routes, and none is set here;
+- the **ADR-017 evidence** (its Confirmation I1–I9): schema inspection
+  and install, hold 1, statement semantics, write cost and footprint,
+  real-owner timings, the unchanged hot author, backup paths, results and
+  privacy, and the native database untouched. After that, the
+  requirements owner decides whether the remaining cost is acceptable
+  for activation. Every revision keeps each transition and probe result
+  unchanged (V1–V43 and C1–C9 still pass) and adds no capacity cap and no
+  scan cutoff;
 - route tests of section 6 on both profiles.
 
 **Reconsider** if:
 - the BR owner grants a persistent role;
 - P1 is relaxed;
 - measurement shows registry memory unacceptable. In that case, take the
-  cap question back to the owner, never as a silent cutoff.
+  cap question back to the owner, never as a silent cutoff;
+- the requirements owner does not accept the continuity-check cost that
+  remains after ADR-017, in particular a hot author's own history. Revise
+  the probe's realization under the constraints above; a scan cutoff is
+  never the remedy.

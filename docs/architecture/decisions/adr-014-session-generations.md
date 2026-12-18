@@ -250,6 +250,15 @@ and no `learning.*` store changes.
 
 The primary key is (`subject`, `subject_id`, `role`).
 
+**Proposed index** ([ADR-017](adr-017-partial-direct-author-mark-index.md),
+not implemented). A fresh install would also create the non-unique,
+non-covering partial index `session_lifetime_mark_direct_author` on
+(`session_id`, `subject_id`), holding only direct ledger author marks.
+Schema inspection would then accept two intact shapes: the five objects
+above, or those five plus exactly that index. A five-object Store is
+never changed. The index is an access path only: it changes no row,
+order or rule in this section.
+
 **Rules by record.** The record kinds come from the static inventory of
 `168b104d` (`ses_d77256b41ffesYAwrSnoc5IRGl`).
 
