@@ -139,6 +139,32 @@ async function startFinish(w: World, event: ReturnType<typeof call>, finish: Rec
 }
 const observations = (w: World, phase: string) => w.rows("SELECT id, session_id, json_extract(data,'$.data.status') AS status FROM ledger WHERE kind='observation' AND json_extract(data,'$.data.phase')=? ORDER BY seq", phase)
 
+/**
+ * The statements the capture itself adds on Loom's Store (ARS-024 14.7): the ledger-boundary SELECT (every `observe()` and decide's hPost), decide's owned read
+ * (its savepoint and its release) and the marks probe. Matched against the SQL SQLite was asked to run, so it cannot be satisfied by a counter in the code under test.
+ */
+const CAPTURE_SQL = /FROM sqlite_sequence WHERE name = 'ledger'|loom_owner_txn_|FROM session_lifetime_mark WHERE subject = 'ledger'/
+/** Runs `run` while every statement prepared or executed on a `ledger.sqlite` connection is recorded; the patch is undone before returning, whatever happens. */
+async function traced<T>(run: () => Promise<T>): Promise<{ result: T; trace: string[] }> {
+  const trace: string[] = []
+  const proto = Database.prototype as unknown as Record<string, (...args: unknown[]) => unknown>
+  const originals = new Map<string, (...args: unknown[]) => unknown>()
+  for (const method of ["prepare", "query", "exec", "run"] as const) {
+    const original = proto[method]!
+    originals.set(method, original)
+    proto[method] = function (this: Database, sql: string, ...rest: unknown[]) {
+      if (String(this.filename).endsWith("ledger.sqlite")) trace.push(String(sql).replace(/\s+/g, " ").trim())
+      return original.call(this, sql, ...rest)
+    } as never
+  }
+  try { return { result: await run(), trace } } finally { for (const [method, original] of originals) proto[method] = original }
+}
+/** Counts every shared-reader lookup by its request kind, through the one reader the composition offers (a wrapper around it, not a replacement). */
+const lookupCounter = () => {
+  const n: Record<string, number> = { ordinary: 0, "reported-child": 0 }
+  return { n, wrap: (reader: SharedReader): SharedReader => ({ ...reader, readLookup: (request, project) => { n[request.kind] = (n[request.kind] ?? 0) + 1; return reader.readLookup(request, project) } }) }
+}
+
 // ---- always runs: the release gate and the shape of the seams ----------------------------------------------------------------------
 
 describe("the packaged composition is off, and the seams exist only for a qualified composition", () => {
@@ -496,22 +522,30 @@ suite(`F5 capture wiring through the real core: one shared registry and bridge, 
     expect(bindings(w)).toEqual([0, 0, 0, 0])
   })
 
-  const OFF: ReadonlyArray<readonly [string, Options]> = [
+  // The one flow every C6 and control case runs: a hook start and finish, a Loom record write, and a completed subagent start and finish naming X's child.
+  const flow = async (w: World) => {
+    await startFinish(w, call("ses_x", "c1"))
+    await w.f.invoke("record", { operation: "add", kind: "result", statement: "r1" }, "ses_x")
+    await startFinish(w, subagent("k7"), completed)
+  }
+  /** `inner` changes the reader the placement source binds, before the counting wrapper goes around it. */
+  type OffCase = readonly [name: string, options: Options, inner?: (reader: SharedReader) => SharedReader]
+  const OFF: ReadonlyArray<OffCase> = [
     ["the composition's gate is off", { gate: false, neverBind: true }],
     ["the placement source never binds a reader", { neverBind: true }],
     ["the host version is unqualified", { hostVersion: "2.6.0" }],
+    ["the shared reader is not ready when the owner binds (reader-unavailable)", {}, reader => ({ ...reader, state: () => "latched" as never })],
   ]
-  for (const [name, options] of OFF) {
-    test(`C6 tracking off (${name}): no observation, snapshot or issuance, no binding on any row, the registry exists and is empty, and the host-read count is unchanged`, async () => {
-      const lookups = { n: 0 } // every shared-reader lookup of any kind: capture asks for none while tracking is off
-      const w = await build({ ...options, wrap: reader => ({ ...reader, readLookup: (request, project) => { lookups.n++; return reader.readLookup(request, project) } }) })
+  for (const [name, options, inner] of OFF) {
+    test(`C6 tracking off (${name}): zero observe, snapshot, decide, issuance, reader lookups and capture statements, no binding on any row, the registry empty, and the host-read count unchanged`, async () => {
+      const counts = lookupCounter()
+      const w = await build({ ...options, wrap: reader => counts.wrap(inner ? inner(reader) : reader) })
       w.native()
       const observed = countObserve(w)
-      await startFinish(w, call("ses_x", "c1"))
-      await w.f.invoke("record", { operation: "add", kind: "result", statement: "r1" }, "ses_x")
-      await startFinish(w, subagent("k7"), completed)
-      expect(observed.n).toBe(0)
-      expect(lookups.n).toBe(0)
+      const { trace } = await traced(() => flow(w))
+      expect(observed.n).toBe(0) // no registry.observe()
+      expect(counts.n).toEqual({ ordinary: 0, "reported-child": 0 }) // no snapshot (one ordinary lookup each), and not even a reported-child lookup
+      expect(trace.filter(sql => CAPTURE_SQL.test(sql))).toEqual([]) // no ledger-boundary read, no decide savepoint or release, no marks probe: no decide
       expect(bindings(w)).toEqual([null, null, null, null, null])
       expect(seam(w).sessionRegistry.size()).toEqual({ ids: 0, generations: 0 })
       expect(seam(w).rootsSourceBridge.retired()).toBe(false)
@@ -521,16 +555,134 @@ suite(`F5 capture wiring through the real core: one shared registry and bridge, 
     })
   }
 
-  test("C6 the lifetime's abort ends tracking: a later write is unbound and is not observed", async () => {
-    const w = await build()
+  test("C6 control: the same flow with tracking ON runs the instruments the off cases report as zero, once per witness-bound event, and none at a finish", async () => {
+    const counts = lookupCounter()
+    const w = await build({ wrap: counts.wrap })
+    w.native()
+    const observed = countObserve(w)
+    const { trace } = await traced(() => flow(w))
+    expect(observed.n).toBe(3) // the hook start, the Loom record write and the subagent start; the two finishes observe nothing
+    expect(counts.n).toEqual({ ordinary: 3, "reported-child": 1 }) // one snapshot per witness-bound write, and the finish's one reported-child lookup
+    expect(trace.filter(sql => sql.startsWith("SAVEPOINT loom_owner_txn_"))).toHaveLength(3) // one decide per issued observation
+    expect(trace.filter(sql => /FROM sqlite_sequence WHERE name = 'ledger'/.test(sql)).length).toBe(6) // hPre and hPost of each of the three
+    expect(bindings(w)).toEqual([0, 0, 0, 0, 0])
+  })
+
+  test("C6 the lifetime's abort ends tracking: an attempted hook or tool write afterwards observes nothing, takes no snapshot, runs no capture statement and writes no row", async () => {
+    const counts = lookupCounter()
+    const w = await build({ wrap: counts.wrap })
     w.native()
     await startFinish(w, call("ses_x", "c1"))
     const observed = countObserve(w)
     await w.f.invoke("record", { operation: "add", kind: "result", statement: "before" }, "ses_x")
     expect(observed.n).toBe(1)
+    const rowsBefore = w.rows("SELECT count(*) AS n FROM ledger")[0]!.n
+    const lookupsBefore = { ...counts.n }
     await w.f.close()
     expect(seam(w).sessionRegistry.live()).toBe(false)
     expect(seam(w).sessionRegistry.size()).toEqual({ ids: 0, generations: 0 }) // the registry dropped its tables with the lifetime
+    const attempts: Array<() => Promise<unknown>> = [
+      () => w.f.hooks.get("execute.before")(call("ses_x", "c2")), // the hooks' own guards return before the write
+      () => w.f.hooks.get("execute.after")({ ...call("ses_x", "c2"), status: "completed", result: { content: "done" } }),
+      () => w.f.hooks.get("execute.before")(subagent("k8")),
+      () => w.f.hooks.get("execute.after")({ ...subagent("k8"), ...completed }),
+      () => w.f.invoke("record", { operation: "add", kind: "result", statement: "after" }, "ses_x"), // a Loom tool write: whatever the Store does with it, F5 adds nothing
+    ]
+    const { trace } = await traced(async () => { for (const attempt of attempts) await attempt().catch(() => undefined) })
+    expect(observed.n).toBe(1) // not observed again
+    expect(counts.n).toEqual(lookupsBefore) // no snapshot and no reported-child lookup
+    expect(trace.filter(sql => CAPTURE_SQL.test(sql))).toEqual([]) // no boundary read, no decide, no marks probe
+    expect(w.rows("SELECT count(*) AS n FROM ledger")[0]!.n).toBe(rowsBefore) // and no row was written by any attempt
+  })
+
+  // ---- C5 and C7: the host reads and the SHARED READER's reported-child lookups of one finish, counted separately, including every failed pairing ----
+  type Count = { child: number; lookups: number; ordinary: number; rows: number; bindings: Array<number | null> }
+  type Case = { name: string; options?: Options; start?: false; childID?: string; finish?: Record<string, unknown>; changed?: true; arrange?: (w: World) => void | Promise<void>; afterStart?: (w: World) => Promise<void>; want: Count }
+  const eligible = (id = "ses_c") => ({ status: "completed", result: { content: "ok", metadata: { sessionID: id, status: "completed" } } })
+  const COUNTS: ReadonlyArray<Case> = [
+    { name: "eligible and paired", want: { child: 1, lookups: 1, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "eligible, the final pairing fails (input digest changed), capture automatic", changed: true, want: { child: 1, lookups: 1, ordinary: 0, rows: 1, bindings: [0, null] } },
+    { name: "eligible, the final pairing fails, capture disabled after the start (no row)", changed: true, afterStart: captureOff, want: { child: 1, lookups: 1, ordinary: 0, rows: 0, bindings: [0] } },
+    { name: "eligible and paired, capture disabled after the start", afterStart: captureOff, want: { child: 1, lookups: 1, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "not eligible: an error finish", finish: { status: "error", error: { message: "boom", metadata: { sessionID: "ses_c" } }, result: { metadata: { sessionID: "ses_c" } } }, want: { child: 0, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "not eligible: completed with no metadata", finish: { status: "completed", result: { content: "ok" } }, want: { child: 0, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "not eligible: completed with an unusable metadata session ID", finish: eligible("bad id!"), want: { child: 0, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "not eligible: no unfinished start", start: false, want: { child: 0, lookups: 0, ordinary: 0, rows: 1, bindings: [null] } },
+    { name: "not eligible: the owner is off (the composition's gate)", options: { gate: false, neverBind: true }, want: { child: 0, lookups: 0, ordinary: 0, rows: 1, bindings: [null, null] } },
+    { name: "eligible, the child get fails", arrange: w => { w.f.sessions.set("ses_c", new Error("host refused")) }, want: { child: 1, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "eligible, the child is not X's child", childID: "ses_other", finish: eligible("ses_other"), want: { child: 1, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "eligible, the record returned is not the one named", arrange: w => { w.f.sessions.set("ses_c", nativeOf("ses_o2", w.directory)) }, want: { child: 1, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+    { name: "eligible, the child is not local to this project", arrange: w => { w.f.sessions.set("ses_c", nativeOf("ses_c", w.directory, { parentID: "ses_x", projectID: "another-project" })) }, want: { child: 1, lookups: 0, ordinary: 0, rows: 1, bindings: [0, 0] } },
+  ]
+  for (const c of COUNTS) {
+    test(`C5/C7 counts, ${c.name}: ${c.want.child} child get, ${c.want.lookups} reported-child lookup, no ordinary lookup or observation at the finish, one author get`, async () => {
+      const counts = lookupCounter()
+      const w = await build({ ...(c.options ?? {}), wrap: counts.wrap })
+      w.native()
+      await c.arrange?.(w)
+      if (c.start !== false) await w.f.hooks.get("execute.before")(subagent("k9"))
+      await c.afterStart?.(w)
+      const observed = countObserve(w)
+      const child = c.childID ?? "ses_c"
+      const before = { author: reads(w, "ses_x"), child: reads(w, child), ordinary: counts.n.ordinary!, lookups: counts.n["reported-child"]!, rows: observations(w, "finished").length }
+      await w.f.hooks.get("execute.after")({ ...subagent("k9", c.changed ? "CHANGED" : "p"), ...(c.finish ?? eligible()) })
+      expect({ author: reads(w, "ses_x") - before.author, child: reads(w, child) - before.child, ordinary: counts.n.ordinary! - before.ordinary,
+        lookups: counts.n["reported-child"]! - before.lookups, rows: observations(w, "finished").length - before.rows })
+        .toEqual({ author: 1, child: c.want.child, ordinary: c.want.ordinary, lookups: c.want.lookups, rows: c.want.rows })
+      expect(observed.n).toBe(0) // a finish takes no observation
+      expect(bindings(w)).toEqual(c.want.bindings)
+    })
+  }
+
+  // ---- C9: what a caller can actually see ----
+  test("C9 the serialized product: no key, fingerprint, handle, observation number, generation or binding appears in any Loom tool response, error, hook result, warning or ledger row", async () => {
+    const warnings: string[] = []
+    const spies = (["log", "warn", "error", "info", "debug"] as const).map(name => { const original = console[name]; console[name] = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")) }; return () => { console[name] = original } })
+    const handles: string[] = []
+    const seen: string[] = []
+    try {
+      const w = await build()
+      w.native()
+      const registry = seam(w).sessionRegistry, issue = registry.issueAnswer
+      registry.issueAnswer = input => { const out = issue(input); if (out.kind === "issued") for (const o of out.byId.values()) if (o.kind === "issued") handles.push(o.handle); return out }
+      const tool = async (name: string, input: unknown, session = "ses_x") => {
+        try {
+          const out = await w.f.tools.get(name).execute(input, { sessionID: session, agent: "author", messageID: "message", id: "tool-call", signal: new AbortController().signal })
+          seen.push(JSON.stringify(out)) // the whole returned value, exactly as a host would serialize it
+          return out.content ? JSON.parse(out.content) : undefined
+        } catch (error) { seen.push("THROWN " + String((error as Error)?.message)); return undefined }
+      }
+      const action = await tool("action", { operation: "create", title: "A", goal: "G" })
+      const actionID = action.result.id as string
+      await tool("plan", { operation: "save", action_id: actionID, expected_revision: 0, nodes: [{ id: "n1", kind: "task", title: "T" }] })
+      await tool("context", { action_id: actionID, node_id: "n1" })
+      await tool("record", { operation: "add", kind: "result", statement: "explicit", action_id: actionID })
+      await tool("record", { operation: "add", kind: "result", statement: "implicit" })
+      const asked = await tool("record", { operation: "ask", question: "Which policy?", to_agent: "researcher", blocking: false })
+      await tool("record", { operation: "answer", question_id: asked.result.id, answer: "LRU" }, "ses_o2")
+      await tool("record", { operation: "query", session_only: true })
+      await tool("record", { operation: "query", view: "full_thread", action_id: actionID })
+      // The failing paths a caller can reach: invalid input, a stale Plan revision, an unknown question.
+      await tool("record", { operation: "add", kind: "result" })
+      await tool("plan", { operation: "save", action_id: actionID, expected_revision: 0, nodes: [{ id: "n1", kind: "task", title: "T" }] })
+      await tool("record", { operation: "answer", question_id: "00000000-0000-4000-8000-000000000000", answer: "x" }, "ses_o2")
+      for (const [phase, event] of [["execute.before", call("ses_x", "c1")], ["execute.after", { ...call("ses_x", "c1"), status: "completed", result: { content: "done" } }],
+        ["execute.before", subagent("k1")], ["execute.after", { ...subagent("k1"), ...completed }], ["execute.after", { ...call("ses_x", "orphan"), status: "completed", result: { content: "done" } }]] as const)
+        seen.push("HOOK " + JSON.stringify((await w.f.hooks.get(phase)(event)) ?? null))
+      const key = w.key()!
+      const keyIDs = w.rows("SELECT DISTINCT hex(key_id) AS id FROM session_lifetime_mark WHERE key_id IS NOT NULL").map(row => String(row.id))
+      const ledger = w.rows("SELECT data FROM ledger").map(row => String(row.data)).join("\n")
+      const secrets = [key.toString("hex"), key.toString("hex").toUpperCase(), key.toString("base64"), expected(key, "ses_x"), expected(key, "ses_x").toLowerCase(), expected(key, "ses_c"), expected(key, "ses_c").toLowerCase(),
+        ...keyIDs, ...keyIDs.map(id => id.toLowerCase()), ...handles]
+      // Non-vacuity: the flow really stored marks and issued handles, so there was something to leak.
+      expect(handles.length).toBeGreaterThan(3)
+      expect(keyIDs.length).toBeGreaterThan(0)
+      expect(w.rows("SELECT count(*) AS n FROM session_lifetime_mark")[0]!.n).toBeGreaterThan(5)
+      expect(seen.length).toBeGreaterThan(14)
+      const visible = [...seen, ...warnings, ...w.reports, ledger].join("\n")
+      for (const secret of secrets) expect(visible).not.toContain(secret)
+      expect(visible).not.toMatch(/startObs|hPre\b|hPost\b|"g":\s*\d/)
+    } finally { for (const restore of spies) restore() }
   })
 })
 

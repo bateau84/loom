@@ -38,10 +38,18 @@ type Faults = {
   retired: number
 }
 
+/** The states of ARS-024 14.6 in which a REAL owner is not on, plus the owner the placement source has not bound yet (`absent`). */
+type OwnerMode = "on" | "absent" | "unqualified" | "reader-unavailable" | "schema-unavailable" | "key-unavailable" | "closed" | "already-bound"
+
 class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-capture-"))
   readonly path = join(this.dir, "ledger.sqlite")
-  readonly db = new Database(this.path)
+  /** Every statement attempt that reaches SQLite on the Store's connection, counted at the database itself (C8: a retired adapter must add none). */
+  dbAttempts = 0
+  readonly db = this.counted(new Database(this.path))
+  /** The SQL the Store and the bridge ran through the shared adapter, in order, whitespace-normalized (C6: an off state adds none of the capture's). */
+  readonly trace: string[] = []
+  readerState = "ready"
   readonly faults: Faults = { stuck: false, retired: 0 }
   readonly abort = new AbortController()
   readonly raw = sqliteConnection(this.db)
@@ -60,25 +68,43 @@ class World {
   readonly unplaced = new Set<string>()
   down = false
 
-  constructor() {
+  private counted(db: Database): Database {
+    for (const method of ["prepare", "query", "exec", "run"] as const) {
+      const original = (db[method] as (...args: unknown[]) => unknown).bind(db)
+      ;(db as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => { this.dbAttempts++; return original(...args) }
+    }
+    return db
+  }
+
+  constructor(readonly mode: OwnerMode = "on") {
     const raw = this.raw
     const faults = this.faults
+    const trace = this.trace
+    const normalized = (sql: string) => sql.replace(/\s+/g, " ").trim()
     this.conn = {
       retire: () => { faults.retired++; raw.retire() },
       get inTransaction(): boolean { return raw.inTransaction as boolean },
       exec: sql => {
+        trace.push("exec: " + normalized(sql))
         if (faults.stuck && (sql.startsWith("RELEASE loom_owner_txn_") || sql === "ROLLBACK")) throw new Error("injected end failure")
         return raw.exec(sql)
       },
-      prepare: sql => { if (faults.prepare?.(sql)) throw new Error("injected statement failure"); return raw.prepare(sql) },
+      prepare: sql => { trace.push("prepare: " + normalized(sql)); if (faults.prepare?.(sql)) throw new Error("injected statement failure"); return raw.prepare(sql) },
     }
-    this.store = new Store(this.conn, "scope", true, { sessionMarks: "install" })
+    // `schema-unavailable`: a Store that was not asked for the private objects, so its owner must come up off.
+    this.store = new Store(this.conn, "scope", true, mode === "schema-unavailable" ? undefined : { sessionMarks: "install" })
     this.witness = SessionWitness.start(this.store)
     this.abort.signal.addEventListener("abort", () => this.witness.dispose(), { once: true })
     this.observer = new Observer(this.store)
+    if (mode === "reader-unavailable") this.readerState = "latched"
     const reader = this.reader()
-    const owner = bindSessionMarkOwner({ qualification: { capability: "session-fingerprint-read", hostVersion: "2.6.1", sqliteVersion: "3.53.4" },
+    const bind = () => bindSessionMarkOwner({ qualification: { capability: "session-fingerprint-read", hostVersion: mode === "unqualified" ? "" : "2.6.1", sqliteVersion: "3.53.4" },
       store: this.store, reader: reader as never, projectID: PROJECT, lifetime: this.abort.signal })
+    if (mode === "key-unavailable") faults.prepare = sql => sql.includes("session_fingerprint_key") // the key cannot be read or created while the owner binds
+    if (mode === "already-bound") bind() // a Store is bound once for its whole life: the owner below is the second
+    const owner = bind()
+    faults.prepare = undefined
+    if (mode === "closed") owner.close()
     this.owner = owner
     const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, store: this.conn, contain: () => this.store.containUnclosedTransaction(), key: () => owner.key() })
     let minted = 0
@@ -87,7 +113,7 @@ class World {
       observe: () => { this.calls.observe++; return real.observe() },
       issueAnswer: input => { this.calls.issue++; return real.issueAnswer(input) } }
     this.real = real
-    this.capture = createSessionCapture({ registry: this.registry, witness: this.witness, owner: () => this.owner,
+    this.capture = createSessionCapture({ registry: this.registry, witness: this.witness, owner: mode === "absent" ? () => undefined : () => this.owner,
       source: { snapshot: records => { this.calls.snapshot++; return bridge.source.snapshot(records) }, decide: run => { this.calls.decide++; return bridge.source.decide(run) } } })
     this.bridge = bridge
   }
@@ -97,7 +123,7 @@ class World {
   private reader(): Pick<SharedReader, "readLookup" | "state"> & { engine: { sqliteVersion: string } } {
     return {
       engine: { sqliteVersion: "3.53.4" },
-      state: () => "ready",
+      state: () => this.readerState as "ready",
       readLookup: (request): LookupRead => {
         if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
         this.calls.lookups++
@@ -134,7 +160,7 @@ class World {
   close() { if (!this.abort.signal.aborted) this.abort.abort(); try { this.db.close(true) } catch { /* retired */ } rmSync(this.dir, { recursive: true, force: true }) }
 }
 const worlds: World[] = []
-const world = () => { const w = new World(); worlds.push(w); return w }
+const world = (mode?: OwnerMode) => { const w = new World(mode); worlds.push(w); return w }
 afterEach(() => { for (const w of worlds.splice(0)) w.close() })
 
 const field = (text: string) => { const body = Buffer.from(text, "utf8"), length = Buffer.alloc(4); length.writeUInt32BE(body.length); return Buffer.concat([length, body]) }
@@ -268,6 +294,156 @@ describe("C2 binding by outcome, with the real registry, bridge, Store and witne
     expect(w.authorMark(id)).toBeUndefined()
     expect(w.ro("SELECT count(*) AS n FROM ledger WHERE id=?", id)[0]!.n).toBe(1) // written
     expect(w.witness.admittedRows(X)).toEqual([]) // disposed: nothing is admitted or kept
+  })
+})
+
+// Reviewer assessment e5af6b56 / efb14877 at da80d059: the unissued classes of ARS-024 14.4 and 14.8 C2, each through the capture's own binding, the stored marks and the
+// registry's state, with the real registry, bridge, Store and witness. Every expected number below is the one section 5 and V21b / V42 give, not what the code returned.
+describe("C2 the T3 variants and T6 clauses b and c, through capture binding, marks and registry state", () => {
+  const MARKS_PROBE = (sql: string) => sql.startsWith("SELECT subject, subject_id AS subjectId")
+  const generationsOf = (w: World, handleNumber = 1) => w.real.resolve(handleOf(handleNumber))!
+
+  test("T3 with a marksSince of unknown (the intervening-mark probe itself fails): unbound, the author mark kept, the handle and generation kept, lastObs raised, and the next capture binds", () => {
+    const w = world()
+    w.write(w.capture.enter()) // T1, g 0, startObs 0
+    let probes = 0
+    w.faults.prepare = sql => { if (!MARKS_PROBE(sql)) return false; probes++; return true }
+    const second = w.write(w.capture.enter()) // startObs 1: the probe is `unknown`, so the read is unverified: T3
+    w.faults.prepare = undefined
+    expect(probes).toBe(1) // the failure really was injected into the probe, once
+    expect(w.bindings(X)).toEqual([0, null])
+    expect(w.authorMark(second)!.fp).toBe(expected(w.key()!, X, T(1))) // cur is non-null, so the mark is kept
+    const kept = generationsOf(w)
+    expect([kept.state, kept.generations.length, kept.generations[0]!.lastObs]).toEqual(["current", 1, 1]) // the handle resolves to the same generation; lastObs 0 -> 1
+    expect(w.real.size()).toEqual({ ids: 1, generations: 1 })
+    expect([w.bridge.retired(), w.witness.state]).toEqual([false, "active"])
+    w.write(w.capture.enter()) // the probe works again: T2
+    expect(w.bindings(X)).toEqual([0, null, 0])
+  })
+
+  test("T3 with a null current against an existing generation with the same creation time: unbound, no author mark, the handle kept, lastObs raised and the baseline not erased", () => {
+    const w = world()
+    const first = w.write(w.capture.enter()) // T1: the generation's fingerprint is known
+    w.lookupAs.set(X, "absent") // the lookup now has no fingerprint for X: cur null, the same creation time
+    const second = w.write(w.capture.enter()) // T3
+    w.lookupAs.delete(X)
+    expect(w.bindings(X)).toEqual([0, null])
+    expect(w.authorMark(second)).toBeUndefined() // "cur if non-null, else none"
+    const kept = generationsOf(w)
+    expect([kept.state, kept.generations.length, kept.generations[0]!.lastObs]).toEqual(["current", 1, 1])
+    expect(Buffer.from(kept.generations[0]!.fp!).toString("hex").toUpperCase()).toBe(w.authorMark(first)!.fp) // not downgraded to a null baseline
+    w.write(w.capture.enter())
+    expect(w.bindings(X)).toEqual([0, null, 0])
+  })
+
+  test("T6 (b), V21b: an answer older than G's newest confirmation, reading a changed creation time, is stale: unbound with its own author mark, G0 untouched and current, and a fresh capture then binds g 1", () => {
+    const w = world()
+    w.write(w.capture.enter()) // G0, startObs 0
+    const older = w.capture.enter() // startObs 1
+    const newer = w.capture.enter() // startObs 2
+    w.write(newer) // T2: G0.lastObs = 2
+    const before = JSON.stringify(generationsOf(w).generations)
+    w.created.set(X, T(8)) // `older` reads another creation time: `changed`, but 1 < lastObs 2
+    const stale = w.write(older)
+    expect(w.bindings(X)).toEqual([0, 0, null])
+    expect(w.authorMark(stale)!.fp).toBe(expected(w.key()!, X, T(8))) // the stale read still has its own mark
+    expect(JSON.stringify(generationsOf(w).generations)).toBe(before) // no registry state changed (no lastObs, no new generation)
+    expect(generationsOf(w).state).toBe("current")
+    expect([w.real.size(), w.bridge.retired(), w.witness.state]).toEqual([{ ids: 1, generations: 1 }, false, "active"])
+    w.write(w.capture.enter()) // startObs 3 >= lastObs: the real change
+    expect(w.bindings(X)).toEqual([0, 0, null, 1])
+  })
+
+  for (const [name, moveBoundary] of [["hPre equal for P, Q and R", false], ["P's hPre below Q's and R's (another Session wrote in between)", true]] as const) {
+    test(`T6 (c), V42 stale-equal A -> B -> A, ${name}: the old read P gets no binding but its own author mark, and G0..G2 are unchanged`, () => {
+      const w = world()
+      w.write(w.capture.enter()) // G0: created T(1), fingerprint A
+      const p = w.capture.enter() // P begins before the change is observed
+      if (moveBoundary) w.write(w.capture.enter(), Y, w.native(Y)) // a ledger row moves the boundary, so Q and R take a higher hPre than P
+      const q = w.capture.enter(), r = w.capture.enter()
+      w.created.set(X, T(9)); w.write(q) // T4: G1, fingerprint B
+      w.created.set(X, T(1)); w.write(r) // T4: G2 reads (T(1), A) again, which equals G0's: G2 is not separable
+      const before = JSON.stringify(generationsOf(w).generations)
+      const stale = w.write(p) // reads (T(1), A): `same` as G2, but P began before G2 was observed and A does not tell G2 from G0
+      expect(w.bindings(X)).toEqual([0, 1, 2, null])
+      expect(w.authorMark(stale)!.fp).toBe(expected(w.key()!, X, T(1))) // cur is non-null: the mark is kept
+      expect(generationsOf(w).generations).toHaveLength(3)
+      expect(JSON.stringify(generationsOf(w).generations)).toBe(before) // no lastObs raised, nothing issued
+      expect([w.bridge.retired(), w.witness.state]).toEqual([false, "active"])
+    })
+  }
+
+  test("T6 (c) does not apply to a separable generation (V42's separable variant): P reads B after Q made G1, so P takes T2 and G1's binding", () => {
+    const w = world()
+    w.write(w.capture.enter()) // G0: A
+    const p = w.capture.enter(), q = w.capture.enter()
+    w.created.set(X, T(9))
+    w.write(q) // T4: G1 = B, which differs from G0's A: separable
+    w.write(p) // P also reads B: same, began before G1 was observed, but G1 is separable
+    expect(w.bindings(X)).toEqual([0, 1, 1])
+    expect(w.real.size()).toEqual({ ids: 1, generations: 2 })
+  })
+})
+
+describe("C6 every off state of ARS-024 14.6: no observe, snapshot, decide, issuance or reader call, and the Store sees what a write without capture sees", () => {
+  const STATES: ReadonlyArray<readonly [OwnerMode, string]> = [
+    ["absent", "the placement source has not bound the owner"],
+    ["unqualified", "unqualified"],
+    ["reader-unavailable", "reader-unavailable"],
+    ["schema-unavailable", "schema-unavailable"],
+    ["key-unavailable", "key-unavailable"],
+    ["closed", "closed"],
+    ["already-bound", "already-bound"],
+  ]
+  /** What a write does with no capture at all: the pre-F5 path (`witness.bound` with no binding, no capture argument). */
+  const plain = (w: World, id: string) => w.witness.bound(id, () => w.store.record(w.actor(id), undefined, { kind: "result", statement: "s" })).id
+  const marks = (w: World) => { try { return Number(w.ro("SELECT count(*) AS n FROM session_lifetime_mark")[0]!.n) } catch { return 0 } } // the table exists only on an installed Store
+
+  for (const [mode, reason] of STATES) {
+    test(`${reason}: two witness-bound writes of one event, a direct mark request and another Session's write call nothing of the capture, bind nothing, and run the statements of a plain write`, () => {
+      const w = world(mode), baseline = world(mode)
+      if (mode !== "absent" && mode !== "on") expect(w.owner.state()).toEqual({ status: "off", reason: mode })
+      w.trace.length = 0; baseline.trace.length = 0
+      const entry = w.capture.enter()
+      const a = w.write(entry), b = w.write(entry)
+      expect(entry.direct(X, w.native(X)).author()).toBeUndefined()
+      const c = w.write(w.capture.enter(), Y, w.native(Y))
+      plain(baseline, X); plain(baseline, X); plain(baseline, Y)
+      expect(w.calls).toEqual({ lookups: 0, observe: 0, snapshot: 0, decide: 0, issue: 0 }) // not one call, of any kind, on the registry, the bridge or the reader
+      expect([w.bindings(X), w.bindings(Y)]).toEqual([[null, null], [null]])
+      expect([a, b, c].map(id => w.ro("SELECT count(*) AS n FROM ledger WHERE id=?", id)[0]!.n)).toEqual([1, 1, 1]) // every record is written
+      expect(marks(w)).toBe(0) // no author mark and no private row of any kind
+      expect(w.real.size()).toEqual({ ids: 0, generations: 0 })
+      expect(w.trace).toEqual(baseline.trace) // the same statements, in the same order, as a write with no capture
+      expect(w.trace.some(sql => /sqlite_sequence|loom_owner_txn_|session_lifetime_mark WHERE/.test(sql))).toBe(false)
+    })
+  }
+})
+
+describe("C8 after retirement nothing runs", () => {
+  test("once the bridge latched, every later boundary read, observe, snapshot, decide and capture attempts no statement at the database and no reader lookup; each refusal is a fixed message", () => {
+    const w = world()
+    const entry = w.capture.enter()
+    w.faults.stuck = true
+    expect(() => w.write(entry)).toThrow()
+    expect(w.bridge.retired()).toBe(true)
+    w.faults.stuck = false
+    const attempts = w.dbAttempts, calls = { ...w.calls }, statements = w.trace.length // the stuck run's own statements are already counted
+    const messages: string[] = []
+    const refused = (run: () => unknown) => { try { run() } catch (error) { messages.push(String((error as Error).message)); return true } return false }
+    expect(refused(() => w.bridge.ledgerBoundary())).toBe(true)
+    expect(refused(() => w.registry.observe())).toBe(true)
+    expect(refused(() => w.bridge.source.decide(() => 1))).toBe(true)
+    expect(w.bridge.source.snapshot([w.native(X)]).placement.available).toBe(false) // nothing to say, and the reader is not asked
+    const later = w.capture.enter() // its observation was refused inside, and swallowed there
+    expect(refused(() => w.write(later))).toBe(true) // the mandatory write fails on the retired adapter
+    expect(refused(() => w.write(w.capture.enter(), Y, w.native(Y)))).toBe(true)
+    expect(w.dbAttempts).toBe(attempts) // not one statement reached SQLite after the latch
+    expect(w.trace.slice(statements).every(sql => !/sqlite_sequence|loom_owner_txn_|session_lifetime_mark WHERE/.test(sql))).toBe(true) // and no statement of the capture was even asked of the adapter
+    expect([w.calls.lookups, w.calls.issue]).toEqual([calls.lookups, calls.issue])
+    expect(w.faults.retired).toBe(1) // the adapter was retired once and nothing retried or reopened
+    expect(messages.length).toBeGreaterThan(0)
+    for (const message of messages) expect(message).not.toMatch(/ses_|brave|calm|[0-9a-f]{16}|\d{10}/) // no ID, slug, fingerprint, key or time in a refusal
   })
 })
 
