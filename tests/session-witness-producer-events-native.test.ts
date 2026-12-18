@@ -123,7 +123,8 @@ test("C1: events carry the adapter's info and failures carry the real Tool.Error
     const finish = (id: string) => rows.find(row => row.phase === "finished" && row.call_id === id)!
     const started = (id: string) => rows.find(row => row.phase === "started" && row.call_id === id)!
     for (const id of ["ok", "real", "plain", "sub", "noinfo"]) expect(finish(id).attribution).toBe("captured-at-start")
-    // The reduction: the real error, the subclass and the message-only double with the same message hash identically; a different message does not.
+    // The reduction: the real error, the subclass and the message-only double with the same message hash identically, and so does the real error without `info`.
+    // A completed call does not hash like an error; this test does not contrast two different error messages.
     expect(finish("real").result_digest).toBe(finish("plain").result_digest)
     expect(finish("sub").result_digest).toBe(finish("plain").result_digest)
     expect(finish("noinfo").result_digest).toBe(finish("real").result_digest)
