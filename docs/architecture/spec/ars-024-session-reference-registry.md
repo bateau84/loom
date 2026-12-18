@@ -49,6 +49,23 @@ and C7 now cover the eligible-but-unpaired and ineligible cases, with
 exact read counts. No access, read or retry is added. Concern `8481cbc5`
 is answered in ADR-014's F3a hold 1, not here.
 
+**Delta for critic QA `f596b8f0`** (concern `7d649ff1`, named by reference
+correction `1bd0456c`, at `4416f5e`):
+- **Binding by transition.** The approved model's T1 and T4 binding is
+  preserved. An admitted read with lookup `absent`, or `slug` with a null
+  `cur`, is issued, and a T1 or T4 from it is bound with no author mark. A
+  null `cur` means no mark, not an unbound row.
+- **T3 and refused reads are distinguished.** A T3 keeps the generation
+  and is unbound. A refused read changes no registry state.
+- **Unmatched finishes.** Whether one is written follows the existing
+  recording policy. With capture disabled after the start, an unpaired
+  finish writes no row (`4bf5b1a` `src/store.ts:597`).
+- **Read counts are unchanged.**
+
+Sections 14.3, 14.4, 14.5, 14.7 and C2, C5, C7 are aligned with these
+rules, and so is ADR-014 rule 3.1. The gate table records reviews
+`9281a028` and `a100535b` within their stated scope.
+
 **Delta for critic QA `e3bcc96b` and `235c2e8b`** (concerns `0e731254`,
 `1e95c2f4`, `046d8226`, `69ea74f1`; Q1 and T5 are excluded as
 superseded). It changes only these rules, and their vectors decide them.
@@ -1290,7 +1307,10 @@ A Session named in data, a reference or a copied mark never issues
       `{ id: X, created: native.time.created, lookup, cur, observation }`
       from `snapshot.lookups.get(X)`. The author evidence for the mark is
       `cur` when `lookup` is `slug` and `cur` is non-null; otherwise there
-      is no author;
+      is no author. An admitted X whose lookup is `absent`, or `slug` with
+      a null `cur`, still gives a read, and that read is issued like any
+      other (section 14.4). A null `cur` decides only that there is no
+      mark, never the binding;
    3. if there is an observation and an admitted read:
       `answer = bridge.source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads: [read], hPost, marksSince }))`;
    4. `binding = { id: X, g }` only when
@@ -1324,16 +1344,33 @@ adds no write, no stop and no retry to any of them.
 **Bound or optional misses: the Store stays writable, and the record is
 written as it would be without F5.**
 
-| Outcome for X | Witness rows of the write | Author mark |
-| --- | --- | --- |
-| `issued` T1, T2 or T4 | `{ id: X, g }` of the returned generation | `cur` if known |
-| `issued` T3 (including a `marksSince` of `unknown`) | Unbound | `cur` if known |
-| `stale` T6 (clauses a, b and c) | Unbound | `cur` if known |
-| `stale` T7 (`lookup = mismatch`) | Unbound | None (`cur` is null) |
-| X not admitted, or its lookup `absent` | Unbound | None |
-| Placement unavailable from the shared reader: unbound, latched under ADR-011, or its read refused. This is the placement reader, not the bridge's latch | Unbound | None |
-| `observe()` threw for a statement-local failure of the ledger-boundary read, with the connection still free and the bridge not latched | Unbound | `cur` if known |
-| `decide` refused after its owned read ended and was confirmed (ADR-016 core: rollback confirmed, bridge not latched). Example: the `hPost` read failed inside the read | Unbound | `cur` if known |
+The binding depends only on the transition. The author mark depends only
+on `cur`: there is a mark exactly when `lookup` is `slug` and `cur` is
+non-null. These are independent, so a bound row can have no mark. The
+model function `witnessBinding` decides the binding in the same way
+(`1455dc5` `tests/ars024/model.ts:299–301`).
+
+| Outcome for X | Registry effect | Witness rows of the write | Author mark |
+| --- | --- | --- | --- |
+| `issued` T1 or T4, `lookup` `slug` with non-null `cur` | New generation | `{ id: X, g }` of the returned generation | `cur` |
+| `issued` T1 or T4, `lookup` `absent`, or `slug` with null `cur` (for example, F2 refused the slug, V34). Example: the first admitted capture of X with a valid creation time and no slug row gives T1; a changed creation time can give T4 (section 5, T1 and T4) | New generation with `fp` null | `{ id: X, g }` of the returned generation | None |
+| `issued` T2 (needs a known `cur`, so `lookup` is `slug`) | `lastObs` updated | `{ id: X, g }` | `cur` |
+| `issued` T3 (`rel = unverified`, including a `marksSince` of `unknown`, or a null `cur` against an existing generation) | `lastObs` updated; a null baseline may be set once (section 5, T3). The handle is kept | Unbound | `cur` if non-null, else none |
+| `stale` T6 (clauses a, b and c) | None | Unbound | `cur` if non-null, else none |
+| `stale` T7 (`lookup = mismatch`) | None | Unbound | None (`cur` is null) |
+| **Refused read:** `issueAnswer` threw its `TypeError` for an invalid read. A capture can reach this through the native record's `time.created` when it is not a safe non-negative integer: placement admission does not check it (`4bf5b1a` `src/placement-admission.ts:23–34`). A reused observation is excluded by 14.3 rule 5 and is not a reachable case | None: the registry checks every read before it changes anything (`4bf5b1a` `src/session-registry.ts:225–243`) | Unbound | `cur` if non-null, else none |
+| X not admitted by the snapshot: no read exists, and `issueAnswer` is not called | None | Unbound | None |
+| Placement unavailable from the shared reader: unbound, latched under ADR-011, or its read refused. This is the placement reader, not the bridge's latch | None | Unbound | None |
+| `observe()` threw for a statement-local failure of the ledger-boundary read, with the connection still free and the bridge not latched | None | Unbound | `cur` if non-null, else none |
+| `decide` refused after its owned read ended and was confirmed (ADR-016 core: rollback confirmed, bridge not latched). Example: the `hPost` read failed inside the read | None | Unbound | `cur` if non-null, else none |
+
+T3 and a refused read are both unbound, but they differ. A T3 is an
+issued outcome: it keeps X's generation and handle and updates
+`lastObs`. A refused read changes no registry state.
+
+An unbound row loses O3 qualification for a generation whose `fp` is
+null: such a row is excluded (`1455dc5` `tests/ars024/model.ts:484–486`).
+That is why an issued T1 or T4 with a null `cur` must stay bound.
 
 **Existing stop: the lifetime was aborted.** The abort listeners run
 synchronously and do three things:
@@ -1414,18 +1451,31 @@ admits carries the same binding.
      includes an `error` finish, missing or invalid metadata, an owner
      that is off, and no unfinished start.
   2. **At most one native `get` of the child.** If it fails, or the record
-     is not that ID, not X's child or not local, no lookup follows, and
-     the finish is still written without the mark.
+     is not that ID, not X's child or not local, no lookup follows. The
+     finish goes on to step 4 without the reported-child mark.
   3. **At most one guarded `reported-child` lookup**, through the mark
      owner, while the finish capture argument is built before the Store
      write.
   4. **The final pairing comes after these reads**, inside
      `finishObservation`'s transaction. It can still fail, for example
      after a changed input digest, a capture gap, an observer restart,
-     another finish, or an actor mismatch. Then the finish is written
-     unmatched: no copied marks, no reported-child mark, and an unbound
-     witness row. The reads already made are not repeated, retried or
-     compensated.
+     another finish, or an actor mismatch. What happens next is the
+     existing recording policy, unchanged by F5. It depends on
+     `ledger.capture` as read at the finish (`4bf5b1a`
+     `src/plugin.ts:2574–2576,2595`, `src/context.ts:376–387`,
+     `src/store.ts:577–597`):
+     - **Capture `automatic`:** the finish is written unmatched, with no
+       copied marks, no reported-child mark and an unbound witness row.
+     - **Capture disabled after the start was captured:** an unmatched
+       finish writes **no row**. `finishObservation` returns nothing when
+       `recordUnpaired` is false and no start matched, so there is no new
+       unmatched record and no witness row. Example: capture is turned off
+       after the start, and the finish arrives with a changed input
+       digest. The hook still ran because `observer.has(event)` was true.
+
+     In both cases the reads already made are not repeated, retried or
+     compensated. The child `get` and the lookup happen, or don't, by step
+     1 alone, whatever the pairing or the recording policy then does.
 
   This lookup is not a registry observation, and it issues nothing for X
   or for the child. The child's generation is issued only by the answer
@@ -1469,7 +1519,8 @@ admits carries the same binding.
   - at most one `ctx.session.get` of the reported child, and only for a
     finish that meets the eligibility of section 14.5 step 1 before its
     write. A finish whose final pairing then fails has made that read and
-    no other.
+    no other, whether the recording policy then writes an unmatched row or
+    no row (section 14.5 step 4).
 
   For each witness-bound write, at most one ordinary F2 lookup snapshot is
   read through the existing shared reader, under ADR-011's read authority,
@@ -1496,13 +1547,29 @@ observed for this section.
 - **C2, binding by outcome.** Each reachable class of section 14.4 is
   exercised with the real registry, bridge, Store and witness on a
   file-backed WAL fixture.
-  - **Bound:** T1 binds `g` 0; T2 keeps `g`; T4 binds `g + 1`.
+  - **Bound:** T1 binds `g` 0; T2 keeps `g`; T4 binds `g + 1`. Each runs
+    with a `slug` lookup and non-null `cur`, and the row carries the
+    author mark.
+  - **Bound without a mark:** an admitted X with lookup `absent`, or `slug`
+    with null `cur` (F2 refused the slug, V34):
+    - with no generation, T1 binds `g` 0;
+    - with an existing generation and a changed creation time, T4 binds
+      `g + 1`.
+
+    Both rows carry no author mark. A route test then shows the row
+    qualified in O3 for that generation, not excluded (the model's
+    "bound, `G.fp` null" verdict).
   - **Optional misses, Store still writable:** each of these is written,
     unbound, with the author mark exactly as in section 14.4. The Store and
     the bridge stay usable for the next capture:
-    - T3, including a `marksSince` of `unknown`;
+    - T3, including a `marksSince` of `unknown` and a null `cur` against
+      an existing generation with the same creation time. The test also
+      shows that the handle is kept and `lastObs` is updated;
+    - a refused read (a native `time.created` that is not a safe
+      non-negative integer). The test also shows that no registry state
+      changed;
     - T6 clauses a, b and c (V21, V21b, V42) and T7 (V17b);
-    - X not admitted, and lookup `absent`;
+    - X not admitted (no `issueAnswer` call);
     - placement unavailable from the shared reader;
     - a statement-local failure of the boundary read, injected only into
       that `SELECT`;
@@ -1535,12 +1602,23 @@ observed for this section.
     that is on, an unfinished start and a usable `result.metadata.sessionID`,
     makes one child `get` and one `reported-child` lookup. It is paired and
     written with the reported-child mark and its start's binding.
-  - **Eligible but not paired:** the same finish, with the input digest
-    changed after the start. It makes the same one `get` and one lookup,
-    then the final pairing fails. It is written unmatched, with no copied
-    or reported-child mark, unbound, and with no further read.
+  - **Eligible but not paired, capture `automatic`:** the same finish, with
+    the input digest changed after the start. It makes the same one `get`
+    and one lookup, then the final pairing fails. It is written unmatched,
+    unbound, with no copied or reported-child mark and no further read.
+  - **Eligible but not paired, capture disabled after the start:** the same
+    inputs, with `ledger.capture` turned off between the start and the
+    finish. It makes the same one `get` and one lookup. Then **no row** is
+    written and there is no witness row, as at `4bf5b1a`
+    (`src/store.ts:597`). The ledger bytes and Store statements after the
+    reads equal those at `4bf5b1a` for the same inputs.
+  - **Paired, capture disabled after the start:** a paired finish is still
+    written, as the existing policy allows an unambiguous finish of
+    captured work. It carries its start's binding when that start was
+    bound.
   - **Not eligible:** each of these makes zero child reads and zero
-    lookups, and the finish is still written:
+    lookups. Whether a finish row is then written follows the existing
+    recording policy above:
     - an `error` finish;
     - a completed finish with missing or invalid metadata;
     - an owner that is off;
@@ -1554,7 +1632,9 @@ observed for this section.
   entry, the host-read count equals the count at `7411801` for the same
   inputs:
   - one author `get` per hook or tool entry;
-  - one child `get` only in the eligible cases;
+  - one child `get` only in the eligible cases, including both "eligible
+    but not paired" cases: the one with capture `automatic` and the one
+    with capture disabled after the start, which writes no row;
   - zero child reads otherwise.
 
   Count with the S-C1e method, at Loom's own hooks. F5 adds no host read,
@@ -1612,12 +1692,12 @@ mean this document re-verified the run.
 | --- | --- | --- |
 | Pure model V1–V43 (this Confirmation; ADR-014 F4 row) | `1455dc5`; critic QA `01cf4ea4` approved the model only | Met, model only |
 | "Confirm exact run" of the model gate before F4 and F5 integration (QA `01cf4ea4`) | Independent run `0c56429e`: `bun test tests/ars024/ tests/session-fingerprint-native.test.ts`, 351 pass and 0 fail at `1455dc5` | Met |
-| This revision, including section 14, accepted for integration (Status; ADR-014 "Allowed now") | QA `24d63d34` at `3a61d56`: changes required (concern `927e6628`); isolated qualification implementation only, no wiring. This revision answers `927e6628` in sections 14.4, 14.5 and C2, C5, C7, C8 | **Owed: targeted critic review of this revision, then the integration decision** |
-| ADR-014 F3a integration holds 1–3: schema generation and older writers, optional writes keep their record, verifier tests (ADR-014 "Implementation slices") | QA `24d63d34`, static, at `7411801`/`79d6c05`. Hold 2: named tests `session-lifetime-marks-native:757`, `session-mark-capture-native:354,802` and `session-mark-owner-native:169,374,386,442`; installation cleanup `a9a03f28`/`3be77892`. Hold 3: `session-lifetime-marks-backup-native:299,372,423,468` and `manual-backup-restore:362,378,422`. Both are coverage, not execution. Hold 1 is open (concern `8481cbc5`). ADR-014 hold 1 now says the frozen v1 writers' refusal is the existing version rule, and names `5d84e8b` as the version-compatible earlier writer | Holds 2 and 3: named coverage, run owed with the composition. **Hold 1 owed: the `5d84e8b` reopen proof in ADR-014** |
+| This revision, including section 14, accepted for integration (Status; ADR-014 "Allowed now") | QA `24d63d34` at `3a61d56`: changes required (concern `927e6628`); isolated qualification implementation only, no wiring. QA `f596b8f0` at `4416f5e`, with reference correction `1bd0456c`: `927e6628` repaired, and changes required for concern `7d649ff1`. This revision answers `7d649ff1` in sections 14.3 step 3.2, 14.4, 14.5 step 4, 14.7 and C2, C5, C7 | **Owed: targeted critic review of this revision, then the integration decision** |
+| ADR-014 F3a integration holds 1–3: schema generation and older writers, optional writes keep their record, verifier tests (ADR-014 "Implementation slices") | QA `24d63d34`, static, at `7411801`/`79d6c05`. Hold 2: named tests `session-lifetime-marks-native:757`, `session-mark-capture-native:354,802` and `session-mark-owner-native:169,374,386,442`; installation cleanup `a9a03f28`/`3be77892`. Hold 3: `session-lifetime-marks-backup-native:299,372,423,468` and `manual-backup-restore:362,378,422`. Both are coverage, not execution. Hold 1 (concern `8481cbc5`): QA `f596b8f0` accepts the ADR-014 boundary of no new refusal and no downgrade support (`migration.md:146`; `5d84e8b` `src/store.ts:96,104`, `src/semantic-reader.ts:52`). The actual v2 reopen proof is still owed | Holds 2 and 3: named coverage, run owed on the reviewed combined base. **Hold 1 owed: the `5d84e8b` reopen proof in ADR-014** |
 | Shared F1 predicate in the assembled path (QA `01cf4ea4`) | Section 14.3 rule 4 | Specified; **test C3 owed** |
 | F2 lookup refuses U+FFFD (V34; QA `01cf4ea4`) | `5669489f`, `src/placement-lookup.ts:75–76`, cited as corrected in QA `01cf4ea4` | Met for the fixture; assembled path covered by C3 |
-| Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6 | **Owed: `decide` on the core, implemented and reviewed, before F5 capture uses it** |
-| One composition base for `7411801` and `79d6c05` | `git merge-tree` reports conflicts in `src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts` and `tests/session-mark-capture-native.test.ts` (two separate merges of `2a4dde8`: `a6e4db5` and `6b9f7c0`) | **Owed: a reviewed composition** |
+| Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6. Reviewer assessment `9281a028` is a scoped static recheck that passed `2afa6a2` (tests only, over `48a9169`). It addresses those test defects, and the earlier implementation inspection stands. Runtime is unproven: there was no execution, no owner wiring and no OKF reassessment | Test defects addressed, static only. **Still owed: `decide` on the core wired into a reviewed combined base and executed before F5 capture uses it** |
+| One composition base for `7411801` and `79d6c05` | `44cdbfb` composes `7411801` over `79d6c05`, resolving the three conflict paths (`src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts`, `tests/session-mark-capture-native.test.ts`). `4bf5b1a` adds the reload fixture's runtime closure. Reviewer assessment `a100535b` passed `4bf5b1a` **for the mechanical merge only**: according to that assessment, changes from `752dbd9` (not present in this checkout) to `44cdbfb` are limited to the three conflict paths, the combined pin sets are preserved, and release stays off by default. That evidence is static and from logs; the Bun result of 1168 pass and 2 fail is inherited; it is not release approval. Reviewer concern `51655687`, on inherited placement guards, is separate | Mechanical composition passed. **Owed: a reviewed combined base, with `4bf5b1a` and the ADR-016 line (`2afa6a2`) on one base (both descend from `79d6c05`), and a run of holds 2 and 3 on it** |
 | Section 14 conformance C1–C9 | None | **Owed** (implementation), with review on the actual F5 qualification composition (QA `24d63d34`) |
 
 What this gate does not decide: F4 routes, the release guard `95b6b3c`

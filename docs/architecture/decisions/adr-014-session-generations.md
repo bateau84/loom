@@ -305,8 +305,11 @@ the host's at the hook.
      copies that record's mark. A missing mark copies as missing.
    - **Witness binding.** The same admitted row and fingerprint are
      issued in the owner's one registry. Its `{id, g}` is passed to
-     `SessionWitness.bound` for that write only on T1, T2 or T4, so each
-     witnessed row carries the lifetime of its own occurrence, or none
+     `SessionWitness.bound` for that write only on T1, T2 or T4. The
+     transition alone decides the binding. A T1 or T4 from an admitted
+     read with no fingerprint (lookup `absent`, or a refused slug) is
+     bound even though the row has no author mark. So each witnessed row
+     carries the lifetime of its own occurrence, or none
      (ARS-024 sections 5 and 14; O3 in ARS-024 section 7.2). A finish
      takes its start's binding from the witness, never a fresh read, so a
      delayed finish cannot acquire a replacement's generation. ARS-024
