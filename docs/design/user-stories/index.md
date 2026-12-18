@@ -15,3 +15,4 @@ D01 proposed stories, pending A01 reconciliation.
 - [US-008 — Find ordinary work by project and directory](us-008-find-session.md)
 - [US-009 — Follow an assignment through correction and verification](us-009-follow-assignment.md)
 - [US-010 — Compare intended work with a Session’s history](us-010-compare-action-plans.md)
+- [US-011 — Understand recorded work across a Session family](us-011-understand-family-activity.md)

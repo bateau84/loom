@@ -3,8 +3,22 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
+
+## 2026-12-18
+
+- After operator feedback on `168b104d`, [DS-004](design-spec/ds-004-loom-ltd-journal.md)
+  replaces duplicate child lists with immediate-parent Timeline navigation
+  and separate counts with inclusive recorded activity, including team.
+  Historical slices are not evidence for the amendment. Updated the
+  [design](index.md) and [specification](design-spec/index.md) indexes.
+- Revised [finding work](user-stories/us-008-find-session.md),
+  [unplanned work](scenarios/sc-008-find-unplanned-session.md) and
+  [repeated assignments](scenarios/sc-009-inspect-parallel-assignments.md).
+  Added [family activity](user-stories/us-011-understand-family-activity.md)
+  and [checking totals](scenarios/sc-012-check-family-activity.md) to the
+  [story](user-stories/index.md) and [scenario](scenarios/index.md) indexes.
 
 ## 2026-12-17
 

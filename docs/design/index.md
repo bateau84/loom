@@ -10,5 +10,5 @@ The Session learning specification describes the human evaluation journey. The p
 ## Loom Ltd. engineering journal
 
 - [Visual language and illustrated employees](../../DESIGN.md)
-- [Session navigation, Timeline, Plan and evidence inspection (DS-004)](design-spec/ds-004-loom-ltd-journal.md)
+- [Top-level Sessions, Timeline dispatch, family statistics, Plan and evidence (DS-004)](design-spec/ds-004-loom-ltd-journal.md)
 - [Approved standalone HTML study](prototypes/loom-ltd.html) — open locally; fictional data, not the installed viewer.
