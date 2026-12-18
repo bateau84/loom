@@ -903,7 +903,9 @@ describe("static constraints", () => {
     expect(plugin.match(/bound: offerReader/g)).toHaveLength(1)
     expect(plugin.match(/bound: bindMarkOwner/g)).toBeNull()
     // ARS-025 sections 12.1 and 12.3: once the reader slot is filled and the mark gate has decided, the callback composes the dashboard routes' owners, once.
-    expect(plugin).toMatch(/const offerReader = \(reader: SharedReader\) => \{\s*placementReader = reader\s*if \(marksGate\) bindMarkOwner\(reader\)\s*dashboardOwners = composeOwners\(\)\s*\}/)
+    // A reader bound already latched says its original code once, here (ADR-011 section 4, "Complete latch set"), through the sink the bridge's report also uses; it grants nothing and reads nothing.
+    expect(plugin).toMatch(/const offerReader = \(reader: SharedReader\) => \{\s*placementReader = reader\s*const born = reader\.engine\?\.failure\s*if \(born !== undefined && born !== "disposed"\) sayLatch\(latchMessage\(born\)\)\s*if \(marksGate\) bindMarkOwner\(reader\)\s*dashboardOwners = composeOwners\(\)\s*\}/)
+    expect(plugin.match(/report: sayLatch/g)).toHaveLength(1)
     expect(plugin.match(/placementReader = /g)).toHaveLength(1) // ONE slot, ONE assignment
     // ARS-025 section 12.3 (deliberate update at the route assembly): every consumer of the one tracking decision derives from `lend()`. The plugin makes two lender calls, the
     // bridge's key and the one `lend` it hands the route composition, whose `fingerprints()` takes the key ID through F1's derivation; neither names the key or the ID itself.
