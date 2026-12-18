@@ -262,6 +262,10 @@ test("foreign linked originals remain uninspected metadata in the authorized sou
   } finally { f.close() }
 })
 
+// At 501 anchors the setup takes 17-30 s and the body 12-19 s on a CPU of a busy host, and up to about 57 s and 39 s on a CPU shared with one
+// more busy process. Nearly all of the setup is the owner's source batch and preparation, not the 501 creations. Each deadline is a hang
+// detector with room for a loaded runner (about three times the slowest of those), not a performance bound; the fixture is not scaled down.
+const ANCHOR_DEADLINE_MS = 180_000
 for (const [count, limit] of [[501, 100], [40, 17]] as const) describe(`${count} authored anchors across bounded pages`, () => {
   let f: Fixture
   let original: ReturnType<Fixture["store"]["record"]>
@@ -274,7 +278,7 @@ for (const [count, limit] of [[501, 100], [40, 17]] as const) describe(`${count}
     for (let i = 0; i < count; i++) objectiveIDs.push(f.learning.objectives.create(actor, source, "Work unit " + i, "unit-" + i).id)
     const batch = await sourceBatch(f)
     prepared = f.learning.evaluator.prepare(actor, batch, method(), null)
-  }, 30000)
+  }, ANCHOR_DEADLINE_MS)
   afterAll(() => { f?.close() })
   test("stays complete behind one manifest review member", () => {
     expect(prepared.manifest.member_count).toBe(count + 1)
@@ -309,7 +313,7 @@ for (const [count, limit] of [[501, 100], [40, 17]] as const) describe(`${count}
     const before = changes(f)
     expect(() => assess(f, prepared)).toThrow("unavailable")
     expect(changes(f)).toEqual(before)
-  }, 30000)
+  }, ANCHOR_DEADLINE_MS)
 })
 
 for (const boundary of ["mapping", "review"] as const) test(`failed write after ${boundary} recovers the same mapping and original actor`, async () => {
