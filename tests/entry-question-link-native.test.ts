@@ -33,6 +33,8 @@ class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-entry-question-link-"))
   readonly path = join(this.dir, "ledger.sqlite")
   readonly db = new Database(this.path)
+  /** The real adapter, below any `adapter` the test put in front of it. */
+  readonly raw: RetirableSQL
   readonly connection: RetirableSQL
   readonly store: Store
   readonly abort = new AbortController()
@@ -41,16 +43,19 @@ class World {
   readonly entries = createEntryHandles(this.abort.signal)
   private counter = 0
   private calls = 0
+  /** How many times the bridge asked the Store for containment (an unconfirmed end of a transaction it began). */
+  contained = 0
 
-  constructor(options: { rows?: number; marks?: boolean } = {}) {
+  constructor(options: { rows?: number; marks?: boolean; adapter?: (raw: RetirableSQL) => RetirableSQL } = {}) {
     // The real Store's own settings: WAL, so a writer on another connection is not blocked by a reader's snapshot.
     this.db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL")
-    this.connection = sqliteConnection(this.db)
+    this.raw = sqliteConnection(this.db)
+    this.connection = options.adapter ? options.adapter(this.raw) : this.raw
     // The private objects move the schema generation, so they are installed into a stopped Store and the Store is opened again (`session-marks-private-state.ts`).
     new Store(this.connection)
     if (options.marks !== false) expect(installSessionMarkSchema(this.connection)).toBe("intact")
     this.store = new Store(this.connection)
-    this.bridge = createRootsSourceBridge({ reader: () => undefined, projectID: "project", key: () => null, store: this.connection, contain: () => this.store.containUnclosedTransaction() })
+    this.bridge = createRootsSourceBridge({ reader: () => undefined, projectID: "project", key: () => null, store: this.connection, contain: () => { this.contained++; return this.store.containUnclosedTransaction() } })
     this.registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: this.bridge.ledgerBoundary, mint: () => (++this.counter).toString(16).padStart(64, "0") })
     this.rows = options.rows
     worlds.add(this)
@@ -818,5 +823,136 @@ describe("an unreadable part of X's evidence never hides a difference and never 
     const bare = new World({ marks: false }) // a Store without the private tables has no marks at all
     const unmarked = bare.claim(VIEWER, null)
     expect(entryOf(bare.open(bare.viewerHandle(A), unmarked)).attribution).toBe("provisional")
+  })
+})
+
+
+// ---- ADR-016: the answer runs in the bridge's owned read, closed by the exact name of its savepoint -------------------------------------------------------
+// The critic's counterexample (concern c05bf3ac, QA de01e8a7) with the real entry owner, registry, bridge, Store and journal projection on a file-backed WAL
+// database. A claim cites a paired finish. The direct-mark read of the answer is the injected step: a ROLLBACK ends the answer's transaction (the snapshot is
+// lost) and the read then fails, which the owner swallows as `unavailable`. The cited finish's own detail is read next: its nested snapshot opens a NEW
+// transaction, and its RELEASE and its cleanup both fail, so that transaction stays open. A bridge that only asked "is the connection in a transaction?" took
+// the replacement for its own and released an answer read across two snapshots. Only the failure of SQLite is injected, never the code under test.
+
+const thrownBy = (fn: () => unknown): unknown => { try { fn() } catch (error) { return error } return undefined }
+const injected = () => Object.assign(new Error("injected /home/secret ses_leak"), { code: "SQLITE_IOERR", errno: 10 })
+const DIRECT_MARKS = "role='author' AND kind='direct' AND session_id=?"
+
+/** The injected faults, off until `armed`; `fired` proves each one really ran. */
+function faultAdapter() {
+  const state = { armed: false, lost: false, fired: { directMarks: 0, release: 0, cleanup: 0 }, interleave: undefined as (() => void) | undefined }
+  const adapter = (raw: RetirableSQL): RetirableSQL => ({
+    retire: () => raw.retire(),
+    get inTransaction() { return raw.inTransaction },
+    exec: sql => {
+      if (state.lost && sql === "RELEASE loom_owner_read") { state.fired.release++; throw injected() }
+      if (state.lost && sql.startsWith("ROLLBACK TO loom_owner_read")) { state.fired.cleanup++; throw injected() }
+      return raw.exec(sql)
+    },
+    prepare: sql => {
+      if (state.interleave && sql.includes("FROM ledger") === false) state.interleave()
+      const prepared = raw.prepare(sql)
+      if (!state.armed || !sql.includes(DIRECT_MARKS)) return prepared
+      return { get: prepared.get, run: prepared.run, all: () => {
+        state.fired.directMarks++
+        raw.exec("ROLLBACK") // the answer's transaction is gone, as if SQLite had ended it
+        state.lost = true
+        throw injected() // swallowed by the entry owner: its marks read as unavailable
+      } }
+    },
+  })
+  return { state, adapter }
+}
+
+describe("ADR-016: a transaction lost in a swallowed direct-mark read and reopened by a cited-finish read is never released", () => {
+  function citing(w: World) {
+    const start = w.startCall(VIEWER, A, 1)
+    const finish = w.finishCall(VIEWER, 1, { copy: true })
+    const claim = w.claim(VIEWER, A, [finish.id])
+    return { start, finish, claim }
+  }
+  const checkpointBusy = (w: World) => { const fresh = new Database(w.path); try { fresh.exec("PRAGMA busy_timeout=0"); return (fresh.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number }).busy } finally { fresh.close(true) } }
+
+  test("the entry answer is not released: the replacement transaction is ended by the fallback ROLLBACK, nothing is retired, and the next answer equals the control", () => {
+    const { state, adapter } = faultAdapter()
+    const w = new World({ adapter })
+    const { claim } = citing(w)
+    const handle = w.viewerHandle()
+    const control = w.open(handle, claim)
+    expect(entryOf(control)).toMatchObject({ kind: "claim", attribution: "best-effort" })
+    expect((entryOf(control).links as unknown[]).length).toBe(1) // the cited finish is linked
+    state.armed = true
+    const error = thrownBy(() => w.open(handle, claim))
+    state.armed = false
+    expect(state.fired).toEqual({ directMarks: 1, release: 1, cleanup: 1 }) // the lost snapshot, the failed RELEASE and the failed cleanup all really happened
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe("Session roots source: the Store snapshot did not close cleanly")
+    expect((error as Error).cause).toBeUndefined()
+    expect(JSON.stringify([(error as Error).message, (error as Error).stack])).not.toMatch(/secret|ses_leak|injected/)
+    expect(w.connection.inTransaction).toBe(false) // the replacement transaction was ended
+    expect(thrownBy(() => w.raw.exec("RELEASE loom_owner_read"))).toMatchObject({ message: expect.stringContaining("no such savepoint") })
+    expect([w.contained, w.bridge.retired()]).toEqual([0, false]) // a confirmed end retires and latches nothing
+    expect(checkpointBusy(w)).toBe(0)
+    state.lost = false
+    expect(w.open(handle, claim)).toEqual(control) // the next answer is the control's, to the byte
+  })
+
+  test("a foreign transaction on the connection: the entry answer runs no statement, leaves that transaction and its row alone, and shows nothing of it", () => {
+    const statements: string[] = []
+    const w = new World({ adapter: raw => ({ retire: () => raw.retire(), get inTransaction() { return raw.inTransaction }, exec: sql => { statements.push(sql); return raw.exec(sql) }, prepare: sql => { statements.push(sql); return raw.prepare(sql) } }) })
+    const { claim } = citing(w)
+    const handle = w.viewerHandle()
+    const content = w.content(VIEWER, claim.id)
+    w.raw.exec("BEGIN IMMEDIATE")
+    w.raw.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}")
+    statements.length = 0
+    const error = thrownBy(() => w.links().answer({ handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content }))
+    expect((error as Error).message).toMatch(/^Session roots source: [A-Za-z ]+$/)
+    expect(statements).toEqual([])
+    expect([w.contained, w.bridge.retired(), w.raw.inTransaction]).toEqual([0, false, true])
+    expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(1) // its own uncommitted row, still there
+    const other = new Database(w.path)
+    try { expect((other.query("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(0) } finally { other.close(true) }
+    w.raw.exec("ROLLBACK")
+    expect(entryOf(w.open(handle, claim))).toMatchObject({ kind: "claim", attribution: "best-effort" })
+  })
+
+  test("a nested failure that is swallowed (the cited finish's detail cannot be read, its cleanup failed) leaves nothing open: the finish is left out and the answer is released", () => {
+    const { state, adapter } = faultAdapter()
+    const w = new World({ adapter })
+    const { claim } = citing(w)
+    const handle = w.viewerHandle()
+    // No lost transaction here: only the nested snapshot's own RELEASE and cleanup fail, as in the first revision's Confirmation 5.
+    const content = w.content(VIEWER, claim.id) // the fixture's own journal read, before the faults
+    state.lost = true
+    const answer = w.links().answer({ handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content })
+    state.lost = false
+    expect(state.fired.release).toBeGreaterThan(0)
+    expect(state.fired.cleanup).toBeGreaterThan(0)
+    expect(w.connection.inTransaction).toBe(false)
+    expect(thrownBy(() => w.raw.exec("RELEASE loom_owner_read"))).toMatchObject({ message: expect.stringContaining("no such savepoint") })
+    expect(answer.status === "released" || answer.status === "unavailable").toBe(true)
+    expect([w.contained, w.bridge.retired()]).toEqual([0, false])
+    expect(checkpointBusy(w)).toBe(0)
+    expect(entryOf(w.open(handle, claim))).toMatchObject({ kind: "claim", attribution: "best-effort" })
+  })
+
+  test("a second writer committing at every read point of the answer changes nothing it reads; the next answer is decided on what the writer committed", () => {
+    const { state, adapter } = faultAdapter()
+    const w = new World({ adapter })
+    const { claim } = citing(w)
+    const handle = w.viewerHandle()
+    const control = w.open(handle, claim)
+    const writer = new Database(w.path)
+    writer.exec("PRAGMA busy_timeout=2000")
+    try {
+      let commits = 0
+      state.interleave = () => { if (state.lost) return; writer.query("INSERT INTO actions(id,data) VALUES(?,?)").run(`w${++commits}`, "{}") }
+      const during = w.open(handle, claim)
+      state.interleave = undefined
+      expect(commits).toBeGreaterThan(2)
+      expect(during).toEqual(control)
+      expect((w.raw.prepare("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(commits) // and the next snapshot has them all
+    } finally { writer.close(true) }
   })
 })

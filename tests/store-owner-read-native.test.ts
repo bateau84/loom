@@ -252,7 +252,11 @@ describe("foreign, busy and unknown connections are refused with no statement (A
     f.trace.length = 0
     expect(thrown(() => bridge.source.decide(() => { viaBridge = thrown(() => f.store.ownerRead(() => 1)); return 1 }))).toBeUndefined()
     expectFixed(viaBridge)
-    expect(f.trace.some(sql => sql.includes("loom_owner_txn_"))).toBe(false)
+    // The bridge's own owned read is the only one: its savepoint, its hPost read and the RELEASE of that exact name, and nothing from the refused inner call.
+    expect(f.trace).toHaveLength(3)
+    expect(f.trace[0]).toMatch(/^SAVEPOINT loom_owner_txn_\d+$/)
+    expect(f.trace[1]).toContain("sqlite_sequence")
+    expect(f.trace[2]).toBe(f.trace[0]!.replace("SAVEPOINT", "RELEASE"))
     // Inside a transaction that is not ours.
     f.shared.exec("BEGIN IMMEDIATE")
     f.trace.length = 0
