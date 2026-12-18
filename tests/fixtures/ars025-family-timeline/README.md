@@ -7,8 +7,9 @@ the same files so both sides check the same bytes.
 
 - **Handles** are 64 lowercase hexadecimal characters, one repeated digit each, so a failure names who is who: Session X is `1…`, Y is `2…`,
   Z is `3…`, children c, d and e are `c…`, `d…` and `e…`. Entry handles are 40 base64url characters (`e1_AAAA…`, `e2_AAAA…`).
-- **Continuations** are the short opaque strings of the specification (`c_rail_1`, `c_tl_2`, `c_o3_1`). The page treats a continuation as opaque
-  text of 1 to 256 characters from `A-Z a-z 0-9 _ -` and never reads it.
+- **Continuations** are an owner key of exactly 64 lowercase hexadecimal characters (ARS-025 section 1), here two digits repeated: `f1…` and `f2…` for the rail,
+  `a1…` and `a2…` for retained Timeline pages and `b1…` for a witnessed one. The page posts it back unchanged and never reads it; any other shape is the
+  malformed answer.
 - **Times** are `2026-12-18T10:MM:00.000Z`. The first occurrence is `10:00`.
 - `valid/` bodies are accepted and shown. `invalid/` bodies are refused as an unexpected answer: nothing of them is shown and no title is taken
   from them. The three `status-*` bodies are valid answers that show no Timeline.
@@ -23,7 +24,7 @@ the same files so both sides check the same bytes.
 | `valid/scan-incomplete.json` | No row, `empty: false`, `scan-incomplete`: never shown as empty |
 | `valid/wide-page-69.json` | 69 rows (whole native pages): cues number 1 to 69; seven of them have no title |
 | `valid/unavailable.json` | `{"status":"unavailable"}` |
-| `invalid/*.json` | `empty` with a row, a continuation or `more-available`; a missing `empty` key; keys out of order; an extra key; a 4-character handle; 201 rows; a continuation with a space; a title with a line break; the retired `label` key |
+| `invalid/*.json` | `empty` with a row, a continuation or `more-available`; a missing `empty` key; keys out of order; an extra key; a 4-character handle; 70 rows (more than whole native pages allow, 19 + 50 = 69); a continuation with a space, one that is not 64 characters and one in uppercase; a title with a line break; the retired `label` key |
 
 ## `timeline/`
 
@@ -32,12 +33,12 @@ Retained answers (`scope: "retained"`) are `{session, scope, tracking, family, o
 | File | Shows |
 | --- | --- |
 | `valid/retained-tracking-first-page.json` | Section 10 as one page: a `subagent` start with reported recipient c, two tied claims (one provisional), a dated note for d, the finish, and an undated note for e |
-| `valid/retained-tracking-page-1.json` | The same, cut after the tied claims, `continuation: "c_tl_2"` |
+| `valid/retained-tracking-page-1.json` | The same, cut after the tied claims, `continuation: "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"` |
 | `valid/retained-tracking-page-2.json` | The rest of it: the note for d, the finish and the undated note for e |
-| `valid/retained-family-unavailable-first-page.json` | `family: "unavailable"`, `tracking: false`: the dispatch outcome with no recipient, no attribution, `continuation: "c_tl_1"` |
+| `valid/retained-family-unavailable-first-page.json` | `family: "unavailable"`, `tracking: false`: the dispatch outcome with no recipient, no attribution, `continuation: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"` |
 | `valid/retained-family-unavailable-last-page.json` | The end of that chain |
 | `valid/status-changed.json`, `status-interrupted.json`, `status-unavailable.json` | The three bodies with only `status` |
-| `valid/o3-first-page.json` | Section 10 "O3 fresh fallback": null title, `tracking: true`, no `family`, `continuation: "c_o3_1"` |
+| `valid/o3-first-page.json` | Section 10 "O3 fresh fallback": null title, `tracking: true`, no `family`, `continuation: "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"` |
 | `valid/o3-later-page.json` | The O3 page that follows it (`parent: null`, `children: []`), the end |
 | `valid/o3-first-page-without-tracking.json`, `valid/o3-later-page-without-tracking.json` | The same with `tracking: false` and no attribution |
 | `invalid/retained-*.json` | An extra key, keys out of order, a missing `family`; attribution without tracking, a fact with none under tracking, a note attributed `best-effort`; a note or a recipient with `family: "unavailable"`; one child as both note and recipient; a note for the Session itself; a repeated entry; a dated occurrence after an undated one or out of order; equal times not tied; an undated note with a time; a dispatch on another tool; a 513-character title |

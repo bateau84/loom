@@ -42,7 +42,7 @@ test("every control is a native button or link in reading order, with no web app
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
     expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "more-actions", "timeline-notice-action", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
-    expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
+    expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "return", "go-timeline", "go-plan", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
     // The native disclosures in the markup are Related Actions and the skill-load records (both in the supporting column, which comes first)
@@ -457,8 +457,8 @@ test("unexpected, forged or hostile answers become a plain failure with no marku
     page({ handle: aHandle, title: 7 }), page({ handle: aHandle, title: ["a"] }), page({ handle: aHandle, title: undefined }),
     page({ handle: "not-a-handle", title: "Session 1" }),
     { answer: { status: "ok", rows: [], coverage: "everything", continuation: null } },
-    { answer: { status: "ok", rows: [], coverage: "end-reached", continuation: "ses_native_cursor" } },
-    { answer: { status: "ok", rows: Array.from({ length: 201 }, (_, i) => ({ handle: "a".repeat(64), title: `Session ${i + 1}` })), coverage: "end-reached", continuation: null } },
+    { answer: { status: "ok", rows: [], coverage: "end-reached", continuation: "ses_native_cursor" } }, // not the owner key: 64 lowercase hexadecimal characters
+    { answer: { status: "ok", rows: Array.from({ length: 70 }, (_, i) => ({ handle: "a".repeat(64), title: `Session ${i + 1}` })), coverage: "end-reached", continuation: null } },
     { answer: { rows: [] } },
     { answer: "text", status: 200 },
     { answer: {}, status: 500 },
@@ -784,7 +784,11 @@ test("a named return after several pages restores the whole range read, the tie 
     const reread = tab.sent.slice(sentBefore).filter(request => request.path === "/catalog/session/timeline").map(request => JSON.parse(request.body))
     expect(reread.map(body => body.continuation !== undefined)).toEqual([false, true, true])
     expect(tab.dom.visible("more")).toBe(false)
-    expect((tab.history.state as { reached?: number }).reached).toBe(121) // 120 entries and the one Child Session note
+    // History names where the reading reached by the identity of its last occurrence, never by a count (ARS-025 section 6).
+    const kept = tab.history.state as Record<string, unknown>
+    expect(kept.reached).toBeUndefined()
+    expect(kept.through).toMatch(/^(?:f:[A-Za-z0-9_-]{40,256}|n:[0-9a-f]{64})$/)
+    expect(Object.values(kept).filter(value => typeof value === "number" && value >= 100)).toEqual([])
     // Browser Back to the parent from the child behaves the same way, with the range, after another visit.
     linksIn(tab, "children")[0]!.click()
     await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
@@ -1222,7 +1226,7 @@ test("a Child Session control opens that Session's own journal with a named retu
     tab.open("Session 1")
     await until("parent journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1)
     // The family is part of the Timeline: no separate grid of Parent and Child links.
-    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, false, false])
+    expect([tab.dom.visible("family"), tab.dom.visible("return")]).toEqual([false, false])
     expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 2"]) // The fork and the unrelated Session are not children.
     // Open the child: its own journal and a return named for where the reader came from. A child's journal names no Parent link.
     linksIn(tab, "children")[0]!.click()
@@ -1230,7 +1234,7 @@ test("a Child Session control opens that Session's own journal with a named retu
     expect(tab.active()).toBe("h-session")
     expect(entriesOf(tab)[0]!.textContent).toContain("agent-1")
     expect(linksIn(tab, "parent")).toEqual([])
-    expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, false, true])
+    expect([tab.dom.visible("family"), tab.dom.visible("return")]).toEqual([false, true])
     // The return names where it leads in two parts: fixed words, then the Session's title on its own line.
     expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
     expect(titleOf(tab.dom.get("return"))).toBe("Session 1")
@@ -1278,9 +1282,10 @@ test("a Child Session control may open a Session the list does not show, which t
     expect(entriesOf(tab)[0]!.textContent).toContain("architect")
     expect(tab.dom.links().map(link => link.getAttribute("aria-current")).every(current => current === null)).toBe(true) // The rail marks nothing.
     expect(linksIn(tab, "children")).toEqual([]) // The child names no Parent link; the way back is the named return.
-    // With no link for it in the list, Back to Sessions lands on the list heading rather than failing.
+    // With no link for it in the list, Back to Sessions says the view changed and lands on Refresh Sessions, never a neighbouring Session (DS-004 "Root order and refresh").
     tab.click("back")
-    await until("list heading", () => tab.dom.views()[0] === "list" && tab.active() === "h-list")
+    await until("refresh focused", () => tab.dom.views()[0] === "list" && tab.active() === "rail-refresh")
+    expect(tab.dom.get("announce").textContent).toContain("This view changed")
     // Browser Back and Forward re-read the Session that is not in the list.
     tab.history.back()
     await until("back to it", () => titleOf(tab.dom.get("h-session")) === "Session 57")
