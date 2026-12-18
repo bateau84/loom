@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ENTRY_CHANGED_BODY } from "../src/entry-route-owner.js"
 import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
-import type { LookupRead, PlacementEvidence, PlacementRow, SharedReader } from "../src/placement-reader.js"
+import type { LookupRead, PlacementEvidence, PlacementResult, PlacementRow, SharedReader } from "../src/placement-reader.js"
 import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
 import { CONTINUATION_BOUND } from "../src/session-catalog.js"
 import { createRootsRouteOwner, ROOTS_CHANGED_BODY, ROOTS_ROUTE_FAILED_MESSAGE, ROOTS_UNAVAILABLE_BODY } from "../src/roots-route-owner.js"
@@ -47,7 +47,7 @@ class World {
   readonly rows: Row[] = []
   /** What the route did to the registry and the source, in order. `tick` is a microtask queued by `current`: it must never land between a guard and `send`. */
   readonly events: string[] = []
-  readonly calls = { list: 0, get: [] as string[], isLocal: 0, snapshots: 0, reads: 0 }
+  readonly calls = { list: 0, get: [] as string[], isLocal: 0, snapshots: 0, reads: 0, /** Placement-only `read` snapshots (no key lent). */ placementReads: [] as string[][] }
   readonly reported: string[] = []
   /** The reader the bridge is bound to, or none: the startup state of ARS-025 section 12.3. */
   bound = true
@@ -127,16 +127,22 @@ class World {
     const row = this.rows.find(candidate => candidate.id === id)!
     return { id, projectID: PROJECT, ...(row.title === null ? {} : { title: row.title }), time: { created: row.created, updated: row.created + 5 }, location: { directory: DIRECTORY } }
   }
-  private readonly reader: Pick<SharedReader, "readLookup" | "state"> = {
+  /** The placement answer for these IDs: what `read` returns and what `readLookup` carries as its `placement` (the reader's own contract: they are byte-identical). */
+  private placementOf(ids: readonly string[]): PlacementResult {
+    const rows: PlacementRow[] = ids.map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.find(row => row.id === id)!.created + 5 }))
+    return { available: true, rows, evidence: NO_EVIDENCE }
+  }
+  private readonly reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => "ready",
+    // The bridge takes the placement-only `read` only when no key is lent (ARS-025 12.3). This world always lends one, so this is never taken here; it is counted, not hidden.
+    read: ids => { this.calls.placementReads.push([...ids]); return this.placementOf(ids) },
     readLookup: (request): LookupRead => {
       this.calls.reads++
       if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
       const ids = request.sessions.map(session => session.id as string)
-      const rows: PlacementRow[] = ids.map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.find(row => row.id === id)!.created + 5 }))
       const results = new Map<string, { state: "slug"; slug: string }>()
       for (const id of ids) results.set(id, { state: "slug", slug: this.rows.find(row => row.id === id)!.slug })
-      return { placement: { available: true, rows, evidence: NO_EVIDENCE }, lookup: { available: true, results } }
+      return { placement: this.placementOf(ids), lookup: { available: true, results } }
     },
   }
 
@@ -169,7 +175,7 @@ class World {
     const body = parse(await this.page()) as { rows: Array<{ handle: string; title: string | null }> }
     return body.rows[n]!.handle
   }
-  reset() { this.events.length = 0; this.reported.length = 0; this.calls.list = 0; this.calls.get.length = 0; this.calls.isLocal = 0; this.calls.snapshots = 0; this.calls.reads = 0 }
+  reset() { this.events.length = 0; this.reported.length = 0; this.calls.list = 0; this.calls.get.length = 0; this.calls.isLocal = 0; this.calls.snapshots = 0; this.calls.reads = 0; this.calls.placementReads.length = 0 }
   /** What the owner and the route may have learned from a request, and nothing else: nothing of the native host is in any body. */
   noNativeValue(body: string) {
     for (const leaked of [SECRET_ID, DIRECTORY, "cursor-", "slug-", PROJECT, "ses_", "1765000", "created", "location"]) expect(body, leaked).not.toContain(leaked)
@@ -384,7 +390,7 @@ describe("startup, abort and failure", () => {
     w.reset()
     expect(await w.page()).toBe(ROOTS_UNAVAILABLE_BODY)
     expect(await w.select(handle)).toBe(ROOTS_UNAVAILABLE_BODY)
-    expect(w.calls).toEqual({ list: 0, get: [], isLocal: 0, snapshots: 0, reads: 0 })
+    expect(w.calls).toEqual({ list: 0, get: [], isLocal: 0, snapshots: 0, reads: 0, placementReads: [] })
     expect(w.reported).toEqual([])
     const ended = new AbortController()
     ended.abort()
