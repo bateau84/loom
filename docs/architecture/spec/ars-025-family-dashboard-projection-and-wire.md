@@ -290,9 +290,10 @@ its `PlacedOccurrence` fields, unchanged.
 
 ### 4.1 One ordered decision per request
 
-The owner decides the body in this order. The first match wins. Steps 1–5
-are ARS-024 section 6 (fresh read); steps 6–10 are ARS-024 section 9 (the
-release table), applied only when steps 1–5 did not decide.
+The owner decides the body in this order. The first match wins. Steps 1–5b
+are ARS-024 section 6 (fresh read), with ARS-023 B8's split between an
+established loss and a transient failure; steps 6–10 are ARS-024 section 9
+(the release table), applied only when steps 1–5b did not decide.
 
 | # | Condition | Body |
 | --- | --- | --- |
@@ -300,7 +301,8 @@ release table), applied only when steps 1–5 did not decide.
 | 2 | X's `issue` in this request gives T6 or T7 | unavailable (the page retries) |
 | 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
 | 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
-| 5 | X is not admitted now, or its admission read is unavailable (current or superseded handle) | the **journal rule** (4.2) |
+| 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`) | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
+| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`) | later **retained** page: `interrupted`; the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
 | 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the release | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
 | 7 | Release row 2: the module returns `changed` (later page only) | `changed` |
 | 8 | Release row 3: `interrupted` on a later page; `unavailable` on a first page | later page: `interrupted`. First page: unavailable (X was admitted, so the journal rule gives no O3) |
@@ -312,9 +314,10 @@ ARS-024's filters):
 - X is not admitted, or a completed admission refused it: an O3 body (4.2)
   when this instance witnessed rows that the request's reference may show
   under ARS-024 section 7.2; otherwise the unavailable body;
-- X is admitted: never O3. A retained continuation posted while X is not
-  admitted goes to this rule (step 5), so it becomes a fresh fallback, not
-  a scope-switch `changed`.
+- X is admitted: never O3. A retained continuation whose admission read
+  completed and refused X goes to this rule (step 5a), so it becomes a
+  fresh fallback, not a scope-switch `changed`. A retained continuation
+  whose admission read failed never reaches this rule (step 5b).
 
 **Page handling.**
 
@@ -324,7 +327,7 @@ ARS-024's filters):
 | `changed` | The handle names a superseded lifetime. Show "This view changed". Offer the named return or **Back to Sessions**; do not reload this handle | "This view changed. Reload the current version." Clear the chain; the reload posts a fresh first page with the same handle, and its answer is handled by this table's first-page column. Never splice |
 | `interrupted` | — (never sent) | Keep the rows shown; Retry posts the **same** continuation |
 | unavailable | "History unavailable"; offer **Back to Sessions** | Same, and clear the chain |
-| O3 body | Render as an O3 chain | A **fresh fallback**: discard the retained chain and render this as a new first page of an O3 chain |
+| O3 body | Render as an O3 chain | After a **retained** continuation: a **fresh fallback**; discard the retained chain and render this as a new first page of an O3 chain. After an **O3** continuation: append it to the O3 chain (4.2) |
 
 An aborted owner leaves the request to the route's existing abort handling
 (ARS-024 section 9 `[unverified]`).
@@ -366,15 +369,17 @@ type WitnessFact = {
   not retained-family notes, and an O3 body has no notes, recipients or
   `family` key.
 - **O3 continuation.** An O3 body's `continuation` continues the O3 chain
-  ordinarily (ADR-005 §B paging). Each later O3 page runs steps 1–5 again:
-  - while X is still not admitted, it is served as O3;
+  ordinarily (ADR-005 §B paging), and the page **appends** each later O3
+  page. Each later O3 page runs steps 1–5b again:
+  - while X is not admitted, whether its admission read refused it or
+    failed, it is served as O3;
   - once X is admitted again, the continuation belongs to the other scope,
     so step 3 gives `changed`, and a fresh first page gives the retained
     Timeline;
   - a witness range that was revised under the continuation is `changed`;
     any other witness failure is unavailable, as today.
 - **Fresh fallback versus continuation.** An O3 body sent in answer to a
-  retained request (steps 5 or 6) is always a first page of a new O3
+  retained request (steps 5a or 6) is always a first page of a new O3
   chain. It never continues the retained chain, and its continuation is an
   O3 continuation.
 
@@ -664,8 +669,22 @@ and no attribution; the dispatch outcome is still sent.
 {"status":"unavailable"}
 ```
 
-**O3 fresh fallback** (step 5: X is not admitted when a later retained
-page is requested). Titles are null, the unbound row is provisional, and
+**Outcome cases** (one shared fixture each; X's handle is current unless
+stated):
+
+| Request | X's admission read | Witness rows showable | Body | Page result |
+| --- | --- | --- | --- | --- |
+| Retained continuation | failed | any | `{"status":"interrupted"}` (5b) | Rows kept; Retry posts the same continuation |
+| Retained continuation | refused | yes | O3 first page (5a) | Retained rows cleared; O3 chain starts |
+| Retained continuation | refused | no | unavailable (5a) | "History unavailable"; chain cleared |
+| Retained continuation | admitted, chain lifetime differs | any | `{"status":"changed"}` (4 or 6) | Chain cleared; reload |
+| First page | failed | yes | O3 first page (5b, journal rule) | O3 chain starts |
+| First page | failed | no | unavailable (5b, journal rule) | "History unavailable" |
+| O3 continuation | refused or failed | yes | O3 page | Appended to the O3 chain |
+| O3 continuation | admitted | any | `{"status":"changed"}` (3) | Chain cleared; reload gives the retained Timeline |
+
+**O3 fresh fallback** (step 5a: X's admission read completed and refused
+X when a later retained page was requested). Titles are null, the unbound row is provisional, and
 a fallback carries no family links.
 
 ```json
