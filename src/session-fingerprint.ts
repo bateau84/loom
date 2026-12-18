@@ -1,5 +1,5 @@
 /**
- * ADR-014 (revision a136c15) sections 1 and 4, F1 core: input validation, canonical encoding, keyed comparison and classification of
+ * ADR-014 (revision a136c15) sections 1, 4 and 6 (issued count and ledger change point only), F1 core: input validation, canonical encoding, keyed comparison and classification of
  * private Session fingerprints. Pure: keys and marks are supplied by the caller, and nothing here stores, loads, creates or rotates a
  * key, reads or writes a mark, captures, routes, issues a handle or touches a database.
  *
@@ -176,4 +176,55 @@ export function classifyAttribution(
   const comparison = compareFingerprints(target, mark)
   if (comparison === "equal") return context.kind === "context" && !context.conflict && liveMismatch === false ? "matched" : "unestablished"
   return comparison
+}
+
+// ---- ADR-014 sections 4 and 6: issued count and ledger change point (pure arithmetic over a direct history; no token, no Store) ----
+
+/**
+ * The lifetime L a token was issued for, by strength class (ADR-014 section 6). S2: L has a fingerprint under the history's key. S1: L
+ * has no fingerprint, so every history entry is another lifetime. S0: K is off for the instance, entries cannot be compared, and
+ * nothing here counts or places them.
+ */
+export type IssuingLifetime =
+  | Readonly<{ strength: "S2"; fingerprint: unknown }>
+  | Readonly<{ strength: "S1" }>
+  | Readonly<{ strength: "S0" }>
+/** `unestablished`: the history is unusable, or L is incomparable with it (another key, or malformed). Never read as zero or as none. */
+export type IssuedCount = Readonly<{ kind: "count"; n: number }> | Readonly<{ kind: "unestablished" }>
+/** `none`: no entry beyond the issued ones belongs to another lifetime. `point.seq` is a ledger `seq`, a necessary condition and nothing more. */
+export type LedgerChangePoint = Readonly<{ kind: "point"; seq: number }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unestablished" }>
+
+/** The entries that are not L, in ledger order, or undefined when L cannot be compared with this history. */
+function otherEntries(history: DirectHistory, lifetime: IssuingLifetime): readonly HistoryEntry[] | undefined {
+  if (lifetime.strength === "S0") return []
+  if (history.kind !== "history") return undefined
+  if (lifetime.strength === "S1") return history.entries
+  if (lifetime.strength !== "S2") return undefined
+  const own = usableFingerprint(lifetime.fingerprint)
+  if (own === undefined || !timingSafeEqual(own.keyId, history.keyId)) return undefined
+  return history.entries.filter((entry) => !timingSafeEqual(entry.fp, own.fp))
+}
+
+/**
+ * The issued count n: how many history entries are not L (S2), all of them (S1), or 0 (S0, where nothing is comparable). It counts runs
+ * as `directHistory` collapsed them, so L's own later marks never change it, and only another lifetime's direct mark does.
+ */
+export function issuedCount(history: DirectHistory, lifetime: IssuingLifetime): IssuedCount {
+  const others = otherEntries(history, lifetime)
+  return others === undefined ? { kind: "unestablished" } : { kind: "count", n: others.length }
+}
+
+/**
+ * The ledger change point for a token of lifetime L that carries issued count `n`: the `firstSeq` of the first non-L entry after
+ * skipping the `n` non-L entries already counted at issuance. L's own entries, wherever they sit, are neither counted nor a change.
+ * S0 has no mark-based change point. If `n` is not a non-negative safe integer, or exceeds the non-L entries this history holds (the
+ * baseline the token claims is not in the evidence), the result is unestablished. The seq only bounds what could precede a change; it
+ * never makes any item eligible or attributes it to L.
+ */
+export function ledgerChangePoint(history: DirectHistory, lifetime: IssuingLifetime, n: unknown): LedgerChangePoint {
+  if (lifetime.strength === "S0") return { kind: "none" }
+  const others = otherEntries(history, lifetime)
+  if (others === undefined || typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > others.length) return { kind: "unestablished" }
+  const first = others[n]
+  return first === undefined ? { kind: "none" } : { kind: "point", seq: first.firstSeq }
 }

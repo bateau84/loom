@@ -4,7 +4,7 @@
 import { test, expect, describe } from "bun:test"
 import { createHmac } from "node:crypto"
 import {
-  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory,
+  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory, issuedCount, ledgerChangePoint,
   type FingerprintResult, type HistoryEntry, type SessionFingerprint, type SessionFingerprintInput,
 } from "../src/session-fingerprint.js"
 import { uid } from "../src/model.js"
@@ -187,9 +187,9 @@ describe("comparison never turns a missing, invalid or incomparable mark into a 
 // ---- section 4: per-ID direct ledger-author history, current evidence evaluated separately, classification ----
 
 const ID = "ses_abc"
-const slugs = { A: "slug-a", B: "slug-b", C: "slug-c" }
+const slugs = { A: "slug-a", B: "slug-b", C: "slug-c", D: "slug-d" }
 const fpOf = (name: keyof typeof slugs, key: Uint8Array = KEY) => fingerprintOf(key, { id: ID, slug: slugs[name], timeCreated: 100 })
-const FP = { A: fpOf("A"), B: fpOf("B"), C: fpOf("C") }
+const FP = { A: fpOf("A"), B: fpOf("B"), C: fpOf("C"), D: fpOf("D") }
 const KEY_ID = FP.A.keyId
 /** A stored mark row in the ADR's column shape; the defaults make it a direct ledger-author mark for ID. */
 const mark = (seq: unknown, fingerprint: SessionFingerprint, over: Record<string, unknown> = {}) =>
@@ -538,6 +538,164 @@ describe("classification never makes a missing, malformed or incomparable mark a
     expect(classify(FP.A, FP.A, unknown)).toBe("unestablished")
     expect(classify(FP.A, FP.B, unknown)).toBe("different")
     expect(attributionContext({ kind: "unestablished" }, FP.A)).toEqual({ kind: "unestablished" })
+  })
+})
+
+// ---- ADR-014 sections 4 and 6: issued count n and ledger change point, pure arithmetic over a supplied history ----
+
+describe("issued count and ledger change point", () => {
+  const S2 = (fingerprint: unknown) => ({ strength: "S2", fingerprint }) as const
+  const S1 = { strength: "S1" } as const
+  const S0 = { strength: "S0" } as const
+  const history = (...marks: unknown[]) => directHistory(ID, KEY_ID, marks)
+  const count = (n: number) => ({ kind: "count", n }) as const
+  const point = (seq: number) => ({ kind: "point", seq }) as const
+  const NONE = { kind: "none" } as const
+  const UNESTABLISHED = { kind: "unestablished" } as const
+
+  test("no marks: nothing is counted and there is no change point (S2 and S1), as for S0", () => {
+    const empty = history()
+    for (const lifetime of [S2(FP.A), S1, S0]) {
+      expect(issuedCount(empty, lifetime)).toEqual(count(0))
+      expect(ledgerChangePoint(empty, lifetime, 0)).toEqual(NONE)
+    }
+  })
+
+  test("a token issued before any mark: the first direct entry of another lifetime is the change point, L's own entries are not (V7)", () => {
+    expect(ledgerChangePoint(history(mark(5, FP.B)), S2(FP.A), 0)).toEqual(point(5))
+    const later = history(mark(3, FP.A), mark(5, FP.A), mark(8, FP.B), mark(11, FP.B))
+    expect(issuedCount(later, S2(FP.A))).toEqual(count(1))
+    expect(ledgerChangePoint(later, S2(FP.A), 0)).toEqual(point(8))
+    // L's own later entries change neither n nor the change point.
+    const grown = history(mark(3, FP.A), mark(5, FP.A), mark(8, FP.B), mark(20, FP.A), mark(30, FP.A))
+    expect(issuedCount(grown, S2(FP.A))).toEqual(count(1))
+    expect(ledgerChangePoint(grown, S2(FP.A), 0)).toEqual(point(8))
+    expect(ledgerChangePoint(grown, S2(FP.A), 1)).toEqual(NONE)
+  })
+
+  test("it skips n non-L runs, not n raw entries", () => {
+    // Raw entries A, B, A, C, A, D: four are not L. Skipping raw entries would start at the wrong place.
+    const mixed = history(mark(10, FP.A), mark(20, FP.B), mark(30, FP.A), mark(40, FP.C), mark(50, FP.A), mark(60, FP.D))
+    expect(mixed.kind === "history" && mixed.entries.length).toBe(6)
+    const L = S2(FP.A)
+    expect(issuedCount(mixed, L)).toEqual(count(3))
+    expect([0, 1, 2].map((n) => ledgerChangePoint(mixed, L, n))).toEqual([point(20), point(40), point(60)])
+    expect(ledgerChangePoint(mixed, L, 3)).toEqual(NONE)
+    // The same arithmetic for L = B: the leading A is another lifetime and counts.
+    expect(issuedCount(mixed, S2(FP.B))).toEqual(count(5))
+    expect(ledgerChangePoint(mixed, S2(FP.B), 0)).toEqual(point(10))
+    expect(ledgerChangePoint(mixed, S2(FP.B), 1)).toEqual(point(30))
+  })
+
+  test("a recurrence is just more runs: L's second run is not another lifetime and a later other run still counts", () => {
+    const recurring = history(mark(1, FP.A), mark(2, FP.B), mark(3, FP.A))
+    expect(recurring.kind === "history" && recurring.recurrence).toBe(true)
+    expect(issuedCount(recurring, S2(FP.A))).toEqual(count(1))
+    expect(ledgerChangePoint(recurring, S2(FP.A), 0)).toEqual(point(2))
+    expect(ledgerChangePoint(recurring, S2(FP.A), 1)).toEqual(NONE)
+    expect(issuedCount(recurring, S2(FP.B))).toEqual(count(2))
+    expect(ledgerChangePoint(recurring, S2(FP.B), 1)).toEqual(point(3))
+  })
+
+  test("the first opposing mark decides, not a later one, and exact boundaries are respected", () => {
+    const run = history(mark(4, FP.A), mark(9, FP.B), mark(15, FP.C))
+    expect(ledgerChangePoint(run, S2(FP.A), 0)).toEqual(point(9)) // not 15
+    expect(ledgerChangePoint(run, S2(FP.A), 1)).toEqual(point(15)) // exactly the last non-L entry
+    expect(ledgerChangePoint(run, S2(FP.A), 2)).toEqual(NONE) // n equals the non-L count: nothing beyond it
+    expect(ledgerChangePoint(run, S2(FP.A), 3)).toEqual(UNESTABLISHED) // the token claims more than the evidence holds
+    // The firstSeq of a run, not its later marks: an equal repeat after the opposing mark does not move the point.
+    expect(ledgerChangePoint(history(mark(4, FP.A), mark(9, FP.B), mark(10, FP.B), mark(12, FP.B)), S2(FP.A), 0)).toEqual(point(9))
+  })
+
+  test("S1 counts every entry (L has no fingerprint) and S0 has no mark-based count or point", () => {
+    const run = history(mark(4, FP.A), mark(9, FP.B), mark(15, FP.A))
+    expect(issuedCount(run, S1)).toEqual(count(3))
+    expect([0, 1, 2].map((n) => ledgerChangePoint(run, S1, n))).toEqual([point(4), point(9), point(15)])
+    expect(ledgerChangePoint(run, S1, 3)).toEqual(NONE)
+    expect(ledgerChangePoint(run, S1, 4)).toEqual(UNESTABLISHED)
+    expect(issuedCount(run, S0)).toEqual(count(0))
+    for (const n of [0, 1, 99, -1, undefined]) expect(ledgerChangePoint(run, S0, n)).toEqual(NONE)
+  })
+
+  test("copied, focus, Plan and other-role marks, however late, change neither n nor the point", () => {
+    const base = [mark(2, FP.A), mark(6, FP.B)]
+    const noise = [mark(1, FP.C, { kind: "copied" }), mark(3, FP.C, { subject: "focus" }), mark(4, FP.C, { subject: "plan" }), mark(5, FP.C, { role: "selection" }), mark(99, FP.C, { kind: "copied" }), mark(7, FP.C, { sessionId: "ses_other" })]
+    for (const lifetime of [S2(FP.A), S1]) {
+      expect([issuedCount(directHistory(ID, KEY_ID, [...base, ...noise]), lifetime), ledgerChangePoint(directHistory(ID, KEY_ID, [...base, ...noise]), lifetime, 0)])
+        .toEqual([issuedCount(directHistory(ID, KEY_ID, base), lifetime), ledgerChangePoint(directHistory(ID, KEY_ID, base), lifetime, 0)])
+    }
+    expect(ledgerChangePoint(directHistory(ID, KEY_ID, [...base, ...noise]), S2(FP.A), 0)).toEqual(point(6))
+  })
+
+  test("a foreign-key mark is skipped by the history, and a lifetime under a foreign key cannot be compared", () => {
+    const foreign = fpOf("C", OTHER_KEY)
+    const withForeign = history(mark(2, FP.A), mark(4, foreign), mark(6, FP.B))
+    expect(issuedCount(withForeign, S2(FP.A))).toEqual(count(1))
+    expect(ledgerChangePoint(withForeign, S2(FP.A), 0)).toEqual(point(6)) // the foreign mark at 4 is not an opposing lifetime
+    for (const incomparable of [fpOf("A", OTHER_KEY), { fp: FP.A.fp, keyId: foreign.keyId }]) {
+      expect(issuedCount(withForeign, S2(incomparable))).toEqual(UNESTABLISHED)
+      expect(ledgerChangePoint(withForeign, S2(incomparable), 0)).toEqual(UNESTABLISHED)
+    }
+  })
+
+  test.each([["undefined", undefined], ["null", null], ["empty", {}], ["short fp", { fp: new Uint8Array(3), keyId: KEY_ID }], ["hex strings", { fp: hex(FP.A.fp), keyId: hex(KEY_ID) }]])(
+    "a %s S2 fingerprint is unestablished, never zero or none",
+    (_name, bad) => {
+      const run = history(mark(1, FP.A), mark(2, FP.B))
+      expect(issuedCount(run, S2(bad))).toEqual(UNESTABLISHED)
+      expect(ledgerChangePoint(run, S2(bad), 0)).toEqual(UNESTABLISHED)
+    },
+  )
+
+  test("an unestablished history is unestablished for S2 and S1, but S0 never rests on it", () => {
+    const broken = directHistory(ID, KEY_ID, [mark(1, FP.A), mark(1, FP.B)])
+    expect(broken).toEqual({ kind: "unestablished" })
+    for (const lifetime of [S2(FP.A), S1]) {
+      expect(issuedCount(broken, lifetime)).toEqual(UNESTABLISHED)
+      expect(ledgerChangePoint(broken, lifetime, 0)).toEqual(UNESTABLISHED)
+    }
+    expect(issuedCount(broken, S0)).toEqual(count(0))
+    expect(ledgerChangePoint(broken, S0, 0)).toEqual(NONE)
+  })
+
+  test.each([["negative", -1], ["fraction", 0.5], ["NaN", NaN], ["unsafe", 2 ** 53], ["string", "0"], ["bigint", 0n], ["null", null], ["undefined", undefined]])(
+    "an invalid carried count (%s) is unestablished, never zero",
+    (_name, n) => {
+      expect(ledgerChangePoint(history(mark(1, FP.B)), S2(FP.A), n)).toEqual(UNESTABLISHED)
+    },
+  )
+
+  test("an unknown strength class fails closed", () => {
+    const run = history(mark(1, FP.B))
+    for (const lifetime of [{ strength: "S3" }, { strength: "S3", fingerprint: FP.A }, { strength: "s2", fingerprint: FP.A }, { strength: undefined }, {}] as unknown as Parameters<typeof issuedCount>[1][]) {
+      expect(issuedCount(run, lifetime)).toEqual(UNESTABLISHED)
+      expect(ledgerChangePoint(run, lifetime, 0)).toEqual(UNESTABLISHED)
+    }
+  })
+
+  test("the inputs are read only", () => {
+    const run = history(mark(4, FP.A), mark(9, FP.B), mark(15, FP.A))
+    if (run.kind !== "history") throw new Error("expected a history")
+    const own = { fp: Uint8Array.from(FP.A.fp), keyId: Uint8Array.from(FP.A.keyId) }
+    const lifetime = Object.freeze(S2(Object.freeze(own)))
+    for (const entry of run.entries) Object.freeze(entry)
+    Object.freeze(run.entries)
+    const snapshot = () => JSON.stringify({ keyId: hex(run.keyId), entries: run.entries.map((entry) => [hex(entry.fp), entry.firstSeq]), own: [hex(own.fp), hex(own.keyId)] })
+    const before = snapshot()
+    issuedCount(run, lifetime)
+    ledgerChangePoint(run, lifetime, 0)
+    ledgerChangePoint(run, lifetime, 1)
+    expect(snapshot()).toBe(before)
+    // Results are fresh plain values: mutating one cannot change the next answer.
+    const first = ledgerChangePoint(run, lifetime, 0) as { seq: number }
+    first.seq = -1
+    expect(ledgerChangePoint(run, lifetime, 0)).toEqual(point(9))
+  })
+
+  test("results carry no key, fingerprint, id or slug", () => {
+    const run = history(mark(4, FP.A), mark(9, FP.B))
+    const text = JSON.stringify([issuedCount(run, S2(FP.A)), ledgerChangePoint(run, S2(FP.A), 0), issuedCount(run, S2(undefined)), ledgerChangePoint(run, S1, 9)])
+    for (const secret of [ID, hex(FP.A.fp), hex(FP.B.fp), hex(KEY_ID), slugs.A, hex(KEY)]) expect(text).not.toContain(secret)
   })
 })
 
