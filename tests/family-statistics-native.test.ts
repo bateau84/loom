@@ -610,6 +610,61 @@ describe("same-key direct history is inspected whether or not this request's own
   })
 })
 
+describe("the selected Session's own figures are read only under a valid active key, on every path", () => {
+  const bad: Array<[string, (w: World, id: string) => LifetimeInput]> = [
+    ["no key and no fresh fingerprint", (w, id) => ({ ...w.lifetimes.get(id)!, cur: null, keyId: null })],
+    ["no key although the fresh fingerprint has one", (w, id) => ({ ...w.lifetimes.get(id)!, keyId: null })],
+    ["malformed key", (w, id) => ({ ...w.lifetimes.get(id)!, keyId: new Uint8Array(3) })],
+    ["a key that contradicts the fresh fingerprint", (w, id) => ({ ...w.lifetimes.get(id)!, keyId: foreign(id, "x").keyId })],
+  ]
+  /** The selected Session's own loads: some marked as the current lifetime (attributed under `cur`), one unmarked. */
+  const seeded = (w: World) => { w.load("ses_root", 3, { mark: w.now("ses_root") }); w.load("ses_root", 1); w.load("ses_a", 1) }
+  const fixed = (w: World) => w.reports.every(message => /^Family (traversal|statistics) read failed \([a-z]+\)$/.test(message))
+  const brokenFamily = (w: World) => async (parent: string) => { if (parent === "ses_b") throw new Error("SECRET host failure"); return w.host.inventory.family(parent) }
+
+  for (const [name, make] of bad) {
+    test(`${name} at the selected Session is the unavailable answer: the combined read cannot qualify it and the own-only read does not release it`, async () => {
+      const w = world({ rows: FAMILY })
+      seeded(w)
+      expect(await w.read({ tracking: true, lifetime: id => (id === "ses_root" ? make(w, id) : w.lifetimes.get(id)) })).toBeNull()
+      expect(w.spy.rows).toEqual([]) // not one fact of any Session was read, so none can have been counted under the rejected fingerprint
+      expect(fixed(w)).toBe(true)
+      expect(w.reports.join()).not.toMatch(/key|ses_|SECRET/)
+    })
+
+    test(`${name} at the selected Session is the unavailable answer when the traversal fails independently, too`, async () => {
+      const w = world({ rows: FAMILY })
+      seeded(w)
+      const body = await w.read({ tracking: true, family: brokenFamily(w), lifetime: id => (id === "ses_root" ? make(w, id) : w.lifetimes.get(id)) })
+      expect(body).toBeNull()
+      expect(w.spy.rows).toEqual([])
+      expect(fixed(w)).toBe(true)
+      expect(w.reports.join()).not.toMatch(/key|ses_|SECRET/)
+    })
+  }
+
+  test("a valid selected Session keeps its own fallback, attributed under its fresh fingerprint, on both paths; with tracking off the key is not asked", async () => {
+    // The settlement fails on a descendant (no lifetime for ses_a) and, separately, the traversal fails (ses_b's family cannot be read).
+    for (const path of ["settlement", "traversal"] as const) {
+      const w = world({ rows: FAMILY })
+      seeded(w)
+      const options = path === "settlement"
+        ? { lifetime: (id: string) => (id === "ses_a" ? undefined : w.lifetimes.get(id)) }
+        : { family: brokenFamily(w) }
+      const body = split(await w.read({ tracking: true, ...options }))
+      expect([path, body.scope, body.tools.attributed.skill_loads, body.tools.provisional.skill_loads]).toEqual([path, "own", 3, 1])
+    }
+    // A broken key at a DESCENDANT never touches the selected Session's own figures when that descendant is not the reason they are used.
+    const w = world({ rows: FAMILY })
+    seeded(w)
+    const body = split(await w.read({ tracking: true, family: brokenFamily(w), lifetime: id => (id === "ses_a" ? { ...w.lifetimes.get(id)!, keyId: null } : w.lifetimes.get(id)) }))
+    expect([body.scope, body.tools.attributed.skill_loads]).toEqual(["own", 3])
+    const off = world({ rows: FAMILY })
+    seeded(off)
+    expect(counted(await off.read({ tracking: false, family: brokenFamily(off), lifetime: id => (id === "ses_root" ? { ...off.lifetimes.get(id)!, keyId: null } : off.lifetimes.get(id)) })).tools.skill_loads).toBe(5 - 1)
+  })
+})
+
 describe("what is read inside a snapshot whose release fails is not released", () => {
   /** A lifetime callback that arms the failing release the first time the FINAL snapshot asks for one (the walk's pre-check never does). */
   const armed = (w: World, unusable?: string) => (id: string) => { w.release.next = true; return id === unusable ? undefined : w.lifetimes.get(id) }

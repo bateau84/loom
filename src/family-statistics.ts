@@ -160,6 +160,13 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
     const decided = new Map<string, "eligible" | "refused">()
     let used = 0, exhausted = false
 
+    /** The owner-supplied active key of a tracked Session, or a failed read. Never defaulted from `cur`, which may be null, nor from any mark. */
+    const activeKeyOf = (life: LifetimeInput): Uint8Array => {
+      const key = life.keyId
+      if (!(key instanceof Uint8Array) || directHistory("probe", key, []).kind !== "history") throw new TypeError("no usable active key for a tracked Session")
+      if (life.cur !== null && !Buffer.from(key).equals(Buffer.from(life.cur.keyId))) throw new TypeError("the fresh fingerprint is not under the active key")
+      return key
+    }
     const lifetimeOf = (id: string): LifetimeInput => {
       const input = request.lifetime(id)
       const reference = input?.reference
@@ -168,14 +175,10 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
         || reference.g !== reference.generations.length - 1 || !HANDLE.test(String(reference.generations[reference.g]?.handle))) throw new TypeError("no usable lifetime for the Session")
       // The reference is a copy from an earlier turn: the registry says whether this generation is still the ID's last, now.
       if (request.current(reference.generations[reference.g]!.handle) !== true) throw new TypeError("the Session's generation was superseded")
+      // A tracked lifetime is usable only under the owner's active key. This is the one door every read of a Session goes through (qualification, its key,
+      // its facts and the selected Session's own-only figures), so no path counts a Session whose key is missing, malformed or contradicted by its `cur`.
+      if (tracking) activeKeyOf(input)
       return input
-    }
-    /** The owner-supplied active key of a tracked Session, or a failed read. Never defaulted from `cur`, which may be null, nor from any mark. */
-    const activeKeyOf = (life: LifetimeInput): Uint8Array => {
-      const key = life.keyId
-      if (!(key instanceof Uint8Array) || directHistory("probe", key, []).kind !== "history") throw new TypeError("no usable active key for a tracked Session")
-      if (life.cur !== null && !Buffer.from(key).equals(Buffer.from(life.cur.keyId))) throw new TypeError("the fresh fingerprint is not under the active key")
-      return key
     }
     const keyOf = (id: string): QualifiedSession => {
       const reference = lifetimeOf(id).reference
