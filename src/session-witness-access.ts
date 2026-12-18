@@ -199,7 +199,8 @@ export function createWitnessAccess(deps: { db: SQL; store: Pick<Store, "ownerRe
       try { served = deps.store.ownerRead(() => serve(input)) } catch { return unavailable }
       if (served.status !== "read") return served
       if (!deps.registry.live()) return unavailable
-      return { status: "page", entry: served.entry, body: { ...served.body, continuation: served.next === null ? null : remember(served.next) } }
+      // A token that cannot be minted is the same unavailable answer as a failed read (it was one before the read moved out of the snapshot), and stores nothing.
+      try { return { status: "page", entry: served.entry, body: { ...served.body, continuation: served.next === null ? null : remember(served.next) } } } catch { return unavailable }
     },
   }
 }

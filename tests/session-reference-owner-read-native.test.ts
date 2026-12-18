@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as nodeCrypto from "node:crypto"
 import { rmSync } from "node:fs"
 import { createReporterControls } from "../src/session-reference-controls.js"
 import { createSessionReferenceTies } from "../src/session-reference-ties.js"
 import { createWitnessAccess, WITNESS_CONTINUATION_BOUND, WITNESS_PAGE_LIMIT, type WitnessAnswer } from "../src/session-witness-access.js"
-import { checkpointBusy, hookedAdapter, injected, ownerReadScenarios, spyContainment, type Hooked, type OwnerFixture, type OwnerPath } from "./helpers/owner-read-faults.js"
+import { checkpointBusy, hookedAdapter, injected, ownerReadScenarios, SECRET, spyContainment, type Hooked, type OwnerFixture, type OwnerPath } from "./helpers/owner-read-faults.js"
 import { actor, authorOf, lifetime, openWorld, type World } from "./helpers/reference-world.js"
 
 // ADR-016 at O2 (Action list, ties and the Plan reporters' controls) and O3 (the witness page): each owner reads through `Store.ownerRead` on the shared connection
@@ -115,5 +116,27 @@ test("a dropped O3 page stores no continuation and evicts none: with the table a
     expect(opens(tokens[0]!)).toBe(false)
     expect(tokens.slice(1).every(opens)).toBe(true)
     expect(checkpointBusy(w.file)).toBe(0)
+  } finally { w.close() }
+})
+
+test("a continuation that cannot be minted after the read closed cleanly is the one unavailable answer: it stores nothing, evicts nothing, and the next page is served", () => {
+  const w = openWorld()
+  try {
+    const handle = witnessed(w, WITNESS_PAGE_LIMIT + 1)
+    const owner = access(w)
+    const first = () => owner.page({ entry: "first", handle, family: null }) as Extract<WitnessAnswer, { status: "page" }>
+    const tokens = Array.from({ length: WITNESS_CONTINUATION_BOUND }, () => first().body.continuation!)
+    const opens = (token: string) => owner.page({ entry: "continuation", handle, continuation: token }).status === "page"
+    // The real entropy source failing: the read itself was clean, so this is the only thing that can drop the answer.
+    let mints = 0
+    const mint = spyOn(nodeCrypto, "randomBytes").mockImplementation((() => { mints++; throw injected() }) as unknown as typeof nodeCrypto.randomBytes)
+    let answer: WitnessAnswer
+    try { answer = owner.page({ entry: "first", handle, family: null }) } finally { mint.mockRestore() }
+    expect(mints).toBe(1) // the failure was reached: the answer is not unavailable for another reason
+    expect(answer).toEqual({ status: "unavailable" })
+    expect(JSON.stringify(answer)).not.toContain(SECRET)
+    expect(w.connection.inTransaction).toBe(false) // the owned read had closed before the mint
+    expect(tokens.every(opens)).toBe(true) // none was evicted
+    expect(first().body.continuation).toEqual(expect.any(String)) // and the next page is served
   } finally { w.close() }
 })
