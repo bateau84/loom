@@ -704,7 +704,7 @@ first match wins:
 
 | # | Condition | Later page | First page |
 | --- | --- | --- | --- |
-| 1 | The module returns `lost`, **or** X's generation `gX` is superseded at the release (any module status) | Established loss: the journal rule, the chain ends, and superseded content is cleared (B8 precedence 1) | The journal rule (B8 "First page") |
+| 1 | The module returns `lost`, **or** X's generation `gX` is superseded at the release (any module status) | Established loss: the journal rule, the chain ends, and superseded content is cleared (B8 precedence 1). For X admitted in this request with a superseded handle, section 6 decides: "This view changed" (ARS-025 section 4.1, step 6) | The journal rule (B8 "First page") |
 | 2 | The module returns `changed`: a computable component differs, a known difference | Completed changed read: "This view changed", start fresh. The release stop is **not** consulted: this answer releases no page content, so nothing stale can be shown | — (no stored prefix, so the module never returns `changed` on a first page) |
 | 3 | The module returns `interrupted` (a component was not computable and every computable one is equal) or `unavailable` | Unchanged: Interrupted (rows kept, Retry in the same modes) | `unavailable` keeps its existing meaning (the journal rule) |
 | 4 | The module returns `page` **and** the release stop holds | **Interrupted**: no page served, rows kept, Retry in the same modes, nothing stored | **Unavailable, without fallback**: the plain unavailable body; no O3 fallback, no notes, no links; no continuation and no modes stored. A retry is a new first page, which decides the modes again |

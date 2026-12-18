@@ -8,9 +8,22 @@ timestamp: 2026-12-18T00:00:00Z
 
 # ARS-025 — Family dashboard projection and wire
 
-**Status:** Proposed contract for parallel page and owner work. Not
-implemented, not reviewed. It adds no route, gate or scope. Integration
-stays under ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
+**Status:** Proposed contract for parallel page and owner work, revised
+for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`. Not
+implemented. It adds no route, gate or scope. Integration stays under
+ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
+
+**Revision for `5f192d30` and `df7d70e8`.**
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| An ordinal could restore a different but identical recipient call after the prefix changed | The return identity is the fact's sealed `entry` plus the child handle; a note's identity is the parent, the relationship and the child handle. The ordinal is a search hint only | 6 |
+| Unconditional "superseded gives changed" and the first-page mappings conflicted with ARS-024 section 6 and section 9 | One ordered precedence: the fresh-read checks of ARS-024 section 6 first, then the release table of section 9. A superseded handle gives `changed` only when the ID is admitted now; otherwise the journal rule applies | 4 |
+| Today's witness facts cannot tell a shown row from a qualified one (V17) | The O3 body gains `tracking` and a per-row `attribution`; titles are always null | 4.2 |
+| An O3 continuation was not distinguished from a fresh fallback | An O3 body that answers a retained request is a fresh first page; an O3 continuation pages ordinarily, and a scope switch is `changed` | 4.2 |
+| A supported empty partition versus unknown; omission disclosure | A zero inside a counted state is a recorded zero; unknown is never zero; no omission is sent (BR-012 does not require one) | 7 |
+| `by_work` | Taken from the finest groups, never aggregated by visible label | 7 |
+| Exact observed wire | Example bodies | 10 |
 
 ## What this does and why
 
@@ -99,7 +112,14 @@ reads the chain again from the first page and refocuses link 2.
     | family note child, reported recipient | that child's row in F |
 
     `null` is shown as **Title unavailable**. An O3 (`this-instance`)
-    answer always has `title: null` (DS-004 O3: "never a title").
+    answer always has `title: null` for every identity in it (DS-004 O3:
+    "never a title").
+  - **Title observations** (ARS-022 P3). A retained Timeline, a rail page
+    and a Recorded activity answer are observations for every identity they
+    carry. An O3 body is an accepted **missing-title** observation for its
+    Session and its included links (DS-004: "The instance-only journal
+    explicitly supplies missing titles"). `changed`, `interrupted` and the
+    unavailable body are no observation.
 - **Closed key sets.** Every object has exactly the keys listed, in the
   order listed. The page treats any other shape as a malformed answer:
   - it makes no title observation from it (ARS-022 P3);
@@ -266,22 +286,97 @@ its `PlacedOccurrence` fields, unchanged.
 5. The `DispatchPosition` goes into the owner's continuation table
    (`JOURNAL_CONTINUATION_BOUND` 64). The page gets an opaque string.
 
-## 4. Timeline: other outcomes
+## 4. Timeline: outcomes and their precedence
 
-| Body | When (owner) | Page |
+### 4.1 One ordered decision per request
+
+The owner decides the body in this order. The first match wins. Steps 1–5
+are ARS-024 section 6 (fresh read); steps 6–10 are ARS-024 section 9 (the
+release table), applied only when steps 1–5 did not decide.
+
+| # | Condition | Body |
 | --- | --- | --- |
-| `TimelinePage` | Row 5 of ARS-024 section 9: the release succeeds, on a first or a later page | Render; on a later page, append |
-| `{"status":"changed"}` | A completed changed read (module `changed`, row 2). Also, on any page, a request handle that is **superseded**, or superseded by T4 in this request (ARS-024 section 6) | "This view changed. Reload the current version." Clear the chain; the reader starts a fresh first page. Never splice |
-| `{"status":"interrupted"}` | A later page only: module `interrupted`, a release stop (row 4), or the fail-closed mapping of a later-page `unavailable` (ARS-024 section 9) | Keep the rows shown; offer Retry, which posts the **same** continuation |
-| `{"status":"unavailable"}` | Unknown or expired handle or continuation; T6 or T7; a first-page stop (row 4); a first-page fail-closed status; the journal rule when no witness rows exist | DS-004 "History unavailable"; offer Back to Sessions |
-| An O3 body (`scope: "this-instance"`) | The journal rule after an established loss (row 1), on any page, when this instance witnessed rows | Replace the whole view with it as a fresh first page. Superseded content is cleared |
+| 1 | The handle is unknown (malformed, never issued, another owner instance, or the owner has already ended), or the continuation is unknown or evicted | unavailable |
+| 2 | X's `issue` in this request gives T6 or T7 | unavailable (the page retries) |
+| 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
+| 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
+| 5 | X is not admitted now, or its admission read is unavailable (current or superseded handle) | the **journal rule** (4.2) |
+| 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the release | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
+| 7 | Release row 2: the module returns `changed` (later page only) | `changed` |
+| 8 | Release row 3: `interrupted` on a later page; `unavailable` on a first page | later page: `interrupted`. First page: unavailable (X was admitted, so the journal rule gives no O3) |
+| 9 | Release row 4: a release stop, or a status the module cannot return (ARS-024 section 9) | later page: `interrupted`. First page: unavailable, **with no O3 fallback** |
+| 10 | Release row 5 | `TimelinePage` |
 
-- An O3 body keeps today's shape (`src/session-journal.ts:201`), filtered
-  by ARS-024 section 7. This specification does not change it.
-- An aborted owner leaves the request to the route's existing abort
-  handling (ARS-024 section 9 `[unverified]`).
-- `changed` and `interrupted` are new values of the existing `status` key.
-  No other body has a `status` key besides `unavailable`.
+**The journal rule** (today's `release` in `src/session-journal.ts`, with
+ARS-024's filters):
+- X is not admitted, or a completed admission refused it: an O3 body (4.2)
+  when this instance witnessed rows that the request's reference may show
+  under ARS-024 section 7.2; otherwise the unavailable body;
+- X is admitted: never O3. A retained continuation posted while X is not
+  admitted goes to this rule (step 5), so it becomes a fresh fallback, not
+  a scope-switch `changed`.
+
+**Page handling.**
+
+| Body | On a first page | On a later page |
+| --- | --- | --- |
+| `TimelinePage` | Render | Append |
+| `changed` | The handle names a superseded lifetime. Show "This view changed". Offer the named return or **Back to Sessions**; do not reload this handle | "This view changed. Reload the current version." Clear the chain; the reload posts a fresh first page with the same handle, and its answer is handled by this table's first-page column. Never splice |
+| `interrupted` | — (never sent) | Keep the rows shown; Retry posts the **same** continuation |
+| unavailable | "History unavailable"; offer **Back to Sessions** | Same, and clear the chain |
+| O3 body | Render as an O3 chain | A **fresh fallback**: discard the retained chain and render this as a new first page of an O3 chain |
+
+An aborted owner leaves the request to the route's existing abort handling
+(ARS-024 section 9 `[unverified]`).
+
+### 4.2 O3 body (`scope: "this-instance"`)
+
+```ts
+type WitnessPage = {                           // no "status" key
+  session: SessionIdentity                     // title always null
+  scope: "this-instance"
+  tracking: boolean
+  parent: SessionIdentity | null               // today's witness family link; title null
+  children: SessionIdentity[]                  // today's witness family links; titles null
+  facts: WitnessFact[]
+  continuation: string | null
+}
+type WitnessFact = {
+  kind: string                                 // today's released witness fact
+  recorded_at: string
+  agent: string
+  attribution: "best-effort" | "provisional" | null
+}
+```
+
+- **Rows shown** follow ARS-024 section 7.2 for the request's reference:
+  - a row bound to `{id, g}` whose effective mark is matched inside W(G)
+    is `"best-effort"` ("shown" in V17);
+  - a qualified row, such as an unbound row or a row bound to G with a
+    null fingerprint (V17, V17b, V31), is `"provisional"`;
+  - an excluded row, such as one bound to another generation, is **not
+    sent**.
+- With `tracking: false`, `attribution` is `null`. Exclusion by binding
+  still applies, because it needs no fingerprint.
+- `parent` and `children` are today's witness family links (ADR-005 §B),
+  filtered by the same section 7.2 rules. As today, they are read only for
+  a request **without** a continuation (`src/session-journal.ts:275–277`
+  at `f2743208`). Every later O3 page, and every fresh fallback answering
+  a retained continuation, has `parent: null` and `children: []`. They are
+  not retained-family notes, and an O3 body has no notes, recipients or
+  `family` key.
+- **O3 continuation.** An O3 body's `continuation` continues the O3 chain
+  ordinarily (ADR-005 §B paging). Each later O3 page runs steps 1–5 again:
+  - while X is still not admitted, it is served as O3;
+  - once X is admitted again, the continuation belongs to the other scope,
+    so step 3 gives `changed`, and a fresh first page gives the retained
+    Timeline;
+  - a witness range that was revised under the continuation is `changed`;
+    any other witness failure is unavailable, as today.
+- **Fresh fallback versus continuation.** An O3 body sent in answer to a
+  retained request (steps 5 or 6) is always a first page of a new O3
+  chain. It never continues the retained chain, and its continuation is an
+  O3 continuation.
 
 ## 5. Continuation rules (owner)
 
@@ -312,33 +407,52 @@ its `PlacedOccurrence` fields, unchanged.
   reported recipients) from 1, in reading order across loaded pages:
   "Open child Session · link n". The rail uses "Sessions · row n on this
   page". Cues are page-side only and never sent.
-- **Return key.** When the reader opens a child control, the page stores:
+- **Return key.** When the reader opens a child control, the page stores
+  one of:
 
   ```ts
-  type ReturnKey = {
-    parent: string                             // the parent's handle
-    ordinal: number                            // 0-based position of the occurrence in the loaded chain
-    control: "note" | "recipient"
-    child: string                              // the child's handle
-    attribution: "best-effort" | "provisional" | null
-    outcome: "completed" | "error" | null      // the call's dispatch.outcome; null for a note
-  }
+  type ReturnKey =
+    | { parent: string                         // the parent's handle
+        control: "recipient"
+        entry: string                          // the call's fact.entry, the sealed entry handle
+        child: string                          // the recipient's handle
+        outcome: "completed" | "error" | null  // the call's dispatch.outcome
+        attribution: "best-effort" | "provisional" | null
+        hint: number }                         // 0-based position in the loaded chain; a hint only
+    | { parent: string
+        control: "note"
+        child: string                          // the child's handle: one note per child lifetime per chain
+        attribution: "provisional" | null
+        hint: number }
   ```
 
-  The ordinal is counted over the occurrences actually received. It is not
-  a server index.
-- **On Back**, the page reads the parent's chain from the first page and
-  loads pages up to `ordinal`. Then:
-  - if the occurrence at `ordinal` has the same `control`, `child`,
-    `attribution` and `outcome`, it focuses that control. A rename alone
-    is not a change;
-  - otherwise, or if the parent's answer is `changed`, it announces "This
-    view changed". Focus goes to the nearest surviving control in that
-    entry, otherwise the Timeline view control;
-  - if the parent's answer is unavailable, it offers **Back to Sessions**.
+- **Why these identities are stable.**
+  - An entry handle is sealed deterministically: the same row, with the
+    same stored bytes, has the same handle for the owner's lifetime
+    (`src/session-catalog.ts:101–110`, `:180–187` at `f2743208`). A changed
+    row has a new handle.
+  - A child handle names one generation (ARS-024). A replaced child has a
+    new handle.
+  - The ordinal alone could land on another call with identical text after
+    earlier occurrences changed (DS-004 "Distinguish repeated calls ... by
+    occurrence, relationship and destination"), so it never identifies.
+- **On Back**, the page posts a fresh first page for `parent` and loads
+  pages in order until it finds the matching occurrence or the chain ends:
+  - **recipient:** a fact with `fact.entry === entry` whose
+    `dispatch.reported_recipient.handle === child`, with equal `outcome`
+    and `attribution`;
+  - **note:** a note with `child.handle === child` and equal
+    `attribution`.
 
-  A new generation of the child has a new handle, so a replacement is never
-  followed. A link is never replayed from history.
+  `hint` only decides which loaded page to reveal first while searching.
+  It never accepts an occurrence that does not match. A rename alone is not
+  a change. The reader can interrupt the search; delayed focus and scroll
+  are then cancelled (DS-004).
+- **No match**, or a parent answer of `changed`: announce "This view
+  changed". Focus goes to the nearest surviving control in that entry,
+  otherwise the Timeline view control. An unavailable or O3 parent answer
+  offers **Back to Sessions**. A replacement is never followed, and a link
+  is never replayed from history.
 
 ## 7. Recorded activity (`/catalog/session/statistics`)
 
@@ -361,7 +475,7 @@ type ToolCounts = {
   by_skill: { skill: string; count: number; content_check: ContentCheck }[]
   by_agent: { agent: string; count: number; content_check: ContentCheck }[]
   by_work:  { skill: string; agent: string; work: { action: string; task: string | null } | null;
-              count: number; content_check: ContentCheck }[]
+              count: number; content_check: ContentCheck }[]   // one row per finest group
 }
 type ContentCheck = { included: number; not_included: number; not_checked: number }
 type TeamCounts = { entries: number; by_agent: { agent: string; entries: number }[] }
@@ -395,13 +509,34 @@ attribution answer different questions").
   breakdown, and keeps both labels in closed summaries and speech. It never
   shows a sum as the Session's own figure.
 - With `tracking: false`, `recorded` is the single block, without labels.
-- `state` is decided over the whole counted scope. A partition with no
-  facts of a counted measure therefore shows a recorded zero, never "Not
-  counted". "Not counted" is never zero.
+- **A supported zero versus not counted or unknown.** `state` is the
+  component's, decided over both partitions together:
+  - `tools` is `not-counted` when no finished tool call and no load was
+    counted, and `team` when no entry was counted (`figuresOf`). The page
+    shows **Not counted**, never 0 (ARS-020: "not counted is never zero");
+  - inside `state: "counted"`, a partition with no facts of a measure
+    shows a recorded **zero**: a supported answer about counted Sessions;
+  - descendant figures under `scope: "own"`, and everything under the
+    unavailable body, are **unknown**. The page never shows them as zero
+    and never fills a split with zeros.
+- **No omission is disclosed.** BR-012 does not require one. The subtotal
+  qualification stands for every inclusive answer.
 
-**Ordering** (owner). `by_skill`, `by_agent` and team `by_agent` are by
-descending count, with ties kept in the order supplied. `by_work` is in
-supplied order (ARS-020). Internal Action and task IDs are never sent.
+**Ordering and grouping** (owner).
+- `by_skill`, `by_agent` and team `by_agent` are the component's
+  `by_skill`, `by_agent` and `team.by_agent`, in the component's order: by
+  skill name and by agent label (`src/consolidated-statistics.ts:192–217`
+  at `f2743208`). The owner does not re-sort.
+- `by_work` is the component's **`groups`**: ARS-020's finest groups,
+  keyed by the skill, the shown agent and the **recorded** Action and task
+  IDs (`figuresOf`, line 183). Each row is `{skill, agent, work, count,
+  content_check}` of one group, in the component's order (skill, agent,
+  then ARS-020's work order). This is the same row shape as today's
+  `groups` (`releasedSkillStatistics`).
+  - Two groups with the same visible `work` text stay two rows. Rows are
+    never merged by label (DS-004 "Preserve distinct lookalike groups").
+  - The component's own `by_work` rollup (`WorkRollup`) is **not** sent.
+- Internal Action and task IDs are never sent.
 
 **Page validation.** Within each partition:
 - each `by_skill`, `by_agent` and `by_work` sums to `skill_loads`;
@@ -454,15 +589,132 @@ No response states a limit, a raw count or which limit applied.
   - all of it against fixture bodies built from these shapes, including
     `family: "unavailable"`, `tracking: false`, `changed`, `interrupted`,
     an O3 body on a later page, `scope: "own"` and a sum violation.
-- **Shared fixtures:** one JSON body per row of the tables in sections 4
-  and 7, and the example in "What this does and why". Both sides test
+- **Shared fixtures:** the bodies of section 10, plus one JSON body per row
+  of the tables in sections 4 and 7. Both sides test
   against the same files.
 - **Not unblocked here:** activation, F4 and F5 integration (ADR-014 holds;
   ARS-024 Confirmation), and the separately assigned model-gate run.
 
+## 10. Example bodies (exact observed wire)
+
+Each example is the complete response body as the listener sends it,
+shown pretty-printed; the wire has no whitespace. Handles are shortened
+here as `"h_X…"`; on the wire each is 64 lowercase hexadecimal
+characters. Entry handles are shortened as `"e_…"`.
+
+**Rail, first page.**
+
+```json
+{"status":"ok","rows":[{"handle":"h_X…","title":"Fix cache expiry"},{"handle":"h_Y…","title":null}],
+ "continuation":"c_rail_1","coverage":"more-available","empty":false}
+```
+
+**Rail, confirmed empty.**
+
+```json
+{"status":"ok","rows":[],"continuation":null,"coverage":"end-reached","empty":true}
+```
+
+**Timeline, retained first page with tracking.** The `subagent` start is
+bound to child c. Two claims are tied. Child d has a dated note, and
+child e an undated one.
+
+```json
+{"session":{"handle":"h_X…","title":"Fix cache expiry"},
+ "scope":"retained","tracking":true,"family":"links",
+ "occurrences":[
+  {"occurrence":"fact","dated":true,"tied":false,"attribution":"best-effort",
+   "fact":{"kind":"tool-started","recorded_at":"2026-12-18T10:00:00.000Z","agent":"coder","entry":"e_1…","tool":"subagent",
+           "dispatch":{"outcome":"completed","reported_recipient":{"handle":"h_c…","title":"Run tests"}}}},
+  {"occurrence":"fact","dated":true,"tied":true,"attribution":"best-effort",
+   "fact":{"kind":"claim","recorded_at":"2026-12-18T10:01:00.000Z","agent":"coder","entry":"e_2…","excerpt":"Cache fixed","truncated":false}},
+  {"occurrence":"fact","dated":true,"tied":true,"attribution":"provisional",
+   "fact":{"kind":"claim","recorded_at":"2026-12-18T10:01:00.000Z","agent":"coder","entry":"e_3…","excerpt":"Tests pass","truncated":false}},
+  {"occurrence":"note","dated":true,"tied":false,"attribution":null,
+   "created_at":"2026-12-18T10:02:00.000Z","child":{"handle":"h_d…","title":"Run tests"}},
+  {"occurrence":"fact","dated":true,"tied":false,"attribution":"best-effort",
+   "fact":{"kind":"tool-finished","recorded_at":"2026-12-18T10:05:00.000Z","agent":"coder","entry":"e_4…","tool":"subagent","status":"completed","dispatch":null}},
+  {"occurrence":"note","dated":false,"tied":false,"attribution":null,
+   "created_at":null,"child":{"handle":"h_e…","title":null}}],
+ "continuation":null}
+```
+
+The two child controls are "link 1" (the recipient c) and "link 2" (the
+note for d), then "link 3" (e). Opening link 1 stores
+`{"parent":"h_X…","control":"recipient","entry":"e_1…","child":"h_c…","outcome":"completed","attribution":"best-effort","hint":0}`.
+
+**Timeline, family unavailable and no tracking.** No note, no recipient
+and no attribution; the dispatch outcome is still sent.
+
+```json
+{"session":{"handle":"h_X…","title":"Fix cache expiry"},
+ "scope":"retained","tracking":false,"family":"unavailable",
+ "occurrences":[
+  {"occurrence":"fact","dated":true,"tied":false,"attribution":null,
+   "fact":{"kind":"tool-started","recorded_at":"2026-12-18T10:00:00.000Z","agent":"coder","entry":"e_1…","tool":"subagent",
+           "dispatch":{"outcome":"completed","reported_recipient":null}}}],
+ "continuation":"c_tl_1"}
+```
+
+**Timeline, other outcomes.**
+
+```json
+{"status":"changed"}
+{"status":"interrupted"}
+{"status":"unavailable"}
+```
+
+**O3 fresh fallback** (step 5: X is not admitted when a later retained
+page is requested). Titles are null, the unbound row is provisional, and
+a fallback carries no family links.
+
+```json
+{"session":{"handle":"h_X…","title":null},"scope":"this-instance","tracking":true,
+ "parent":null,"children":[],
+ "facts":[{"kind":"tool-started","recorded_at":"2026-12-18T10:00:00.000Z","agent":"coder","attribution":"best-effort"},
+          {"kind":"claim","recorded_at":"2026-12-18T10:01:00.000Z","agent":"coder","attribution":"provisional"}],
+ "continuation":"c_o3_1"}
+```
+
+**Recorded activity, inclusive with tracking.** Two `by_work` rows have
+the same visible work text, because they are distinct groups.
+
+```json
+{"session":{"handle":"h_X…","title":"Fix cache expiry"},"scope":"inclusive","tracking":true,
+ "tools":{"state":"counted",
+  "attributed":{"tool_calls_recorded":4,"skill_tool_calls":{"completed":2,"error":0},"skill_loads":2,
+   "by_skill":[{"skill":"sql","count":2,"content_check":{"included":2,"not_included":0,"not_checked":0}}],
+   "by_agent":[{"agent":"coder","count":2,"content_check":{"included":2,"not_included":0,"not_checked":0}}],
+   "by_work":[{"skill":"sql","agent":"coder","work":{"action":"Cache","task":null},"count":1,"content_check":{"included":1,"not_included":0,"not_checked":0}},
+              {"skill":"sql","agent":"coder","work":{"action":"Cache","task":null},"count":1,"content_check":{"included":1,"not_included":0,"not_checked":0}}]},
+  "provisional":{"tool_calls_recorded":1,"skill_tool_calls":{"completed":0,"error":0},"skill_loads":0,
+   "by_skill":[],"by_agent":[],"by_work":[]}},
+ "team":{"state":"counted",
+  "attributed":{"entries":6,"by_agent":[{"agent":"coder","entries":6}]},
+  "provisional":{"entries":2,"by_agent":[{"agent":"coder","entries":2}]}}}
+```
+
+The provisional `skill_loads` of 0 is a recorded zero inside a counted
+scope.
+
+**Recorded activity, own figures without tracking.**
+
+```json
+{"session":{"handle":"h_X…","title":"Fix cache expiry"},"scope":"own","tracking":false,
+ "tools":{"state":"not-counted"},
+ "team":{"state":"counted","recorded":{"entries":3,"by_agent":[{"agent":"coder","entries":3}]}}}
+```
+
+The page shows **Combined figures unavailable**, **This Session only ·
+descendant coverage unknown**, **Not counted** for tools, and the team
+figure without attribution labels.
+
+The shared fixtures of section 9 start from these bodies, with the
+shortened handles expanded to valid 64-character values.
+
 ## Confirmation
 
-**Ready for downstream work** when this specification is reviewed. Page
+**Ready for downstream work** when this revision is reviewed. Page
 and owner can then build in isolation against sections 1–8.
 
 **Implemented conformance** needs:

@@ -8,6 +8,7 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Revised [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`: the return identity is the sealed `fact.entry` plus the child handle (notes: parent, relationship, child handle), with the ordinal as a hint only; one ordered precedence of ARS-024 section 6 then section 9; the O3 body gains `tracking` and per-row `attribution`, with null titles and family links only without a continuation; an O3 continuation versus a fresh fallback; recorded zero versus not counted; `by_work` from the component's finest groups in its order; example bodies. ARS-024 release row 1 now points to section 6 for an admitted, superseded X. Documentation only.
 - Added [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md), the family dashboard projection and wire contract for parallel page and owner work (against `1851ccd`, ADR-013, ARS-024, ARS-023 `2b1d7dc`, DS-004 `5922dc8a`, requirements `ed95113b`, components at `f2743208`). It adds no route, gate or scope; the one component change is attribution partitions in `consolidateStatistics`. ADR-013 points to it.
 - Qualified the V16 shorthand in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (concern `017336b1`): neither class gives a cross-Session control; a same-Session link is refused for different and allowed for an eligible unestablished record. Documentation only.
 
