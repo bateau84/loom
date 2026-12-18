@@ -233,7 +233,11 @@ test("manual copy refuses overwrites and invalid sources; SQL verification detec
     const empty = join(root, "empty"); mkdirSync(empty)
     const emptyDB = new Database(join(empty, "ledger.sqlite"))
     try { new Store(emptyDB) } finally { emptyDB.close() }
-    expect(python(verifyScript, [join(reference, "ledger.sqlite"), join(empty, "ledger.sqlite")]).exitCode).not.toBe(0)
+    // An empty current Store has no sender table, which is acceptable by itself; it is refused because it is not the reference.
+    const replaced = python(verifyScript, [join(reference, "ledger.sqlite"), join(empty, "ledger.sqlite")])
+    expect(replaced.exitCode).not.toBe(0)
+    expect(replaced.stderr.toString()).toContain("Store versions differ")
+    expect(replaced.stdout.toString()).toBe("")
     expect(python(verifyScript, [filename, filename]).exitCode).not.toBe(0)
     expect(files(source)).toEqual(original)
   } finally { rmSync(root, { recursive: true, force: true }) }

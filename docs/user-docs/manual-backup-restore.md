@@ -51,9 +51,9 @@ old-runtime rollback. No enriched-store deployment is authorized.
   needed. Do not use this procedure against untrusted files or concurrent actors.
 - Record the installed Loom commit/package version, Bun version, native host
   version, project identity/canonical path and source path alongside the backup.
-  The verifier below accepts historical `PRAGMA user_version=1` and
-  `user_version=2` Stores that carry the historical `primary_deliveries` table
-  (see **Stores created by the current build**). Version 2 adds immutable review requests, source-store
+  This procedure accepts historical `PRAGMA user_version=1` and current
+  `user_version=2` Stores, with or without the historical sender table
+  `primary_deliveries` (see **Sender tables are optional**). Version 2 adds immutable review requests, source-store
   identity, qualified relationships and consumed issue claims in the same Store.
   The version number
   alone is not complete version provenance: use the same Loom revision for
@@ -172,14 +172,18 @@ table and shows nothing private only by accident, when those tables are empty.
 Preserve the stopped copies and use the current block. Check counts, not
 contents, for private tables; keep the backup and every audit file private.
 
-**Stores created by the current build.** The verifier still requires the
-historical `primary_deliveries` table. A Store written before the sender was
-retired and then upgraded keeps that table. A Store that the current build
-created from scratch has none and is refused with `Missing Store tables`, with or
-without the private tables. For such a Store use the
-[paired tool](#complete-action-and-learning-backup-set), which treats the table
-as optional. This is the current behaviour, recorded by a test, not a decision to
-keep it; do not add an empty table to make a Store pass.
+**Sender tables are optional.** The mandatory tables are the same as the
+[paired tool](#complete-action-and-learning-backup-set) requires: `actions`,
+`plans`, `ledger`, `focus` and `action_versions`, plus the five review tables at
+version 2. The historical sender table `primary_deliveries` is not mandatory. A
+Store written before the sender was retired keeps it; a Store created by the
+current build has none, and a version 1 Store from before the sender existed has
+none. Either kind verifies. Nothing else is relaxed: the schema of every object,
+including `primary_deliveries` when present, and every row of every table are
+still compared between the two copies, so a copy that lost or gained that table,
+or any of its rows, fails with `Schema differs` or `SQL content differs in
+primary_deliveries`. A Store with semantic material, or a version other than 1
+or 2, is still refused. Never add an empty `primary_deliveries` to a Store.
 
 <!-- backup-verify: executed verbatim by the native regression -->
 ```python
@@ -229,7 +233,11 @@ with ExitStack() as stack:
                 WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*')
             ELSE 0 END LIMIT 1""").fetchone(),
             "Semantic material unavailable for this backup verifier; preserve stopped originals")
-    require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
+    # The same mandatory subset as tools/learning-state-backup.py. The historical
+    # sender tables (primary_deliveries) are optional: a Store without them is
+    # supported, but when either copy has one, the schema check above and the row
+    # comparison below still cover it exactly, so losing it from one copy fails.
+    require({"actions", "plans", "ledger", "focus", "action_versions"}.issubset(tables), "Missing Store tables")
     if versions[0] == 2:
         require({"review_store_identity", "review_requests", "review_relationships", "review_issue_intents", "review_issue_outcomes"}.issubset(tables), "Missing review state tables")
     for table in tables:
@@ -325,8 +333,11 @@ proof or overall alpha acceptance.
 `tests/session-lifetime-marks-backup-native.test.ts` repeats the private-table
 checks with the actual, still unconnected mark DDL, key and writer, and also runs
 the paired tool's backup, manifest and restore with and without those objects.
-It uses disposable stopped Stores and synthetic marks only, so it carries the same
-limits.
+It also verifies identical copies of genuine version 1 and 2 Stores with and
+without the historical sender table, and checks that losing or gaining that table
+or its rows, a missing mandatory table, semantic material or version 3 still
+fails. It uses disposable stopped Stores and synthetic marks only, so it carries
+the same limits.
 
 Observed qualification from base `a5e27a13f93947891ceeba15dd75e58c7ab2ee7c`
 (`loom-plugin` `2.0.0-alpha.1`): Bun 1.4.3 / SQLite 3.53.4 and Python 3.12.3 /

@@ -14,6 +14,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 - Added the real-DDL backup and verifier proof to the [testing guide](/docs/user-docs/testing.md) and [manual backup guide](/docs/user-docs/manual-backup-restore.md#repeatable-isolated-proof). Recorded that the raw-row verifier refuses a Store created by the current build (it requires the historical `primary_deliveries` table) and qualified the version statement accordingly; no verifier or backup-tool change.
 
+- Corrected the [manual backup verifier](/docs/user-docs/manual-backup-restore.md#2-restore-and-verify-on-separate-copies): `primary_deliveries` is no longer a mandatory table, so identical copies of supported sender-free version 1 and 2 Stores verify. The mandatory subset now equals the paired tool's; every schema object and row (including the sender table when present), the version 2 review tables, the semantic-material and version refusals and private-table suppression are unchanged. Replaces the earlier note that such Stores are refused.
+
 ## 2026-12-15
 
 - Added an [expandable Session timeline](/docs/user-docs/retrospective-trace.md#read-usage-on-one-page) and examples of how to distinguish reported zero usage from missing measurements.

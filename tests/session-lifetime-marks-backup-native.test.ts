@@ -6,6 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Store } from "../src/store.js"
 import { Store as BaselineStore } from "./fixtures/baseline-c9ffcfa/producer/store.js"
+import { Store as EarliestStore } from "./fixtures/historical-3f08da9/store.js"
+import { workReference as earliestWorkReference } from "./fixtures/historical-3f08da9/collaboration.js"
+import { workReference } from "../src/collaboration.js"
 import { digest } from "../src/model.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { ensureSessionFingerprintKey, inspectSessionMarkSchema, readSessionMark, sessionKeyId, writeSessionMarks } from "../src/session-lifetime-marks.js"
@@ -85,7 +88,19 @@ const leaked = (oracle: Oracle, ...channels: (string | Uint8Array)[]) =>
 // ---- the two stopped bases ---------------------------------------------------------------------------------------------------------
 
 const author = { session_id: "fixture-author", agent: "fixture-engineer" }
-let baseRoot: string, pairedBase: string, legacyBase: string
+let baseRoot: string, pairedBase: string, legacyBase: string, freeV1: string, freeV2Upgraded: string, bearingV1: string
+/** What a stopped Store file says about itself, read from a disposable copy so nothing is assumed from how it was made. */
+function storeFacts(file: string) {
+  const scratch = mkdtempSync(join(tmpdir(), "loom-marks-facts-"))
+  try {
+    copyFileSync(file, join(scratch, "ledger.sqlite"))
+    const db = new Database(join(scratch, "ledger.sqlite"))
+    try {
+      return { version: (db.query("PRAGMA user_version").get() as { user_version: number }).user_version,
+        senderTable: db.query("SELECT 1 FROM sqlite_schema WHERE name='primary_deliveries'").get() !== null }
+    } finally { db.close(true) }
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
+}
 beforeAll(() => {
   baseRoot = mkdtempSync(join(tmpdir(), "loom-marks-backup-base-"))
   // Created by the current build: real Store and real Learning, real write paths, closed cleanly.
@@ -100,18 +115,49 @@ beforeAll(() => {
     state.store.observe(author, undefined, { phase: "synthetic-capture" })
   } finally { state.close() }
   expect(readdirSync(pairedBase).sort()).toEqual(["learning.sqlite", "ledger.sqlite"])
-  // Created by the frozen baseline producer (which creates `primary_deliveries`), then upgraded by the current Store.
+  // Created by the frozen 3f08da9 writer, from before the sender existed: a genuine version-1 Store with no `primary_deliveries`.
+  mkdirSync(join(baseRoot, "free-v1"))
+  freeV1 = join(baseRoot, "free-v1", "ledger.sqlite")
+  const earliest = new Database(freeV1)
+  try {
+    const store = new EarliestStore(earliest), primary = { session_id: "primary", agent: "primary" }
+    const action = store.create("Earliest Action", "Fixture only", author)
+    const plan = store.savePlan(action.id, 0, [{ id: "work", kind: "task", title: "Work" }])
+    const focus = { action_id: action.id, node_id: "work" }
+    store.select(author.session_id, focus)
+    store.record(author, focus, { kind: "result", statement: "Earliest result one; fixture only." })
+    store.record(author, focus, { kind: "claim", statement: "Earliest claim two; fixture only." })
+    store.collaboration.assign(primary, { assignment_id: "earliest-assignment", worker_session_id: "worker", work_ref: earliestWorkReference(action, plan, "work") })
+  } finally { earliest.exec("PRAGMA wal_checkpoint(TRUNCATE)"); earliest.close() }
+  expect(storeFacts(freeV1)).toEqual({ version: 1, senderTable: false })
+  // The same Store upgraded by the current Store: a genuine version-2 Store that still has no sender table.
+  freeV2Upgraded = join(baseRoot, "free-v2-upgraded.sqlite")
+  copyFileSync(freeV1, freeV2Upgraded)
+  const freeUp = new Database(freeV2Upgraded)
+  try { new Store(sqliteConnection(freeUp)) } finally { freeUp.exec("PRAGMA wal_checkpoint(TRUNCATE)"); freeUp.close(true) }
+  expect(storeFacts(freeV2Upgraded)).toEqual({ version: 2, senderTable: false })
+  expect(storeFacts(join(pairedBase, "ledger.sqlite"))).toEqual({ version: 2, senderTable: false }) // Created by the current build.
+
+  // Created by the frozen baseline producer (which creates `primary_deliveries`, here with a real delivery row), then upgraded by the current Store.
   mkdirSync(join(baseRoot, "legacy"))
+  bearingV1 = join(baseRoot, "bearing-v1.sqlite")
   legacyBase = join(baseRoot, "legacy", "ledger.sqlite")
-  const old = new Database(legacyBase)
+  const old = new Database(bearingV1)
   try {
     const store = new BaselineStore(old, "isolated-fixture"), action = store.create("Legacy Action", "Fixture only", author)
-    store.savePlan(action.id, 0, [{ id: "work", kind: "task", title: "Work" }])
+    const plan = store.savePlan(action.id, 0, [{ id: "work", kind: "task", title: "Work" }])
     const focus = { action_id: action.id, node_id: "work" }
     store.select(author.session_id, focus)
     store.record(author, focus, { kind: "result", statement: "Legacy result one; fixture only." })
     store.record(author, focus, { kind: "claim", statement: "Legacy claim two; fixture only." })
+    const primary = { session_id: "primary", agent: "primary" }
+    store.collaboration.assign(primary, { assignment_id: "legacy-assignment", worker_session_id: author.session_id, work_ref: workReference(action, plan, "work") })
+    store.collaboration.execute(primary, { operation: "authorize-continuation", assignment_id: "legacy-assignment", continuation: "primary-native/v1" })
+    const question = store.collaboration.ask(author, focus, { assignment_id: "legacy-assignment", respondent: "researcher", statement: "Fixture only?", background: "Isolated" })
+    store.collaboration.answer({ session_id: "research", agent: "researcher" }, { question_id: question.id, statement: "Yes; fixture only.", artifact_refs: ["fixture://answer"] })
   } finally { old.exec("PRAGMA wal_checkpoint(TRUNCATE)"); old.close() }
+  expect(storeFacts(bearingV1)).toEqual({ version: 1, senderTable: true })
+  copyFileSync(bearingV1, legacyBase)
   const upgraded = new Database(legacyBase)
   try {
     const current = new Store(sqliteConnection(upgraded))
@@ -304,10 +350,10 @@ for (const change of tampers) test(`a backup whose private state was changed aft
 
 // ---- B. the manual raw-row verifier, with the real DDL ---------------------------------------------------------------------------------
 
-function stage(level: PrivateLevel) {
+function stage(level: PrivateLevel, from = legacyBase) {
   const root = mkdtempSync(join(tmpdir(), "loom-marks-verify-")), source = join(root, "source")
   mkdirSync(source)
-  copyFileSync(legacyBase, join(source, "ledger.sqlite"))
+  copyFileSync(from, join(source, "ledger.sqlite"))
   const db = new Database(join(source, "ledger.sqlite"))
   try { applyPrivateState(db, level); db.exec("PRAGMA wal_checkpoint(TRUNCATE)") } finally { db.close(true) }
   const [backup, restored, reference, check] = ["backup", "restored", "reference", "check"].map(part => join(root, part))
@@ -319,6 +365,7 @@ function stage(level: PrivateLevel) {
     root, source, backup, oracle: readPrivate(source), files: { source: fileSet(source), backup: fileSet(backup) },
     verify: () => python(verifyScript, [join(reference, "ledger.sqlite"), join(check, "ledger.sqlite")]),
     edit: (change: (db: Database) => void) => tamper(check, change),
+    editBoth: (change: (db: Database) => void) => { tamper(reference, change); tamper(check, change) },
   }
 }
 
@@ -388,32 +435,93 @@ for (const difference of differences) test(`manual verifier equality is not weak
   } finally { rmSync(run.root, { recursive: true, force: true }) }
 }, SLOW)
 
-// ---- C. the older required-table assumption ----------------------------------------------------------------------------------------------
+// ---- C. sender-free and sender-bearing Stores ------------------------------------------------------------------------------------------
+// The verifier's mandatory subset is the paired tool's: the historical sender table `primary_deliveries` is optional, but when a copy
+// has it, its schema and every row are still compared. These are genuine Stores: version 1 and 2, written before the sender existed
+// (frozen 3f08da9, upgraded by the current Store, or created by the current build) and written with it (frozen c9ffcfa, upgraded).
 
-for (const level of ["none", "marks"] as const) test(`known discrepancy: the manual verifier refuses a Store created by the current build, with or without private state ("${level}")`, () => {
-  // `verify-ledger.py` still requires the historical `primary_deliveries` table. Only a Store created before the sender was retired
-  // (and then upgraded) has it; the current Store never creates it, and the paired tool treats it as optional (section A accepts this
-  // very Store). The private objects do not change this. It is current behaviour, deliberately not stubbed around: adding an empty
-  // `primary_deliveries` would make a Store pass a check it does not meet. If the verifier is corrected, replace this test.
-  const root = mkdtempSync(join(tmpdir(), "loom-marks-fresh-")), source = join(root, "source")
+const populations: { name: string; file: () => string; version: 1 | 2; sender: boolean }[] = [
+  { name: "version 1, sender-free (frozen 3f08da9)", file: () => freeV1, version: 1, sender: false },
+  { name: "version 1, sender-bearing (frozen c9ffcfa)", file: () => bearingV1, version: 1, sender: true },
+  { name: "version 2, sender-free, created by the current build", file: () => join(pairedBase, "ledger.sqlite"), version: 2, sender: false },
+  { name: "version 2, sender-free, 3f08da9 upgraded by the current Store", file: () => freeV2Upgraded, version: 2, sender: false },
+  { name: "version 2, sender-bearing, c9ffcfa upgraded by the current Store", file: () => legacyBase, version: 2, sender: true },
+]
+for (const population of populations) test(`manual verifier accepts identical copies of a supported Store: ${population.name}`, () => {
+  expect(storeFacts(population.file())).toEqual({ version: population.version, senderTable: population.sender }) // The fixture is what its name says.
+  const run = stage("none", population.file())
   try {
-    mkdirSync(source)
-    copyFileSync(join(pairedBase, "ledger.sqlite"), join(source, "ledger.sqlite"))
-    const db = new Database(join(source, "ledger.sqlite"))
-    try {
-      applyPrivateState(db, level)
-      expect(db.query("SELECT name FROM sqlite_schema WHERE name='primary_deliveries'").get()).toBeNull()
-      expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-    } finally { db.close(true) }
-    const oracle = readPrivate(source)
-    const [reference, check] = ["reference", "check"].map(part => join(root, part))
-    success(python(copyScript, [join(source, "ledger.sqlite"), reference]))
-    success(python(copyScript, [join(source, "ledger.sqlite"), check]))
-    const result = python(verifyScript, [join(reference, "ledger.sqlite"), join(check, "ledger.sqlite")])
+    const result = run.verify(), out = success(result), lines = out.split("\n")
+    expect(out).toContain("PASS: identical SQL state and intact SQLite")
+    expect(lines.some(line => line.startsWith("ROW ledger "))).toBe(true)
+    expect(lines.some(line => line.startsWith("ROW actions "))).toBe(true)
+    // A sender table is verified and printed like any ordinary table when present, and simply absent otherwise.
+    if (population.sender) {
+      expect(lines).toContain("TABLE primary_deliveries 1")
+      expect(lines.filter(line => line.startsWith("ROW primary_deliveries "))).toHaveLength(1)
+    } else expect(lines.filter(line => line.includes("primary_deliveries"))).toEqual([])
+    if (population.version === 2) expect(lines).toContain("TABLE review_store_identity 1")
+    expect(fileSet(run.backup)).toEqual(run.files.backup)
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+}, SLOW)
+
+for (const level of ["schema", "marks"] as const) test(`sender-free version 2 with the real private objects ("${level}"): private tables counted, nothing printed, a lost key still fails`, () => {
+  const run = stage(level, join(pairedBase, "ledger.sqlite"))
+  try {
+    const result = run.verify(), out = success(result), lines = out.split("\n")
+    expect(out).toContain("PASS: identical SQL state and intact SQLite")
+    expect(lines).toContain(`TABLE session_fingerprint_key ${level === "marks" ? 1 : 0} private`)
+    expect(lines).toContain(`TABLE session_lifetime_mark ${level === "marks" ? 5 : 0} private`)
+    expect(lines.filter(line => line.toLowerCase().startsWith("row session_"))).toEqual([])
+    expect(lines.filter(line => line.includes("primary_deliveries"))).toEqual([])
+    expect(run.oracle.secrets.length).toBe(expectedSecretCount(level))
+    expect(leaked(run.oracle, result.stdout, result.stderr)).toEqual([])
+    if (level === "marks") {
+      run.edit(db => db.exec("DELETE FROM session_fingerprint_key"))
+      const lost = run.verify()
+      expect(lost.exitCode).not.toBe(0)
+      expect(lost.stderr.toString()).toContain("SQL content differs in session_fingerprint_key")
+      expect(lost.stderr.toString()).not.toContain("Traceback")
+      expect(leaked(run.oracle, lost.stdout, lost.stderr)).toEqual([])
+    }
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+}, SLOW)
+
+// Nothing else was relaxed. Each control starts from a pair that verifies, then changes one thing and must fail for that reason.
+const LEGACY_DELIVERY = "CREATE TABLE primary_deliveries (intent_id TEXT PRIMARY KEY, intent_seq INTEGER, bucket TEXT)"
+const controls: { name: string; from: () => string; message: string; change: (run: ReturnType<typeof stage>) => void }[] = [
+  { name: "a sender-bearing copy lost the sender table (asymmetric loss)", from: () => legacyBase, message: "Schema differs",
+    change: run => run.edit(db => db.exec("DROP TABLE primary_deliveries")) },
+  { name: "a sender-bearing copy lost the sender table's rows (asymmetric loss)", from: () => legacyBase, message: "SQL content differs in primary_deliveries",
+    change: run => run.edit(db => db.exec("DELETE FROM primary_deliveries")) },
+  { name: "a sender-bearing version 1 copy lost the sender table (asymmetric loss)", from: () => bearingV1, message: "Schema differs",
+    change: run => run.edit(db => db.exec("DROP TABLE primary_deliveries")) },
+  { name: "a sender-free copy gained a sender table", from: () => join(pairedBase, "ledger.sqlite"), message: "Schema differs",
+    change: run => run.edit(db => db.exec(LEGACY_DELIVERY)) },
+  { name: "a sender-free copy lost a ledger row", from: () => join(pairedBase, "ledger.sqlite"), message: "SQL content differs in ledger",
+    change: run => run.edit(db => db.exec("DELETE FROM ledger WHERE seq=(SELECT max(seq) FROM ledger)")) },
+  { name: "a sender-free version 1 copy lost a ledger row", from: () => freeV1, message: "SQL content differs in ledger",
+    change: run => run.edit(db => db.exec("DELETE FROM ledger WHERE seq=(SELECT max(seq) FROM ledger)")) },
+  { name: "a mandatory table is missing from both copies (sender-free version 2)", from: () => join(pairedBase, "ledger.sqlite"), message: "Missing Store tables",
+    change: run => run.editBoth(db => db.exec("DROP TABLE action_versions")) },
+  { name: "a mandatory table is missing from both copies (sender-free version 1)", from: () => freeV1, message: "Missing Store tables",
+    change: run => run.editBoth(db => db.exec("DROP TABLE focus")) },
+  { name: "a review table is missing from both copies (version 2)", from: () => freeV2Upgraded, message: "Missing review state tables",
+    change: run => run.editBoth(db => db.exec("DROP TABLE review_issue_outcomes")) },
+  { name: "semantic material in both copies", from: () => join(pairedBase, "ledger.sqlite"), message: "Semantic material unavailable",
+    change: run => run.editBoth(db => db.exec(`INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES('semantic-control',NULL,'control','result','{"data":{"semantic_v1":{"x":1}}}')`)) },
+  { name: "a protected version 3 Store in both copies", from: () => join(pairedBase, "ledger.sqlite"), message: "Unsupported Store version",
+    change: run => run.editBoth(db => db.exec("PRAGMA user_version=3")) },
+]
+for (const control of controls) test(`manual verifier still refuses: ${control.name}`, () => {
+  const run = stage("none", control.from())
+  try {
+    expect(success(run.verify())).toContain("PASS") // Control: the unchanged pair verifies, so the refusal below comes from the change.
+    control.change(run)
+    const result = run.verify()
     expect(result.exitCode).not.toBe(0)
-    expect(result.stderr.toString()).toBe("Missing Store tables\n")
-    expect(result.stdout.toString()).toBe("") // Refused before any row or count is printed.
-    expect(leaked(oracle, result.stdout, result.stderr)).toEqual([])
-  } finally { rmSync(root, { recursive: true, force: true }) }
+    expect(result.stderr.toString()).toContain(control.message)
+    expect(result.stdout.toString()).not.toContain("PASS")
+    expect(result.stderr.toString()).not.toContain("Traceback")
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
 }, SLOW)

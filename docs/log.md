@@ -11,6 +11,8 @@ type: Log
 
 - Proved the paired backup manifest, restore and legacy raw-row verifier against the actual (still unconnected) private Session-mark DDL, key and writer on disposable stopped Stores, with and without the tables and key. Tests and documentation only: no table, runtime, verifier check, manifest rule or backup tool changed. Recorded the pre-existing refusal of a Store created by the current build by the raw-row verifier (`primary_deliveries`) in the [manual guide](/docs/user-docs/manual-backup-restore.md) without stubbing around it.
 
+- Aligned the legacy raw-row manual verifier's mandatory table subset with `tools/learning-state-backup.py`: the historical sender table `primary_deliveries` is optional, so identical copies of supported sender-free version 1 and 2 Stores verify (integration assessments `74c0dfca`, `05aeda1b`). No relaxation of schema or row comparison, the review, semantic or version gates or private-table suppression; no backup tool or production change. Supersedes the earlier entry that recorded the refusal.
+
 ## 2026-12-13
 
 - Documented [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md), the explicit native-permission boundary for Loom-created directories/worktrees, and the [workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work). Updated current discovery to sixteen packaged tools while preserving historical counts and qualification limits. No automatic deletion or installed-host qualification is claimed.
