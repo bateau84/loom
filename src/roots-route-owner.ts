@@ -22,13 +22,15 @@ import { createRootsCatalog, type RootsCatalog } from "./session-roots-catalog.j
  *   - the owner is still live (an ended lifetime leaves nothing to send, `changed` included);
  *   - `select` `ok`: the request's handle is still the generation the owner decided it under (`registry.current`), or the body is unavailable;
  *   - `page`: every handle in the answer is still current, or the WHOLE answer is unavailable and the page retries (ARS-024 T6/T7 do the same for a stale
- *     observation). A superseded handle is never named by a body that is sent.
+ *     observation). A superseded handle is never named by a body that is sent; then the continuation is stored (below).
  * The bytes are built and serialized in that block, from the answer's own fields in the order of the closed key sets, so a key the owner might gain later
  * is not sent by accident.
  *
- * Opaque continuation. This module neither parses, validates nor stores one: it passes a string to the owner, which answers unavailable for any value that
- * is not a key of its own table (a forged, expired, foreign or native-cursor-looking one), and it sends the owner's key back as it is. The 64-hex rule and
- * the native cursor never being sent are the owner's and the page's (ARS-025 section 1); a test pins what this module sends.
+ * Opaque continuation. This module neither parses nor validates one: it passes a string to the owner, which answers unavailable for any value that is not a
+ * key of its own table (a forged, expired, foreign or native-cursor-looking one), and it sends the owner's key back as it is. The owner mints the key with the
+ * page but writes its table only when this module calls `release()`, as the last step of the guarded block just before `send` (ARS-025 section 1: "A dropped
+ * answer writes no continuation"): a page dropped by a guard evicts nothing, and a sent page evicts the oldest normally. The 64-hex rule and the native cursor
+ * never being sent are the owner's and the page's; a test pins what this module sends.
  *
  * Startup and abort. Until the placement reader is bound the bridge has no snapshot and the owner answers unavailable (section 12.3); a lifetime that ended,
  * before or during a request, gives the unavailable body, and nothing is read for a request that arrives after it. A request is answered exactly once.
@@ -64,16 +66,20 @@ export function createRootsRouteOwner(deps: Parameters<typeof createRootsCatalog
   }
 
   /** Synchronous. The owner's answer to its wire body, under the guards of section 12.9. */
-  function pageBody(page: Awaited<ReturnType<RootsCatalog["page"]>>): string {
-    if (page === "unavailable" || !live()) return ROOTS_UNAVAILABLE_BODY
+  function pageBody(held: Awaited<ReturnType<RootsCatalog["heldPage"]>>): string {
+    if (held === "unavailable" || !live()) return ROOTS_UNAVAILABLE_BODY
+    const { page } = held
     for (const row of page.rows) if (!registry.current(row.handle)) return ROOTS_UNAVAILABLE_BODY
-    return JSON.stringify({
+    const json = JSON.stringify({
       status: "ok",
       rows: page.rows.map(row => ({ handle: row.handle, title: row.title })),
       continuation: page.continuation,
       coverage: page.coverage,
       empty: page.empty,
     })
+    // The one effect of the answer, and the last step before `send`: the continuation it names is stored, and the oldest evicted, only now that every guard
+    // has passed. A page that is dropped above, or whose lifetime ended, stores and evicts nothing.
+    return held.release() ? json : ROOTS_UNAVAILABLE_BODY
   }
   function selectBody(handle: string, selected: Awaited<ReturnType<RootsCatalog["select"]>>): string {
     if (selected === "unavailable" || !live()) return ROOTS_UNAVAILABLE_BODY
@@ -90,9 +96,9 @@ export function createRootsRouteOwner(deps: Parameters<typeof createRootsCatalog
       let body = ROOTS_UNAVAILABLE_BODY
       try {
         // The owner answers unavailable, reading nothing, for a value that is not a string it holds.
-        const page = await catalog.page(continuation as string | undefined)
+        const held = await catalog.heldPage(continuation as string | undefined)
         // No `await` from here to `send`.
-        body = pageBody(page)
+        body = pageBody(held)
       } catch { diagnose() }
       deliver(send, body)
     },

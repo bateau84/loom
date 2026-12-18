@@ -11,6 +11,7 @@ import { ENTRY_CHANGED_BODY } from "../src/entry-route-owner.js"
 import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
 import type { LookupRead, PlacementEvidence, PlacementRow, SharedReader } from "../src/placement-reader.js"
 import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
+import { CONTINUATION_BOUND } from "../src/session-catalog.js"
 import { createRootsRouteOwner, ROOTS_CHANGED_BODY, ROOTS_ROUTE_FAILED_MESSAGE, ROOTS_UNAVAILABLE_BODY } from "../src/roots-route-owner.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { installSessionMarkSchema } from "../src/session-lifetime-marks.js"
@@ -319,6 +320,43 @@ describe("the final guard and the write are one synchronous block (ARS-025 secti
     expect(await w.select(retry[0]!.handle)).toBe(ROOTS_UNAVAILABLE_BODY)
     expect(await w.select(retry[0]!.handle)).toBe(ROOTS_CHANGED_BODY) // the request's own handle is now a superseded generation, and says so
     expect(w.reported).toEqual([])
+  })
+})
+
+describe("a continuation is stored only by a page that is sent (ARS-025 section 1: a dropped answer writes no continuation)", () => {
+  // 25 roots are one whole native page: each first page names a new key, and revisiting a key ends the list, so a revisit stores nothing.
+  const held = async (w: World) => {
+    const keys: string[] = []
+    for (let i = 0; i < CONTINUATION_BOUND; i++) keys.push(parse(await w.page()).continuation as string)
+    expect(new Set(keys).size).toBe(CONTINUATION_BOUND)
+    return keys
+  }
+  const usable = async (w: World, key: string) => parse(await w.page(key)).status === "ok"
+
+  test("a page dropped by a guard evicts nothing: with 64 keys held, supersession in the gap leaves the oldest, and every other, usable", async () => {
+    const w = new World(25)
+    const keys = await held(w)
+    // Another route's issuance replaces root 1 between the owner's answer and this module's guard.
+    w.hooks.afterDecide = () => queueMicrotask(() => { w.recreate(1); w.issue(w.id(1)) })
+    expect(await w.page()).toBe(ROOTS_UNAVAILABLE_BODY)
+    expect(await usable(w, keys[0]!)).toBe(true)
+    for (const key of keys) expect(await usable(w, key), key).toBe(true)
+    // The same for any guard that refuses: no handle of the answer is current.
+    w.hooks.current = () => false
+    expect(await w.page()).toBe(ROOTS_UNAVAILABLE_BODY)
+    w.hooks.current = undefined
+    for (const key of keys) expect(await usable(w, key), key).toBe(true)
+    expect(w.reported).toEqual([])
+  })
+
+  test("a sent page evicts the oldest normally: its own key is usable, the oldest is not, and the other 63 are", async () => {
+    const w = new World(25)
+    const keys = await held(w)
+    const sent = parse(await w.page()).continuation as string
+    expect(keys).not.toContain(sent)
+    expect(await usable(w, sent)).toBe(true)
+    expect(parse(await w.page(keys[0])).status).toBe("unavailable")
+    for (const key of keys.slice(1)) expect(await usable(w, key), key).toBe(true)
   })
 })
 
