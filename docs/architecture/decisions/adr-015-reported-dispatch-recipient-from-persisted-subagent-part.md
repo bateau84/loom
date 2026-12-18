@@ -1,15 +1,19 @@
 ---
 type: Architectural Decision
 title: ADR-015 — Show dispatch calls in the parent Timeline now, and link a call to its reported recipient only when the persisted report and a private finish-time fingerprint agree
-description: "Dispatch A realized in two parts. Part A: A0 presents eligible subagent starts as dispatch starts with no outcome, no wire change and no new read (independently deliverable); optional A1 adds the paired host outcome from ADR-007 pairing in the page's Loom snapshot, in the consumed-prefix hash, with no additional native dispatch lookup. Part B consumes ADR-014/ADR-013 at 02ffa95 as written and unreviewed: provisional candidates from the frozen population P(b) are looked up inside ADR-011 snapshots of at most 50 keys, returning at most an existing non-fork child c of X; results bind only to the exact provisional occurrence and status; a final release recomputes pairs from P(b) while later ADR-014 evidence may only revoke; c must be independently in E(X), recipientLifetime matched, and a usable token issued. Chain modes and precedence follow ADR-013 rule 6. Dispatch captures and stores nothing; C1 finish metadata only, no progress. Reported, not actual delivery. Amends ADR-008, ADR-011 and ADR-012."
+description: "Dispatch A realized in two parts. Part A: A0 presents eligible subagent starts as dispatch starts with no outcome, no wire change and no new read (independently deliverable); optional A1 adds the paired host outcome from ADR-007 pairing in the page's Loom snapshot, with no additional native dispatch lookup. Part B consumes ADR-014/ADR-013 at 02ffa95 and the shared handle contract as written and unreviewed: provisional candidates are chosen from the frozen population P(b) on Loom evidence only and looked up inside ADR-011 snapshots of at most 50 keys, by a statement whose JSON reads are guarded so one malformed part leaves only that call unbound; results bind only to the exact provisional occurrence and status; author and recipient classes are computed once, at the final release, so later evidence can only revoke; c must be independently in E(X) with a usable handle. Separately comparable consumed-prefix digests keep a known outcome change detectable when a binding cannot be computed. Chain modes and precedence follow ADR-013 rule 6. Dispatch captures and stores nothing; C1 finish metadata only, no progress. Reported, not actual delivery. Amends ADR-008, ADR-011 and ADR-012."
 tags: [architecture, history, dashboard, sessions, dispatch, sqlite, opencode]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, fifth revision, base `ff08c93`.
-- Resolves the two remaining contradictions raised by critic session
-  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `ff08c93`: the frozen population
-  versus later evidence, and failure precedence.
+**Status:** Proposed, sixth revision, base `edb479a`.
+- Resolves the two blockers raised by critic session
+  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `edb479a`: classification only at the
+  final release, and separately comparable consumed-prefix evidence.
+- Answers fixture evidence `a74473d` (DEF-1, AMB-1 to AMB-5) in ARS-023 B3
+  and B4.
+- Fifth revision (`edb479a`): the frozen population versus later evidence,
+  and failure precedence.
 - Aligns Part A with DS-004 `5922dc8a`, and Part B with ADR-014 and ADR-013
   at `02ffa95`.
 - Earlier, in revision 4, answered QA `0b7c1d9a-da80-4cc2-ac03-04e6e4192090` (fail) and concerns
@@ -56,7 +60,8 @@ at `5922dc8a`, and family membership is ADR-013
   - The outcome comes from ADR-007's existing pairing predicate, computed
     in the page's own Loom snapshot.
   - It is "unknown" when the finish is absent, unpaired or ambiguous.
-  - It is part of the consumed-prefix hash, so a later change to an
+  - It is part of the consumed-prefix evidence (with Part B, the separate
+    component C_out of ARS-023 B8), so a later change to an
     already shown outcome is a changed read.
   - There is **no additional native dispatch lookup**. ADR-007 admission
     and ADR-011 placement of X run exactly as today.
@@ -78,17 +83,23 @@ at `5922dc8a`, and family membership is ADR-013
    - Progress is never captured (C2 rejected; not granted).
 2. **At answer time, an in-engine check.** A provisional candidate is a
    start/finish pair that is unique among X's eligible facts in the frozen
-   population P(b), the rows with `seq ≤ b`, whose start and finish
-   author marks are both **matched** to X, and whose finish has a
-   reported-child mark. Inside ADR-011's read-only snapshots of at most 50
-   keys, SQLite checks whether exactly one persisted part of X has the key
-   and the same status, naming an existing non-fork child c of X. It
+   population P(b), the rows with `seq ≤ b`, whose start and finish carry
+   author marks, and whose finish carries a reported-child mark. Selection
+   uses Loom evidence only; no class is computed then. Inside ADR-011's
+   read-only snapshots of at most 50 keys, SQLite checks whether exactly
+   one persisted part of X has the key. It counts every part first, valid
+   or not. Then, only through guards that make a malformed, BLOB or
+   non-strict-JSON part give `NULL` for that call alone, it checks that the
+   part has the same status and names an existing non-fork child c of X. It
    returns at most c's ID. That result binds only to the exact provisional
    occurrence and status it was looked up for.
-3. **Classification.** `recipientLifetime(e, c, coherentRow(c))` (ADR-014)
-   gives **matched**, **different** or **unestablished**. It uses c's row
-   from the ADR-013 snapshot that independently admitted c into E(X). A
-   conflict on c's ID downgrades a match.
+3. **Classification, once, at the final release.** The author marks are
+   classified against `coherentRow(X)` from X's admission, and
+   `recipientLifetime(e, c, coherentRow(c))` (ADR-014) against c's row from
+   the ADR-013 snapshot that independently admitted c into E(X). Each gives
+   **matched**, **different** or **unestablished**, with the conflict state
+   as it stands at the final release. A conflict downgrades a match, and
+   no class is claimed for any earlier snapshot.
 4. **Binding.** The start shows **Reported recipient** only if all of these
    hold:
    - the classification is **matched**;
@@ -100,8 +111,8 @@ at `5922dc8a`, and family membership is ADR-013
        A row after `b` never enters the answer;
      - from ADR-014's evidence as it stands then, which may only revoke:
        the author and recipient classes;
-   - an ADR-014 token, within the ARS-022 wire, with its title state is
-     issued.
+   - a Session handle under the shared handle contract (ADR-014 section 6;
+     ARS-023 B10), with its title state, is issued.
 
 A family note is suppressed only by such a link. Dispatch never creates or
 withholds a note; that is ADR-013's decision. Everything else leaves the
@@ -113,7 +124,10 @@ rule, with no recipient.
 **Chains and failures** follow ADR-013 rule 6, in ARS-023 B8:
 - an established loss of X ends the chain and clears superseded content,
   even when another failure occurred;
-- a completed changed read restarts;
+- a completed changed read restarts. The consumed prefix is compared as
+  three separate owner-side digests, for sequence, outcomes and bindings.
+  So a known outcome change is detected even when a binding cannot be
+  computed, and no recipient mapping is retained;
 - a transient failure on a later page interrupts it, keeping rows already
   shown, with Retry. That includes F over the limit and an optional
   dispatch failure;
@@ -188,7 +202,7 @@ At `ed95113b`:
   - **wording:** belongs to the designer.
 
 **Not satisfied here:**
-- marks, capture, `recipientLifetime` and tokens (ADR-014 at `02ffa95`,
+- marks, capture, `recipientLifetime` and handles (ADR-014 at `02ffa95`,
   not yet reviewed);
 - wording (designer);
 - family membership (ADR-013);
@@ -210,7 +224,7 @@ At `ed95113b`:
   reviewed:
   - sections 4 and 5, author-mark classification and route rules (Parts A
     and B);
-  - section 6, tokens within the ARS-022 wire;
+  - section 6, the shared handle contract;
   - section 7, the reported-child mark and `recipientLifetime` (Part B);
   - capability `session-fingerprint-read`.
 
@@ -261,6 +275,10 @@ fail closed everywhere else, without a second capture.
 | Fixed candidate cutoff (D = 500) | Rejected: an unapproved limit |
 | All candidates in one snapshot | Rejected: unbounded synchronous blocking |
 | `json_each` over a Loom JSON parameter | Replaced by a fixed `VALUES` list |
+| Unguarded `json_extract` in R4 (third revision) | Rejected after fixture `a74473d`: one malformed part threw for the whole batch of 50 and lost unrelated links |
+| Filter malformed parts before the uniqueness count | Rejected: a malformed duplicate could make another part look unique |
+| One combined consumed-prefix hash with Part B | Rejected: with a failed batch it cannot show whether a computable part changed |
+| Classify author and recipient marks at base | Rejected: X's and c's coherent rows are read only after the base snapshot |
 | Bind from `parent_id`, timing, title or agent | Rejected: a guess |
 
 ## Consequences
@@ -280,12 +298,14 @@ fail closed everywhere else, without a second capture.
   and the finish hook. They are qualified, not excluded.
 - **Coverage (ADR-014 L2):** only calls finished where the fingerprint
   reader was bound (P1 today) can link. Legacy calls never link.
-- **Failed calls** link only with a hook-visible reported ID and C1.
+- **Failed calls** link only with a finish-time reported ID (C1).
   Failures after progress without one stay unbound.
 - **Cost:**
   - each page re-reads all candidates, ⌈N / 50⌉ snapshots per page;
-  - the work inside each snapshot depends on the distinct messages and the
-    part sizes, so total work is not shown to be linear;
+  - the work inside each snapshot depends on the distinct messages, every
+    part in them (`call_id` is in no index), and the sizes of the unique
+    parts, which strict validation parses whole. Total work is not shown to
+    be linear;
   - the plan and the cost are unproven (D17, S-D);
   - batching multiplies the exposure to ADR-011's latches, which then
     disable placement on every route.
@@ -328,8 +348,12 @@ Routed to owners. This branch does not edit them.
 - **ADR-007 (integration):** with A1, the journal tool-entry key
   `dispatch` (ARS-023 A1 and B10) and the outcome in the consumed-prefix
   hash. The entry route is unchanged.
-- **ADR-013 (its architect):** rule 6's mode hash should also include the
-  dispatch mode (ARS-023 B8). That is a consumer note, not a new rule.
+- **ADR-013 (its architect):** shared sequence inputs (ARS-023 B8):
+  - rule 5's stored hash omits each call control's target, which C_bind
+    carries instead, so the target still counts;
+  - rule 5's position also keeps the dispatch mode and C_out and C_bind.
+  These are consumer notes, not new rules: no occurrence identity,
+  ordering or interruption rule changes.
 - **ADR-014 (generation architect):** I6, a stale citation (section 7 cites
   ARS-023 "H8" for forks; it is H11).
 - **Index and log:** at integration.
@@ -352,9 +376,13 @@ The decisive checks are:
 - P3: no invented start;
 - P2, P6 and P8: A0 changes no bytes or hash; A1's outcome is in the
   prefix hash; no native dispatch lookup is added;
-- D14 (B8 F1–F8): modes, precedence and no loop;
-- D16 (B2 E1–E6): the frozen population against revoking evidence, and
-  exact-occurrence binding;
+- D14 (B8 F1–F8 and the F5/F6 proof traces): modes, precedence, no loop,
+  and a known outcome change against an unknown binding;
+- D16 (B2 W1, W2, E1–E6): final-only classification, the frozen
+  population against revoking evidence, and exact-occurrence binding;
+- D5 and D6: uniqueness before validity, and malformed, BLOB and JSON5
+  parts unbound per call with the rest of the batch intact;
+- D17: the plan on the verified rowid layout of both profiles;
 - D19: unestablished starts are never candidates;
 - D5: a non-unique key gives `NULL` in-engine;
 - D7, D18, D22 and S6: no text or raw identifier reaches the store or any
@@ -363,7 +391,7 @@ The decisive checks are:
 - D10 and D21: recreation and conflict;
 - D13: compound latch;
 - D20: restart, legacy and stale results;
-- D24: a token after a replacement;
+- D24: a handle after a replacement;
 - S-D: concentrated fanout.
 
 **Reconsider if:**

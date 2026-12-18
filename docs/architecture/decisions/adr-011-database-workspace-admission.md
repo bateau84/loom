@@ -635,9 +635,12 @@ and nothing else:
 The lookup reads, inside the engine only:
 - the `session_part` columns `session_id`, `message_id`, `ordinal`,
   `call_id` and `type`. `ordinal` is used only to group and to look up by
-  primary key, and is never returned;
-- the four JSON paths `$.id`, `$.name`, `$.state.status` and
-  `$.state.metadata.sessionID` of `data`;
+  the full key, and is never returned;
+- `data`, examined whole only by `typeof` and strict `json_valid(…, 1)`,
+  inside `CASE` guards, and read only at the four JSON paths `$.id`,
+  `$.name`, `$.state.status` and `$.state.metadata.sessionID`. A malformed,
+  BLOB or JSON5 part gives `NULL` for its own key and never an engine error
+  (ARS-023 B4);
 - the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
 
 Keys are bound as a fixed `VALUES` list of 50 parameter triples.
@@ -645,7 +648,9 @@ Keys are bound as a fixed `VALUES` list of 50 parameter triples.
 **Result columns:**
 - an integer index;
 - an integer count;
-- a `session_v2` primary key or `NULL`.
+- a `session_v2` primary key or `NULL`. A returned key longer than 200
+  code units, or containing U+0000, makes that key unbound, not the batch
+  a `dispatch-result`.
 
 The key is `NULL` in-engine unless exactly one part has the key. Every
 other part field, every message row and all prompt and result content stay

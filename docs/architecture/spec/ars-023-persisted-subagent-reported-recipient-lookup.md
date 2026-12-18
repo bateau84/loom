@@ -1,18 +1,24 @@
 ---
 type: Architectural Specification
 title: "ARS-023 — Dispatch occurrences in the Timeline and the reported-recipient link from the persisted report and the finish-time recipient fingerprint"
-description: "Part A: A0 presents eligible subagent starts as dispatch starts with no outcome, no wire change and no new read (independently deliverable); optional A1 adds the paired host outcome from ADR-007 pairing in the page's own Loom snapshot and puts it in the consumed-prefix hash, with no additional native dispatch lookup. Part B: provisional candidates from a frozen population P(b) are looked up in ADR-011 snapshots of at most 50 keys (exhaustive in-engine columns including session_part.ordinal; only an existing non-fork child ID returned); host results bind only to the exact provisional occurrence and status; a final synchronous release recomputes pairs and uniqueness from P(b) only, while later ADR-014 evidence may only revoke. Chain modes and precedence follow ADR-013 rule 6: established loss, completed changed read, interruption, first-page modes. Consumes ADR-014 at 02ffa95 (C1 finish metadata, no progress, independent family) as written and unreviewed; captures and stores nothing. Reported, not actual delivery."
+description: "Part A: A0 presents eligible subagent starts as dispatch starts with no outcome, no wire change and no new read (independently deliverable); optional A1 adds the paired host outcome from ADR-007 pairing in the page's own Loom snapshot, with no additional native dispatch lookup. Part B: provisional candidates are chosen from the frozen population P(b) on Loom evidence only (marks present, pairing, key unique); host results from ADR-011 snapshots of at most 50 keys bind only to the exact provisional occurrence and status; author and recipient classes are computed once, at the final synchronous release, so later ADR-014 evidence can only revoke. R4 guards every JSON read behind typeof and strict json_valid in CASE, so one malformed part leaves only that call unbound; uniqueness counts every part first. Consumed-prefix evidence is three separately comparable owner-side digests (sequence, outcomes, bindings), so a known outcome change is a changed read even when a binding cannot be computed. Chain modes and precedence follow ADR-013 rule 6. Consumes ADR-014 at 02ffa95 and the shared handle contract as written and unreviewed; captures and stores nothing. Reported, not actual delivery."
 tags: [loom, dashboard, sessions, dispatch, sqlite, opencode, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
-**Status:** Proposed contract, fifth revision, base `ff08c93`.
-- It resolves the two remaining contradictions raised by critic session
-  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `ff08c93`:
-  - the frozen population versus later evidence (B2);
-  - failure precedence (B8).
+**Status:** Proposed contract, sixth revision, base `edb479a`.
+- It resolves the two blockers raised by critic session
+  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `edb479a`:
+  - classification happens only at the final release, never at base (B1,
+    B2, B6), with worked traces W1 and W2;
+  - consumed-prefix evidence is three separately comparable components
+    (B8), with worked proof traces for F5 and F6.
+- It answers the fixture evidence of `a74473d` (workspace `538e044b`):
+  DEF-1 and AMB-1 to AMB-5 (B3, B4, D5, D6, D9, D11, D12, D17, D18).
+- Fifth revision (`edb479a`): the frozen population P(b) and failure
+  precedence, answering the same critic on `ff08c93`.
 - It aligns Part A with DS-004 at `5922dc8a`, and B9 and B10 with ADR-014
   and ADR-013 at `02ffa95`.
 - It applies operator decision `b5ac80ef-1972-43f0-b3fd-b43269626bf3` and
@@ -28,7 +34,7 @@ It realizes [ADR-015](../decisions/adr-015-reported-dispatch-recipient-from-pers
 - **Part A:** A0 can be implemented now and delivered on its own. A1 is
   optional (DS-004 `5922dc8a`).
 - **Part B** consumes ADR-014 section 7 (`recipientLifetime`, the
-  reported-child mark and the author marks) and section 6 (tokens). It
+  reported-child mark and the author marks) and section 6 (handles). It
   defines no capture of its own. Section B9 is the integration contract.
   Isolated synthetic fixtures that need no mark may proceed. Part B is not
   releasable until ADR-014's amendment is reviewed and its held slices F3,
@@ -117,7 +123,7 @@ In scope:
 
 Out of scope, owned elsewhere:
 - the fingerprint, its key, marks, capture at finish, `recipientLifetime`,
-  journal attribution and tokens (ADR-014, generation architect);
+  journal attribution and Session handles (ADR-014, generation architect);
 - family membership and paging (ADR-013);
 - wording (DS-004);
 - placement (ADR-011);
@@ -154,7 +160,7 @@ Out of scope, owned elsewhere:
   - section 4 classification of author marks (matched, different,
     unestablished);
   - section 5 route rules;
-  - section 6 tokens, within the ARS-022 wire;
+  - section 6 Session handles, the shared handle contract (B10);
   - section 7 reported-child capture and `recipientLifetime`;
   - capability `session-fingerprint-read`.
 
@@ -273,10 +279,13 @@ dispatch: null | { outcome: "completed" | "error" | null, reported_recipient: nu
   its own and no identity or fingerprint read. ADR-007 admission and ADR-011
   placement for X run as today.
 - **Changed prefix.** With A1, each consumed start's `outcome` joins the
-  consumed-prefix hash (`consumedBy`, `src/retained-journal.ts:241–242`). A
-  shown outcome that changes therefore gives `revised`, which DS-004 shows
-  as "This view changed. Reload the current version.", and the view starts
-  fresh.
+  consumed-prefix evidence. A shown outcome that changes therefore gives
+  `revised`, which DS-004 shows as "This view changed. Reload the current
+  version.", and the view starts fresh.
+  - With A1 alone it joins the existing hash (`consumedBy`,
+    `src/retained-journal.ts:241–242`).
+  - With Part B it is the separately comparable component C_out (B8), so
+    it can still be compared when a binding cannot be computed.
 - **Routes.** The journal route only. The entry-detail route has no
   `dispatch` key.
 
@@ -301,54 +310,59 @@ database, live data or runtime activation.
 
 ## Part B — Reported recipient
 
-### B1. Candidates (provisional at base, final at release)
+### B1. Candidates: Loom-only selection at base, classification only at release
 
-A start `s` and finish `e` of X are a candidate pair if and only if all of
-the conditions below hold over the frozen population P(b), X's rows with
-`seq ≤ b` (B2).
-They are evaluated provisionally in the base snapshot, to choose what to
-look up, and **again at the final release** (B2 step 4.3). Only the second
-evaluation counts.
-1. both are retained facts of X shown by the journal, and **both author
-   marks are matched** to X's current fingerprint (ADR-014 sections 4 and
-   7, condition 3). A finish's author mark is copied from its start, and a
-   finish with no matched start has none.
-   - Starts whose attribution is **unestablished** are still presented by
-     Part A under the journal's attribution rule, but are never candidates.
-   - **Different** rows are excluded from X altogether (ADR-014 section 5).
+A start `s` and finish `e` of X form a **provisional candidate** if and
+only if all of these hold over the frozen population P(b), X's rows with
+`seq ≤ b` (B2). Every condition is Loom-only, so it can be evaluated in the
+base snapshot, before any native read.
+1. **Marks present.** `s` carries an ADR-014 author mark, and `e` carries
+   an author mark copied from `s`. Presence is checked here; the **class**
+   (matched, different or unestablished) is decided only at the final
+   release (B2 step 6), because it needs X's coherent row from X's
+   admission (B2 step 2).
+   - Starts that end up **unestablished** are still presented by Part A
+     under the journal's attribution rule, but never bind.
+   - **Different** rows are excluded from X (ADR-014 section 5).
 2. `s.tool = e.tool = "subagent"`, phases `started` and `finished`;
-   `e.status` is `completed` or `error`;
-3. the full pairing predicate holds both ways;
+   `e.status` is `completed` or `error`.
+3. ADR-007's pairing predicate, conditions 1–7, holds for (`s`, `e`).
 4. `message_id` and `call_id` are strings of 1 to 200 code units, with no
-   U+0000;
-5. **unique in P(b):** exactly one eligible start and one eligible finish
-   of X in P(b), of any tool, carry this key;
-6. **usable finish evidence exists:** `e` carries an ADR-014
-   **reported-child mark** (written with `e`, so at sequence ≤ `b`). A
-   finish without one is **not** a candidate. That includes every legacy
-   finish, and every finish captured where the fingerprint reader was not
-   bound (ADR-014 L2). Its call is unbound, and its child keeps its family
-   navigation.
+   U+0000.
+5. **Key unique in P(b).** Count X's observation rows in P(b) whose stored
+   `message_id` and `call_id` equal this key, of any tool, attribution or
+   author class. There must be exactly one `started` row and exactly one
+   `finished` row.
+   - This is stricter than ADR-007 condition 7, which counts started rows
+     by `correlation_key` and finished rows whose `start_id` is `s` with
+     attribution `captured-at-start`.
+   - A finish that Loom recorded unpaired with the same key carries no
+     `start_id`, for example `already-finished-host-call`
+     (`src/store.ts:486–498` at `168b104d`). It leaves condition 7 intact,
+     but it fails B1.5.
+6. **Reported-child mark present.** `e` carries an ADR-014 reported-child
+   mark, written with `e`, so at sequence ≤ `b`.
+   - A finish without one is **not** a candidate. That includes every
+     legacy finish, and every finish captured where the fingerprint reader
+     was not bound (ADR-014 L2).
+   - Its call is unbound, and its child keeps its family navigation.
 
-There is no candidate-count cutoff.
+At the final release, B1 is evaluated **again** over P(b), and only that
+evaluation counts. There is no candidate-count cutoff.
 
-### B2. Answer procedure: frozen population, revoking evidence, final release
+### B2. Answer procedure: one sequence of snapshots, final-only classification
 
-**Two kinds of input.** The answer separates them.
-- **Frozen population P(b).** X's ledger rows with `seq ≤ b`, where `b` is
-  this answer's read boundary (ADR-007 step 1).
-  - Occurrences, pairs, key uniqueness (B1.5), outcomes and the page are
-    computed **only** from P(b).
-  - A row with `seq > b` never enters this answer. It does not add an
-    occurrence, complete a pair, or make a key non-unique, even if it was
-    committed before the final release.
-- **Revoking evidence.** ADR-014's classification state is read as it stands
-  at the final release, including marks written after `b`. Examples are a
-  conflict on an ID, a known replacement, or a changed epoch.
-  - It may only **weaken** an association.
-  - A call binds only if it was matched in the base snapshot **and** is
-    still matched at the final release.
-  - Unrelated facts after `b` have no effect on this answer.
+**Inputs and where each comes from.** No snapshot spans a yield. Each
+native input keeps the snapshot it was read in, and nothing claims those
+snapshots agree with one another.
+
+| Input | Read in | Used at |
+| --- | --- | --- |
+| `b`; P(b) candidates (B1) | Base Loom snapshot L₀ | Selection only |
+| X's admission; `coherentRow(X)` | X's ADR-007/ADR-011 admission snapshot N_X, with ADR-014's fingerprint statement in it | Release block; X's author classes |
+| E(X); `coherentRow(c)` per member; Session handles | ADR-013 family read snapshots N_F | Membership; recipient class; control |
+| R4 result per candidate | One host batch snapshot N_Bᵢ per ≤ 50 candidates | Persisted report |
+| Rows of P(b), marks, ADR-014 conflict and epoch state | Final Loom snapshot L_f | Final pairs; every classification |
 
 **Exact occurrence.**
 - Each host result is stored under the provisional candidate's full
@@ -358,32 +372,84 @@ There is no candidate-count cutoff.
   that identity and status. Any other pair, including one with the same
   message and call key, is unbound.
 
+**Classification only at the final release; revocation by construction.**
+- No class is computed at base, and nothing is reported as matched before
+  step 6.
+- The compared marks are always those on rows in P(b): the author marks of
+  `s` and `e`, and the reported-child mark of `e`.
+- Loom evidence after `b` enters only through ADR-014's conflict and epoch
+  state in L_f. By ADR-014 section 4 (`02ffa95`, lines 266 and 280–281),
+  that state can only turn **matched** into **unestablished**: "the
+  conflict overrides the match", and a late direct mark "only downgrades
+  matches to unestablished". It can never create a match.
+- So, against the same native rows, the final class is never stronger than
+  the class the marks up to `b` alone would give. Later Loom evidence can
+  only revoke. ARS-023 needs no base-time match to guarantee that.
+
 **Steps.**
-1. **Base snapshot (provisional).** Read `b`. From P(b), select the
-   provisional candidates (B1) with their identities and base classes.
-   Nothing is fixed yet.
-2. **Family read.** ADR-013 independently decides E(X) for the chain and
-   each member's `coherentRow(c)` (ADR-014 section 6). A reported recipient
-   is never an input to E(X).
-3. **Host batches.** At most 50 provisional candidates per ADR-011
-   snapshot. Each batch is one synchronous turn: gate, section 3 proof,
-   section 4 steps 1–5, R1–R4, section 4 steps 7–8. The owner yields between
-   batches.
-4. **Final release.** One synchronous turn with one Loom snapshot. Over
-   P(b), in this order:
-   1. X's admission and release block (ADR-007 step 3);
-   2. X's eligible rows and their author classes, with the revoking
-      evidence;
-   3. the final pairs: ADR-007 conditions 1–7, B1 conditions 1–6, and B1.5
-      over X's eligible starts and finishes in P(b);
-   4. for each final pair whose exact identity has a host result naming
-      c ∈ E(X): `recipientLifetime(e.seq, c, coherentRow(c))`, with the
-      revoking evidence;
-   5. bindings (B6);
-   6. notes (B7, ADR-013);
-   7. merged order and ties (ADR-013 rule 4);
-   8. the page window and the consumed-prefix hash. The hash includes
-      outcomes (A1), bindings and the chain modes (B8).
+1. **L₀ (synchronous).** Read `b` (ADR-007 step 1). Select the provisional
+   candidates from P(b) with their identities. No class, order, note or
+   hash is computed.
+2. **N_X (asynchronous).** X's admission and placement (ADR-007 step 2,
+   ADR-011). ADR-014's separate fingerprint statement in the same snapshot
+   gives `coherentRow(X)`.
+3. **N_F (asynchronous; ADR-013).** E(X) on native evidence, each member's
+   `coherentRow(c)`, and its Session handle under the shared handle
+   contract (B10). A reported recipient is never an input.
+4. **N_B₁…N_Bₖ (each one synchronous turn; yields between).** R1–R4 for
+   at most 50 provisional candidates each.
+5. **L_f (one synchronous turn).** ADR-007 step 3 release block, using
+   N_X's result.
+6. **Inside L_f, in order:**
+   1. recompute B1 over P(b), giving the final pairs;
+   2. classify each final pair's author marks against `coherentRow(X)`
+      from N_X, with L_f's conflict and epoch state;
+   3. for each final pair that is matched in 6.2, whose exact identity has
+      an N_B result naming c, with c ∈ E(X) from N_F: compute
+      `recipientLifetime(e.seq, c, coherentRow(c))` against L_f's marks and
+      conflict state, with `coherentRow(c)` from N_F;
+   4. bindings (B6);
+   5. notes (B7, ADR-013);
+   6. merged order and ties (ADR-013 rule 4);
+   7. the page window and the consumed-prefix evidence (B8).
+
+**Residual, stated rather than hidden.** c's native row may change
+between N_F, N_Bᵢ and L_f, and so may X's after N_X. This answer does not
+detect that. The next answer reads them again, and handle resolution
+rechecks the destination's current lifetime (B10).
+
+**What "matched" means here.** The final class compares marks written at
+or before `b` with native rows read after `b` (N_X, N_F), under L_f's
+conflict state. It is a statement about those reads, made once, at the
+final release. It never claims that the pair was matched at `b` or at any
+earlier snapshot.
+
+**Worked trace W1 (one answer, bound).**
+1. L₀: `b = 100`. P(100) holds `s` (seq 40) and `e` (seq 60), with key K,
+   status `completed`. Both carry author marks, and `e` carries a
+   reported-child mark. K has exactly one started and one finished row, so
+   (`s`, `e`) is a provisional candidate. No class is computed.
+2. N_X: X is admitted, giving `coherentRow(X)`.
+3. N_F: C ∈ E(X), giving `coherentRow(C)` and C's handle h(C).
+4. N_B₁: R4 for (40, 60, K, `completed`) returns C. The result is stored
+   under that exact identity.
+5. L_f: the release block passes.
+6. Inside L_f:
+   1. (40, 60) is still final;
+   2. both author marks are matched to `coherentRow(X)`;
+   3. `recipientLifetime(60, C, coherentRow(C))` is matched;
+   4. `s` binds to C, with handle h(C);
+   5. C's note is suppressed;
+   6. the order and the page are computed.
+
+**Worked trace W2 (E2, revocation).** Steps 1 to 4 are as in W1. C's ID
+already has direct author marks fp1, then fp2. Between N_B₁ and L_f, a
+direct author mark fp1 for C's ID commits at seq 103, completing fp1, fp2,
+fp1.
+- In L_f step 6.3, ADR-014 reports a conflict on C, so the class is
+  `unestablished`.
+- Every final pair whose host result names C is unbound.
+- Nothing was shown as matched earlier, so nothing is retracted.
 
 **Interleavings (normative).** Start s at seq 40 and finish e at seq 60,
 with key K, status `completed`, reporting child C; the base read has
@@ -391,24 +457,22 @@ with key K, status `completed`, reporting child C; the base read has
 
 | # | Between the base and the final release | This answer | The next answer (`b = 130`) |
 | --- | --- | --- | --- |
-| E1 | A second finish e2 with key K is committed at seq 105 | e2 is outside P(100), so K stays unique and s binds to C | e2 is in P(130): K has two finishes, the pair fails ADR-007 condition 7, and s is unbound. If page 1 consumed s with its link, page 2 is a changed read and the view starts fresh |
-| E2 | A mark at seq 103 establishes a conflict on C's ID | Revoking: `recipientLifetime` is `unestablished`, so **every** start bound to that lifetime of C is unbound | Same |
-| E3 | A mark at seq 104 establishes a conflict on X that leaves s's author class unestablished | Revoking: s is not matched, so it is unbound and shown with the journal's qualification | Same |
+| E1 | A second finish e2 with key K is committed at seq 105. Loom records it unpaired (`already-finished-host-call`, no `start_id`) | e2 is outside P(100), so K stays unique and s binds to C | e2 is in P(130). ADR-007 condition 7 still holds for (s, e), because e2 has no `start_id`, so A1's outcome stays `completed`. But B1.5 counts two finished rows with K, so s is not a candidate and is unbound. If page 1 consumed s with its link, C_bind differs and page 2 is a changed read (B8) |
+| E2 | A mark at seq 103 establishes a conflict on C's ID | Revoking (W2): `recipientLifetime` is `unestablished`, so **every** start whose result names C is unbound | Same |
+| E3 | A mark at seq 104 establishes a conflict on X that leaves s's author class unestablished | Revoking: s is not matched, so it is unbound and shown under the journal's attribution rule | Same |
 | E4 | X records an unrelated `read` at seq 102 | No effect | It sorts after the boundary key, so the chain continues (ADR-013 K3) |
 | E5 | Nothing; the persisted part's status is `error` | R4's status check gives `NULL`, so s is unbound | Same |
 | E6 | Nothing; the base read held two starts with key K at seq 40 and 45 | Neither is a candidate (B1.5), so neither is looked up or bound | Same |
 
 No atomicity is claimed across batches. Each host result comes from exactly
-one snapshot. The persisted part and c's native row are not rechecked at
-the final release. Their later changes surface in the next answer, and
-through token resolution, which rechecks the current tag and epoch
-(ADR-014 section 6). There is no broader read.
+one snapshot. There is no broader read.
 
 ### B3. Schema guard (R1–R3)
 
 These run once per snapshot, before R4. A mismatch gives `dispatch-schema`:
-no part rows are read, and nothing latches.
-- **R1:** `SELECT name, type, pk FROM pragma_table_info('session_part')`
+no part rows are read, and nothing latches. Each statement has an
+`ORDER BY`, so "exactly" means the listed rows **in the listed order**.
+- **R1:** `SELECT name, type, pk FROM pragma_table_info('session_part') ORDER BY cid`
   must return exactly:
   - `message_id TEXT 1`
   - `session_id TEXT 0`
@@ -418,13 +482,33 @@ no part rows are read, and nothing latches.
   - `time_created INTEGER 0`
   - `time_updated INTEGER 0`
   - `data TEXT 0`
-- **R2:** `SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx')`
+- **R2:** `SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx') ORDER BY seqno`
   must return exactly `(0, session_id)`, `(1, message_id)`, `(2, ordinal)`.
-- **R3:** `SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id')`
-  must return exactly `parent_id TEXT` and `fork_session_id TEXT`.
+- **R3:** `SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id') ORDER BY name`
+  must return exactly `fork_session_id TEXT`, then `parent_id TEXT`.
+
+The host DDL declares lower-case `text` and `integer`. The pinned engine
+reports standard type names in upper case, so R1 and R3 compare upper case
+(fixture `a74473d`, "declared-type case", checked and cleared).
 
 `slug` and `time_created` are not read by ARS-023. They are read only by
 ADR-014's own fingerprint statement, under its own capability.
+
+**Host layout, verified per profile.** Read from the published
+`@opencode/core` builds of `2.5.1` and `2.6.1`. Both the migration
+`20261029002625_session_part` and the fresh-install schema have identical
+text:
+- `session_part` is an ordinary **rowid** table (no `WITHOUT ROWID`).
+- Its primary key `(message_id, ordinal)` is therefore a separate automatic
+  index.
+- `data` is `text NOT NULL`, and `call_id` is nullable `text` that is **in
+  no index**.
+
+The builds read are `dist/chunks/project-4hxekhyz.js:1–25` and
+`project-htssnh51.js` (2.5.1), and `pdf-4hxekhyz.js:1–25` and
+`pdf-d4xgf0qk.js` (2.6.1). No installed host database was read. R1–R3 do
+not guard the layout, because R4's results do not depend on it; only cost
+does (B4 "Cost").
 
 **Virtual tables.** Only the built-in eponymous `pragma_table_info` and
 `pragma_index_info` are used. Both come from the `pragma.c` module, whose
@@ -433,10 +517,15 @@ internal statement is finalized when its cursor closes
 when the outer statement is finalized, inside Bun's tracked set. There is no
 table-valued function and no parsing of Loom-supplied JSON.
 
-`trusted_schema = 0` restricts functions and virtual tables only inside
-schema objects. It does not restrict them in top-level statements, and the
-host schema has no view, trigger or expression index here. D11 runs every
-statement under it.
+**Triggers and `trusted_schema`.**
+- `trusted_schema = 0` restricts functions and virtual tables only inside
+  schema objects. It does not restrict them in top-level statements. D11
+  runs every statement under it.
+- The host schema does have triggers on `session_part`: the search
+  triggers `session_search_part_insert`, `_update` and `_delete`
+  (`dist/chunks/*-94b7bebx.js:208–210` in both builds).
+- They fire only on writes. R1–R4 only read, on a query-only reader, so
+  they never run. There is no view or expression index on these tables.
 
 ### B4. Lookup statement (R4)
 
@@ -453,30 +542,67 @@ g AS (
     AND p.message_id IN (SELECT mid FROM k WHERE mid IS NOT NULL)
     AND p.call_id IN (SELECT cid FROM k WHERE cid IS NOT NULL)
   GROUP BY p.message_id, p.call_id),
-r AS (
+u AS (
   SELECT k.i AS i, coalesce(g.part_rows, 0) AS part_rows,
     CASE WHEN g.part_rows = 1 THEN (
-      SELECT s.id FROM session_part AS q
-        JOIN session_v2 AS s ON s.id = json_extract(q.data, '$.state.metadata.sessionID')
+      SELECT
+        CASE WHEN typeof(q.data) = 'text' THEN
+          CASE WHEN json_valid(q.data, 1) = 1 THEN
+            CASE WHEN json_type(q.data, '$.id') = 'text'
+                  AND json_extract(q.data, '$.id') = k.cid
+                  AND json_type(q.data, '$.name') = 'text'
+                  AND json_extract(q.data, '$.name') = 'subagent'
+                  AND json_type(q.data, '$.state.status') = 'text'
+                  AND json_extract(q.data, '$.state.status') = k.st
+                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
+            THEN json_extract(q.data, '$.state.metadata.sessionID') END
+          END
+        END
+      FROM session_part AS q
       WHERE q.message_id = g.mid AND q.ordinal = g.ord AND q.session_id = ?1
-        AND q.type = 'tool'
-        AND json_type(q.data, '$.id') = 'text' AND json_extract(q.data, '$.id') = k.cid
-        AND json_type(q.data, '$.name') = 'text' AND json_extract(q.data, '$.name') = 'subagent'
-        AND json_type(q.data, '$.state.status') = 'text' AND json_extract(q.data, '$.state.status') = k.st
-        AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
-        AND s.parent_id = ?1 AND s.fork_session_id IS NULL)
-    END AS recipient
+        AND q.type = 'tool')
+    END AS reported
   FROM k LEFT JOIN g ON g.mid = k.mid AND g.cid = k.cid
   WHERE k.mid IS NOT NULL)
-SELECT r.i AS i, r.part_rows AS part_rows, r.recipient AS recipient
-FROM r
-ORDER BY r.i
+SELECT u.i AS i, u.part_rows AS part_rows,
+  (SELECT s.id FROM session_v2 AS s
+   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient
+FROM u
+ORDER BY u.i
 ```
 
 **Parameters.**
 - `?1` is X's ID.
 - Each row binds `message_id`, `call_id` and the Loom finish status.
 - Unused rows bind `NULL`.
+
+**Uniqueness before validity.** `g` counts **every** part of X with the
+key: any `type`, any `data`, valid or not. Nothing is filtered out before
+the count. A key with two parts gives `NULL` even if only one of them is
+well-formed, so a malformed duplicate can never make the other part
+unique.
+
+**Malformed data is per call, never per batch** (fixture `a74473d`
+DEF-1). On SQLite 3.53.4, `json_extract` and `json_type` raise
+`malformed JSON` for text that is not JSON, and for a BLOB that is not
+JSONB. Under r3, one such part in a requested key aborted the whole batch
+of 50 as `dispatch-error`, and so lost unrelated valid associations. R4 now
+reaches those functions only through three nested `CASE` guards. SQLite
+documents `CASE` as lazy, short-circuit evaluation (SQL Language
+Expressions, section 7). The guards are:
+1. `typeof(q.data) = 'text'`: a BLOB, or any non-text value, gives `NULL`.
+2. `json_valid(q.data, 1) = 1`: strict RFC-8259 text only. This never raises
+   for a fixed flag of 1 (SQLite JSON functions, `json_valid`). JSON5 text,
+   such as single quotes, unquoted keys, comments or trailing commas, gives
+   `NULL`. That settles AMB-5: the persisted part is accepted only as strict
+   JSON, as the host writes it. Nesting beyond SQLite's JSON depth limit is
+   not valid either, and gives `NULL`.
+3. Only then the four typed paths.
+
+A part that fails a guard gives `reported = NULL`, so that call alone is
+unbound. Its neighbours in the batch are unaffected. **No `AND` ordering is
+relied on for safety**: the `AND` chain runs only on text already known to
+be valid, where none of its terms can raise.
 
 **Statement rules.**
 - **A non-unique key gives `NULL` in-engine.** A recipient is produced only
@@ -491,41 +617,68 @@ ORDER BY r.i
 - **Only these columns are read.** This list is exhaustive, and inside the
   engine only:
   - `session_part`: `session_id`, `message_id`, `ordinal`, `call_id` and
-    `type`, plus the four JSON paths `$.id`, `$.name`, `$.state.status`
-    and `$.state.metadata.sessionID` of `data`.
-    - `ordinal` is used only in `g` (`min(p.ordinal)`) and in `r`'s
-      primary-key lookup.
-    - `ordinal` is never returned.
+    `type`, and `data`.
+    - `data` is examined whole only by `typeof` and `json_valid`, which
+      return nothing but a type name and a truth value. Its values are read
+      only at the four JSON paths `$.id`, `$.name`, `$.state.status` and
+      `$.state.metadata.sessionID`.
+    - `ordinal` is used only in `g` (`min(p.ordinal)`) and in `u`'s
+      full-key lookup. It is never returned.
   - `session_v2`: `id`, `parent_id` and `fork_session_id`.
 
   No `session_message` row, input, content, error, output or `native` field
-  is read, and `session_part.time_created` and `time_updated` are not read.
-  This grants no access to content.
+  is returned, and `session_part.time_created` and `time_updated` are not
+  read. This grants no access to content.
 
-**Cost (expected; unproven until D17 and S-D).**
-- `g` should need one index range scan per **distinct message** in the
-  batch. Filtering on `call_id` touches only index and leading columns.
-- `data` is the last column, so its overflow pages should be loaded only for
-  the at most one primary-key lookup per unique key in `r`.
-- Grouping helps when keys are concentrated in one message.
-- The number of snapshots per page is linear in the candidates
-  (⌈N / 50⌉). The work inside each snapshot depends on the distinct
-  messages, the parts per message and the part sizes, so total work is
-  **not** shown to be linear.
-- Neither the query plan nor the cost is proven. D17 checks the plan on
-  fixtures; S-D measures cost.
+**Cost (expected; unproven until D17 and S-D).** This is per batch, on the
+verified rowid layout.
+- **`g`** probes `session_part_session_message_idx` once per **distinct
+  message** in the batch, on (`session_id`, `message_id`).
+  - `call_id` is in no index. So **every** part of that message costs one
+    table-row fetch to read `call_id`, even when the batch names one key in
+    it.
+  - `data` is the last column, so the fetch should not load `data`'s
+    overflow pages.
+  - The cost of `g` therefore grows with the total parts of the distinct
+    messages named, not with the number of keys.
+- **`u`** makes one equality probe on the full key (`message_id`,
+  `ordinal`) per unique key. `json_valid` then parses that one part's whole
+  `data`, so this step is linear in the part's size. SQLite's JSON parse
+  cache should serve the following path reads.
+- **`recipient`** makes one equality probe on `session_v2.id` per non-null
+  report.
+- **Grouping.** Keys concentrated in one message share one probe, but not
+  that message's row fetches.
+- **Totals.** Snapshots per page are ⌈N / 50⌉. The work in each depends on
+  the distinct messages, their part counts and the sizes of the unique
+  parts, so total work is **not** shown to be linear in N. Neither the plan
+  nor the cost is proven. D17 checks the plan on fixtures, and S-D measures
+  cost on stock hosts.
 
 **Result acceptance (after close).**
-- One row per bound key, `i` covering them once.
-- `part_rows` is an integer ≥ 0.
-- `recipient` is `NULL` whenever `part_rows ≠ 1`, and is otherwise `NULL`
-  or a string of 1 to 200 code units.
+- **Batch level.** Any of these failing gives `dispatch-result` for the
+  batch, because it means the engine broke R4's contract:
+  - one row per bound key, with `i` covering them once, in order;
+  - `part_rows` is an integer ≥ 0;
+  - `recipient` is `NULL` or a string;
+  - `recipient` is `NULL` whenever `part_rows ≠ 1`.
+- **Per call.** These check a single value, never the batch. A non-null
+  `recipient` that fails one gives **that call unbound**, the same as a
+  missing part:
+  - 1 to 200 UTF-16 code units;
+  - no U+0000.
 
-Otherwise the result is `dispatch-result`.
+  This settles the NUL half of AMB-4. The check is in Loom, after close,
+  because SQLite string functions are not defined past an embedded NUL.
 
 **Handling of the returned ID.** It is held in memory only for this answer,
 and used only for the E(X) membership test, `recipientLifetime` and the
 handle. It is never stored or logged.
+
+**Remaining batch failures.** After these changes, a `dispatch-error` comes
+only from the engine or the source, never from the content of one part: an
+I/O, memory, interrupt or corruption error, or a busy snapshot. Each is an
+optional dispatch failure under B8.
 
 ### B5. Engine effects and compound latches
 
@@ -553,22 +706,25 @@ This replaces revision 2's identity question (Q-B0) with ADR-014 section
 7's binding rule. The finish mark is qualified, best-effort evidence, not
 absolute continuity. A candidate (s, e) binds to c if and only if all of
 these hold:
-1. B4 returned `part_rows = 1` and `recipient = c`. The persisted report
-   names c, a non-fork child of X.
+1. B4 returned `part_rows = 1` and `recipient = c`, and c passed B4's
+   per-call acceptance. The persisted report names c, a non-fork child of
+   X.
 2. c ∈ E(X), admitted **independently** by ADR-013 under the Family A limit.
    It is not admitted by this binding.
-3. Both author marks of s and e are **matched** to X's current fingerprint
-   (B1.1).
-4. `recipientLifetime(e.seq, c, coherentRow(c))` is **matched**, both in
-   the base snapshot and at the final release.
+3. Both author marks of s and e are **matched** to `coherentRow(X)`,
+   classified once, at the final release (B2 step 6.2).
+4. `recipientLifetime(e.seq, c, coherentRow(c))` is **matched**, classified
+   once, at the final release (B2 step 6.3). No earlier match is claimed or
+   required.
    - It asks only whether the child named by the persisted report is the
      lifetime Loom's hook saw reported at finish.
    - It does **not** ask whether the call delivered work to, created or ran
      c.
 5. The pair is final at the final release, and the host result belongs to
    its exact provisional identity and status (B2 "Exact occurrence").
-6. A usable control exists: an ADR-014 section 6 token for the lifetime of
-   `coherentRow(c)`, with its ARS-022 title state.
+6. A usable control exists: a Session handle for the lifetime of
+   `coherentRow(c)` under the shared handle contract (B10), with its ARS-022
+   title state.
 
 Otherwise the call is unbound, with no reason shown:
 - **different** bars the link even with the same ID, parent and title
@@ -577,8 +733,8 @@ Otherwise the call is unbound, with no reason shown:
 
 A binding attaches only to start `s`. It is evaluated per key, nothing
 propagates, and repeated starts to one child are distinct occurrences. The
-binding is part of the start occurrence's identity (ADR-013 rule 4), so a
-change in binding between pages is a changed read.
+binding is the start's call target (ADR-013 rule 4). A change in binding
+between pages is a changed read, detected through C_bind (B8).
 
 **Fingerprint uniqueness.** A replacement with the same ID, slug and creation
 time matches (ADR-014 L1). The child can also be replaced between selection
@@ -599,7 +755,7 @@ nothing to membership, notes' eligibility, B1 or any BR-012 count.
   Dispatch never creates, withholds or admits a family member (ADR-014
   section 5 at `02ffa95`).
 - A note for c is suppressed only when at least one start in the final
-  sequence of B2 step 4 is bound to c under B6, with a usable control.
+  sequence of B2 step 6 is bound to c under B6, with a usable control.
 - A parent with a known replacement keeps its notes on their own native
   evidence, with the attribution qualification (ADR-014 section 5).
 
@@ -617,8 +773,64 @@ nothing to membership, notes' eligibility, B1 or any BR-012 count.
   - otherwise `outcomes-only`: Part A alone, with no R1–R4 on any later
     page.
 
-Both modes are in the consumed-prefix hash. Neither changes within a chain,
-and both are redecided only on a fresh start.
+Both modes are stored in the owner-side continuation position (ADR-013
+rule 5). Neither changes within a chain, and both are redecided only on a
+fresh start.
+
+**Consumed-prefix evidence: three separately comparable components.** One
+combined hash cannot show which part changed when part of a read failed.
+So the position keeps three digests over the consumed prefix, each with
+its own computability rule.
+
+| Component | Covers | Computable on a later page when | Owner |
+| --- | --- | --- | --- |
+| **C_seq** | ADR-013 rule 5's sequence evidence: consumed occurrence identities, tie qualification, and the tie-group hash, with every call control's **target removed** | Exactly when ADR-013 rule 6 would not call the page interrupted: N_X, this page's family read and L_f all succeed | ADR-013 (coordination below) |
+| **C_out** | With A1: for each consumed start, in `seq` order: (`seq`, `id`, `outcome`) | L_f succeeds | ARS-023 |
+| **C_bind** | For each consumed start, in `seq` order: (`seq`, `id`, the bound destination's **handle identity** under the shared handle contract, or `unbound`). Handle identity is what ADR-013 rule 4 already uses as a call's target, not the encoded token | In a `recipients` chain: N_X, N_F, every N_Bᵢ and L_f all succeed. In an `outcomes-only` chain every entry is `unbound`, so it is computable whenever L_f succeeds | ARS-023 |
+
+- **Which starts are consumed.** The eligible `subagent` starts of X in
+  P(b) whose merged key is at or before the stored boundary key, excluding
+  rows whose author class is **different** against the chain's own
+  lifetime of X. The position holds X's handle from the first page, and
+  ADR-014's owner map gives that handle's `fp_K`, recorded at issuance
+  (section 6). With `fp_K` missing, no row is different. The set is
+  computed from L_f and owner state alone, with no native or family read. So C_out and C_bind can
+  be recomputed even when C_seq cannot.
+  - A start's merged key uses only its Loom time and `seq` (ADR-013 rule
+    4), so the set does not depend on notes.
+  - If X has in fact been replaced, the read that establishes it is N_X.
+    When N_X fails, a C_out difference computed against the chain's lifetime
+    is still a completed difference in this chain, and the fresh chain's
+    first page then meets the loss.
+- **Form.** Each component is `HMAC-SHA256(K_i, label ‖ canonical list)`,
+  using the owner instance key, with labels `loom.prefix.seq.v1`,
+  `loom.prefix.out.v1` and `loom.prefix.bind.v1`. A component that is not
+  computable in an answer is recorded as such and compared with nothing.
+- **No retained recipient mapping.**
+  - For dispatch, the position adds only three fixed-size keyed digests to
+    what ADR-013 rule 5 and rule 6 already keep (the count, the boundary
+    and tie keys, X's lifetime tag and the modes), plus X's own handle. It
+    keeps no list of starts, no
+    recipient's ID or handle, and no (start, child) pair.
+  - The digests live only in the owner-side position, in memory, and never
+    leave the owner (ADR-013 rule 5). They are dropped when the chain ends
+    or the instance restarts, and are never persisted, logged or sent.
+  - C_bind's content is exactly the call targets that ADR-013 rule 5's
+    single hash already covers today; only its separation is new. Recovering
+    a mapping from it would need the owner key and a guessed mapping, which
+    is no more than the owner already holds while it serves the page.
+- **Without Part B**, A1's single `consumedBy` extension (A1, "Changed
+  prefix") is equivalent to C_seq plus C_out, because nothing can fail
+  separately.
+
+**Coordination with ADR-013 (shared sequence inputs).**
+- ADR-013 rule 4's occurrence identity keeps the target, unchanged in
+  meaning.
+- ARS-023 asks only that rule 5's stored hash omit the call control's
+  target, which C_bind carries instead. Any target change is still a
+  changed read, through C_bind.
+- ADR-013 keeps its tie checks and owns C_seq's computability. Nothing else
+  in ADR-013 changes.
 
 **Classes.**
 - **Per-call uncertainty** (folded into the answer; never changes a mode):
@@ -645,12 +857,11 @@ and both are redecided only on a fresh start.
 - **Established loss:** a read that completed and established that X is no
   longer admitted, or that X's lifetime tag differs from the chain's
   (ADR-013 rule 6).
-- **Completed changed read:** the read completed far enough to compare, and
-  the comparable part of the consumed prefix differs. That covers the
-  occurrences, outcomes, order and ties, notes and bindings that could be
-  computed.
+- **Completed changed read:** at least one **computable** component differs
+  from the stored one.
 
-**Precedence.** Exactly one treatment per answer, first match wins:
+**Precedence on a later page.** Exactly one treatment per answer, first
+match wins:
 1. **Established loss.**
    - The existing journal rule applies: the O3 fallback filtered by
      ADR-014 section 5, or the single unavailable answer.
@@ -658,23 +869,23 @@ and both are redecided only on a fresh start.
      appended to.
    - This holds even when an optional or transient failure happened in the
      same answer. That failure is not reported.
-2. **Completed changed read.**
-   - DS-004 shows "This view changed". Superseded material is cleared, and
-     the view starts fresh.
-   - If a batch failed in the same answer, only the parts that could be
-     computed are compared. A difference there is completed evidence.
-3. **Transient failure on a later page.**
-   - **Interrupted:** no page is served. Rows already shown stay; they are
-     still admitted under the last completed read. Retry repeats the same
-     continuation in the same modes.
-   - There is no automatic restart, and nothing is spliced.
-4. **Failure on the first page.**
-   - A family failure gives `no-family-links`, and therefore
-     `outcomes-only`.
-   - An optional dispatch failure with family success gives `family-links`
-     with `outcomes-only`: every member keeps its note, and no call links.
-   - A mandatory failure of X's own read follows the journal rule.
+2. **Completed changed read.** Some computable component differs. DS-004
+   shows "This view changed". Superseded material is cleared, and the view
+   starts fresh. A component that could not be computed is ignored.
+3. **Interrupted.** Every computable component is equal, and at least one
+   is not computable.
+   - No page is served. Rows already shown stay; they are still admitted
+     under the last completed read.
+   - Retry repeats the same continuation in the same modes. There is no
+     automatic restart, and nothing is spliced.
+4. **Continue.** All three components are computable and equal.
 5. **Per-call uncertainty** is folded into the answer.
+
+**First page.**
+- A family failure gives `no-family-links`, and therefore `outcomes-only`.
+- An optional dispatch failure with family success gives `family-links`
+  with `outcomes-only`: every member keeps its note, and no call links.
+- A mandatory failure of X's own read follows the journal rule.
 
 **Why this cannot loop.**
 - Every page looks up all candidates of P(b); there is no page-local
@@ -686,18 +897,63 @@ and both are redecided only on a fresh start.
 - Retry never redecides modes, and a fresh start happens only by changed
   read, established loss, or the reader starting again.
 
-**Interleavings (normative).**
+**Interleavings (normative; the set is closed).**
 
 | # | Situation | Treatment |
 | --- | --- | --- |
 | F1 | Page 1: F succeeds; batch 2 of 3 gives `dispatch-error` | `family-links` + `outcomes-only`: every member has its note, no call links, and later pages issue no R1–R4 |
 | F2 | Page 1 in `recipients` mode; page 2's host batch fails before any completed difference | Interrupted: page 1 rows stay; Retry runs page 2 again in `recipients` mode |
-| F3 | Page 2: F reads 2,001 raw children | Interrupted, identical to F2. A fresh start gives `no-family-links` |
+| F3 | Page 2: F reads 2,001 raw children | Interrupted, identical to F2, provided C_out and C_bind (if computable) are equal. A fresh start gives `no-family-links` |
 | F4 | Page 2: placement completes and X is no longer admitted, while a batch also failed | Established loss: journal rule, chain ends, page-1 content cleared; the batch failure is not reported |
-| F5 | Page 2: the snapshot completes, and an outcome consumed on page 1 changed; a batch also failed | Completed changed read: "This view changed", start fresh |
+| F5 | Page 2: the snapshot completes, and an outcome consumed on page 1 changed; a batch also failed | Completed changed read via C_out: "This view changed", start fresh |
 | F6 | Page 2: the snapshot completes, nothing computable differs, and a batch failed | Interrupted (as F2), not a changed read |
 | F7 | Page 1: F unavailable | `no-family-links`: calls unbound, no notes, generic family unavailability; Part B never runs |
 | F8 | Page 2: the Store snapshot throws | Interrupted; Retry |
+
+**Worked proof traces for D14.**
+
+The common page 1 is a `recipients` chain with A1, at `b = 100`. Its
+consumed prefix ends after these two starts:
+- `s1`: seq 40, finish 60, bound to C with handle identity h(C), outcome
+  `completed`;
+- `s2`: seq 70, no finish in P(100), outcome `null`, unbound.
+
+The stored digests are:
+- C_out¹ = H[(40, `completed`), (70, `null`)];
+- C_bind¹ = H[(40, h(C)), (70, `unbound`)];
+- C_seq¹.
+
+- **F5, a known outcome change while the binding is unknown.**
+  1. `s2`'s paired finish commits at seq 110, after the boundary key, so it
+     is not in the consumed range.
+  2. Page 2 is read at `b = 130`, and N_B₁ gives `dispatch-error`.
+  3. C_seq² equals C_seq¹: the new finish sorts after the boundary.
+  4. C_out² = H[(40, `completed`), (70, `completed`)], which is not C_out¹.
+  5. C_bind² is not computable.
+  6. Verdict: completed changed read.
+
+  **D14 proof obligation:** run F5 twice, with a test double that would
+  have made C_bind² equal to C_bind¹, and with one that would have made it
+  differ. The verdict and the response bytes must be identical, which
+  shows the verdict rests on C_out alone.
+- **F6, unknown binding only.**
+  1. No new facts are committed, and N_B₁ gives `dispatch-error`.
+  2. C_seq² equals C_seq¹, and C_out² equals C_out¹. C_bind² is not
+     computable.
+  3. Verdict: interrupted.
+
+  **Retry, two continuations:**
+  - (a) N_B₁ succeeds, and C_bind² equals C_bind¹: continue.
+  - (b) Before the Retry, a conflict on C commits (E2), so C_bind² =
+    H[(40, `unbound`), (70, `unbound`)], which is not C_bind¹: changed read.
+
+  **D14 proof obligation:** both continuations happen, and before Retry
+  nothing shows a change.
+- **Binding-only change with all reads complete (E1, next answer).** Page
+  2 runs at `b = 130`, with e2 in P(130).
+  1. C_out² equals C_out¹, because `s1`'s ADR-007 pair is intact.
+  2. C_bind² has (40, `unbound`), so it differs.
+  3. Verdict: changed read via C_bind.
 
 ### B9. Integration with ADR-014 (as available)
 
@@ -706,7 +962,7 @@ and both are redecided only on a fresh start.
 after QA `18e692cf`.
 - Only ADR-014's F1 (pure core) and F2 (isolated P1 reader fixture) may
   proceed.
-- F3 (capture), F5 (tokens) and F6 (`recipientLifetime`) are held until that
+- F3 (capture), F5 (handles) and F6 (`recipientLifetime`) are held until that
   amendment is reviewed.
 
 ARS-023 consumes the interface **as written there and not yet reviewed**.
@@ -715,17 +971,17 @@ evidence beyond what ADR-014 itself specifies. If review changes the
 interface, Part B is re-checked against it.
 
 ADR-014 owns the fingerprint, the key, every mark, capture at dispatch
-finish, `recipientLifetime`, classification and tokens. ARS-023 captures
+finish, `recipientLifetime`, classification and handles. ARS-023 captures
 nothing and stores nothing.
 
 **Consumed.**
 
 | Item | ADR-014 at `02ffa95` | Used by |
 | --- | --- | --- |
-| U1 Author marks and classification | Sections 2–4: matched, different or unestablished; conflict and epoch from direct author marks | B1.1, B2 step 4.2, B6.3 |
+| U1 Author marks and classification | Sections 2–4: matched, different or unestablished; conflict and epoch from direct author marks | B1.1, B2 step 6.2, B6.3 |
 | U2 Reported-child mark (**C1 covered**) | Section 7: at `tool.execute.after`, `output.metadata.sessionID` for success and `error.metadata.sessionID` for error, only if a string; guarded by its own `session_v2` row check with `parent_id = X` and placement; HMAC mark, `session_id` null | B1.6 |
-| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7: matched only with a comparable, equal mark and no conflict on c's ID; the HMAC includes the ID | B2 step 4.4, B6.4 |
-| U4 Tokens | Section 6: 64 lowercase hex, so **the ARS-022 wire is unchanged**; resolution requires the current tag and epoch; no token without a tag | B6.6, B10 |
+| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7: matched only with a comparable, equal mark and no conflict on c's ID; the HMAC includes the ID | B2 step 6.3, B6.4 |
+| U4 Session handles | Section 6, the shared handle contract, which is still evolving. ARS-023 relies only on the properties listed in B10, not on an encoding | B6.6, B8 (C_bind), B10 |
 | U5 Route rule | Section 5: unestablished rows are shown qualified and never support a link | B1.1 |
 | U6 Independent family | Section 5 and ADR-013 rule 1: membership on native evidence only; a note yields only to a usable bound link; notes stay under a known replacement | B7 |
 | U7 Capability `session-fingerprint-read` | Section "Advisory identity" and F2 | Release gate |
@@ -767,9 +1023,17 @@ dispatch: null | { outcome: "completed" | "error" | null,
 ```
 
 - Non-null `reported_recipient` appears only on a start bound under B6.
-  - `handle` is the ADR-014 section 6 Session token: 64 lowercase
-    hexadecimal characters, the existing ARS-022 handle shape. The wire is
-    unchanged.
+  - `handle` is a Session handle under the **shared handle contract**
+    (ADR-014 section 6), which is still evolving. ARS-023 relies only on
+    these properties of it:
+    - it is opaque and owner-bound, and fits the ARS-022 handle field, so
+      this key adds no new wire shape;
+    - it is issued only for a destination lifetime with a tag, and never
+      resolves to another lifetime;
+    - it has a **handle identity**, comparable within one owner instance,
+      which ADR-013 rule 4 uses as a call's target and C_bind digests (B8).
+  - The encoding, length and derivation belong to the shared contract. If
+    it changes, B10 follows it, provided those properties still hold.
   - `title` follows ARS-022.
 - `dispatch` exists only with A1, and Part B ships only with A1. With A0
   alone the key is absent, and the
@@ -783,7 +1047,9 @@ dispatch: null | { outcome: "completed" | "error" | null,
 
 | Situation | Outcome |
 | --- | --- |
-| New completed call; final pair in P(b) with exact provisional identity and status; author classes of s and e matched at base and final; reported-child mark; one part, status agrees, names non-fork child c of X; c ∈ E(X) independently; `recipientLifetime` matched at base and final; usable token and title | Bound on the start |
+| New completed call; final pair in P(b) with exact provisional identity and status; author classes of s and e matched at the final release; reported-child mark; one part, strict JSON, status agrees, names non-fork child c of X; c ∈ E(X) independently; `recipientLifetime` matched at the final release; usable handle and title | Bound on the start |
+| The key's one part is not text, not strict JSON (malformed, JSON5, too deep), or BLOB | That call unbound; every other call in the batch unaffected (B4, DEF-1) |
+| Returned ID longer than 200 code units or containing U+0000 | That call unbound (B4 per-call acceptance) |
 | Second finish with the same key committed after `b` (B2 E1) | No effect in this answer; unbound in the next, which is a changed read if the link was consumed |
 | Later evidence: conflict or known replacement on c (E2) | Every start bound to that lifetime of c is unbound |
 | Later evidence weakening X's author class (E3) | The affected calls are unbound |
@@ -832,7 +1098,8 @@ dispatch: null | { outcome: "completed" | "error" | null,
   the architect.
 - **Drift.** R1–R3 refuse it.
 - **Wire.** A1 and B10 share the `dispatch` key. Owner and page ship
-  together. ADR-014's tokens keep the ARS-022 wire.
+  together. The shared handle contract keeps the ARS-022 handle field
+  (B10).
 - **Rollback.** Removing the capability gives Part A. ADR-014's marks are
   unaffected, and their retention is ADR-014's.
 
@@ -858,7 +1125,12 @@ reports.
 share of source content (OC-003). A bound link gives only the navigation
 that ADR-013 already permits for that child.
 
-**Oracle.** An ineligible child behaves like a missing part.
+**Oracle.** An ineligible child behaves like a missing part at the wire
+and in every Loom output. Raw R4 rows differ (`part_rows` 1 versus 0); they
+stay inside the reader and are never exposed (D9).
+
+**Malformed parts.** A part's content can no longer fail a batch, so one
+hostile or corrupt part cannot suppress other calls' links (B4).
 
 ## Conformance verification
 
@@ -871,7 +1143,9 @@ These are obligations; none has run.
 **Setup.**
 - Real SQLite under Bun 1.4.4 and SQLite 3.53.4, following the ADR-011 W7
   rules.
-- DDL taken verbatim per profile, with synthetic rows.
+- DDL taken verbatim per profile, with synthetic rows: the `session_part`
+  statements of `20261029002625_session_part` and the search triggers, as
+  read in B3 "Host layout". It is a rowid table in both profiles.
 - ADR-014's marks and `recipientLifetime` (its F1 to F3 and F6, held until
   its amendment is reviewed), or a test double conforming to B9 U1–U4 until
   they exist. A double never counts as release
@@ -892,8 +1166,21 @@ These are obligations; none has run.
 - **D3 status:** a status disagreement is unbound.
 - **D4 missing:** a part deleted or a caller deleted is unbound.
 - **D5 uniqueness:** two part rows give raw `recipient` `NULL`; two Loom
-  starts or finishes are unbound.
-- **D6 shape:** name, `$.id`, `type` mismatches are unbound.
+  starts or finishes are unbound. Uniqueness before validity: one valid and
+  one malformed part with the same key give `part_rows = 2` and `NULL`;
+  two malformed parts likewise, with no error.
+- **D6 shape and strict JSON (DEF-1, AMB-5):**
+  - name, `$.id` and `type` mismatches are unbound;
+  - for each malformed form in fixture `a74473d` (empty text, unterminated
+    object, truncated member, unterminated array, bare word, trailing
+    garbage, non-JSONB BLOB, truncated copy of a valid part), in a batch
+    with a valid control key: R4 **does not throw**, the malformed key
+    gives `part_rows = 1` and `NULL`, and the control still binds;
+  - JSON5 forms (single quotes, unquoted keys, comments, trailing commas)
+    give `NULL`, even where every path would match;
+  - nesting deeper than SQLite's JSON limit gives `NULL`, with no error;
+  - an otherwise valid JSONB BLOB gives `NULL`;
+  - the earlier 2,000,000-character and 500-deep valid parts still bind.
 - **D7 canary:**
   - non-text, non-ID and non-child `sessionID` values;
   - canaries in input, content, error and output;
@@ -904,8 +1191,11 @@ These are obligations; none has run.
   - another eligible child of X whose ID the finish's mark was taken of
     (hook before Loom's): bound;
   - a persisted report rewritten after Loom's hook: `different`, unbound.
-- **D9 equivalence (K1):** each ineligibility gives bytes identical, after
-  token mapping, to a missing part.
+- **D9 equivalence (K1), at the wire (AMB-3):** each ineligibility gives
+  response bytes identical, after handle mapping, to a missing part. Raw R4
+  rows are expected to differ (`part_rows` 1 versus 0). The fixture asserts
+  the raw difference, and that `part_rows` reaches no output, log or
+  response.
 - **D10 recreation:**
   - different slug or creation time: unbound;
   - identical ID, slug and creation time: bound, with the qualification
@@ -913,21 +1203,41 @@ These are obligations; none has run.
   - the replacement's navigation follows ADR-013.
 - **D11 guards and virtual tables:**
   - schema changes give `dispatch-schema` with no part row read;
+  - R1–R3 compare rows in their `ORDER BY` order (AMB-4); R3's rows
+    arrive as `fork_session_id`, then `parent_id`;
+  - lower-case `text` and `integer` host DDL passes R1 and R3;
+  - the search triggers on `session_part` exist in the fixture DDL and
+    never fire;
   - `trusted_schema = 0`;
   - Bun's tracked statements reach zero before close.
 - **D12 errors:** `dispatch-error` and `dispatch-result` do not latch and do
-  not bind.
+  not bind. In addition:
+  - a `dispatch-error` is produced only by injected engine or source faults
+    (for example an interrupt or an I/O error), never by part content;
+  - per-call acceptance (AMB-4): a `session_v2` child of X whose ID has 201
+    code units, or contains U+0000, named by an otherwise valid part, gives
+    that call unbound and leaves the rest of the batch bound; it is not
+    `dispatch-result`;
+  - a structural violation injected through a test double of the reader
+    (a missing `i`, a non-integer `part_rows`) is `dispatch-result`.
 - **D13 latch:** an injected close throw gives **Catalog unavailable** next.
 - **D14 chain modes and precedence:** run B8 F1 to F8 exactly as tabled,
   each from a fresh chain with injected faults, and assert the tabled
   treatment. In addition:
   - F1: page 2 and later issue no R1–R4;
-  - F2 and F8: Retry returns byte-identical rows apart from tokens; nothing
-    restarts automatically;
+  - F2 and F8: Retry returns byte-identical rows; nothing restarts
+    automatically;
   - F3: a fresh start after F3 gives `no-family-links` on page 1;
   - F4: no row of the ended chain remains on screen state, and the batch
     failure is not reported;
-  - F5 versus F6: the only difference is a computable prefix difference;
+  - F5 and F6: run B8's worked proof traces exactly, including both F5
+    test doubles (verdict and bytes identical, so the verdict rests on
+    C_out alone) and both F6 Retry continuations;
+  - E1 next answer: a binding-only change with all reads complete is a
+    changed read through C_bind, with C_out equal;
+  - the owner-side position holds no start list, no recipient's ID or
+    handle, and no (start, child) pair; beyond ADR-013's own fields it
+    holds only the three digests;
   - loop check: a deterministic `dispatch-error` on every batch gives
     page 1 `outcomes-only`, and that chain reaches its last page;
   - batches completing out of order give the same ordered sequence;
@@ -936,8 +1246,10 @@ These are obligations; none has run.
   - a member with no usable control keeps whatever ADR-013 gives it;
   - `unestablished` never suppresses a note;
   - dispatch never creates a note.
-- **D16 frozen population and revoking evidence:** run B2 E1 to E6
-  exactly as tabled. Commit the "between" step after the base snapshot and
+- **D16 frozen population and final-only classification:** run B2's
+  worked traces W1 and W2, then E1 to E6 exactly as tabled. Assert that no
+  class is computed before L_f (an instrumented double of ADR-014's
+  classifier records every call with its snapshot). Commit the "between" step after the base snapshot and
   before the final release, and read the next answer with `b = 130`. Assert
   both columns. In addition:
   - E1: the row at seq 105 appears in neither the occurrences nor the
@@ -947,9 +1259,20 @@ These are obligations; none has run.
     applied to a final pair whose finish row or status differs;
   - in every case, notes, order, page window and hash are computed after
     the bindings, in the same synchronous turn.
-- **D17 query plan (fixture only):** `g` uses
-  `session_part_session_message_idx` per message; `r` uses the primary key
-  on (`message_id`, `ordinal`). This is a fixture observation, not proof of
+- **D17 query plan (fixture only; AMB-1, AMB-2):** on the verified host
+  layout, a rowid table with the verbatim DDL of both profiles, before and
+  after `ANALYZE`:
+  - `g`: `SEARCH p USING INDEX session_part_session_message_idx
+    (session_id=? AND message_id=?)`, not covering;
+  - `u`: an equality search on the full key, through either
+    `session_part_session_message_idx (session_id=? AND message_id=? AND
+    ordinal=?)` or the primary key's automatic index (`message_id=? AND
+    ordinal=?`). Both are accepted, because each is a single-row probe;
+  - `recipient`: an equality search on `session_v2.id`;
+  - no `SCAN` of `p`, `q`, `s`, `session_part` or `session_v2`.
+
+  `WITHOUT ROWID` runs are rehearsals and not evidence, because neither
+  profile uses that layout. This is a fixture observation, not proof of
   stock cost.
 - **D18 effects and static:**
   - ADR-011 fixture effect checks;
@@ -959,6 +1282,10 @@ These are obligations; none has run.
   - no `data` paths beyond the four;
   - the columns read by R4 are exactly B4's exhaustive list, including
     `ordinal`; no `slug` or `time_created` in any ARS-023 statement;
+  - the only whole-value functions on `data` are `typeof` and
+    `json_valid(…, 1)`; every `json_type` and `json_extract` sits inside
+    B4's innermost `CASE`;
+  - the production R1–R4 text equals B3 and B4 byte for byte;
   - closed wire;
   - ARS-023 code writes nothing to the Store.
 - **D19 author marks:**
@@ -969,7 +1296,7 @@ These are obligations; none has run.
   - a finish with no matched start has no author mark and never binds.
 - **D20 restart and stale:**
   - a marked call still binds after a Loom and host restart, with a new
-    token;
+    handle;
   - an unmarked older call stays unbound with family navigation;
   - a `different` result established between two pages is not undone by a
     slower response for the earlier page.
@@ -982,12 +1309,59 @@ These are obligations; none has run.
   fingerprint, key or recipient ID beyond the issued handle.
 - **D23 not family evidence:** a binding changes no E(X), note eligibility,
   B1 or BR-012 figure.
-- **D24 token after mismatch:** issue a bound control, replace the child,
-  then follow the earlier control. Token resolution (ADR-014 section 6)
+- **D24 handle after mismatch:** issue a bound control, replace the child,
+  then follow the earlier control. Handle resolution (ADR-014 section 6)
   does not open the replacement.
 - **D25 no progress capture:** static and fixture checks find no
   subscription to `session.tool.progress`, and no held progress value, in
   ARS-023 code (C2 is rejected).
+
+### Fixture handoff for `a74473d` (sixth revision)
+
+The synthetic fixture at `a74473d` (branch
+`test/ars023-r1-r4-synthetic-d-e3d57090`, workspace `538e044b`) transcribed
+the third revision. To become evidence for this revision it changes as
+follows. It stays test-only, with no native or live database.
+1. **Statements.** Replace R1–R3 and R4 with B3 and B4 of this revision,
+   byte for byte. That covers the ordered guards, the `u` CTE, and the
+   final `recipient` subquery.
+2. **DEF-1 becomes a pass.** Each "DEFECT DEF-1" characterization becomes
+   a D6 assertion: no throw, `part_rows = 1`, `recipient` `NULL` for the
+   malformed key, and the control still bound in the same batch.
+   - The "DEF-1 scope" case keeps its duplicates: two malformed parts with
+     one key give `part_rows = 2` and `NULL`.
+   - Add one valid and one malformed part with the same key: `part_rows =
+     2` and `NULL` (uniqueness before validity, D5).
+3. **AMB-5 becomes a pass.** JSON5 parts give `NULL` (D6).
+4. **AMB-4.**
+   - R3 asserts ordered rows (D11).
+   - Raw R4 returns an over-long or NUL-containing child ID unchanged. The
+     per-call rejection is Loom's, after close, so it is asserted with a
+     reader double, not in raw SQLite (D12).
+5. **AMB-3 stays a characterization.** Raw `part_rows` differs, and D9's
+   wire equivalence stays an integration case.
+6. **AMB-1 and AMB-2.**
+   - Use the verbatim rowid DDL as the evidence layout. `WITHOUT ROWID` runs
+     are rehearsals.
+   - Assert D17's plan lines. Retire the expectation that `r` uses the
+     primary key.
+   - Keep the observation that `call_id` is in no index, as B4 "Cost" now
+     states.
+7. **Differential oracle.**
+   - The oracle uses strict parsing (`JSON.parse` on text only), with
+     BLOB, JSON5 and over-deep input giving `NULL`.
+   - Duplicate member names at one of the four paths are outside the
+     comparison. The host writes `JSON.stringify` output, which has none,
+     and `JSON.parse` keeps the last value. SQLite's behaviour for them is
+     pinned separately as a characterization.
+8. **Mutations that must be killed**, in addition to the existing 15:
+   - drop the `typeof` guard;
+   - use flag 6 instead of 1;
+   - move any `json_type` or `json_extract` out of the innermost `CASE`;
+   - filter `g` by `json_valid`;
+   - drop `ORDER BY` from R3.
+9. **Still deferred.** The todo cases stay deferred, except that D12's
+   "DEF-1 decides" note is settled: part content is never a source failure.
 
 ### Part B stock proof (reviewer; builds `68a16c6e…` and `25c545e4…`)
 
@@ -1036,7 +1410,7 @@ These are obligations; none has run.
 ### Composition (independent reviewer)
 
 The real owner and reader, ADR-013's family read and ADR-014's real marks,
-`recipientLifetime` and tokens, against D1, D2, D8, D10, D14, D15, D16
+`recipientLifetime` and handles, against D1, D2, D8, D10, D14, D15, D16
 and D19 to D25. This starts only after ADR-014's amendment is reviewed and
 its held slices exist.
 

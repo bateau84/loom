@@ -32,16 +32,20 @@ and [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md),
 the **launch receipt** row below no longer means "unavailable" for this site.
 
 Part A of ADR-015 (no database read) shows each retained `subagent` start
-as a dispatch with its outcome, and no recipient. Under Part B, a retained
+as a dispatch start (A0), optionally with its host outcome (A1), and no
+recipient. Under Part B, a retained
 `subagent` start, completed or failed, can show **Reported recipient** when
 all of these hold:
-- its start/finish pair is unique in the present snapshot;
-- both its author marks are matched to the caller (ADR-014);
+- its start/finish pair is unique in the answer's frozen population (the
+  retained facts up to the read boundary);
+- both its author marks are matched to the caller (ADR-014), classified
+  once, at the answer's final release;
 - its finish carries ADR-014's reported-child mark;
 - exactly one persisted part has the key;
 - that part names a non-fork creation child of the caller;
 - the child is independently in the eligible family;
-- ADR-014's `recipientLifetime` is matched for that child;
+- ADR-014's `recipientLifetime` is matched for that child, also at the
+  final release;
 - a usable, lifetime-bound control exists.
 
 That realizes the receipt this decision's "future proposal" conditions
