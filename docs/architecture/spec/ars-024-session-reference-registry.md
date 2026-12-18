@@ -66,6 +66,27 @@ Sections 14.3, 14.4, 14.5, 14.7 and C2, C5, C7 are aligned with these
 rules, and so is ADR-014 rule 3.1. The gate table records reviews
 `9281a028` and `a100535b` within their stated scope.
 
+**Delta for critic QA `a4779e9c`** (concern `0c357582`, findings 1–3,
+against `c51faa3` and ARS-025 `3540b0e`):
+- **New section 7.4: the lifetime rule for O3 witness family links.** A
+  link needs no fresh placement of either Session, so a moved parent or
+  child keeps its link in both directions. It needs three things:
+  - X's end: the request's own refused record of X, with `time.created`
+    equal to the reference generation's `created`;
+  - the target's end: the target's own capture binding, with a current
+    generation, an equal `time.created` and a bound row shown under it;
+  - native family evidence from today's family reads.
+
+  It uses no creation-order test and no bare-ID lookup. A refused
+  replacement of X gives no links.
+- **Section 7.2** adds the refused-replacement rule for rows: with such a
+  record, unbound rows are excluded under H.
+- **Section 7.2** records that instances with K off are **open**, pending
+  the requirements owner's decision.
+- **Section 13** adds the read-only `registry.handleOf(binding)`.
+
+Nothing changes in the registry's transitions, in V1–V43 or on the wire.
+
 **Delta for critic QA `e3bcc96b` and `235c2e8b`** (concerns `0e731254`,
 `1e95c2f4`, `046d8226`, `69ea74f1`; Q1 and T5 are excluded as
 superseded). It changes only these rules, and their vectors decide them.
@@ -515,6 +536,44 @@ the mark:
 The row's own direct mark still decides its window position. A binding
 never moves a row inside W(G).
 
+**Refused replacement (O3).** O3 serves a reference only when X is not
+admitted now. Suppose the request's own completed admission read of X
+returned a record with `id = X` but a `time.created` different from
+`G.created`. That record is a detected replacement of X that the registry
+never sees, because issuance takes only admitted reads; so no T4 closes G
+and H stays current. Under H, every **unbound** row is then **excluded**,
+because nothing particular to G's lifetime places it there, and a bound row
+keeps the rule above. This is BR-013's separation on a detected change of
+an input ("never redirect, never combine"). It uses only the record the
+route already read. It needs no fingerprint, so it applies whatever the
+tracking state.
+- When that record has the same `time.created`, or there is no record (a
+  positive absence, a transient failure or an incomplete read), the rule
+  above is unchanged.
+- A replacement with both inputs unchanged stays undetectable (ADR-014 L1).
+
+**Instances with K off: open.** ADR-014 section 1 decides K once per
+instance. In an instance with K off, capture makes no registry call
+(section 14.6), so no row is bound. No generation has a fingerprint
+either, because every `cur` is null. Applied literally, the unbound and
+null-`fp` rule above then excludes **every** witness row, so O3 serves
+nothing in such an instance.
+
+This conflicts with three accepted rules:
+- BR-013: tracking failure alone must not drop activity, and O3's
+  witness fallback is preserved;
+- ADR-014 X3 and the O3 row of ADR-014 section 5: missing marks alone
+  never revoke O3, and an unbound row inside the window is shown
+  qualified;
+- ADR-014 L9: with K off, only live observations bound O3.
+
+The requirements owner's ruling on V17b was made on a vector whose capture
+was tracked (its row carries a direct mark). Whether that ruling also
+covers instances with K off is a requirements decision, recorded in the
+Confirmation's integration gate. Until it is made, this specification
+gives no rule for O3 rows or family links in an instance with K off, and
+O3 wiring in such an instance is not ready.
+
 **Monotone by construction.**
 - Only server state enters W(G).
 - A null `fp` or another key makes no mark contrary, so nothing is
@@ -597,6 +656,83 @@ A recurrence in history [A, B, A] with current A gives unestablished, as
 today. A delayed finish matched exactly to its start takes the start's
 class, so it is qualified in that case (V5). The record itself is always
 kept under its Action.
+
+### 7.4 O3 witness family links: the lifetime rule
+
+This section is the authority for which witness family links (ADR-005
+section B; ARS-025 section 4.2) an O3 first page may send under a
+reference H → (X, g). It applies in an instance with K on. An instance
+with K off is open (section 7.2).
+
+The rule follows the settled O3 exception: a link needs no fresh
+placement admission of either Session (BR-013; DS-004 "A move alone is
+not replacement"; ADR-011's route table, witness row), so a moved parent
+and a moved child, or both, keep their links. In place of admission, each
+end of the link needs evidence particular to its own lifetime:
+- X's end comes from the request's own admission read;
+- the target's end comes from the target's own capture binding.
+
+A Session ID alone, a title, a retained substitute or the order of
+creation times is never that evidence.
+
+**When links are considered.** All of these must hold, otherwise there are
+no links in either direction:
+1. The request is an ordinary first O3 page (ARS-025 section 4.2).
+2. H is current (`registry.current(H)`). A superseded reference gets no
+   links.
+3. The request's own completed admission read of X, the one that refused
+   X, returned a record with `id = X` and `time.created = G.created`. That
+   shows X's ID still names G's lifetime, up to ADR-014 L1. With a
+   positive absence, a transient failure or an incomplete read there is
+   no such record, so there are no links. A record with another creation
+   time is a refused replacement, and its parent or children are never
+   G's.
+4. X has at least one row shown under H (section 7.2).
+
+**A link to target T** (the parent named by that record's `parentID`, or a
+child) needs all of these:
+- **Native family evidence**, read in this request within the existing
+  `FAMILY_READ_BOUND`, as today's witness family reads: T's own native
+  record with `id = T`, not a fork, and either:
+  - for the parent: T is the `parentID` of X's record from condition 3,
+    and X's record is not a fork;
+  - for a child: T's record names X as its `parentID`.
+- **T's lifetime evidence.** T has a witness row whose binding is
+  `{ id: T, g: gT }` (section 14.4). Let `HT = registry.handleOf({ id: T,
+  g: gT })` (section 13). All of these must then hold:
+  - `HT` is current;
+  - its generation's `created` equals T's record's `time.created` from
+    this request;
+  - at least one row bound to `{ T, gT }` is shown under `HT` (section 7.2).
+
+  If T has rows bound to more than one generation, only the current one
+  can qualify.
+- **The link sent is `{ handle: HT, title: null }`.**
+  - No admission read, no `isLocal`, no placement snapshot, no
+    `observe()` and no issuance is made for T.
+  - A target with no bound row gets no link, for example one seen only
+    on T3 or before the reader binding settled.
+- **At the release**, both H and `HT` must still be current, in the same
+  synchronous block that builds the body (ARS-025 section 12.9). A link
+  whose generation was superseded meanwhile is dropped, never replaced by
+  the new generation.
+
+**What this does not use.**
+- **Creation order.** No inequality between creation times; the tests are
+  equality only, as in the registry's own T4 rule (section 5) and as V35
+  binds a child shape to its parent's time.
+- **Bare-ID lookup.** No lookup of a generation by ID. `handleOf` takes a
+  binding that the target's own admitted capture recorded.
+- **New access or retention.** No new access: the only native reads are
+  the family reads that exist today. Nothing new is retained: bindings
+  are already witness memory (I5).
+
+**Limits** (best effort, never a guessed join):
+- **L1** for X or T: a replacement with both inputs unchanged.
+- A parent whose ID was taken by another lifetime with a consistent
+  record before this instance witnessed it is linked to that lifetime.
+  That is the same native-naming limit as ADR-014's family membership row
+  for the retained family, and it is not widened here.
 
 ## 8. F2 production lookup interface (decision)
 
@@ -1150,6 +1286,12 @@ interface SessionRegistry {
     hPost: number
     marksSince: (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => MarksProbe
   }>): AnswerOutcome
+  /**
+   * Section 7.4 only. The handle of exactly generation g of id, as a witness binding names it; undefined when that
+   * generation was never issued in this lifetime, and after the abort. Synchronous, read-only, no statement.
+   * It never selects a generation by ID alone: its only caller passes a binding recorded at the target's own capture.
+   */
+  handleOf(binding: Readonly<{ id: string; g: number }>): Handle64 | undefined
   /** Undefined for a malformed, never-issued or other-lifetime handle, and after the abort. */
   resolve(handle: unknown): Reference | undefined
   /** True only if the handle is known in this registry and its generation is still the last of its ID. False after the abort. */
@@ -1492,7 +1634,11 @@ admits carries the same binding.
 
   Stored rows and the statements run on the Store are byte-identical to
   `7411801` for the same inputs. The registry still exists and the routes
-  still use it (14.1).
+  still use it (14.1). Every row written then is unbound. What O3 shows
+  for those rows in an instance with K off is open (section 7.2,
+  "Instances with K off"). Capture stays as stated here whatever that
+  decision is, unless the decision explicitly chooses capture-side
+  issuance.
 - **Optional misses never stop a record.** Every optional miss in section
   14.4 leaves the Store writable. The row is unbound, carries the author
   mark when one is available, and is still written (ADR-014 rule 3.2). An
@@ -1699,6 +1845,7 @@ mean this document re-verified the run.
 | Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6. Reviewer assessment `9281a028` is a scoped static recheck that passed `2afa6a2` (tests only, over `48a9169`). It addresses those test defects, and the earlier implementation inspection stands. Runtime is unproven: there was no execution, no owner wiring and no OKF reassessment | Test defects addressed, static only. **Still owed: `decide` on the core wired into a reviewed combined base and executed before F5 capture uses it** |
 | One composition base for `7411801` and `79d6c05` | `44cdbfb` composes `7411801` over `79d6c05`, resolving the three conflict paths (`src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts`, `tests/session-mark-capture-native.test.ts`). `4bf5b1a` adds the reload fixture's runtime closure. Reviewer assessment `a100535b` passed `4bf5b1a` **for the mechanical merge only**: according to that assessment, changes from `752dbd9` (not present in this checkout) to `44cdbfb` are limited to the three conflict paths, the combined pin sets are preserved, and release stays off by default. That evidence is static and from logs; the Bun result of 1168 pass and 2 fail is inherited; it is not release approval. Reviewer concern `51655687`, on inherited placement guards, is separate | Mechanical composition passed. **Owed: a reviewed combined base, with `4bf5b1a` and the ADR-016 line (`2afa6a2`) on one base (both descend from `79d6c05`), and a run of holds 2 and 3 on it** |
 | Section 14 conformance C1–C9 | None | **Owed** (implementation), with review on the actual F5 qualification composition (QA `24d63d34`) |
+| O3 rows and witness family links keep the settled O3 exception (critic QA `a4779e9c`, concern `0c357582`, findings 1–3) | With K on: section 7.4's lifetime rule, which needs no fresh placement, uses equality only and has no bare-ID lookup, plus section 7.2's refused-replacement rule. ARS-025 section 12.5 at `3540b0e` (unchanged at `8fd96b7`) still requires fresh admission of targets and creation-time inequalities, so its O3 wiring is not ready until it adopts section 7.4 | **Owed: the route architect's alignment of ARS-025 sections 4.2 and 12.5, then critic review.** **Owed: the requirements owner's decision for instances with K off (section 7.2, "Instances with K off")** |
 
 What this gate does not decide: F4 routes, the release guard `95b6b3c`
 (review `9e4e47f1`, carried by F4), S-C1, S-C1e, the S-W measurements,
@@ -1708,6 +1855,25 @@ critic's decision on the rows marked owed.
 **Implemented conformance** additionally needs:
 - the F2 conformance above;
 - section 14's C1–C9;
+- O3 tests for sections 7.2 and 7.4, in an instance with K on:
+  - X moved, with its parent moved, its child moved, both moved, and
+    neither moved: every link is kept with no placement snapshot, no
+    `isLocal`, no `observe()` and no issuance for the target;
+  - a refused replacement of X with a different `time.created`: no links
+    in either direction, unbound rows excluded and bound rows kept. That
+    includes a new child of the replacement naming X while H stays
+    current;
+  - a positive absence and a transient failure of X's read: no links;
+  - a superseded H: no links;
+  - a target with no bound row, with its bound generation superseded, or
+    with a record whose `time.created` differs: no link;
+  - a target superseded between the read and the release: link dropped;
+  - native family reads stay within `FAMILY_READ_BOUND`, and there is no
+    other host read;
+  - `handleOf` returns undefined for a binding never issued in this
+    lifetime and after the abort;
+- the O3 tests for instances with K off, once the requirements owner has
+  decided that case;
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
   section 14's per-write snapshot and `decide`;
 - the S-W memory measurement;

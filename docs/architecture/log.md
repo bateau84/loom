@@ -8,6 +8,17 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Ruled on critic QA `a4779e9c`, concern `0c357582`, findings 1–3, in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md).
+  - New section 7.4 is the lifetime rule for O3 witness family links in an instance with K on:
+    - no fresh placement of either Session, so moved parents and children keep their links in both directions;
+    - X's end needs the request's own refused record with an equal `time.created`;
+    - the target's end needs its own capture binding, read through the new read-only `registry.handleOf` (section 13), with an equal `time.created` and a bound row shown under it;
+    - there is no creation-order test and no bare-ID lookup, and a refused replacement of X gives no links.
+  - Section 7.2 excludes unbound rows under a refused replacement.
+  - Section 7.2 also records that O3 in an instance with K off is open, because the requirements owner's V17b ruling conflicts there with BR-013, ADR-014 X3 and ADR-014 L9. This waits for the requirements owner's decision.
+  - ARS-025 section 12.5 (route architect, `3540b0e`/`8fd96b7`) must adopt section 7.4 before O3 wiring.
+
+  F5 stays **Blocked**. Documentation only.
 - Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `f596b8f0`, concern `7d649ff1` (named by reference correction `1bd0456c`), at `4416f5e`.
   - Section 14.4 decides the binding by transition alone. An admitted read with lookup `absent`, or `slug` with a null `cur`, is issued: T1 or T4 binds with no author mark, as in the approved model (`1455dc5` `tests/ars024/model.ts:299–301`). This keeps O3 qualification for a generation whose `fp` is null.
   - T3 (issued, keeps the generation, unbound) and a refused read (no registry change, unbound) are separate rows.
