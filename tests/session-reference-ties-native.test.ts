@@ -363,3 +363,21 @@ test("no module of the isolated O2, O3 and control path is asynchronous: no snap
     expect(code, name).not.toMatch(/\basync\b|\bawait\b|\bPromise\b|\.then\(|\bsetTimeout\b|\bqueueMicrotask\b/)
   }
 })
+
+test("tiesWithin answers inside the caller's one owned read as tiesOf does, and refuses outside one with no statement", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(S, "slug-a", 100)
+    const x = action(f, "X")
+    explicit(f, S, x.id, A)
+    const h = f.handleOf(f.issue(S, 100, A))
+    const ties = make(f)
+    const { value, statements } = f.watch(() => ties.tiesWithin({ handle: h, actionId: x.id }))
+    expect(value).toEqual({ status: "unavailable", reason: "read-error" })
+    expect(statements).toEqual([])
+    const within = f.store.ownerRead(() => ties.tiesWithin({ handle: h, actionId: x.id }))
+    expect(tieAnswer(within)).toEqual(["activity=attributed"])
+    expect(within).toEqual(ties.tiesOf({ handle: h, actionId: x.id }))
+    expect(f.store.ownerRead(() => ties.tiesWithin({ handle: h, actionId: "act_missing" }))).toEqual({ status: "unavailable", reason: "untied" })
+  } finally { f.close() }
+})
