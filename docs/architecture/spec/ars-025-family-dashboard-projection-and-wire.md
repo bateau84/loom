@@ -675,15 +675,51 @@ at `f2743208`):
 | `subtotal` | `scope: "inclusive"` | "This Session and eligible descendants", and **Subtotal · counted Sessions only** beside every figure and breakdown |
 | `selected-only` | `scope: "own"` | **Combined figures unavailable**, then **This Session only · descendant coverage unknown** in place of the inclusive scope |
 | `unavailable` | the unavailable body | **Recorded activity unavailable**, and **Team counts unavailable** |
+| — (X is admitted, and the request's handle is superseded or this request superseded it, T4; ARS-024 section 6) | `{"status":"changed"}` | See "Changed" below |
+
+**Changed.** Statistics is a handle-only route of ARS-024 section 6, so a
+superseded handle never shows figures of X's current lifetime. The owner
+decides this from its one issuance, before any figure is read
+(`src/session-statistics-owner.ts` at `ba59f57`). The body is
+byte-identical to the Timeline's `changed`. The page:
+- shows "This view changed" in the Recorded activity panel, with no
+  figure, breakdown, Team count or Retry, and offers the named return or
+  **Back to Sessions**, as for a first-page `changed` on the Timeline
+  (4.1). It does not post this handle again, because that answer would be
+  `changed` again;
+- treats it as title-neutral (section 1);
+- does not clear any other panel of the view because of it: each answer
+  decides only its own panel.
+
+DS-004 has no Recorded-activity-specific wording for this state, so the
+page uses its general "This view changed" copy. The designer may refine
+the wording; the behavior above is the contract.
 
 - `counted_sessions` and `omission` are **not sent**. The figure is always
   a subtotal (U2). DS-004 gives no wording for an established omission, so
   none is shown; this ARS sends nothing extra.
-- Over-limit F, R_max, a second arrival or a known replacement give
-  `selected-only` or `unavailable` with no reason (ADR-013 rule 7).
-- The answer issues **no handle** other than `session`. The per-child
-  `members` list of today's body is removed, so statistics never become a
-  second family path (DS-004).
+- **Which limit gives which scope** (ADR-013 rule 7, unchanged):
+  - over-limit F at any node, more than R_max raw rows, a second arrival,
+    or a known replacement: `selected-only` (`scope: "own"`), or
+    unavailable when X itself cannot be counted;
+  - reaching N_max = 500 descendants read, or the budget B: still
+    **inclusive**, a subtotal. An omission there is only an internal fact
+    (`more_eligible_unread`, `omission`) and is never sent;
+  - the one N_max or B case that becomes `own`: a member that was read
+    and used one of the bounded places is ineligible in the final
+    snapshot. A hidden member must not decide which visible ones count
+    (`src/family-settlement.ts` at `ba59f57`);
+  - exactly 500 members, or exactly B entries, with nothing left, is not
+    an omission.
+- **Handles.** The answer **sends** no handle other than `session`. The
+  per-child `members` list of today's body is removed, so statistics
+  never become a second family path (DS-004). To qualify counted
+  lifetimes, the owner still runs one registry issuance per answer over X
+  and the descendants the walk read (ARS-024 L1). That records at most one
+  generation, with its private registry handle, per lifetime. It is never
+  sent. A repeated visit finds the same generations (T2) and allocates
+  nothing, so registry memory grows with distinct lifetimes read, not with
+  visits.
 
 **Attribution is separate from scope** (BR-012; DS-004 "Scope and
 attribution answer different questions").
@@ -772,8 +808,8 @@ That is the one interface change this specification requires.
 | --- | --- | --- | --- |
 | Family A, raw immediate rows | 2,000 (`FAMILY_CHILD_LIMIT`) | BR-010, BR-012 | over it: `family: "unavailable"`; statistics own-only |
 | Raw rows per walk | 20,000 (R_max) | BR-012 | statistics own-only; links unchanged |
-| Descendants read | 500 (N_max) | ADR-013, S-W may adjust | subtotal only |
-| Eligible entries | B = ARS-020 row budget | ADR-013 | subtotal only |
+| Descendants read | 500 (N_max) | ADR-013, S-W may adjust | inclusive subtotal; own-only only if a read member is lost in the final snapshot (section 7) |
+| Eligible entries | B = ARS-020 row budget | ADR-013 | inclusive subtotal; own-only only if a read member is lost in the final snapshot (section 7) |
 | Timeline page | 50 occurrences | `SESSION_TIMELINE_LIMITS.page` | `continuation` |
 | Rail page | Whole native pages: stop after the native page that reaches 20 rows (`ROW_TARGET`); at most 69 rows (19 + `NATIVE_PAGE_LIMIT` 50); at most 6 native pages (`SCAN_PAGE_BOUND`) | ADR-004; `src/session-catalog.ts:16–20` | `continuation`; `scan-incomplete` at the scan bound |
 | Continuations kept | 64 per table | today | an evicted one is unavailable |
@@ -940,6 +976,12 @@ the same visible work text, because they are distinct groups.
 
 The provisional `skill_loads` of 0 is a recorded zero inside a counted
 scope.
+
+**Recorded activity, superseded handle.**
+
+```json
+{"status":"changed"}
+```
 
 **Recorded activity, own figures without tracking.**
 
