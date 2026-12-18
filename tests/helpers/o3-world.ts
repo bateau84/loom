@@ -28,12 +28,16 @@ export function openO3World(options: O3Options = {}) {
   /** Sessions the owner's path check refuses (a moved Session), and those placement does not admit. */
   const hidden = new Set<string>(), unplaced = new Set<string>(), getFails = new Set<string>()
   const getAs = new Map<string, string>()
+  /** Handles the registry's `current` reports superseded, as a peer's T4 between the selection and the release would: it cannot be interleaved inside one synchronous call. */
+  const gone = new Set<string>()
   let placementDown = false
   const calls: Calls = { get: [], isLocal: [], snapshots: [], observe: 0, issued: [], issuedInTransaction: [], handleOf: 0, decide: 0, ownerRead: 0 }
   const order: string[] = []
   /** Whether a Store transaction was open when a native read was awaited: it must never be. */
   const openAtAwait: boolean[] = []
-  const hooks: { get?: (id: string) => void | Promise<void>; current?: (handle: string) => void; issue?: () => void } = {}
+  const hooks: { get?: (id: string) => void | Promise<void>; current?: (handle: string) => void; issue?: () => void
+    /** Runs when the owned read returned its value, before the final guards: what a peer does between the selection and the release. */
+    afterRead?: () => void } = {}
 
   const record = (id: string): Record<string, unknown> => {
     const n = natives.get(id)!
@@ -62,14 +66,14 @@ export function openO3World(options: O3Options = {}) {
     },
     handleOf: binding => { calls.handleOf++; return f.registry.handleOf(binding) },
     resolve: handle => f.registry.resolve(handle),
-    current: handle => { hooks.current?.(handle); return f.registry.current(handle) },
+    current: handle => { hooks.current?.(handle); return !gone.has(handle) && f.registry.current(handle) },
     size: () => f.registry.size(),
   }
   const source = {
     snapshot: (records: readonly Record<string, unknown>[]) => { calls.snapshots.push(records.map(r => r.id as string)); return bridge.source.snapshot(records) },
-    decide: <T>(run: Parameters<typeof bridge.source.decide<T>>[0]) => { calls.decide++; return bridge.source.decide(run) },
+    decide: <T>(run: Parameters<typeof bridge.source.decide<T>>[0]) => { calls.decide++; const value = bridge.source.decide(run); hooks.afterRead?.(); return value },
   }
-  const store = { ownerRead: <T>(read: () => T) => { calls.ownerRead++; return f.store.ownerRead(read) } }
+  const store = { ownerRead: <T>(read: () => T) => { calls.ownerRead++; const value = f.store.ownerRead(read); hooks.afterRead?.(); return value } }
   const make = (overrides: Partial<Parameters<typeof createWitnessAccess>[0]> = {}): WitnessAccess => createWitnessAccess({
     db: f.connection, store, registry, witness: f.witness, tracking: () => tracking, source,
     get: async id => {
@@ -120,7 +124,7 @@ export function openO3World(options: O3Options = {}) {
     return sent[0]!
   }
   const first = (handle: string, refused: RefusedRecord | null) => ({ entry: "first", handle, refused }) as const
-  return { f, tracking, access, make, natives, hidden, unplaced, getFails, getAs, calls, order, openAtAwait, hooks, session, write, witnessed, refusedOf, ask, askNow, first,
+  return { f, tracking, access, make, natives, hidden, unplaced, getFails, getAs, gone, calls, order, openAtAwait, hooks, session, write, witnessed, refusedOf, ask, askNow, first,
     setPlacementDown: (down: boolean) => { placementDown = down },
     close: () => f.close() }
 }

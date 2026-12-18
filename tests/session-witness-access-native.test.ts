@@ -788,3 +788,71 @@ test("an owner whose lifetime ends during the family reads abandons the answer: 
     } finally { w.close() }
   }
 })
+
+// ---- the target's whole committed witness (ADR-005 B1) and the final guard after the selection -------------------------------------------------------------
+
+/** Each way a committed ledger row of a Session can stop being what the witness admitted. */
+const TAMPER: Array<[string, (id: string) => string]> = [
+  ["bytes", id => `UPDATE ledger SET data=replace(data,'WITNESSED-TEXT-SECRET','WITNESSED-TEXT-SECREt') WHERE id='${id}'`],
+  ["Session", id => `UPDATE ledger SET session_id='ses_elsewhere' WHERE id='${id}'`],
+  ["kind", id => `UPDATE ledger SET kind='concern' WHERE id='${id}'`],
+  ["removed", id => `DELETE FROM ledger WHERE id='${id}'`],
+  ["restricted", id => `INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT seq,id,action_id,session_id FROM ledger WHERE id='${id}'`],
+]
+
+for (const tracking of [true, false]) {
+  test(`a target whose committed witness no longer verifies gets no link, in both directions and whichever row changed; X's rows and the other links are unaffected (tracking ${tracking ? "on" : "off"})`, async () => {
+    for (const [name, tamper] of TAMPER) {
+      for (const victim of ["ses_p", "ses_c1"]) {
+        const w = openO3World({ tracking })
+        try {
+          const { x, c1, c2, p } = tracking ? kOnFamily(w) : kOffFamily(w)
+          const row = w.f.witness.admittedRows(victim)[0]!
+          w.f.db.exec(tamper(row.id))
+          const answer = await w.ask(w.first(x.handle, w.refusedOf(S)))
+          const label = `${name} of ${victim}`
+          expect(links(answer), label).toEqual({ parent: victim === "ses_p" ? null : p.handle, children: victim === "ses_c1" ? [c2.handle] : [c1.handle, c2.handle] })
+          expect(pageOf(answer).facts, label).toHaveLength(3)       // X's own rows are served
+        } finally { w.close() }
+      }
+    }
+  })
+}
+
+test("the whole target witness is verified, not only the rows its link would show: a changed row of another generation of the target still withholds the link", async () => {
+  const w = openO3World()
+  try {
+    const { x, c1, c2, p } = kOnFamily(w)
+    // A row of c1 bound to a generation that was never issued: excluded under the pinned generation, but part of c1's committed witness.
+    const stray = w.write("ses_c1", lifetime("ses_c1", "slug", 110), { id: "ses_c1", g: 7 })
+    expect(links(await w.ask(w.first(x.handle, w.refusedOf(S)))).children).toEqual([c1.handle, c2.handle])
+    w.f.db.exec(TAMPER[0]![1](stray.id))
+    expect(links(await w.ask(w.first(x.handle, w.refusedOf(S))))).toEqual({ parent: p.handle, children: [c2.handle] })
+  } finally { w.close() }
+})
+
+for (const tracking of [true, false]) {
+  test(`final guard after the selection (tracking ${tracking ? "on" : "off"}): a link superseded after the owned read is dropped, never replaced, in both directions; the page and the other links stay`, async () => {
+    const w = openO3World({ tracking })
+    try {
+      const { x, c1, c2, p } = tracking ? kOnFamily(w) : kOffFamily(w)
+      // A peer supersedes one handle between the selection and the release: the guard of the release must be the one that drops it.
+      for (const [dropped, expected] of [[p.handle, { parent: null, children: [c1.handle, c2.handle] }], [c1.handle, { parent: p.handle, children: [c2.handle] }]] as Array<[string, { parent: string | null; children: string[] }]>) {
+        w.gone.clear()
+        w.hooks.afterRead = () => { w.gone.add(dropped) }
+        const answer = await w.ask(w.first(x.handle, w.refusedOf(S)))
+        expect(links(answer)).toEqual(expected)
+        expect(pageOf(answer).facts).toHaveLength(3)
+        // The same selection without the supersession links both: the drop is the release's, not the selection's.
+        w.hooks.afterRead = undefined; w.gone.clear()
+        expect(links(await w.ask(w.first(x.handle, w.refusedOf(S)))).parent).toBe(p.handle)
+      }
+      // H itself superseded after the selection: every link goes, the rows stay, and H is the answer's own session handle.
+      w.hooks.afterRead = () => { w.gone.add(x.handle) }
+      const answer = await w.ask(w.first(x.handle, w.refusedOf(S)))
+      expect(links(answer)).toEqual({ parent: null, children: [] })
+      expect(pageOf(answer).facts).toHaveLength(3)
+      expect(pageOf(answer).session.handle).toBe(x.handle)
+    } finally { w.close() }
+  })
+}

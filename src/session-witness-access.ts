@@ -232,9 +232,12 @@ export function createWitnessAccess(deps: WitnessAccessDeps): WitnessAccess {
   /**
    * The link handle for one target, chosen inside the owner snapshot. Tracking on: only the generation pinned before the first await, never selected again.
    * Tracking off: only the handle this answer's own issuance gave the target. Both need a row shown under that reference and no contrary evidence at the
-   * target's end. The handle is guarded again at the release.
+   * target's end, and the target's whole witness must verify. The handle is guarded again at the release.
    */
   const linkOf = (plan: Plan, target: Target, issued: ReadonlyMap<string, IssueOutcome> | undefined): Handle64 | null => {
+    // ADR-005 B1: the target's WHOLE committed witness is verified in this owner snapshot before any generation-specific judgment. A row of it that was altered,
+    // moved, removed or restricted (shown under the reference or not) makes the target ineligible: no link to it, and neither X's rows nor the other links change.
+    if (!witness.eligible(target.id)) return null
     let handle: Handle64 | undefined, generation: number | undefined
     if (plan.tracking) {
       if (target.pin === undefined) return null

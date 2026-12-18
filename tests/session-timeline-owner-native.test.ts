@@ -943,7 +943,10 @@ describe("overflow", () => {
     expect(w.calls.snapshots.at(-1)).toEqual([X])
     expect(w.calls.issued.at(-1)).toEqual([X])
     expect(w.calls.batches).toEqual([])
-    expect(JSON.stringify(body)).not.toMatch(/2000|2001/)
+    // The family size must not leak, as a number or a word. (A bare substring match would also hit a random hex handle that happens to contain "2001".)
+    const numbers = (value: unknown): unknown[] => typeof value === "number" ? [value] : typeof value === "object" && value !== null ? Object.values(value).flatMap(numbers) : []
+    expect(numbers(body).filter(n => n === 2000 || n === 2001)).toEqual([])
+    expect(JSON.stringify(body)).not.toMatch(/\b(2000|2001)\b/)
   })
 
   test("exactly 2000 children are a family: 40 placement snapshots of 50, one issuance of 2001 reads, and the first page of 50 notes continues", async () => {
