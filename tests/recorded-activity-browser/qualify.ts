@@ -24,6 +24,8 @@ const FAMILY = new URL("../fixtures/ars025-family-timeline/", import.meta.url)
 const ACTIVITY = new URL("../fixtures/ars025-recorded-activity/", import.meta.url)
 const family = (rel: string): any => JSON.parse(readFileSync(new URL(rel, FAMILY), "utf8"))
 const activityText = (rel: string) => readFileSync(new URL(rel, ACTIVITY), "utf8")
+/** The changed answer of the statistics route is the Timeline's own body (ARS-025 section 7), served exactly as its fixture file has it. */
+const changedText = () => readFileSync(new URL("timeline/valid/status-changed.json", FAMILY), "utf8")
 const names = (directory: string) => readdirSync(new URL(directory + "/", ACTIVITY)).filter(name => name.endsWith(".json")).sort()
 const X = "0123456789abcdef".repeat(4)
 
@@ -108,6 +110,24 @@ const layoutOf = (page: any) => page.evaluate(() => {
 })
 const layoutOk = (l: { doc: number; win: number; out: number; clipped: number; small: number }) => l.doc <= l.win && l.out === 0 && l.clipped === 0 && l.small === 0
 const FAIL = "Couldn't read recorded activity"
+/** Every place the page keeps a Session's recorded activity, shown or hidden: all of it is empty (or the fixed words) once the Session is left. */
+const leftovers = (page: any) => page.evaluate(() => {
+  const text = (id: string) => document.getElementById(id)!.textContent
+  const kids = (id: string) => document.getElementById(id)!.children.length
+  return JSON.stringify({ figures: kids("activity-figures"), scope: text("activity-scope"), state: text("activity-state"), read: text("activity-read"), live: text("stats-live"),
+    limitShown: !document.getElementById("activity-limit")!.hidden, retryShown: !document.getElementById("activity-retry")!.hidden,
+    team: [text("team-summary"), text("team-status"), text("team-scope"), kids("team")], records: [text("stats-summary"), text("stats-status"), text("stats-scope"), kids("stats-parts")],
+    sections: ["activity", "team-block", "stats"].map(id => document.getElementById(id)!.hidden) })
+})
+const LEFT_EMPTY = JSON.stringify({ figures: 0, scope: "", state: "", read: "", live: "", limitShown: false, retryShown: false, team: ["Session team", "", "", 0], records: ["Skill-load records", "", "", 0], sections: [true, true, true] })
+/** The box of an element is wholly or partly inside the window, and it is what has focus, as a keyboard reader sees it (:focus-visible). */
+const focusSeen = (page: any, id: string) => page.evaluate((target: string) => {
+  const el = document.activeElement as HTMLElement | null
+  if (!el || el.id !== target) return { ok: false, why: "focus on " + (el?.id || el?.tagName) }
+  const box = el.getBoundingClientRect()
+  const inside = box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < window.innerHeight
+  return { ok: inside && el.matches(":focus-visible"), why: JSON.stringify({ top: box.top, bottom: box.bottom, win: window.innerHeight, visible: el.matches(":focus-visible") }) }
+}, id)
 const sizes: Record<string, number[]> = {}
 
 try {
@@ -127,6 +147,12 @@ try {
       check(tag + `valid/${name} shows no handle and no Action or fact identifier`, !page_.includes(state.handle) && !/action_id|node_id|[0-9a-f]{40,}/.test(page_))
       check(tag + `valid/${name} keeps the layout: no sideways scroll, nothing clipped, every target at least 24 CSS px`, layoutOk(layout), JSON.stringify(layout))
       if (out && ["inclusive-tracking.json", "own-tracking.json", "not-counted.json"].includes(name)) await page.screenshot({ path: `${out}/recorded-${name.replace(".json", "")}-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
+      const readTime = await page.evaluate(() => { const el = document.getElementById("activity-read")!; return { shown: !el.hidden && el.getBoundingClientRect().height > 0, text: el.textContent } })
+      const counted = wire.tools?.state === "counted" || wire.team?.state === "counted"
+      check(tag + `valid/${name} shows the read time exactly when something was counted (tools or team)`, readTime.shown === counted && (!counted || /^Read by this page at .+ \(.+\)\. Not updated while this page is open\.$/.test(readTime.text ?? "")), JSON.stringify({ counted, ...readTime }))
+      await page.click("#back")
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      check(tag + `valid/${name}: leaving it empties every figure, scope, read time, summary and partition, shown or hidden`, (await leftovers(page)) === LEFT_EMPTY, await leftovers(page))
       await context.close()
     }
     // 2. Every invalid body: one plain "Unexpected answer", no number, no breakdown, nothing counted, and the name stays the rail's.
@@ -164,11 +190,12 @@ try {
       }
       await context.close()
     }
-    // 4. A failed read: Retry is a native button, reachable, it keeps focus while it reads, and focus falls back to the summary heading when it goes.
+    // 4. A failed read: Retry is a native button, reachable, it keeps focus while it reads, and focus falls back to the summary heading when it goes. The
+    // window is 480 px high (the text doubled at 320 makes the figures taller than the window), so the figures that arrive can push the heading far out of view.
     {
       state.handle = X; state.title = "Release preparation"; state.gate = null
       state.statistics = () => ({ status: 503, body: JSON.stringify({ status: "down" }) })
-      const { context, page } = await openPage(width, { double })
+      const { context, page } = await openPage(width, { double, height: 480 })
       await openSelf(page)
       await page.waitForFunction(() => !document.getElementById("activity-retry")!.hidden)
       check(tag + "a failed read says so and offers Retry, with no number", new RegExp("^" + FAIL).test(await text(page, "activity-state")) && (await text(page, "activity-figures")) === "")
@@ -186,7 +213,63 @@ try {
       check(tag + "pressing Retry while it reads sends nothing more", state.asked === asked + 1, `${state.asked - asked}`)
       state.gate = null; release()
       await page.waitForFunction(() => document.getElementById("activity-retry")!.hidden && document.getElementById("activity-figures")!.children.length === 4)
-      check(tag + "when Retry works its control goes and focus moves to the Recorded activity heading", (await focused(page)) === "h-activity", String(await focused(page)))
+      const seen = await focusSeen(page, "h-activity")
+      check(tag + "when Retry works its control goes and focus moves to the Recorded activity heading, which is in the window and shows focus", seen.ok, seen.why)
+      if (out) await page.screenshot({ path: `${out}/retry-success-${label.replace(/[^0-9a-z]/g, "")}.png` })
+      await context.close()
+    }
+    // 4b. A reader who moved on while Retry read is not given focus and is not moved: the control they are on stays exactly where they saw it.
+    {
+      state.handle = X; state.title = "Release preparation"; state.gate = null
+      state.statistics = () => ({ status: 503, body: JSON.stringify({ status: "down" }) })
+      const { context, page } = await openPage(width, { double, height: 480 })
+      await openSelf(page)
+      await page.waitForFunction(() => !document.getElementById("activity-retry")!.hidden)
+      await tabTo(page, "activity-retry")
+      let release: () => void = () => {}
+      state.gate = new Promise<void>(r => { release = r })
+      state.statistics = () => ok("valid/inclusive-tracking.json")
+      const asked = state.asked
+      await page.keyboard.press("Enter")
+      await page.waitForFunction((n: number) => n > 0, state.asked - asked)
+      await page.keyboard.press("Tab") // The reader moves on, to the next control, while the answer is outstanding.
+      const on = await focused(page)
+      const at = await page.evaluate(() => (document.activeElement as HTMLElement).getBoundingClientRect().top)
+      state.gate = null; release()
+      await page.waitForFunction(() => document.getElementById("activity-retry")!.hidden && document.getElementById("activity-figures")!.children.length === 4)
+      const now = await page.evaluate(() => ({ id: document.activeElement?.id || document.activeElement?.tagName, top: (document.activeElement as HTMLElement).getBoundingClientRect().top }))
+      check(tag + "a reader who moved on keeps their focus and its place when the answer arrives; focus is not taken to the heading", now.id === on && on !== "h-activity" && Math.abs(now.top - at) <= 2 && now.top >= 0 && now.top < 480, JSON.stringify({ on, at, now }))
+      await context.close()
+    }
+    // 4c. The changed answer: This view changed in the panel, with no figure, breakdown, Team count or Retry; read once; the way back stays and works by keyboard.
+    {
+      state.handle = X; state.title = "Release preparation"; state.gate = null
+      state.statistics = () => ({ status: 200, body: changedText() })
+      const asked = state.asked
+      const { context, page, problems } = await openPage(width, { double, height: 480 })
+      await openSelf(page)
+      await page.waitForFunction(() => /^This view changed/.test(document.getElementById("activity-state")!.textContent ?? ""))
+      const seen = await page.evaluate(() => {
+        const text = (id: string) => document.getElementById(id)!.textContent
+        const shown = (id: string) => { const el = document.getElementById(id)!; return !el.hidden && el.getBoundingClientRect().height > 0 }
+        return { state: text("activity-state"), team: text("team-status"), records: text("stats-status"), teamSummary: text("team-summary"), statsSummary: text("stats-summary"),
+          figures: document.getElementById("activity-figures")!.children.length, parts: document.getElementById("team")!.children.length + document.getElementById("stats-parts")!.children.length,
+          retry: shown("activity-retry"), read: shown("activity-read"), limit: shown("activity-limit"), teamBody: shown("team-body"), statsBody: shown("stats-body"), scope: text("activity-scope"),
+          heading: text("h-session"), entries: document.querySelectorAll("#journal .events > li").length, back: shown("back"), digits: /\b[0-9]+\b/.test(text("activity")! .replace(/Recorded activity/, "") + text("team-block")! + text("stats")!) }
+      })
+      check(tag + "a changed answer says This view changed in the panel, the team and the records, with no figure, breakdown, Team count, scope, read time or Retry",
+        /^This view changed\. /.test(seen.state ?? "") && /^This view changed\./.test(seen.team ?? "") && /^This view changed\./.test(seen.records ?? "") && seen.teamSummary === "Session team · this view changed" && seen.statsSummary === "Skill-load records · this view changed" &&
+        seen.figures === 0 && seen.parts === 0 && !seen.retry && !seen.read && !seen.limit && !seen.teamBody && !seen.statsBody && seen.scope === "", JSON.stringify(seen))
+      check(tag + "a changed answer is title-neutral and clears no other panel: the heading keeps its name and the journal is whole", seen.heading === "OpenCode title: Release preparation" && seen.entries > 0, JSON.stringify({ heading: seen.heading, entries: seen.entries }))
+      const layout = await layoutOf(page)
+      check(tag + "the changed state keeps the layout: no sideways scroll, nothing clipped, every target at least 24 CSS px", layoutOk(layout) && !problems.length, JSON.stringify(layout) + problems.join("; "))
+      await page.waitForTimeout(300)
+      check(tag + "a changed answer is read once: the handle is not posted again", state.asked === asked + 1, String(state.asked - asked))
+      if (out) await page.screenshot({ path: `${out}/changed-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
+      check(tag + "Back to Sessions is reachable by keyboard and returns to the list, with nothing of the panel left", await tabTo(page, "back"))
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      check(tag + "leaving the changed state empties the panel, shown or hidden", (await leftovers(page)) === LEFT_EMPTY, await leftovers(page))
       await context.close()
     }
     // 5. A late reply neither moves focus nor the reading place, and a reply for a Session the reader has left paints nothing.

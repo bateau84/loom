@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test"
-import { entriesOf, FakeNode, hex, json, openTab, titleOf, until, withSite, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, hex, json, linksIn, openTab, titleOf, until, withSite, type Intercept, type Tab } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
-import { activityFiles, activityFixture, activityFor, activityText, familyFixture, railOf, shortTimeline, STATISTICS } from "./helpers/recorded-activity-fixtures.js"
+import { activityFiles, activityFixture, activityFor, activityText, CHANGED, familyFixture, familyText, railOf, recordedOver, shortTimeline, STATISTICS } from "./helpers/recorded-activity-fixtures.js"
 
 // BR-012 / ARS-025 section 7 / DS-004 "Recorded activity across the family", on the page: the real page script and the real listener (which serves only the
 // page), with the statistics answer a SHARED FIXTURE of tests/fixtures/ars025-recorded-activity/ served as its file is (no bridge, nothing restated). Where a
@@ -160,7 +160,7 @@ test("Not counted is a state, shown for tools and for the team apart, with no nu
     expect(tab.dom.visible("team-body")).toBe(false)
     expect(tab.dom.visible("stats-body")).toBe(false)
     expect(tab.dom.text("team-summary")).toBe("Session team · Not counted · this Session and eligible descendants")
-    expect(tab.dom.visible("activity-read")).toBe(false)
+    expect(tab.dom.visible("activity-read")).toBe(false) // Nothing was counted, so there is nothing a read time could be the time of.
     expect(tab.dom.get("desk").textContent + tab.dom.get("activity").textContent).not.toMatch(/\b0\b/)
     // A null title is the one fixed text, and the answer's null is an observation of "no title".
     expect(titleOf(tab.dom.get("h-session"))).toBe("Title unavailable")
@@ -173,6 +173,9 @@ test("Not counted is a state, shown for tools and for the team apart, with no nu
     expect(team(tab).map(part => part.heading)).toEqual([expect.stringContaining(`${ATTRIBUTED}: `), expect.stringContaining(`${PROVISIONAL}: `)])
     expect(tab.dom.visible("team-body")).toBe(true)
     expect(tab.dom.visible("stats-body")).toBe(false)
+    // The team was counted from the same read, so its read time is shown beside the Not counted state, as for any counted figure.
+    expect(tab.dom.visible("activity-read")).toBe(true)
+    expect(tab.dom.text("activity-read")).toMatch(/^Read by this page at .+ \(.+\)\. Not updated while this page is open\.$/)
   })
 })
 
@@ -635,4 +638,226 @@ test("the markup keeps recorded activity plain: a heading, no live region of its
     expect(markup).not.toMatch(/Sessions below it are not included|stats-members|stats-children|Agents in loaded entries|loaded entr/)
     expect(markup).toContain("Entries, not people.")
   })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Nothing stays after a populated exit
+
+/** Every place the page keeps a Session's recorded activity, shown or hidden: all of it is empty (or the fixed words) once the Session is left. */
+const leftovers = (tab: Tab) => ({
+  figures: tab.dom.get("activity-figures").children.length, limit: tab.dom.visible("activity-limit"), scope: tab.dom.text("activity-scope"), state: tab.dom.text("activity-state"),
+  read: tab.dom.text("activity-read"), retry: tab.dom.visible("activity-retry"),
+  team: [tab.dom.text("team-summary"), tab.dom.text("team-status"), tab.dom.text("team-scope"), tab.dom.get("team").children.length],
+  records: [tab.dom.text("stats-summary"), tab.dom.text("stats-status"), tab.dom.text("stats-scope"), tab.dom.get("stats-parts").children.length], live: tab.dom.text("stats-live"),
+})
+const EMPTY = { figures: 0, limit: false, scope: "", state: "", read: "", retry: false, team: ["Session team", "", "", 0], records: ["Skill-load records", "", "", 0], live: "" }
+
+test("leaving a populated Session clears every figure, scope, read time, summary and partition, shown or hidden, in every fixture's shape", async () => {
+  for (const name of activityFiles("valid")) {
+    await inSession(`valid/${name}`, async tab => {
+      await openIt(tab); await settled(tab)
+      expect(tab.dom.get("activity").hidden, name).toBe(false)
+      tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+      expect(leftovers(tab), name).toEqual(EMPTY)
+    })
+  }
+  // A failed read leaves nothing either, nor does an unexpected answer.
+  await inSession("valid/inclusive-tracking.json", async tab => {
+    await openIt(tab); await until("failed", () => tab.dom.visible("activity-retry"))
+    tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+    expect(leftovers(tab)).toEqual(EMPTY)
+  }, { reply: () => json({ status: "down" }, 503) })
+})
+
+test("entering another Session starts from nothing: no scope, limit, read time or figure of the Session before it shows while the next is read", async () => {
+  const held = gate()
+  let first = true
+  await inSession("valid/own-tracking.json", async tab => {
+    await openIt(tab); await settled(tab)
+    expect(tab.dom.text("activity-scope")).toBe(OWN_ONLY)
+    tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+    await openIt(tab)
+    await until("held", () => held.waiting.length === 1)
+    expect({ ...leftovers(tab), state: "", live: "", team: [], records: [] }).toEqual({ ...EMPTY, state: "", live: "", team: [], records: [] })
+    expect(tab.dom.text("activity-state")).toBe("Reading recorded activity…")
+    expect(tab.dom.visible("activity-limit")).toBe(false)
+    expect(tab.dom.visible("activity-read")).toBe(false)
+    held.release(json(activityText("valid/inclusive-tracking.json")))
+    await settled(tab)
+    expect(tab.dom.visible("activity-limit")).toBe(false)
+  }, { reply: () => { if (first) { first = false; return json(activityText("valid/own-tracking.json")) } return held.reply() } })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The real owner's Sessions, family links and Plans: the page moves between them, and recorded activity follows the Session on screen. Only the statistics
+// answer is replaced (the owner's route still answers its earlier wire): by the shared fixture the test names, under the Session identity the owner gave.
+
+const actor = (session: string) => ({ session_id: session, agent: "coder" })
+const FAMILY = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p" }, { id: "ses_b", parentID: "ses_p" }]
+/** A parent with two direct children (the first answered with a different fixture, so a figure says whose it is) and one Action with a saved Plan. */
+function inFamily<T>(body: (tab: Tab, origin: string, gate: Array<() => void>) => Promise<T>, options: { hold?: (count: number) => boolean } = {}) {
+  return withSite(nativeInventory(FAMILY), async (origin, site) => {
+    for (const id of ["ses_p", "ses_a", "ses_b"]) site.record(id, "coder")
+    const created = site.store.create("Cache fix", "GOAL", actor("ses_p"))
+    site.store.savePlan(created.id, 0, [{ id: "t1", kind: "task" as const, title: "Task t1" }], actor("ses_p"))
+    const gate: Array<() => void> = []
+    let count = 0
+    const tab = await openTab(origin, recordedOver(origin, title => title === "Session 1" ? "valid/inclusive-tracking.json" : "valid/inclusive-recorded.json", () => options.hold?.(++count) ? gate : undefined))
+    await until("list", () => tab.dom.labels().length === 3)
+    return body(tab, origin, gate)
+  }, { plans: true })
+}
+const parentFigure: [string, string, string[]] = [`Skill loads recorded`, SUBTOTAL, [`${ATTRIBUTED}: 3`, `${PROVISIONAL}: 2`]]
+const release = (gate: Array<() => void>) => gate.splice(0).forEach(open => open())
+const posts = (tab: Tab) => tab.sent.filter(request => request.path === STATISTICS)
+
+test("the Plan view keeps the Session's recorded activity on screen and Timeline reads it again", async () => {
+  await inFamily(async tab => {
+    tab.open("Session 1"); await until("parent", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 1")
+    await settled(tab)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    const before = [JSON.stringify(team(tab)), JSON.stringify(lists(tab))]
+    expect(tab.dom.visible("go-plan")).toBe(true)
+    tab.click("go-plan"); await until("plan", () => tab.dom.visible("plan-view"))
+    // Plan is another pane of the same Session: its recorded activity stays, unchanged, and nothing is asked again for it.
+    for (const id of ["activity", "team-block", "stats"]) expect(tab.dom.visible(id), id).toBe(true)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    expect([JSON.stringify(team(tab)), JSON.stringify(lists(tab))]).toEqual(before)
+    expect(posts(tab).length).toBe(1)
+    tab.click("go-timeline"); await until("timeline again", () => tab.dom.visible("timeline-pane") && posts(tab).length === 2)
+    await settled(tab)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    expect(tab.dom.visible("activity-retry")).toBe(false)
+  })
+})
+
+test("a read still outstanding when the reader switches to the Plan view is painted for the same Session, without moving focus, and a later switch back does not paint it twice", async () => {
+  await inFamily(async (tab, _origin, gate) => {
+    tab.open("Session 1"); await until("held", () => gate.length === 1)
+    tab.click("go-plan"); await until("plan", () => tab.dom.visible("plan-view"))
+    const focus = tab.dom.active
+    release(gate)
+    await until("painted in the Plan view", () => figures(tab).length === 4)
+    expect(tab.dom.active).toBe(focus)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    expect(tab.dom.text("stats-live")).toMatch(/^Recorded activity\./)
+    tab.click("go-timeline"); await until("timeline", () => tab.dom.visible("timeline-pane"))
+    release(gate); await new Promise(resolve => setTimeout(resolve, 30))
+    await settled(tab)
+    expect(figures(tab).length).toBe(4)
+    expect(tab.dom.get("team").children.length).toBe(2)
+  }, { hold: () => true })
+})
+
+test("a Child Session link opens the child with its own recorded activity; a reply still outstanding for the parent is dropped by the owner fence, and the way back reads the parent again", async () => {
+  let parentHandle = ""
+  await inFamily(async (tab, _origin, gate) => {
+    tab.open("Session 1"); await until("parent held", () => titleOf(tab.dom.get("h-session")) === "Session 1" && gate.length === 1)
+    parentHandle = JSON.parse(posts(tab)[0]!.body).handle
+    await until("children", () => linksIn(tab, "children").length === 2)
+    const link = linksIn(tab, "children")[0]!
+    link.focus(); link.click()
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
+    const second = gate.length
+    // The child's own answer first (nothing held for it), the parent's late: the parent's figures never reach the child's page.
+    await until("child read", () => figures(tab).length === 4)
+    expect(tab.dom.text("activity-scope")).toBe("This Session and eligible descendants")
+    expect(figures(tab)[0]![2]).toEqual(["5"]) // The child's fixture is the untracked one.
+    const shown = JSON.stringify([figures(tab), lists(tab), team(tab)])
+    release(gate)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(JSON.stringify([figures(tab), lists(tab), team(tab)])).toBe(shown)
+    expect(everything(tab)).not.toContain(PROVISIONAL)
+    expect(second).toBeGreaterThanOrEqual(0)
+    expect(posts(tab).map(request => JSON.parse(request.body).handle)[0]).toBe(parentHandle)
+    // The named return reads the parent again and shows its figures, with nothing of the child's left in the places they share.
+    tab.click("return"); await until("parent", () => titleOf(tab.dom.get("h-session")) === "Session 1" && posts(tab).length === 3)
+    await settled(tab)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    expect(figures(tab).length).toBe(4)
+  }, { hold: count => count === 1 })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// ARS-025 section 7 "Changed": the statistics answer for a superseded handle is the Timeline's own body
+
+const CHANGED_ACTIVITY = "This view changed. Recorded activity can't be shown for this link, and no figure or team count is shown. Go back to find this Session's current version."
+const changedBody = () => json(familyText(CHANGED))
+
+test("the changed answer is the Timeline's own body, byte for byte", () => {
+  expect(familyText(CHANGED)).toBe(JSON.stringify({ status: "changed" }, null, 2) + "\n")
+  expect(activityFiles("valid")).not.toContain("changed.json") // It is not a recorded-activity body: it carries no session, no scope and no figure.
+})
+
+test("a changed answer says This view changed in the Recorded activity panel and where the team and records were, with no figure, breakdown, Team count or Retry; it is read once, is title-neutral and clears no other panel", async () => {
+  await inSession("valid/inclusive-tracking.json", async (tab, sent) => {
+    await openIt(tab); await until("changed", () => tab.dom.text("activity-state").startsWith("This view changed"))
+    expect(tab.dom.text("activity-state")).toBe(CHANGED_ACTIVITY)
+    expect(tab.dom.text("team-status")).toBe("This view changed. No team counts are shown.")
+    expect(tab.dom.text("stats-status")).toBe("This view changed. No recorded activity is shown.")
+    expect(tab.dom.text("team-summary")).toBe("Session team · this view changed")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · this view changed")
+    expect(tab.dom.text("stats-live")).toBe(CHANGED_ACTIVITY)
+    // No figure, breakdown, Team count, scope, read time or Retry: nothing of a lifetime this link no longer names.
+    expect([figures(tab), team(tab), lists(tab)]).toEqual([[], [], []])
+    expect([tab.dom.visible("activity-figures"), tab.dom.visible("activity-limit"), tab.dom.visible("activity-read"), tab.dom.visible("activity-retry"), tab.dom.visible("team-body"), tab.dom.visible("stats-body")]).toEqual(Array(6).fill(false))
+    expect(tab.dom.text("activity-scope")).toBe("")
+    expect(tab.dom.get("activity").textContent + tab.dom.get("desk").textContent).not.toMatch(/\b[0-9]+\b/)
+    // The way back is the Session view's own: Back to Sessions (and the named return when there is one) stays, and it works.
+    expect(tab.dom.visible("back")).toBe(true)
+    // Title-neutral: the answer names no Session, so the heading keeps the name the rail and the Timeline gave (it is not "Title unavailable").
+    expect(titleOf(tab.dom.get("h-session"))).toBe(RAIL_TITLE)
+    // Each answer decides only its own panel: the journal is untouched.
+    expect(entriesOf(tab).length).toBe(1)
+    expect(tab.dom.visible("journal-view")).toBe(true)
+    // It is not read again: the same handle would be answered changed again, and there is no control that asks.
+    tab.click("activity-retry")
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(sent.length).toBe(1)
+    expect(tab.dom.text("activity-state")).toBe(CHANGED_ACTIVITY)
+    // Leaving clears it like any other state.
+    tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+    expect(leftovers(tab)).toEqual(EMPTY)
+  }, { reply: () => changedBody() })
+})
+
+test("only exactly {\"status\":\"changed\"} is the changed answer: an extra key, another case or a title is an unexpected answer", async () => {
+  for (const body of [{ status: "changed", handle: X }, { status: "changed", title: null }, { status: "CHANGED" }, { status: "changed", session: { handle: X, title: null } }, { state: "changed" }]) {
+    await inSession("valid/inclusive-tracking.json", async tab => {
+      await openIt(tab); await until(JSON.stringify(body), () => tab.dom.text("activity-state") === "Unexpected answer. No recorded activity is shown.")
+      expect(figures(tab)).toEqual([])
+      expect(tab.dom.visible("activity-retry")).toBe(false)
+      expect(titleOf(tab.dom.get("h-session"))).toBe(RAIL_TITLE)
+    }, { reply: () => json(body) })
+  }
+})
+
+test("a changed answer for a child opened from its parent leaves the named return in place, and returning reads the parent again and shows its figures with nothing of the child's state", async () => {
+  await withSite(nativeInventory(FAMILY), async (origin, site) => {
+    for (const id of ["ses_p", "ses_a", "ses_b"]) site.record(id, "coder")
+    const tab = await openTab(origin, recordedOver(origin, title => title === "Session 1" ? "valid/inclusive-tracking.json" : "changed"))
+    await until("list", () => tab.dom.labels().length === 3)
+    tab.open("Session 1"); await until("parent", () => titleOf(tab.dom.get("h-session")) === "Session 1")
+    await settled(tab)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    await until("children", () => linksIn(tab, "children").length === 2)
+    const link = linksIn(tab, "children")[0]!
+    link.focus(); link.click()
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
+    await until("changed", () => tab.dom.text("activity-state").startsWith("This view changed"))
+    // The child's panel says so, with no figure of the parent or of anyone, and the journal of the child is whole.
+    expect([figures(tab), team(tab), lists(tab)]).toEqual([[], [], []])
+    expect(tab.dom.visible("activity-retry")).toBe(false)
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 2")
+    expect(tab.dom.visible("journal-view")).toBe(true)
+    // The named return is there, names the parent, and goes back to it.
+    expect(tab.dom.visible("return")).toBe(true)
+    expect(tab.dom.text("return")).toContain("Back to Session")
+    tab.click("return")
+    await until("parent again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && posts(tab).length === 3)
+    await settled(tab)
+    expect(figures(tab)[0]).toEqual(parentFigure)
+    expect(tab.dom.text("activity-state")).not.toContain("This view changed")
+    expect(tab.dom.text("team-status")).toBe("")
+  }, { plans: true })
 })

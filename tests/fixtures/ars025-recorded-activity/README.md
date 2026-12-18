@@ -13,6 +13,10 @@ Reference bodies of `POST /catalog/session/statistics` for ARS-025 sections 7 an
   requires every `valid/` body to be accepted and rendered without a raw identifier, and every `invalid/` body to read as one plain
   **Unexpected answer** with no number. Where a test needs the page to ask about a Session it chose at run time, only the Session's identity
   (handle, title) is set; every count stays the file's (`tests/helpers/recorded-activity-fixtures.ts`).
+- The statistics `changed` answer (ARS-025 section 7) is not a file here: it is the Timeline's `../ars025-family-timeline/timeline/valid/status-changed.json`, byte
+  for byte, which the page tests and the Chrome harness serve for it.
+- `tests/session-titles-browser/qualify.ts` builds its statistics answers from `valid/inclusive-tracking.json` and `valid/not-counted.json` (under the identity of
+  the Session it asked about) to measure reflow with the records shown and with the records saying Not counted.
 - `tests/recorded-activity-browser/qualify.ts` serves the same files to the real page in Chrome at 1280 and 320 CSS px and at 320 with the
   page's text doubled (see the file's header for the command). It is not part of the default test run.
 

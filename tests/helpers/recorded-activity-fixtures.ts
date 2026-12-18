@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs"
-import { json } from "./fake-browser.js"
+import { CATALOG_HEADER } from "../../src/dashboard-listener.js"
+import { json, type Intercept } from "./fake-browser.js"
 
 // The shared ARS-025 section 7 bodies of tests/fixtures/ars025-recorded-activity/ (see its README), as the page's tests read them. Nothing here reads
 // a live service and nothing restates a body: a fixture is served exactly as its file is, and where a test needs the page to ask about a Session it
@@ -14,6 +15,9 @@ export const activityText = (relative: string) => readFileSync(new URL(relative,
 export const activityFixture = (relative: string): any => JSON.parse(activityText(relative))
 /** The file names of one fixture directory, sorted. */
 export const activityFiles = (directory: "valid" | "invalid") => readdirSync(new URL(`${directory}/`, ROOT)).filter(name => name.endsWith(".json")).sort()
+/** The exact bytes of a family-Timeline fixture file. The statistics `changed` answer is the Timeline's own body (ARS-025 section 7), `timeline/valid/status-changed.json`. */
+export const familyText = (relative: string) => readFileSync(new URL(relative, FAMILY), "utf8")
+export const CHANGED = "timeline/valid/status-changed.json"
 /** A family-Timeline fixture (rail and Timeline bodies), the way the page's Timeline tests read them. */
 export const familyFixture = (relative: string): any => JSON.parse(readFileSync(new URL(relative, FAMILY), "utf8"))
 
@@ -39,3 +43,20 @@ export const shortTimeline = (handle: string, title: string | null) => {
 
 /** For a test whose subject is not recorded activity: the statistics route fails, as a read the page could not complete, and says nothing about any title. */
 export const unread = (path: string) => path === STATISTICS ? json({ status: "unavailable-host" }, 503) : undefined
+
+/**
+ * For tests that need the REAL owner's Sessions, family links and Plans (so the page really moves between them): the owner's statistics route still answers its
+ * earlier wire, so its answer is read for the one thing it is here for, the identity of the Session asked about, and the page is given the shared fixture
+ * `pick(title)` names for that Session (or the Timeline's changed body, for "changed") (title as the owner gave it), with that identity. `hold`, when it returns a gate, keeps the reply until the test releases it.
+ */
+export const recordedOver = (origin: string, pick: (title: string | null) => string, hold?: (handle: string) => Array<() => void> | undefined): Intercept => (path, text) => {
+  if (path !== STATISTICS) return
+  const answer = () => fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: text })
+    .then(async real => {
+      const body = await real.json() as any, name = body.session ? pick(body.session.title) : ""
+      // "changed" answers with the Timeline's own changed body, exactly as the file has it; any other name is a recorded-activity fixture under the owner's identity.
+      return name === "changed" ? json(familyText(CHANGED)) : json(body.session ? { ...activityFixture(name), session: body.session } : body)
+    })
+  const gate = hold?.(JSON.parse(text).handle)
+  return gate ? new Promise<Response>(resolve => gate.push(() => resolve(answer()))) : answer()
+}

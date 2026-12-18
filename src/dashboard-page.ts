@@ -601,7 +601,7 @@ function observe(n, path, body, result, accepts) {
     if (answer) seen = answer.unavailable ? none() : !accepts || accepts(answer) ? [answer.session] : []
   } else if (path === "/catalog/session/statistics") {
     const answer = readStatistics(result, subject)
-    if (answer) seen = answer.unavailable ? none() : [answer.session]
+    if (answer) seen = answer.unavailable ? none() : answer.changed ? [] : [answer.session]
   }
   for (const identity of seen) applyTitle(n, identity.handle, identity.title)
 }
@@ -1731,6 +1731,8 @@ function parseStatistics(result, handle) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (unavailableAnswer(data)) return { unavailable: true }
+  // The one changed body (ARS-025 section 7): exactly {"status":"changed"}, the Timeline's own. It names no Session, so it observes no title.
+  if (inOrder(data, ["status"]) && data.status === "changed") return { changed: true }
   if (!inOrder(data, ["session", "scope", "tracking", "tools", "team"]) || !inOrder(data.session, ["handle", "title"]) || !isIdentity(data.session) || data.session.handle !== handle ||
       (data.scope !== "inclusive" && data.scope !== "own") || typeof data.tracking !== "boolean") return null
   const tools = readFigure(data.tools, data.tracking, readTools, parts => parts.some(part => part.block.calls + part.block.loads > 0))
@@ -1799,6 +1801,10 @@ const NOT_COUNTED_TEAM = "Not counted: Loom counted no journal entry in this sco
 const DOWN = {
   unavailable: { short: "not available", activity: "Recorded activity unavailable. That is not a statement that nothing was recorded.",
     team: "Team counts unavailable. That is not a statement that nobody worked in this Session.", records: "Recorded activity unavailable. That is not a statement that no skills were loaded." },
+  // ARS-025 section 7 "Changed": the handle names a superseded lifetime. The Session view's own named return and Back to Sessions stay where they are, and
+  // nothing is read again for this handle (the answer would be the same), so there is no Retry.
+  changed: { short: "this view changed", activity: "This view changed. Recorded activity can't be shown for this link, and no figure or team count is shown. Go back to find this Session's current version.",
+    team: "This view changed. No team counts are shown.", records: "This view changed. No recorded activity is shown." },
   read: { short: "couldn't be read", activity: "Couldn't read recorded activity.", team: "Couldn't read team counts.", records: "Couldn't read recorded activity." },
   unexpected: { short: "unexpected answer", activity: "Unexpected answer. No recorded activity is shown.", team: "Unexpected answer. No team counts are shown.", records: "Unexpected answer. No recorded activity is shown." },
 }
@@ -1875,6 +1881,7 @@ function teamRows(block) {
 // "kept" is what this history entry had open when it was left; a fresh arrival opens the team and the records where the supporting column is beside
 // the journal and closes them where it sits above it, so the journal stays first on a narrow screen.
 function renderStatistics(kept) {
+  clearStatistics()
   screen.stats = { phase: "reading" }
   el.activity.hidden = false
   for (const [box, was] of [[el.stats, kept && kept.records], [el.teamBlock, kept && kept.team]]) {
@@ -1895,10 +1902,12 @@ function announceStatistics(text) {
 // the same answer as the team and the records. It is plain text, not a live region: the one polite status (announceStatistics) is the only
 // announcement, so nothing is announced twice.
 function paintActivity(state) {
-  const show = (text, className, retry) => {
+  // "readAt" is set only for an answer that counted something: the time the figures (the team's too) were read.
+  const show = (text, className, retry, readAt) => {
     el.activityFigures.replaceChildren()
     el.activityFigures.hidden = true
-    el.activityRead.hidden = true
+    el.activityRead.hidden = !readAt
+    el.activityRead.textContent = readAt ? "Read by this page at " + clock.format(readAt) + " (" + zone + "). Not updated while this page is open." : ""
     el.activityState.hidden = false
     el.activityState.className = className
     el.activityState.textContent = text
@@ -1911,7 +1920,8 @@ function paintActivity(state) {
   const answer = state.answer
   // The inclusive scope, or the own figures in its place: the combined figure is unknown then, never zero and never shown beside a descendant number.
   scope(answer.scope === "inclusive" ? "This Session and eligible descendants" : OWN_ONLY, answer.scope !== "inclusive")
-  if (answer.tools === null) { show(NOT_COUNTED_TOOLS, "miss", ""); return }
+  // Tools not counted is a state of its own: the team may still be counted from the same read, and then the read time is shown for it.
+  if (answer.tools === null) { show(NOT_COUNTED_TOOLS, "miss", "", answer.team === null ? undefined : state.read); return }
   const rows = [["Skill loads recorded", block => block.loads], ["Finished tool calls (all tools)", block => block.calls],
     ["Skill calls completed", block => block.completed], ["Skill calls ended in error", block => block.error]]
   el.activityFigures.replaceChildren(...rows.map(([name, pick]) => {
@@ -1942,6 +1952,39 @@ function paintActivity(state) {
   el.activityRead.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). Not updated while this page is open."
 }
 
+// Nothing of a Session's recorded activity stays anywhere on the page once it is left or another is entered: not a figure, a scope, a read time, a
+// partition, a status or a summary, shown or hidden, so no later reader of the page (a script, a find, a screen reader) meets another Session's numbers.
+function clearStatistics() {
+  el.activity.hidden = true
+  el.activityLimit.hidden = true
+  el.activityScope.hidden = true
+  el.activityScope.textContent = ""
+  el.activityFigures.replaceChildren()
+  el.activityFigures.hidden = true
+  el.activityState.className = "note"
+  el.activityState.hidden = false
+  el.activityState.textContent = ""
+  el.activityRead.hidden = true
+  el.activityRead.textContent = ""
+  el.activityRetry.hidden = true
+  el.activityRetry.setAttribute("aria-disabled", "false")
+  el.teamBlock.hidden = true
+  el.teamSummary.textContent = "Session team"
+  el.teamStatus.hidden = false
+  el.teamStatus.textContent = ""
+  el.teamBody.hidden = true
+  el.teamScope.textContent = ""
+  el.team.replaceChildren()
+  el.stats.hidden = true
+  el.statsSummary.textContent = "Skill-load records"
+  el.statsStatus.hidden = false
+  el.statsStatus.textContent = ""
+  el.statsBody.hidden = true
+  el.statsScope.textContent = ""
+  el.statsParts.replaceChildren()
+  el.statsLive.textContent = ""
+}
+
 // The Session team: recorded entries by acting agent across every page and every counted Session, never the entries loaded so far.
 function paintTeam(state) {
   el.team.replaceChildren()
@@ -1952,6 +1995,7 @@ function paintTeam(state) {
   const answer = state.answer
   if (answer.team === null) { status(NOT_COUNTED_TEAM, "Not counted · " + (answer.scope === "own" ? OWN_ONLY : "this Session and eligible descendants")); return }
   el.teamStatus.hidden = true
+  el.teamStatus.textContent = "" // hidden is not gone: no earlier status stays in the page beside the figures
   el.teamBody.hidden = false
   el.teamSummary.textContent = "Session team · Recorded entries by agent · " + partsText(answer.team, entriesText) + " · " + scopeOf(answer)
   el.teamScope.textContent = (answer.scope === "inclusive" ? "This Session and eligible descendants · " : "") + scopeOf(answer)
@@ -1973,6 +2017,7 @@ function paintRecords(state) {
   const answer = state.answer
   if (answer.tools === null) { status(NOT_COUNTED_TOOLS, "Not counted · " + (answer.scope === "own" ? OWN_ONLY : "this Session and eligible descendants")); return }
   el.statsStatus.hidden = true
+  el.statsStatus.textContent = ""
   el.statsBody.hidden = false
   el.statsSummary.textContent = "Skill-load records · " + partsText(answer.tools, loadsText) + " · " + scopeOf(answer)
   el.statsScope.textContent = (answer.scope === "inclusive" ? "This Session and eligible descendants · " : "") + scopeOf(answer) +
@@ -2022,11 +2067,19 @@ async function loadStatistics(owner, again) {
     owner.stats = result.status !== 200 ? down(DOWN.read, result.status === 0 ? noAnswer(result) : "Loom answered with status " + result.status + ". " + reopen)
       : !read ? down(DOWN.unexpected, "")
       : read.unavailable ? down(DOWN.unavailable, "")
+      : read.changed ? down(DOWN.changed, "")
       : { phase: "ok", read: new Date(), answer: read }
     paintStatistics(owner)
   }, document.activeElement !== el.activityRetry)
-  // A retry the reader is still on keeps focus on its control, and when the control is gone (the read worked) on the summary it belonged to.
-  if (retried) (el.activityRetry.hidden ? el.activityHeading : el.activityRetry).focus({ preventScroll: true })
+  // A retry the reader is still on keeps focus on its control, and when the control is gone (the read worked) on the summary it belonged to. That focus
+  // must be seen: the page held the reader's place in the journal while the figures grew above it, so the heading can have been pushed out of the window,
+  // and a focus nobody can see is no continuity. A reader who has moved on (focus is not on Retry) is never given focus or moved.
+  if (retried) {
+    const target = el.activityRetry.hidden ? el.activityHeading : el.activityRetry
+    target.focus({ preventScroll: true })
+    const box = target.getBoundingClientRect()
+    if (box.top < 0 || box.bottom > window.innerHeight) window.scrollTo(0, Math.max(0, window.scrollY + box.top - 8))
+  }
 }
 function retryStatistics() {
   const owner = screen
@@ -2038,15 +2091,7 @@ function retryStatistics() {
 // outstanding is dropped by loadStatistics.
 function retireStatistics() {
   if (screen) screen.retired = true
-  el.activityFigures.replaceChildren()
-  el.activity.hidden = true
-  el.statsParts.replaceChildren()
-  el.statsBody.hidden = true
-  el.stats.hidden = true
-  el.team.replaceChildren()
-  el.teamBody.hidden = true
-  el.teamBlock.hidden = true
-  el.statsLive.textContent = ""
+  clearStatistics()
   syncDesk()
 }
 

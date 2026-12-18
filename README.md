@@ -327,7 +327,11 @@ whether anything was recorded. "0 recorded loads" means Loom counted finished
 tool calls but no successful skill load; skill tool calls may still have run.
 A read that fails says "Couldn't read recorded activity" and offers **Retry**; an
 answer that is not the expected one says "Unexpected answer" and shows no
-number. The summary is read when the Session is opened and does not update
+number. An answer that says the link names a superseded lifetime ("changed", the
+same body the Timeline uses) says "This view changed" in the panel, the team and
+the records, with no figure, team count or Retry; it is not read again, it names
+no title, the rest of the view stays, and the Session view's own Back to Sessions
+(and named return) are the way back. The summary is read when the Session is opened and does not update
 while the page is open; a late answer does not move the control a reader is on.
 **Current limit:** the page reads the new answer shape (ARS-025 section 7), but
 the local site's statistics route still answers its earlier shape and is not
