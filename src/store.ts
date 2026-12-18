@@ -183,7 +183,13 @@ export class Store {
       const generation=classificationGeneration(db)
       db.exec("COMMIT")
       admitClassification(db,generation)
-    } catch (error) { db.exec("ROLLBACK"); throw error }
+    } catch (error) {
+      // The opt-in's failures end in the same shared containment as every other mark-bearing transaction: a transaction SQLite already
+      // ended keeps the original error, and a rollback that cannot be confirmed retires the adapter instead of leaving the write lock
+      // behind a constructor that failed. Without the opt-in the path is exactly what it was.
+      if (options.sessionMarks === "install") this.failTransaction(error)
+      db.exec("ROLLBACK"); throw error
+    }
   }
   /** Whether the opt-in installed the private mark objects, as a fixed code (see `SessionMarkInstall`). It never names an object, key or value. */
   sessionMarkInstall(): SessionMarkInstall { return this.marksInstall }
@@ -257,7 +263,9 @@ export class Store {
    *    (`containUnconfirmedRollback`). Any other failure keeps its rollback error, exactly as before.
    */
   failTransaction(e: unknown): never {
-    if (this.db.inTransaction === false) throw e
+    let ended = false
+    try { ended = this.db.inTransaction === false } catch { /* An adapter that cannot report is not a confirmation: try the rollback. */ }
+    if (ended) throw e
     try { this.db.exec("ROLLBACK") } catch (rollback) {
       if (e instanceof SessionMarkWriteError) throw this.containUnconfirmedRollback()
       throw rollback

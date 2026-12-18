@@ -118,9 +118,10 @@ export function containUnconfirmedRollback(db: SQL, invalidateWitness: (reason: 
  *  - `not-requested`: the Store was constructed without the opt-in, which is every production Store. It created nothing.
  *  - `installed`: every object is present and exactly as defined; the generation the constructor published already includes them.
  *  - `off`: tracking is off for this Store, which opens and writes records exactly as before. `adapter`: the connection cannot be retired, so
- *    marks could never be written and nothing was created. `defective`: an object exists that differs from its definition, or one could not
- *    be created locally; the installation was rolled back. `storage`: a mandatory failure inside the installation while the constructor's
- *    transaction was still open; the installation savepoint was rolled back. Nothing is repaired, dropped or rewritten, and the next open tries again.
+ *    marks could never be written and nothing was created. `defective`: some private object exists and the five are not exactly as defined
+ *    (inspected before any statement that writes, so nothing was created, repaired, dropped, deleted or purged), or a creation failed
+ *    locally and was rolled back. `storage`: a mandatory failure inside the installation while the constructor's transaction was still open;
+ *    the installation savepoint, if one was taken, was rolled back. Nothing is repaired, dropped or rewritten, and the next open tries again.
  */
 export type SessionMarkInstall =
   | Readonly<{ status: "not-requested" }>
@@ -133,9 +134,11 @@ export type SessionMarkInstall =
  * intact Store runs no DDL and keeps its generation.
  *
  * Only a failure that leaves the transaction in an unknown state fails the constructor, as its own storage failures do: a failed savepoint
- * cleanup (`SessionMarkWriteError`, fixed text and no nested error) and a transaction that SQLite itself already ended (the original error
- * passes). A mandatory failure that left the transaction open has been rolled back to the installation savepoint by the installer, so the
- * Store opens with tracking off.
+ * cleanup or an adapter that cannot report the state (`SessionMarkWriteError`, fixed text and no nested error) and a transaction that SQLite
+ * itself already ended (the original error passes). The constructor then ends in the Store's shared containment (`Store.failTransaction`):
+ * an ended transaction keeps the error, and a rollback that is not confirmed retires the adapter, so a failed constructor never leaves the
+ * write lock behind. A mandatory failure that left the transaction open has been rolled back to the installation savepoint by the installer
+ * (or never started one: the inspection is read only), so the Store opens with tracking off.
  */
 export function installSessionMarksForStore(db: SQL): SessionMarkInstall {
   if (!markCaptureAvailable(db)) return { status: "off", reason: "adapter" }
@@ -143,7 +146,10 @@ export function installSessionMarksForStore(db: SQL): SessionMarkInstall {
     return installSessionMarkSchema(db) === "intact" ? { status: "installed" } : { status: "off", reason: "defective" }
   } catch (error) {
     if (error instanceof SessionMarkCleanupError) throw new SessionMarkWriteError()
-    if (db.inTransaction !== true) throw error
+    let open: boolean | undefined
+    try { open = db.inTransaction } catch { /* Unknown below. */ }
+    if (open === false) throw error // SQLite ended the transaction: the original error, as the constructor's own storage failures.
+    if (open !== true) throw new SessionMarkWriteError() // Unknown: fixed text, no nested error; the Store's containment decides.
     return { status: "off", reason: "storage" }
   }
 }

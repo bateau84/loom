@@ -213,9 +213,10 @@ test("a transaction that SQLite itself ended fails the constructor as its own st
       },
       prepare: sql => { if (ended) issued.push(sql); return real.prepare(sql) },
     })))
-    expect(failure).toBeInstanceOf(Error)
-    // The constructor stops at once: it makes no further statement on the ended transaction (no more DDL, no generation read, no COMMIT) but its own rollback.
-    expect(issued).toEqual(["ROLLBACK"])
+    // The original failure is what the caller gets, not the "no transaction is active" error a rollback of an ended transaction would raise.
+    expect(failure).toMatchObject({ code: "SQLITE_FULL", errno: 13, message: "injected" })
+    // The constructor stops at once: it makes no further statement on the ended transaction (no more DDL, no generation read, no COMMIT, no ROLLBACK).
+    expect(issued).toEqual([])
     const g = openAt(s.dir)
     try {
       expect(objects(g.db)).toEqual([])
@@ -242,6 +243,229 @@ test("a failed savepoint cleanup fails the constructor with a fixed error that c
       expect(g.store.record(actor("A"), undefined, { kind: "claim", statement: "the file is usable" }).kind).toBe("claim")
     } finally { g.close() }
   } finally { s.done() }
+})
+
+// ---- the constructor's failure ends in the Store's shared containment (Store.failTransaction) ------------------------------------------
+
+/** A constructor that fails: the connection is kept so the test can see what the failure left behind. */
+function failing(dir: string, wrap: (real: RetirableSQL) => SQL, options: StoreOptions = INSTALL) {
+  const path = join(dir, "ledger.sqlite")
+  const db = new Database(path)
+  const connection = sqliteConnection(db)
+  const error = thrown(() => new Store(wrap(connection), "", false, options))
+  return { db, connection, path, error, close: () => { try { db.close(true) } catch { /* retired already */ } } }
+}
+/** Another connection of another process, in effect: it takes the write lock at once or fails with SQLITE_BUSY (no wait). */
+function peerCanWrite(path: string): boolean {
+  const peer = new Database(path)
+  try {
+    peer.exec("PRAGMA busy_timeout=0")
+    peer.exec("BEGIN IMMEDIATE")
+    peer.exec("CREATE TABLE IF NOT EXISTS peer_probe(x)")
+    peer.exec("COMMIT")
+    return true
+  } catch { return false } finally { try { peer.close(true) } catch { /* nothing */ } }
+}
+const retired = (connection: RetirableSQL) => thrown(() => connection.inTransaction) instanceof SqlAdapterRetiredError
+const FIXED = /session_|SQLITE|IOERR|injected|ledger\.sqlite|[A-Za-z]:\\|\/tmp\//
+/** The cleanup of the installation savepoint fails after a local DDL failure: the transaction state is unknown. */
+const cleanupFails = (sql: string) => {
+  if (sql.includes("CREATE TRIGGER IF NOT EXISTS session_lifetime_mark_focus_update")) throw localFailure()
+  if (sql === "ROLLBACK TO loom_session_mark_schema") throw ioFailure()
+}
+
+test("a failed installation whose constructor rollback is confirmed fails with the fixed error, keeps the adapter in service and releases the write lock", () => {
+  const s = scratch()
+  try {
+    const f = failing(s.dir, faulty({ exec: cleanupFails }))
+    try {
+      expect(f.error).toBeInstanceOf(SessionMarkWriteError)
+      const error = f.error as SessionMarkWriteError
+      expect(error.code).toBe("SESSION_MARK_WRITE_FAILED")
+      expect(error.message).toBe("Session mark cleanup failed")
+      expect(error.cause).toBeUndefined()
+      expect(JSON.stringify(error) + error.message).not.toMatch(FIXED)
+      expect(retired(f.connection)).toBe(false) // The transaction is confirmed over, so nothing is retired.
+      expect(f.db.inTransaction).toBe(false)
+      expect(peerCanWrite(f.path)).toBe(true)
+    } finally { f.close() }
+    const g = openAt(s.dir)
+    try { expect(objects(g.db).map(row => row.name)).toEqual([]) } finally { g.close() }
+  } finally { s.done() }
+})
+
+test("a failed installation whose constructor rollback cannot be confirmed retires the adapter, throws the fixed unconfirmed error and releases the write lock for a peer", () => {
+  const s = scratch()
+  try {
+    let openAtFault: boolean | undefined
+    const f = failing(s.dir, real => ({
+      get inTransaction() { return real.inTransaction },
+      retire: () => real.retire(),
+      exec: sql => {
+        cleanupFails(sql)
+        if (sql === "ROLLBACK") { openAtFault = real.inTransaction; throw ioFailure() } // The constructor's own rollback fails and the transaction stays open.
+        return real.exec(sql)
+      },
+      prepare: sql => real.prepare(sql),
+    }))
+    try {
+      expect(openAtFault).toBe(true) // Real evidence that the injected failure left the write transaction (and its lock) behind.
+      expect(f.error).toBeInstanceOf(SessionMarkWriteError)
+      const error = f.error as SessionMarkWriteError
+      expect(error.code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
+      expect(error.message).toBe("Session mark cleanup failed and the rollback was not confirmed")
+      expect(error.cause).toBeUndefined()
+      expect(JSON.stringify(error) + error.message).not.toMatch(FIXED)
+      expect(retired(f.connection)).toBe(true) // Retired: latched, then force-closed, so every sharer fails closed.
+      expect(peerCanWrite(f.path)).toBe(true) // The lock the failed constructor held is gone.
+    } finally { f.close() }
+    const g = openAt(s.dir)
+    try { expect(objects(g.db)).toEqual([]) } finally { g.close() } // Nothing of the failed installation was committed.
+  } finally { s.done() }
+})
+
+test("an adapter that cannot report its transaction state is not a confirmation: the installation failure is the fixed error, and an unconfirmed rollback retires it", () => {
+  const s = scratch()
+  try {
+    // The state is unreadable from the first mandatory failure on; the rollback itself works.
+    let blind = false
+    const readable = failing(s.dir, real => ({
+      get inTransaction() { if (blind) throw Object.assign(new Error("injected path /tmp/secret"), { code: "SQLITE_IOERR", errno: 10 }); return real.inTransaction },
+      retire: () => real.retire(),
+      exec: sql => { if (sql.includes("CREATE TABLE IF NOT EXISTS session_lifetime_mark(")) { blind = true; throw ioFailure() } return real.exec(sql) },
+      prepare: sql => real.prepare(sql),
+    }))
+    try {
+      expect(readable.error).toBeInstanceOf(SessionMarkWriteError)
+      expect((readable.error as SessionMarkWriteError).code).toBe("SESSION_MARK_WRITE_FAILED")
+      expect(JSON.stringify(readable.error) + (readable.error as Error).message).not.toMatch(FIXED)
+      expect(peerCanWrite(readable.path)).toBe(true) // The rollback was tried and worked.
+    } finally { readable.close() }
+    // The same, and the rollback fails too: nothing is known, so the adapter is retired and the lock goes.
+    blind = false
+    const unknown = failing(s.dir, real => ({
+      get inTransaction() { if (blind) throw ioFailure(); return real.inTransaction },
+      retire: () => real.retire(),
+      exec: sql => {
+        if (sql.includes("CREATE TABLE IF NOT EXISTS session_lifetime_mark(")) { blind = true; throw ioFailure() }
+        if (blind && sql === "ROLLBACK") throw ioFailure()
+        return real.exec(sql)
+      },
+      prepare: sql => real.prepare(sql),
+    }))
+    try {
+      expect((unknown.error as SessionMarkWriteError).code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
+      expect(retired(unknown.connection)).toBe(true)
+      expect(peerCanWrite(unknown.path)).toBe(true)
+    } finally { unknown.close() }
+  } finally { s.done() }
+})
+
+test("a transaction SQLite ended on its own keeps the original error through the shared containment, which issues no rollback; without the opt-in the constructor's own path is what it was", () => {
+  const s = scratch()
+  try {
+    const afterFault = (issued: string[]) => (real: RetirableSQL): RetirableSQL => {
+      let ended = false
+      return {
+        get inTransaction() { return real.inTransaction }, retire: () => real.retire(),
+        exec: sql => {
+          if (ended) issued.push(sql)
+          if (!ended && sql.includes("CREATE TABLE IF NOT EXISTS actions")) { real.exec("ROLLBACK"); ended = true; throw fullFailure() } // SQLite ended it (full, I/O).
+          return real.exec(sql)
+        },
+        prepare: sql => real.prepare(sql),
+      }
+    }
+    // With the opt-in: the shared containment sees the ended transaction and lets the real failure through, with no rollback of its own.
+    const markedIssued: string[] = []
+    const marked = failing(s.dir, afterFault(markedIssued))
+    try {
+      expect(marked.error).toMatchObject({ code: "SQLITE_FULL", errno: 13, message: "injected" })
+      expect(markedIssued).toEqual([])
+      expect(retired(marked.connection)).toBe(false)
+      expect(peerCanWrite(marked.path)).toBe(true)
+    } finally { marked.close() }
+    // Without it: the constructor's own unchanged `ROLLBACK; throw`, not the containment.
+    const plainIssued: string[] = []
+    const plain = failing(s.dir, afterFault(plainIssued), {})
+    try {
+      expect(plainIssued).toEqual(["ROLLBACK"])
+      expect((plain.error as Error).message).toBe("cannot rollback - no transaction is active") // Pre-existing: its own rollback of an ended transaction replaces the failure. Untouched without the opt-in.
+      expect(retired(plain.connection)).toBe(false)
+    } finally { plain.close() }
+  } finally { s.done() }
+})
+
+// ---- the schema is inspected before anything is written -----------------------------------------------------------------------------
+
+const PRIVATE = /session_lifetime_mark|session_fingerprint_key|loom_session_mark/
+const WRITING = /^\s*(SAVEPOINT|RELEASE|ROLLBACK TO|CREATE|DROP|ALTER|DELETE|INSERT|UPDATE|REPLACE)\b/i
+function recording(): { log: string[]; wrap: (real: RetirableSQL) => RetirableSQL } {
+  const log: string[] = []
+  return { log, wrap: real => ({
+    get inTransaction() { return real.inTransaction },
+    retire: () => real.retire(),
+    exec: sql => { log.push(sql); return real.exec(sql) },
+    prepare: sql => { log.push(sql); return real.prepare(sql) },
+  }) }
+}
+const markRow = (db: Database) => db.exec("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('focus','A','author','A',zeroblob(32),zeroblob(8),'direct',NULL,0)")
+
+test("an absent Store is inspected first and only then created; an intact Store is inspected and nothing more: no savepoint, no DDL, no generation change", () => {
+  const s = scratch()
+  try {
+    const first = recording()
+    const f = openAt(s.dir, INSTALL, first.wrap)
+    try {
+      expect(f.store.sessionMarkInstall()).toEqual({ status: "installed" })
+      const inspect = first.log.findIndex(sql => /FROM sqlite_schema WHERE name IN/.test(sql))
+      const savepoint = first.log.findIndex(sql => sql.startsWith("SAVEPOINT loom_session_mark_schema"))
+      const create = first.log.findIndex(sql => /^CREATE TABLE IF NOT EXISTS session_/.test(sql))
+      expect(inspect).toBeGreaterThanOrEqual(0)
+      expect(savepoint).toBeGreaterThan(inspect) // Nothing is begun before the schema is known.
+      expect(create).toBeGreaterThan(savepoint)
+    } finally { f.close() }
+    for (const options of [INSTALL]) {
+      const again = recording()
+      const g = openAt(s.dir, options, again.wrap)
+      try {
+        expect(g.store.sessionMarkInstall()).toEqual({ status: "installed" })
+        expect(again.log.filter(sql => PRIVATE.test(sql) && WRITING.test(sql))).toEqual([]) // No private DDL of any kind, not even one that is undone.
+        expect(again.log.some(sql => sql.startsWith("SAVEPOINT"))).toBe(false)
+      } finally { g.close() }
+    }
+  } finally { s.done() }
+})
+
+test("a defective Store is inspected and left exactly as found: no statement writes any private object or mark, nothing is purged, and the generation does not move", () => {
+  const damage: [string, (db: Database) => void][] = [
+    ["a missing focus trigger over a stored focus mark", db => { markRow(db); db.exec("DROP TRIGGER session_lifetime_mark_focus_update") }],
+    ["a missing key table", db => { markRow(db); db.exec("DROP TABLE session_fingerprint_key") }],
+    ["an altered trigger", db => { db.exec("DROP TRIGGER session_lifetime_mark_focus_delete; CREATE TRIGGER session_lifetime_mark_focus_delete AFTER DELETE ON focus BEGIN SELECT 1; END") }],
+    ["an extra object under the prefix", db => { markRow(db); db.exec("CREATE INDEX session_lifetime_mark_extra ON session_lifetime_mark(session_id)") }],
+  ]
+  for (const [label, hurt] of damage) {
+    const s = scratch()
+    try {
+      const seed = openAt(s.dir, INSTALL)
+      hurt(seed.db)
+      seed.close()
+      const before = (() => { const d = new Database(join(s.dir, "ledger.sqlite")); try { return { objects: objects(d), marks: d.query("SELECT * FROM session_lifetime_mark").all().length, generation: generation(d), version: version(d) } } finally { d.close(true) } })()
+      const watch = recording()
+      const f = openAt(s.dir, INSTALL, watch.wrap)
+      try {
+        expect(f.store.sessionMarkInstall(), label).toEqual({ status: "off", reason: "defective" })
+        expect(watch.log.filter(sql => PRIVATE.test(sql) && WRITING.test(sql)), label).toEqual([]) // Not one writing statement names a private object.
+        expect(watch.log.some(sql => sql.startsWith("SAVEPOINT")), label).toBe(false)
+        expect(objects(f.db), label).toEqual(before.objects)
+        expect(f.db.query("SELECT * FROM session_lifetime_mark").all().length, label).toBe(before.marks) // No mark purged.
+        expect(generation(f.db), label).toBe(before.generation)
+        expect(version(f.db), label).toBe(before.version)
+        expect(f.store.loadSessionFingerprintKey(), label).toEqual({ status: "off", reason: "schema-unavailable" })
+        expect(f.store.record(actor("A"), undefined, { kind: "claim", statement: "written regardless" }).kind, label).toBe("claim")
+      } finally { f.close() }
+    } finally { s.done() }
+  }
 })
 
 test("a key transaction whose rollback cannot be confirmed retires the shared adapter through the Store's containment and throws the fixed error", () => {

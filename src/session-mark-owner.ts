@@ -7,11 +7,14 @@
  * A later composition has to import it on purpose; until it does, no installed build can write a mark.
  *
  * What it owns, and nothing more:
- *  - Binding (rule 3.2, section 1 "Decided once"). It is on only if all three hold when it binds, and never changes afterwards:
- *    the shared reader is `ready`; the Store's constructor installed the private objects (`Store.sessionMarkInstall()`); and the key row was
- *    created and loaded (`Store.loadSessionFingerprintKey()`, once, in its own transaction, after the reader is bound and before any capture).
- *    Otherwise it is off with a fixed reason and every capture below is `undefined`, so the caller passes nothing and the Store records
- *    exactly as before.
+ *  - Binding (rule 3.2, section 1 "Decided once"). A Store is bound once in its life: the first call claims it, whatever the outcome, so a
+ *    second call (even after the first closed or came out off) is off with `already-bound` and reads and loads nothing. The binding is on
+ *    only if all of these hold when it binds, and never changes afterwards: the lifetime has not ended; the caller supplied the explicit
+ *    `FingerprintReadQualification` for the engine this reader executes (an independent precondition; no host profile is consulted or
+ *    changed); the shared reader is `ready`; the Store's constructor installed the private objects (`Store.sessionMarkInstall()`); and the
+ *    key row was created and loaded (`Store.loadSessionFingerprintKey()`, once, in its own transaction, after the reader is bound and
+ *    before any capture). Otherwise it is off with a fixed reason and every capture below is `undefined`, so the caller passes nothing and
+ *    the Store records exactly as before. A refused binding creates no key row.
  *  - Key lifetime. K is held only here, in memory, as the owner's own copy. `close()`, or the abort of the lifetime it was bound with, zeroes
  *    it and turns the owner off for good. It is never read from the Store again and never rotated here.
  *  - The event-time author fingerprint (rules 3.1 and 3.5). For the actor of one write, from the native facts the caller has just read for
@@ -36,7 +39,7 @@ import type { FinishMarkCapture, OriginMarkCapture, RecordMarkCapture, SessionMa
 import type { Store } from "./store.js"
 
 /** Why the owner is off, fixed codes only. `closed` is final. */
-export type SessionMarkOwnerOffReason = "reader-unavailable" | "schema-unavailable" | "key-unavailable" | "closed"
+export type SessionMarkOwnerOffReason = "unqualified" | "already-bound" | "reader-unavailable" | "schema-unavailable" | "key-unavailable" | "closed"
 export type SessionMarkOwnerState = Readonly<{ status: "on" }> | Readonly<{ status: "off"; reason: SessionMarkOwnerOffReason }>
 
 /** One native Session record as the shared reader's lookup takes it: `id`, `projectID`, `location.directory`, `time.created` and `time.updated`. */
@@ -47,6 +50,8 @@ export type NativeSessionRecord = Readonly<Record<string, unknown>>
  * placement module: the reader and its lookups keep the importers their static tests pin.
  */
 export type SessionMarkReader = Readonly<{
+  /** The executed SQLite version the reader's own probe found (`SharedReader.engine`), or why there is none. */
+  engine: Readonly<{ sqliteVersion?: string; failure?: unknown }>
   state(): "ready" | "latched" | "disposed"
   readLookup(
     request: Readonly<{ kind: "ordinary"; sessions: readonly NativeSessionRecord[] }>, projectID: string,
@@ -55,7 +60,18 @@ export type SessionMarkReader = Readonly<{
   }>
 }>
 
+/**
+ * The explicit, independent precondition for any fingerprint (ADR-014 section 1: "without the capability, no fingerprint exists anywhere in that
+ * process"). It is NOT the host profile's capability list and does not activate anything there: `session-fingerprint-read` stays unlisted in
+ * `HOST_PROFILES` and in `HostCapability`. It states that the fingerprint statement was proved on fixtures of this host version, on the very SQLite
+ * engine the bound reader executes. The caller makes it from its own reviewed evidence; this owner only refuses to run without a well-formed one
+ * that matches the reader's engine, and never builds or defaults one.
+ */
+export type FingerprintReadQualification = Readonly<{ capability: "session-fingerprint-read"; hostVersion: string; sqliteVersion: string }>
+
 export type SessionMarkOwnerBinding = Readonly<{
+  /** The proved precondition above. Without a valid one, nothing is read, created or loaded. */
+  qualification: FingerprintReadQualification
   /** Constructed with `{ sessionMarks: "install" }`; this binding creates and loads its key. */
   store: Store
   /** Already bound by the owner of the placement reader; this module never binds, disposes or latches it. */
@@ -90,6 +106,13 @@ export type SessionMarkOwner = Readonly<{
 }>
 
 const FIXED_BINDING_ERROR = "Invalid Session mark owner binding"
+const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 64
+/**
+ * One binding per Store for the Store's whole life, whatever it became: a Store that was bound once, and turned off or closed since, is never
+ * bound again, so a key is never loaded twice into two owners of one connection and a closed owner is never replaced by a live one.
+ * The first call claims the Store before it checks anything else.
+ */
+const claimed = new WeakSet<object>()
 
 function createdOf(native: NativeSessionRecord): unknown {
   const time = native.time
@@ -97,10 +120,12 @@ function createdOf(native: NativeSessionRecord): unknown {
 }
 
 export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionMarkOwner {
-  const { store, reader, projectID, lifetime } = binding
+  const { store, reader, projectID, lifetime, qualification } = binding
   if (typeof store?.sessionMarkInstall !== "function" || typeof store.loadSessionFingerprintKey !== "function"
     || typeof reader?.readLookup !== "function" || typeof reader.state !== "function"
     || typeof projectID !== "string" || projectID.length === 0 || !(lifetime instanceof AbortSignal)) throw new TypeError(FIXED_BINDING_ERROR)
+  const bound = claimed.has(store)
+  claimed.add(store)
 
   let state: SessionMarkOwnerState = { status: "on" }
   let key: Uint8Array | undefined
@@ -112,7 +137,16 @@ export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionM
     turnOff("closed")
   }
 
-  if (lifetime.aborted) turnOff("closed")
+  /** Proved for this host version and for the engine this reader executes; a reader without a probed engine proves nothing. */
+  const qualified = () => {
+    const { capability, hostVersion, sqliteVersion } = qualification ?? {} as Partial<FingerprintReadQualification>
+    const engine = reader.engine
+    return capability === "session-fingerprint-read" && text(hostVersion) && text(sqliteVersion)
+      && engine?.failure === undefined && engine?.sqliteVersion === sqliteVersion
+  }
+  if (bound) turnOff("already-bound")
+  else if (lifetime.aborted) turnOff("closed")
+  else if (!qualified()) turnOff("unqualified")
   else if (reader.state() !== "ready") turnOff("reader-unavailable")
   else if (store.sessionMarkInstall().status !== "installed") turnOff("schema-unavailable")
   else {

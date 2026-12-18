@@ -16,7 +16,7 @@ import { join } from "node:path"
 import { HOST_PROFILES } from "../src/host-version.js"
 import type { NativeRecord } from "../src/placement-lookup.js"
 import type { SharedReader } from "../src/placement-reader.js"
-import { bindSessionMarkOwner, type SessionMarkOwner } from "../src/session-mark-owner.js"
+import { bindSessionMarkOwner, type FingerprintReadQualification, type SessionMarkOwner } from "../src/session-mark-owner.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { workReference, type AnswerCommit } from "../src/collaboration.js"
 import { Store, type RetirableSQL, type SQL, type StoreOptions } from "../src/store.js"
@@ -40,6 +40,13 @@ const ROUTE = { expected_agent: "research" }
 const startData = (call: string) => ({ phase: "started", tool: "bash", message_id: "msg", call_id: call, correlation_key: "key-" + call, observer_epoch: "epoch", input_digest: "d".repeat(64), capture_gap: false })
 const finishData = (call: string) => ({ phase: "finished", tool: "bash", message_id: "msg", call_id: call, correlation_key: "key-" + call, observer_epoch: "epoch", input_digest: "d".repeat(64), result_digest: "r".repeat(64), status: "completed" })
 const resumeData = (committed: AnswerCommit) => ({ format: "loom-answer-resume/v1", ...committed.resume!, status: "admission-observed", reason: "native-acknowledged", attempted: true, qualification: "q" })
+let currentVersion: string = HOST_VERSIONS[0]
+/** The explicit qualification a caller would hold for this host version and the engine this reader executes. It is built here, never by the owner. */
+const qualification = (reader: { engine: { sqliteVersion?: string } }, over: Partial<Record<keyof FingerprintReadQualification, unknown>> = {}): FingerprintReadQualification =>
+  ({ capability: "session-fingerprint-read", hostVersion: currentVersion, sqliteVersion: reader.engine.sqliteVersion!, ...over } as FingerprintReadQualification)
+const bind = (o: { store: Store; reader: Counting | SharedReader; lifetime?: AbortSignal; qualification?: unknown }) =>
+  bindSessionMarkOwner({ store: o.store, reader: o.reader, projectID: PROJECT, lifetime: o.lifetime ?? new AbortController().signal, qualification: ("qualification" in o ? o.qualification : qualification(o.reader)) as FingerprintReadQualification })
+const open = (path: string) => { const db = new Database(path); return { db, store: new Store(sqliteConnection(db), "", false, INSTALL) } }
 const thrown = (run: () => unknown): unknown => { try { run() } catch (error) { return error } return undefined }
 
 /** The ADR's encoding, written out again here: raw domain tag, then u32-big-endian length-prefixed UTF-8 fields. */
@@ -78,9 +85,9 @@ type World = {
   lifetime: AbortController; owner: SessionMarkOwner; key(): Buffer; rows(sql: string, ...params: unknown[]): Record<string, unknown>[]; ledgerMarks(id: string): string[]; closeStore(): void
 }
 const worlds: World[] = []
-afterEach(() => { for (const w of worlds.splice(0)) { w.owner.close(); w.closeStore(); rmSync(w.dir, { recursive: true, force: true }) } })
+afterEach(() => { for (const w of worlds.splice(0)) { w.owner?.close(); w.closeStore(); rmSync(w.dir, { recursive: true, force: true }) } })
 
-async function world(options: { store?: StoreOptions | undefined; rows?: readonly SessionRow[]; wrap?: (real: RetirableSQL) => SQL; reader?: (real: SharedReader) => SharedReader } = {}): Promise<World> {
+async function world(options: { store?: StoreOptions | undefined; rows?: readonly SessionRow[]; bindOwner?: boolean; wrap?: (real: RetirableSQL) => SQL; reader?: (real: SharedReader) => SharedReader } = {}): Promise<World> {
   const fixture = createFixture()
   rebuildSessions(fixture, options.rows ?? DEFAULT_ROWS)
   const real = await fixture.bind()
@@ -91,7 +98,7 @@ async function world(options: { store?: StoreOptions | undefined; rows?: readonl
   const connection = sqliteConnection(db)
   const store = new Store(options.wrap ? options.wrap(connection) : connection, "", false, "store" in options ? options.store : INSTALL)
   const lifetime = new AbortController()
-  const owner = bindSessionMarkOwner({ store, reader, projectID: PROJECT, lifetime: lifetime.signal })
+  const owner = options.bindOwner === false ? (undefined as never) : bind({ store, reader, lifetime: lifetime.signal })
   const w: World = {
     fixture, reader, real, dir, path, db, connection, store, lifetime, owner,
     key: () => { const row = db.query("SELECT key FROM session_fingerprint_key").get() as { key: Uint8Array } | null; if (!row) throw new Error("no key row"); return Buffer.from(row.key) },
@@ -124,7 +131,7 @@ const snapshot = (w: World) => ({
 
 for (const version of HOST_VERSIONS) {
   suite(`ADR-014 F3a owner binding, host profile ${version} (fixture)`, () => {
-    beforeEach(() => useHostVersion(version))
+    beforeEach(() => { currentVersion = version; useHostVersion(version) })
 
     // ---- binding ------------------------------------------------------------------------------------------------------------------
 
@@ -145,7 +152,7 @@ for (const version of HOST_VERSIONS) {
       const second = new Database(w.path)
       try {
         const store = new Store(sqliteConnection(second), "", false, INSTALL)
-        const again = bindSessionMarkOwner({ store, reader: w.reader, projectID: PROJECT, lifetime: new AbortController().signal })
+        const again = bind({ store, reader: w.reader })
         expect(again.state()).toEqual({ status: "on" })
         expect(w.rows("SELECT 1 FROM session_fingerprint_key").length).toBe(1)
         const first = w.store.create("Synthetic", "goal", actor(A), w.owner.author(A, nativeOf(A)))
@@ -159,60 +166,134 @@ for (const version of HOST_VERSIONS) {
       } finally { second.close(true) }
     })
 
-    test(`it is off for each reason, with a fixed code, and a refused binding creates no key row and builds no capture${TAG}`, async () => {
-      const keyRows = (w: World) => (w.db.query("SELECT name FROM sqlite_schema WHERE name='session_fingerprint_key'").get() ? w.rows("SELECT 1 FROM session_fingerprint_key").length : -1)
-      const nothing = (w: World) => {
-        expect(w.owner.author(A, nativeOf(A))).toBeUndefined()
-        expect(w.owner.record(A, nativeOf(A), "implicit")).toBeUndefined()
-        expect(w.owner.finish()).toBeUndefined()
-        expect(w.owner.origin()).toBeUndefined()
-        expect(w.reader.snapshots).toBe(0) // No capture is built, so the reader is never asked.
+    test(`it is off for each reason, with a fixed code, and a refused binding creates no key row, loads no key and builds no capture${TAG}`, async () => {
+      const keyRows = (db: Database) => (db.query("SELECT name FROM sqlite_schema WHERE name='session_fingerprint_key'").get() ? (db.query("SELECT count(*) AS n FROM session_fingerprint_key").get() as { n: number }).n : -1)
+      const nothing = (owner: SessionMarkOwner, reader: Counting) => {
+        expect(owner.author(A, nativeOf(A))).toBeUndefined()
+        expect(owner.record(A, nativeOf(A), "implicit")).toBeUndefined()
+        expect(owner.finish()).toBeUndefined()
+        expect(owner.origin()).toBeUndefined()
+        expect(reader.snapshots).toBe(0) // No capture is built, so the reader is never asked.
       }
       // A Store that never opted in: no private object exists, and none is created for it.
       const plain = await world({ store: undefined })
       expect(plain.owner.state()).toEqual({ status: "off", reason: "schema-unavailable" })
-      expect(keyRows(plain)).toBe(-1)
-      nothing(plain)
-      // The reader is not ready: no key either, because a key is created when a reader is bound, not before.
+      expect(keyRows(plain.db)).toBe(-1)
+      nothing(plain.owner, plain.reader)
+      // Every case below opens its own Store on one file: a Store is bound once, so a case never reuses another's.
       const fixture = createFixture()
       rebuildSessions(fixture)
-      const reader = await fixture.bind()
-      reader.dispose()
       const dir = mkdtempSync(join(tmpdir(), "loom-mark-owner-"))
-      const db = new Database(join(dir, "ledger.sqlite"))
+      const path = join(dir, "ledger.sqlite")
+      const opened: Database[] = []
+      const fresh = () => { const o = open(path); opened.push(o.db); return o.store }
+      const loads = (store: Store) => spyOn(store, "loadSessionFingerprintKey")
       try {
-        const store = new Store(sqliteConnection(db), "", false, INSTALL)
-        const owner = bindSessionMarkOwner({ store, reader, projectID: PROJECT, lifetime: new AbortController().signal })
+        const live = counting(await fixture.bind())
+        // The reader is not ready: no key either, because a key is created when a reader is bound, not before.
+        const down = await fixture.bind()
+        down.dispose()
+        let store = fresh(), spy = loads(store)
+        let owner = bind({ store, reader: counting(down) })
         expect(owner.state()).toEqual({ status: "off", reason: "reader-unavailable" })
-        expect((db.query("SELECT count(*) AS n FROM session_fingerprint_key").get() as { n: number }).n).toBe(0)
+        expect(spy).not.toHaveBeenCalled()
+        expect(keyRows(opened[0]!)).toBe(0)
         expect(owner.author(A, nativeOf(A))).toBeUndefined()
         // A lifetime that is already over.
+        store = fresh(); spy = loads(store)
         const ended = new AbortController()
         ended.abort()
-        const live = await fixture.bind()
-        expect(bindSessionMarkOwner({ store, reader: live, projectID: PROJECT, lifetime: ended.signal }).state()).toEqual({ status: "off", reason: "closed" })
-        expect((db.query("SELECT count(*) AS n FROM session_fingerprint_key").get() as { n: number }).n).toBe(0)
+        owner = bind({ store, reader: live, lifetime: ended.signal })
+        expect(owner.state()).toEqual({ status: "off", reason: "closed" })
+        expect(spy).not.toHaveBeenCalled()
+        expect(keyRows(opened[0]!)).toBe(0)
+        nothing(owner, live)
+        // No explicit qualification, or one that is not for this reader's engine, proves nothing: no key, no snapshot, no capture.
+        const unqualified: [string, unknown][] = [
+          ["no qualification", undefined],
+          ["a qualification that is not an object", "session-fingerprint-read"],
+          ["another capability", qualification(live, { capability: "dashboard-placement" })],
+          ["an empty host version", qualification(live, { hostVersion: "" })],
+          ["a host version that is not text", qualification(live, { hostVersion: 251 })],
+          ["another SQLite version than the reader's engine", qualification(live, { sqliteVersion: "3.0.0" })],
+          ["no SQLite version", qualification(live, { sqliteVersion: undefined })],
+        ]
+        for (const [label, q] of unqualified) {
+          store = fresh(); spy = loads(store)
+          owner = bind({ store, reader: live, qualification: q })
+          expect(owner.state(), label).toEqual({ status: "off", reason: "unqualified" })
+          expect(spy, label).not.toHaveBeenCalled()
+          expect(keyRows(opened[0]!), label).toBe(0)
+          nothing(owner, live)
+        }
+        // A reader whose engine probe failed or found no version qualifies nothing, whatever the caller states.
+        for (const engine of [{ failure: "engine-version" }, {}, { sqliteVersion: live.engine.sqliteVersion, failure: "engine-version" }] as const) {
+          store = fresh(); spy = loads(store)
+          const broken = { ...live, engine } as unknown as Counting
+          owner = bind({ store, reader: broken, qualification: qualification(live) })
+          expect(owner.state()).toEqual({ status: "off", reason: "unqualified" })
+          expect(spy).not.toHaveBeenCalled()
+        }
+        expect(keyRows(opened[0]!)).toBe(0)
+        // Misuse is a fixed TypeError, never an off state that hides it, and it does not use up the Store's one binding.
+        store = fresh()
+        for (const bad of [{}, { store }, { store, reader: live, projectID: "", lifetime: new AbortController().signal }, { store, reader: live, projectID: PROJECT, lifetime: {} }] as never[])
+          expect(thrown(() => bindSessionMarkOwner(bad))).toMatchObject({ name: "TypeError", message: "Invalid Session mark owner binding" })
+        owner = bind({ store, reader: live })
+        expect(owner.state()).toEqual({ status: "on" })
+        expect(keyRows(opened[0]!)).toBe(1)
+        owner.close()
         // A key row that is not the HMAC of its key is never repaired or replaced: no tracking for this owner, and the row is as it was.
-        const bound = bindSessionMarkOwner({ store, reader: live, projectID: PROJECT, lifetime: new AbortController().signal })
-        expect(bound.state()).toEqual({ status: "on" })
-        bound.close()
-        db.exec("UPDATE session_fingerprint_key SET key_id = x'0000000000000000'")
-        const refused = bindSessionMarkOwner({ store, reader: live, projectID: PROJECT, lifetime: new AbortController().signal })
-        expect(refused.state()).toEqual({ status: "off", reason: "key-unavailable" })
-        expect((db.query("SELECT hex(key_id) AS id FROM session_fingerprint_key").get() as { id: string }).id).toBe("0000000000000000")
-      } finally { db.close(true); rmSync(dir, { recursive: true, force: true }) }
-      // A Store whose opt-in did not install (a defective object) has nothing to carry marks.
+        opened[0]!.exec("UPDATE session_fingerprint_key SET key_id = x'0000000000000000'")
+        expect(bind({ store: fresh(), reader: live }).state()).toEqual({ status: "off", reason: "key-unavailable" })
+        expect((opened[0]!.query("SELECT hex(key_id) AS id FROM session_fingerprint_key").get() as { id: string }).id).toBe("0000000000000000")
+      } finally { for (const db of opened) db.close(true); rmSync(dir, { recursive: true, force: true }) }
+      // A Store whose opt-in found a defective object has nothing to carry marks, and the object is exactly as it was.
       const defective = await world({ store: undefined })
       defective.db.exec("CREATE TABLE session_lifetime_mark(subject TEXT)")
-      const reopened = new Database(defective.path)
+      const reopened = open(defective.path)
       try {
-        const store = new Store(sqliteConnection(reopened), "", false, INSTALL)
-        expect(store.sessionMarkInstall()).toEqual({ status: "off", reason: "defective" })
-        expect(bindSessionMarkOwner({ store, reader: defective.reader, projectID: PROJECT, lifetime: new AbortController().signal }).state()).toEqual({ status: "off", reason: "schema-unavailable" })
-      } finally { reopened.close(true) }
-      // Misuse is a fixed TypeError, never an off state that hides it.
-      for (const bad of [{}, { store: plain.store }, { store: plain.store, reader: plain.reader, projectID: "", lifetime: new AbortController().signal }, { store: plain.store, reader: plain.reader, projectID: PROJECT, lifetime: {} }] as never[])
-        expect(thrown(() => bindSessionMarkOwner(bad))).toMatchObject({ name: "TypeError", message: "Invalid Session mark owner binding" })
+        expect(reopened.store.sessionMarkInstall()).toEqual({ status: "off", reason: "defective" })
+        const spy = loads(reopened.store)
+        expect(bind({ store: reopened.store, reader: defective.reader }).state()).toEqual({ status: "off", reason: "schema-unavailable" })
+        expect(spy).not.toHaveBeenCalled()
+        expect(defective.rows("SELECT sql FROM sqlite_schema WHERE name='session_lifetime_mark'")).toEqual([{ sql: "CREATE TABLE session_lifetime_mark(subject TEXT)" }])
+      } finally { reopened.db.close(true) }
+    })
+
+    test(`a Store is bound once for its whole life, whatever its owner became: a second binding is off and loads nothing, before and after a close, an abort or a refusal${TAG}`, async () => {
+      const w = await world({ bindOwner: false })
+      const spy = spyOn(w.store, "loadSessionFingerprintKey")
+      const first = bind({ store: w.store, reader: w.reader })
+      expect(first.state()).toEqual({ status: "on" })
+      expect(spy).toHaveBeenCalledTimes(1)
+      // A live owner is not replaced, shared or disturbed by a second one.
+      const second = bind({ store: w.store, reader: w.reader })
+      expect(second.state()).toEqual({ status: "off", reason: "already-bound" })
+      expect(spy).toHaveBeenCalledTimes(1)
+      const snapshots = w.reader.snapshots
+      expect([second.author(A, nativeOf(A)), second.record(A, nativeOf(A), "explicit"), second.finish(), second.origin()]).toEqual([undefined, undefined, undefined, undefined])
+      second.close()
+      expect(w.reader.snapshots).toBe(snapshots)
+      expect(first.state()).toEqual({ status: "on" })
+      expect(first.author(A, nativeOf(A))!.author).toBeDefined() // Closing the refused one zeroed nothing of the first's key.
+      // A closed owner is final: it is not replaced by a live one.
+      first.close()
+      expect(first.state()).toEqual({ status: "off", reason: "closed" })
+      expect(bind({ store: w.store, reader: w.reader }).state()).toEqual({ status: "off", reason: "already-bound" })
+      expect(spy).toHaveBeenCalledTimes(1)
+      // An owner that never came on (here: an ended lifetime, an unqualified binding) still used up its Store.
+      for (const refused of [{ lifetime: (() => { const c = new AbortController(); c.abort(); return c.signal })() }, { qualification: undefined }]) {
+        const other = open(w.path)
+        try {
+          const store = other.store, loads = spyOn(store, "loadSessionFingerprintKey")
+          const first = bind({ store, reader: w.reader, ...refused })
+          expect(first.state()).toMatchObject({ status: "off" })
+          expect(bind({ store, reader: w.reader }).state()).toEqual({ status: "off", reason: "already-bound" })
+          expect(loads).not.toHaveBeenCalled()
+        } finally { other.db.close(true) }
+      }
+      expect(w.rows("SELECT 1 FROM session_fingerprint_key").length).toBe(1)
     })
 
     // ---- the writes -----------------------------------------------------------------------------------------------------------------
@@ -359,13 +440,13 @@ for (const version of HOST_VERSIONS) {
     })
 
     test(`closing, or the end of its lifetime, zeroes the key and turns it off for good; a Store write goes on as before${TAG}`, async () => {
-      const w = await world()
+      const w = await world({ bindOwner: false })
       // The array the Store handed over is the one the owner holds: observe it through the real method.
       const loaded: Uint8Array[] = []
       const original = w.store.loadSessionFingerprintKey.bind(w.store)
       spyOn(w.store, "loadSessionFingerprintKey").mockImplementation(() => { const result = original(); if (result.status === "ready") loaded.push(result.key); return result })
       const lifetime = new AbortController()
-      const owner = bindSessionMarkOwner({ store: w.store, reader: w.reader, projectID: PROJECT, lifetime: lifetime.signal })
+      const owner = bind({ store: w.store, reader: w.reader, lifetime: lifetime.signal })
       expect(loaded.length).toBe(1)
       expect(loaded[0]!.some(byte => byte !== 0)).toBe(true)
       expect(owner.author(A, nativeOf(A))!.author).toBeDefined()
@@ -379,12 +460,19 @@ for (const version of HOST_VERSIONS) {
       const written = w.store.record(actor(A), undefined, { kind: "claim", statement: "written after close" }, owner.record(A, nativeOf(A), "explicit"))
       expect(written.kind).toBe("claim")
       expect(w.ledgerMarks(written.id)).toEqual([])
-      // An explicit close does the same.
-      const second = bindSessionMarkOwner({ store: w.store, reader: w.reader, projectID: PROJECT, lifetime: new AbortController().signal })
-      second.close()
-      expect(second.state()).toEqual({ status: "off", reason: "closed" })
-      expect(loaded.length).toBe(2)
-      expect(loaded[1]!.every(byte => byte === 0)).toBe(true)
+      // An explicit close does the same, on a Store of its own (this one is spent).
+      const other = open(w.path)
+      try {
+        const keys: Uint8Array[] = []
+        const load = other.store.loadSessionFingerprintKey.bind(other.store)
+        spyOn(other.store, "loadSessionFingerprintKey").mockImplementation(() => { const result = load(); if (result.status === "ready") keys.push(result.key); return result })
+        const second = bind({ store: other.store, reader: w.reader })
+        expect(keys.length).toBe(1)
+        expect(keys[0]!.some(byte => byte !== 0)).toBe(true)
+        second.close()
+        expect(second.state()).toEqual({ status: "off", reason: "closed" })
+        expect(keys[0]!.every(byte => byte === 0)).toBe(true)
+      } finally { other.db.close(true) }
     })
 
     test(`no slug, key or fingerprint reaches a log, an error, the owner's state or any byte of the Store; the only private rows are in the two private tables${TAG}`, async () => {
@@ -458,4 +546,6 @@ test("the owner binding is qualification only: no source file imports it, nothin
   const owner = readFileSync(join(root, "src", "session-mark-owner.ts"), "utf8")
   expect(owner).not.toMatch(/new Store\(|process\.env|console\.|writeFile|appendFile|\bfetch\(|createHmac|randomBytes/) // It builds no Store, reads no environment, logs nothing and invents no cryptography.
   expect(owner).not.toMatch(/\bglobalThis\b|\bsetTimeout\b|\bsetInterval\b/)
+  // The qualification is the caller's explicit input: the owner imports no host profile and never builds, defaults or looks one up.
+  expect(owner).not.toMatch(/from\s+"[^"]*host-version|import\([^)]*host-version|hostProfile\(/)
 })

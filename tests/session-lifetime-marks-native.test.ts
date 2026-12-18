@@ -129,16 +129,17 @@ test("install is atomic in a caller's transaction, in autocommit and when a defi
   } finally { bare.close(true) }
 })
 
-test("a missing, altered or extra private object makes the Store defective; only a missing one is created, nothing existing is rewritten", () => {
-  const cases: Array<[string, string[], "intact" | "defective"]> = [
-    ["missing update trigger", ["DROP TRIGGER session_lifetime_mark_focus_update"], "intact"],
-    ["missing key table", ["DROP TABLE session_fingerprint_key"], "intact"],
-    ["altered insert trigger", ["DROP TRIGGER session_lifetime_mark_focus_insert", "CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN SELECT 1; END"], "defective"],
-    ["extra trigger under the prefix", ["CREATE TRIGGER session_lifetime_mark_focus_extra AFTER DELETE ON focus BEGIN SELECT 1; END"], "defective"],
-    ["extra index on the mark table", ["CREATE INDEX session_mark_extra ON session_lifetime_mark(session_id)"], "defective"],
-    ["altered mark table", ["ALTER TABLE session_lifetime_mark ADD COLUMN slug TEXT"], "defective"],
+test("a missing, altered or extra private object makes the Store defective, and install leaves it exactly as found: nothing is created, repaired, dropped, deleted or purged", () => {
+  const cases: Array<[string, string[]]> = [
+    ["missing update trigger", ["DROP TRIGGER session_lifetime_mark_focus_update"]],
+    ["missing key table", ["DROP TABLE session_fingerprint_key"]],
+    ["missing mark table", ["DROP TABLE session_lifetime_mark"]],
+    ["altered insert trigger", ["DROP TRIGGER session_lifetime_mark_focus_insert", "CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN SELECT 1; END"]],
+    ["extra trigger under the prefix", ["CREATE TRIGGER session_lifetime_mark_focus_extra AFTER DELETE ON focus BEGIN SELECT 1; END"]],
+    ["extra index on the mark table", ["CREATE INDEX session_mark_extra ON session_lifetime_mark(session_id)"]],
+    ["altered mark table", ["ALTER TABLE session_lifetime_mark ADD COLUMN slug TEXT"]],
   ]
-  for (const [label, statements, repaired] of cases) {
+  for (const [label, statements] of cases) {
     const g = prepared()
     try {
       for (const statement of statements) g.db.exec(statement)
@@ -147,10 +148,11 @@ test("a missing, altered or extra private object makes the Store defective; only
       // Marks are not trusted, a key is not created and nothing is written while the Store is defective.
       expect(ensureSessionFingerprintKey(g.connection), label).toEqual({ status: "off", reason: "schema-unavailable" })
       expect(writeSessionMarks(g.connection, [ledgerMark(record(g), "author")]), label).toEqual({ status: "skipped", reason: "schema-unavailable" })
-      expect(count(g), label).toBe(0)
-      expect(installSessionMarkSchema(g.connection), label).toBe(repaired)
-      if (repaired === "defective") expect(schemaSnapshot(g), label).toEqual(damaged) // Left exactly as found.
-      else expect(inspectSessionMarkSchema(g.connection), label).toBe("intact")
+      if (label !== "missing mark table") expect(count(g), label).toBe(0)
+      const generation = (g.db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+      expect(installSessionMarkSchema(g.connection), label).toBe("defective")
+      expect(schemaSnapshot(g), label).toEqual(damaged) // Left exactly as found.
+      expect((g.db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version, label).toBe(generation) // No DDL ran, not even one that was undone.
     } finally { g.close() }
   }
 })
@@ -165,12 +167,15 @@ test("a connection that already judged the schema intact notices another connect
     other.db.exec("DROP TRIGGER session_lifetime_mark_focus_insert")
     expect(txWrite(f, [focusMark("A")])).toEqual({ status: "skipped", reason: "schema-unavailable" })
     expect(readSessionMark(f.connection, "ledger", seq, "author")).toEqual({ status: "absent" }) // Nothing is trusted while the Store is defective.
-    expect(installSessionMarkSchema(other.connection)).toBe("intact")
+    expect(installSessionMarkSchema(other.connection)).toBe("defective") // Install never repairs it.
+    expect(txWrite(f, [focusMark("A")])).toEqual({ status: "skipped", reason: "schema-unavailable" })
+    other.db.exec(SESSION_MARK_DEFINITIONS.find(definition => definition.name === "session_lifetime_mark_focus_insert")!.sql) // Repair by someone who owns the Store.
     expect(txWrite(f, [focusMark("A")])).toEqual({ status: "written", count: 1 })
+    expect(installSessionMarkSchema(other.connection)).toBe("intact")
   } finally { other.db.close(true); f.close() }
 })
 
-test("creating a missing focus trigger drops every focus mark, because the selection may have changed unseen, and keeps the other marks", () => {
+test("a missing focus trigger is never recreated by install and no mark is purged: the marks, including the ones the trigger would have made untrustworthy, stay as found", () => {
   const f = prepared()
   try {
     select(f, "A")
@@ -182,8 +187,10 @@ test("creating a missing focus trigger drops every focus mark, because the selec
     f.db.exec("DROP TRIGGER session_lifetime_mark_focus_update")
     f.store.select("A", undefined) // An unseen selection change: with no trigger, A's stale mark survives it.
     expect(count(f, "subject='focus'")).toBe(2)
-    expect(installSessionMarkSchema(f.connection)).toBe("intact")
-    expect(marks(f).map(m => `${m.subject}:${m.subject_id}`)).toEqual([`ledger:${seq}`])
+    const before = [marks(f), schemaSnapshot(f)]
+    expect(installSessionMarkSchema(f.connection)).toBe("defective")
+    expect([marks(f), schemaSnapshot(f)]).toEqual(before) // Nothing recreated, nothing deleted. Absence of trust is the verdict, not a purge.
+    expect(count(f, "subject='focus'")).toBe(2)
   } finally { f.close() }
 })
 
@@ -884,10 +891,12 @@ test("a failed install rollback or release is thrown, not reported as defective,
   for (const failing of ["ROLLBACK TO", "RELEASE"]) {
     const f = open()
     try {
-      f.db.exec("CREATE TABLE session_lifetime_mark(subject TEXT, role TEXT)")
-      const before = schemaSnapshot(f)
+      const before = schemaSnapshot(f) // A Store with no private object: the installation creates the tables, then a trigger fails locally.
       f.db.exec("BEGIN IMMEDIATE")
-      const connection = faulty(f, { exec: statement => { if (statement.startsWith(failing)) throw ioFailure() } })
+      const connection = faulty(f, { exec: statement => {
+        if (statement.startsWith("CREATE TRIGGER")) throw Object.assign(new Error("injected"), { code: "SQLITE_ERROR", errno: 1 })
+        if (statement.startsWith(failing)) throw ioFailure()
+      } })
       const thrown = cleanupError(() => installSessionMarkSchema(connection))
       expect(thrown, failing).toBeInstanceOf(SessionMarkCleanupError)
       expect(thrown!.code).toBe("SESSION_MARK_CLEANUP_FAILED")
