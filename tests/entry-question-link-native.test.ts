@@ -499,7 +499,11 @@ describe("what stays as it was, and what is refused of a caller", () => {
     const root = join(import.meta.dir, "..")
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
     const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-    expect(importers("entry-question-link")).toEqual([])
+    // DELIBERATE PIN UPDATE (Action e3d57090, entry route owner): the isolated entry route owner is the one importer, and by TYPES only (the owner method is handed in).
+    // Nothing else imports it, and the route owner is itself imported by no source module (tests/entry-route-owner-native.test.ts).
+    expect(importers("entry-question-link")).toEqual([join("src", "entry-route-owner.ts")])
+    expect(readFileSync(join(root, "src", "entry-route-owner.ts"), "utf8").match(/^import .* from "\.\/entry-question-link\.js"$/m)![0])
+      .toBe('import type { EntryQuestionInput, EntryQuestionLinks } from "./entry-question-link.js"')
     expect(importers("session-lifetime-marks")).not.toContain(join("src", "entry-question-link.ts"))
     expect(readFileSync(join(root, "src", "session-journal.ts"), "utf8")).not.toContain("entry-question-link")
   })
