@@ -8,6 +8,14 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.4 for critic QA `3df72cb9`, concern `0696e570`, finding 1, at `7bb8e39`.
+  - New condition 5: a contrary direct author mark recorded after a generation was issued (`upM` set) withholds family links at X's end and at the target's end, even when the handle is current and the creation time is equal. Historical rows inside the window are still shown.
+  - With K on, target handles are pinned before the first native await and never selected again. With K off, targets are pinned by their own observation, and placement covers only genuine targets.
+  - The K-off link oracle separates read failed, refused and unplaced.
+  - Section 7.2's refused-replacement input reaches every O3 entry.
+  - No access, retention or permission is added.
+
+  The route architect adopts this by reference in ARS-025 (`f2863f3`). Documentation only.
 - Realized the user's decision for O3 in an instance with K off (`7a815ba3`, on question `7b46c5bd`, settling `964e9505`: option A) in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) sections 7.2 and 7.4 and in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s O3 row and L9.
   - Unbound witnessed rows inside the reference's live window are shown with `attribution: null`.
   - The refused-replacement exclusion still applies.
