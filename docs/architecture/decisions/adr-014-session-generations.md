@@ -1362,9 +1362,9 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | F1, F2 | As above | **Allowed** |
 | F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
-| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V43 |
+| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted for integration and the integration holds above are met. Its pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`), which approves the model only |
 | F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling) |
-| F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation; no journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
+| F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation. The isolated projection `cd34e81` passed targeted static review `88bfa069` (confirmed fingerprint key, finish-role lookup, position-free `sep` veto); it still needs the owner's proof of ARS-023 D27 R7 (exact issuance) and the completed-only status and consumer integration (`f520b4c`, ARS-023 B1 condition 2). No journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 
 ## Confirmation
 

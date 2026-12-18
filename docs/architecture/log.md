@@ -8,6 +8,11 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Brought the family composition to its final inputs: design `5b89006` (after `5922dc8a`) and ARS-025 `2c8703d` (after `c48e37a`, which it supersedes for the combined documents: the directed witness return key and DS-004's O3 placement, handoff `61333a48` as corrected by `616cefe8`). Updated the model-gate wording, keeping every active hold:
+  - [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) status and Confirmation, [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s F4 row, [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 9 and the indexes: the pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`) and approves the model only. Integration stays held by ADR-014's holds and until ARS-024 is accepted for integration; nothing approves activation or release;
+  - ADR-014's F6 row and ARS-025 section 3: the isolated projection `cd34e81` passed targeted static review `88bfa069`, and still needs the owner's ARS-023 D27 R7 proof and the completed-only status and consumer integration (`f520b4c`). The F6 hold is unchanged.
+
+  Documentation only; no new grant.
 - Composed the family documentation for integration (Action `e3d57090`) on branch `compose/family-integration-e3d57090`: generation owner `e6be130` (including the I8 settlement), design `5922dc8a` and Dispatch A `e23a403`, all from base `168b104d`. Added [ADR-015](/docs/architecture/decisions/adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md) and [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) to the decision and specification indexes, and noted ADR-015's proposed amendments on the ADR-008, ADR-011 and ADR-012 entries. Reconciled cross-references without changing any rule:
   - ARS-023 and ADR-015 record I8 as settled by ADR-014 at `e6be130`, and their "Depends on" sections link ADR-013, ADR-014, ARS-024 and ARS-025 at their current state;
   - ADR-012 section 6 points to ADR-014 as revised through `e6be130`;

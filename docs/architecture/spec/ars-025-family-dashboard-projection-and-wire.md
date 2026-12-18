@@ -317,10 +317,13 @@ dispatch: null | { outcome: "completed" | "error" | null,
   critic (session `ses_d772a4144ffe4sbhpKSTjQ9VC1`): the equal-tag veto
   holds regardless of the finish's `seq`, because a delayed observation of
   an earlier generation can commit after `openHw`. The isolated projection
-  at `19b344a` (`src/retained-timeline.ts:187`) classifies it through
-  `classifyFresh`, which applies the downgrade, and must give unestablished
-  instead. The corresponding ARS-023 U3 and D27 consumer cases (R1, R7) are
-  corrected by the dispatch architect.
+  at `19b344a` (`src/retained-timeline.ts:187`) classified it through
+  `classifyFresh`, which applies the downgrade. Its successor `cd34e81`
+  uses the position-free `sep` veto and a confirmed fingerprint key
+  (targeted static review `88bfa069`); the owner's R7 proof and the
+  completed-only status and consumer integration (`f520b4c`) are still
+  owed. The ARS-023 U3 and D27 consumer cases are in ARS-023 amendments 4
+  and 5 (R1–R11).
 
 The `parent` and `children` keys of today's body are **removed**. The
 header grid of family links goes. Family navigation is the notes and
@@ -759,7 +762,8 @@ No response states a limit, a raw count or which limit applied.
   of the tables in sections 4 and 7. Both sides test
   against the same files.
 - **Not unblocked here:** activation, F4 and F5 integration (ADR-014 holds;
-  ARS-024 Confirmation), and the separately assigned model-gate run.
+  ARS-024 Confirmation). ARS-024's pure-model gate passed (run `0c56429e`,
+  critic QA `01cf4ea4`); it approves the model only.
 
 ## 10. Example bodies (exact observed wire)
 

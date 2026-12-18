@@ -13,10 +13,10 @@ sections 4 ("Live generations", "Bounds"), 5 (the O2 and O3 rows) and 6,
 and ARS-022 amendment A1's sealed wire (sections 8.1–8.5 and 8.7–8.9),
 which are withdrawn. It keeps A1's page pinning rule (8.6, "Pinning") for
 title states. The pure model passed V1–V36 at `c698c11` (branch
-`test/ars024-pure-model-e3d57090`: 290 tests, 37 mutants caught); V37–V43,
-added by the third delta below, are not yet in the model. Independent
-critic review of this revision and implemented conformance (see
-Confirmation) are still owed. Answers critic QA `d8db8b65` (concerns
+`test/ars024-pure-model-e3d57090`: 290 tests, 37 mutants caught), and
+the pure-model gate V1–V43 passed at `1455dc5` (independent run `0c56429e`; critic QA `01cf4ea4`, approved). That approves the **model only**. Acceptance of this revision
+for integration, implemented conformance (see Confirmation) and ADR-014's
+integration holds are still owed. Answers critic QA `d8db8b65` (concerns
 `1b356114`, `eb77a495`) on ADR-014 `79c8f60`, following `82f14f97`,
 `b5deb003` and `464d24ea`.
 
@@ -1172,12 +1172,15 @@ contract change.
 
 ## Confirmation
 
-**Ready for downstream work.** The pure model passed V1–V36 at `c698c11`.
-Per critic QA `993df373`, these may proceed now: the F1 primitives, F3a's
+**Ready for downstream work.** The pure model passed V1–V36 at `c698c11`,
+and the pure-model gate V1–V43 passed at `1455dc5` (independent run `0c56429e`; critic QA `01cf4ea4`, approved). The approval covers the model only. Per critic QA
+`993df373` and `01cf4ea4`, these may proceed now: the F1 primitives, F3a's
 isolated preparation, F2's V34 fixture correction, the isolated `95b6b3c`
-guard, and an isolated build of section 13 with no route, control or
-release use. Registry, control and route **integration** stay held until
-the model passes V37–V43 and critic review accepts this revision.
+guard, an isolated build of section 13 with no route, control or release
+use, and the F6 match rule in isolation. Registry, control and route
+**integration** stay held: by ADR-014's integration holds and slice table,
+and until this revision is accepted for integration. Nothing here approves
+activation or release.
 
 **Implemented conformance** additionally needs:
 - the F2 conformance above;
