@@ -585,7 +585,12 @@ test("the Store constructor still creates no private object and no production so
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   expect(importers("session-mark-capture")).toEqual([join("src", "store.ts")])
-  expect(importers("session-lifetime-marks")).toEqual([join("src", "session-mark-capture.ts")])
+  // The one other importer is the isolated READ-ONLY reference reader (ARS-024 section 7 inputs): it takes the schema inspection and the table
+  // name, never a writer, a key or a copy, and only the three isolated O2/O3 owner modules import it. Nothing production imports those yet.
+  expect(importers("session-lifetime-marks")).toEqual([join("src", "session-mark-capture.ts"), join("src", "session-reference-marks.ts")])
+  expect(readFileSync(join(root, "src/session-reference-marks.ts"), "utf8")).toMatch(/import \{ inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE \} from "\.\/session-lifetime-marks\.js"/)
+  expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
+  for (const isolated of ["session-reference-controls", "session-reference-ties", "session-witness-access"]) expect(importers(isolated)).toEqual([])
   // The callers outside the Store pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "collaboration.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)

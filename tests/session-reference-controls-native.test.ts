@@ -1,0 +1,141 @@
+import { expect, test } from "bun:test"
+import { createReporterControls, type ReporterCandidate } from "../src/session-reference-controls.js"
+import { createSessionReferenceTies } from "../src/session-reference-ties.js"
+import { actor, authorOf, finishData, lifetime, openWorld, startData, type World } from "./helpers/reference-world.js"
+
+// Fresh Plan-reporter controls (ARS-024 section 9, rules 2 and 5, V22-V27b): a reporter is judged on its OWN fresh admission in the answer that
+// releases the control, from its own marks, and never through the viewer's issued reference. Real Store, real registry, real `session-window`.
+
+const T = "ses_t", V = "ses_v"
+const claim = { kind: "claim", statement: "a report" } as const
+const report = (f: World, session: string, who: ReturnType<typeof lifetime>) => {
+  const action = f.store.create("Plan Action", "goal", actor("ses_creator"))
+  return f.store.record(actor(session), { action_id: action.id }, claim, { author: authorOf(who), provenance: "explicit" })
+}
+const noise = (f: World, session: string, who: ReturnType<typeof lifetime>) => f.store.record(actor(session), undefined, claim, { author: authorOf(who), provenance: "explicit" })
+const candidate = (f: World, session: string, created: number, cur: ReturnType<typeof lifetime> | null, record: { id: string }, extra: Partial<ReporterCandidate> = {}): ReporterCandidate =>
+  ({ read: f.read(session, created, cur), seq: f.seqOf(record.id), eligible: true, ...extra })
+const decide = (f: World, candidates: ReporterCandidate[]) => createReporterControls({ db: f.connection, registry: f.registry }).decide({ candidates, hPost: f.boundary() })
+
+test("a reporter whose own direct author mark equals its fresh fingerprint is released with ITS OWN generation handle, with no earlier handle needed", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A)
+    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const [decision] = controls.decide({ candidates: [candidate(f, T, 100, A, r)], hPost: f.boundary() })
+    expect(decision).toMatchObject({ kind: "decided", id: T, g: 0 })
+    expect(controls.release(decision!)).toBe("released")
+    if (decision!.kind !== "decided") throw new Error("unreachable")
+    expect(f.registry.resolve(decision!.handle)).toMatchObject({ id: T, g: 0, state: "current" })
+  } finally { f.close() }
+})
+
+test("a reporter never inherits the viewer's reference, and its admission never widens or changes the viewer's window", () => {
+  const f = openWorld()
+  try {
+    const VA = lifetime(V, "slug-a", 100), VB = lifetime(V, "slug-b", 200), A = lifetime(T, "slug-a", 100)
+    const x = f.store.create("X", "goal", actor("ses_creator"))
+    f.store.record(actor(V), { action_id: x.id }, claim, { author: authorOf(VA), provenance: "explicit" })
+    const viewerOld = f.handleOf(f.issue(V, 100, VA))
+    f.issue(V, 200, VB) // The viewer's lifetime was replaced: its old handle is superseded and serves only its own window.
+    const r = report(f, T, A)
+    const ties = createSessionReferenceTies({ db: f.connection, registry: f.registry, history: f.store.engineeringHistory })
+    const before = JSON.stringify(ties.list({ handle: viewerOld }))
+    const sizeBefore = f.registry.size()
+    const [decision] = decide(f, [candidate(f, T, 100, A, r)])
+    expect(decision!.kind).toBe("decided")
+    // Only the reporter's own generation was added; the viewer's reference answers byte for byte as before.
+    expect(f.registry.size()).toEqual({ ids: sizeBefore.ids + 1, generations: sizeBefore.generations + 1 })
+    expect(JSON.stringify(ties.list({ handle: viewerOld }))).toBe(before)
+    expect(f.registry.resolve(viewerOld)).toMatchObject({ id: V, state: "superseded" })
+  } finally { f.close() }
+})
+
+test("a mark of another lifetime, a recurrence, a copied mark and an ineligible record withhold the control", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100), B = lifetime(T, "slug-b", 200)
+    // Different: r was written by A, and the fresh read is B.
+    const r = report(f, T, A)
+    f.issue(T, 100, A)
+    expect(decide(f, [candidate(f, T, 200, B, r)])[0]).toEqual({ kind: "withheld", reason: "not-matched" })
+    // Recurrence A -> B -> A: B writes, then A returns. The same record now classifies unestablished: never matched.
+    noise(f, T, B)
+    expect(decide(f, [candidate(f, T, 100, A, r)])[0]).toEqual({ kind: "withheld", reason: "not-matched" })
+
+    // A copied mark never counts: a finish copies its start's author mark, and is not a direct author mark.
+    const U = "ses_u", UA = lifetime(U, "slug-a", 100)
+    const x = f.store.create("X", "goal", actor("ses_creator"))
+    f.store.select(U, { action_id: x.id }, { author: authorOf(UA) })
+    f.store.startObservation(actor(U), startData("c1"), { author: authorOf(UA) })
+    const finished = f.store.finishObservation(actor(U), finishData("c1"), true, true, { copy: true })!
+    expect(decide(f, [candidate(f, U, 100, UA, finished)])[0]).toEqual({ kind: "withheld", reason: "no-direct-author-mark" })
+
+    const W = "ses_w", WA = lifetime(W, "slug-a", 100)
+    const rw = report(f, W, WA)
+    expect(decide(f, [candidate(f, W, 100, WA, rw, { eligible: false })])[0]).toEqual({ kind: "withheld", reason: "record-ineligible" })
+  } finally { f.close() }
+})
+
+test("only T1, T2 and T4 release: an unverified lifetime (T3), a stale read (T7) and a record with no mark withhold, and nothing is issued for them as a control", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A)
+    // A first issuance with no fingerprint gives a generation with no baseline: the next read is `unverified`, so T3.
+    f.issue(T, 100, null)
+    expect(decide(f, [candidate(f, T, 100, A, r)])[0]).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+    // T7: a lookup that disagrees with the native creation time makes the native record stale against the snapshot.
+    const X = "ses_x", XA = lifetime(X, "slug-a", 100)
+    const rx = report(f, X, XA)
+    const stale: ReporterCandidate = { read: f.read(X, 100, null, "mismatch"), seq: f.seqOf(rx.id), eligible: true }
+    expect(decide(f, [stale])[0]).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+    // No mark at all (written before tracking): nothing supports a control.
+    const Y = "ses_y", YA = lifetime(Y, "slug-a", 100)
+    const action = f.store.create("Legacy", "goal", actor("ses_creator"))
+    const legacy = f.store.record(actor(Y), { action_id: action.id }, claim)
+    expect(decide(f, [candidate(f, Y, 100, YA, legacy)])[0]).toEqual({ kind: "withheld", reason: "no-direct-author-mark" })
+  } finally { f.close() }
+})
+
+test("the final supersession guard: a control decided for a generation that is no longer its Session's last is withheld at the release", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100), B = lifetime(T, "slug-b", 200)
+    const r = report(f, T, A)
+    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const [decision] = controls.decide({ candidates: [candidate(f, T, 100, A, r)], hPost: f.boundary() })
+    expect(decision!.kind).toBe("decided")
+    expect(controls.release(decision!)).toBe("released")
+    // Another answer observes the replacement before this one releases: T4 supersedes the decided generation.
+    expect(f.issue(T, 200, B)).toMatchObject({ kind: "issued", transition: "T4" })
+    expect(controls.release(decision!)).toBe("withheld")
+    expect(controls.release({ kind: "withheld", reason: "not-matched" })).toBe("withheld")
+  } finally { f.close() }
+})
+
+test("one answer decides every reporter on its own: one released, one withheld, in order", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100), UA = lifetime("ses_u", "slug-a", 100), UB = lifetime("ses_u", "slug-b", 200)
+    const good = report(f, T, A), other = report(f, "ses_u", UA)
+    const out = decide(f, [candidate(f, T, 100, A, good), candidate(f, "ses_u", 200, UB, other)])
+    expect(out.map(d => d.kind)).toEqual(["decided", "withheld"])
+    expect(out[1]).toEqual({ kind: "withheld", reason: "not-matched" })
+    expect(decide(f, [])).toEqual([])
+  } finally { f.close() }
+})
+
+test("an answer that cannot be issued (conflicting reads of one Session, or an ended owner lifetime) withholds every control", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A)
+    const conflicting = decide(f, [candidate(f, T, 100, A, r), candidate(f, T, 999, A, r)])
+    expect(conflicting).toEqual([{ kind: "withheld", reason: "answer-unavailable" }, { kind: "withheld", reason: "answer-unavailable" }])
+    const next = candidate(f, T, 100, A, r)
+    f.abort.abort()
+    expect(decide(f, [next])).toEqual([{ kind: "withheld", reason: "answer-unavailable" }])
+  } finally { f.close() }
+})

@@ -2,6 +2,7 @@ import { statSync } from "node:fs"
 import type { LedgerInsertObserver, LedgerInsertReport, LedgerWitnessPort, Store } from "./store.js"
 import type { SessionTimeline, SessionTimelinePosition } from "./engineering-history.js"
 import type { RecordKind } from "./model.js"
+import type { WitnessBinding } from "./session-window.js"
 
 /**
  * Private committed-writer witness (ADR-005, section A).
@@ -19,8 +20,13 @@ import type { RecordKind } from "./model.js"
  */
 export const WITNESS_LIMITS = Object.freeze({ admittedRows: 50000 })
 
-/** `kind` is the kind its INSERT reported, kept so the whole verified prefix can be compared against the stored column. */
-export type AdmittedRow = Readonly<{ id: string; seq: number; kind: RecordKind; sha256: string }>
+/**
+ * `kind` is the kind its INSERT reported, kept so the whole verified prefix can be compared against the stored column.
+ * `binding` is the `{ id, g }` of the generation the owner bound this write to (ARS-024 section 5, ADR-014 rule 3.1): present only when the
+ * caller passed one to `bound`, and null otherwise (a write made without a binding, or one that took T3, T6 or T7). It is owner state, never
+ * output; the owner's O3 access module reads it through `admittedRows` to classify rows under a reference.
+ */
+export type AdmittedRow = Readonly<{ id: string; seq: number; kind: RecordKind; sha256: string; binding?: WitnessBinding | null }>
 type FileIdentity = Readonly<{ device: bigint; inode: bigint }>
 /** The physical database this witness began on. The `location` path is a name
  * used only to re-read the file identities; it is never trusted as one. */
@@ -42,7 +48,13 @@ export function sameIncarnationFiles(incarnation: WitnessIncarnation): boolean {
 const isThenable = (value: unknown): boolean => !!value && (typeof value === "object" || typeof value === "function")
   && typeof (value as { then?: unknown }).then === "function"
 
-type Binding = { session: string; candidates: LedgerInsertReport[] }
+/** A binding is accepted only for the Session the write is bound to, with a non-negative integer generation index. */
+function validBinding(session: string, generation: WitnessBinding | null | undefined): WitnessBinding | null {
+  if (!generation || generation.id !== session || !Number.isSafeInteger(generation.g) || generation.g < 0) return null
+  return Object.freeze({ id: generation.id, g: generation.g })
+}
+
+type Binding = { session: string; candidates: LedgerInsertReport[]; generation: WitnessBinding | null }
 
 export class SessionWitness implements LedgerInsertObserver {
   private current: WitnessState = "active"
@@ -85,11 +97,16 @@ export class SessionWitness implements LedgerInsertObserver {
    * inserts for that same Session are candidates; once the call returns or throws
    * (no yield in between) they are confirmed against the committed ledger. The
    * result, exception and ledger bytes are exactly those of `write` alone.
+   *
+   * `generation` is the `{ id, g }` the owner's `issue` returned for this write's author on T1, T2 or T4 (ARS-024 section 5); every row the
+   * write admits carries it. Omitted, or null (T3, T6, T7), the rows are UNBOUND, exactly as before this parameter existed: an unbound row
+   * never inherits a generation by ID. It must name the Session the write is bound to; any other value is refused as a bug of the caller
+   * and the rows are written unbound.
    */
-  bound<T>(sessionID: string, write: () => T): T {
+  bound<T>(sessionID: string, write: () => T, generation?: WitnessBinding | null): T {
     if (this.current !== "active") return write()
     if (this.binding) { this.invalidate("nested-binding"); return write() }
-    const binding: Binding = { session: sessionID, candidates: [] }
+    const binding: Binding = { session: sessionID, candidates: [], generation: validBinding(sessionID, generation) }
     this.binding = binding
     let returned = false, value: T | undefined, failure: unknown
     try { value = write(); returned = true } catch (error) { failure = error }
@@ -99,12 +116,24 @@ export class SessionWitness implements LedgerInsertObserver {
     throw failure
   }
 
-  /** Closed owner facts for one Session, or why they are unavailable. Synchronous, read-only. */
-  timeline(sessionID: string, page: { after?: SessionTimelinePosition; limit?: number } = {}): SessionTimeline {
+  /**
+   * Closed owner facts for one Session, or why they are unavailable. Synchronous, read-only.
+   *
+   * `select` keeps only the admitted rows it accepts (the owner's O3 classification under a reference); every kept row is still verified
+   * against the committed ledger and the incarnation exactly as a full read verifies it. The continuation's `consumed` digest then covers
+   * the SELECTED range, so a selection that changes between pages reads as a revised range.
+   */
+  timeline(sessionID: string, page: { after?: SessionTimelinePosition; limit?: number } = {}, select?: (row: AdmittedRow) => boolean): SessionTimeline {
     if (this.current !== "active" || !this.incarnation) return { status: "unavailable", reason: this.current === "disposed" ? "disposed" : "invalidated" }
+    const rows = this.admitted.get(sessionID) ?? []
     return this.store.engineeringHistory.sessionTimeline({
-      session_id: sessionID, admitted: this.admitted.get(sessionID) ?? [], incarnation: this.incarnation, ...page,
+      session_id: sessionID, admitted: select ? rows.filter(select) : rows, incarnation: this.incarnation, ...page,
     })
+  }
+
+  /** The verified-at-admission rows of one Session, in admission order, as read-only copies. Empty unless active. */
+  admittedRows(sessionID: string): readonly AdmittedRow[] {
+    return this.current === "active" ? Object.freeze((this.admitted.get(sessionID) ?? []).map(row => Object.freeze({ ...row }))) : []
   }
 
   /** Sessions with admitted rows, in the order their first row was admitted. Empty unless active. */
@@ -157,14 +186,14 @@ export class SessionWitness implements LedgerInsertObserver {
       // A caller the owner does not control holds a transaction: nothing here is committed yet.
       if (this.port!.inTransaction()) return this.invalidate("open-transaction")
       // Returned normally: a row absent after the outermost transaction ended was rolled back.
-      for (const report of binding.candidates) if (!this.confirm(report)) return
+      for (const report of binding.candidates) if (!this.confirm(report, binding)) return
     } catch {
       this.invalidate("settle-failed")
     }
   }
 
   /** Confirm one candidate after the outermost transaction ended; false once invalidated. */
-  private confirm(report: LedgerInsertReport): boolean {
+  private confirm(report: LedgerInsertReport, binding: Binding): boolean {
     const stored = this.port!.readBack(report.seq, report.id)
     if (stored.state === "absent") return true // Rolled back: discard.
     if (stored.state === "elsewhere") { this.invalidate("rowid-mismatch"); return false }
@@ -178,7 +207,7 @@ export class SessionWitness implements LedgerInsertObserver {
     if (this.admittedCount >= WITNESS_LIMITS.admittedRows) return true
     let rows = this.admitted.get(report.session_id)
     if (!rows) this.admitted.set(report.session_id, rows = [])
-    rows.push({ id: report.id, seq: report.seq, kind: report.kind, sha256: report.sha256 })
+    rows.push({ id: report.id, seq: report.seq, kind: report.kind, sha256: report.sha256, binding: binding.generation })
     this.admittedCount++
     return true
   }
