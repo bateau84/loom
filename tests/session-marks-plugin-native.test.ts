@@ -165,6 +165,42 @@ const lookupCounter = () => {
   return { n, wrap: (reader: SharedReader): SharedReader => ({ ...reader, readLookup: (request, project) => { n[request.kind] = (n[request.kind] ?? 0) + 1; return reader.readLookup(request, project) } }) }
 }
 
+/**
+ * ARS-024 I5 / OC-003 from the caller's side: what in a returned value would disclose the private evidence. The value is inspected in THREE forms, because each hides what the
+ * others show (review 379a0bf5: a regex over the serialized envelope cannot see a generation inside the JSON `content`, whose quotes are escaped there, and it never looked for a binding):
+ *   - the ENVELOPE as returned (its own keys and string values, `content` taken as an opaque string);
+ *   - the DECODED `content` (parsed JSON, every key at any depth, so a field named `g` or `binding` is found by name, not by pattern);
+ *   - the SERIALIZED envelope (a host that stringifies it), with the escaped key forms.
+ * A finding is a key that only the private evidence uses, a quoted key of one in any text, or a secret value (key, fingerprint, key ID, handle) in any string.
+ */
+const PRIVATE_KEYS: ReadonlySet<string> = new Set(["g", "binding", "startObs", "hPre", "hPost", "lastObs", "obs", "fp", "keyId", "key_id", "handle"])
+const QUOTED_PRIVATE_KEY = /\\*"(?:g|binding|startObs|hPre|hPost|lastObs|keyId|key_id)\\*"\s*:/
+function leaksIn(value: unknown, secrets: readonly string[], where: string): string[] {
+  const found: string[] = []
+  const visit = (item: unknown, path: string): void => {
+    if (typeof item === "string") {
+      for (const secret of secrets) if (secret.length > 0 && item.includes(secret)) found.push(`${path}: a secret value`)
+      if (QUOTED_PRIVATE_KEY.test(item)) found.push(`${path}: a quoted private key in text`)
+      return
+    }
+    if (Array.isArray(item)) { item.forEach((entry, index) => visit(entry, `${path}[${index}]`)); return }
+    if (item !== null && typeof item === "object") for (const [key, entry] of Object.entries(item)) { if (PRIVATE_KEYS.has(key)) found.push(`${path}.${key}: a private key`); visit(entry, `${path}.${key}`) }
+  }
+  visit(value, where)
+  return found
+}
+/** The decoded `content` of a tool return, or undefined when it is not JSON (a Markdown view). */
+const decodedContent = (envelope: unknown): unknown => {
+  const content = envelope !== null && typeof envelope === "object" ? (envelope as { content?: unknown }).content : undefined
+  if (typeof content !== "string") return undefined
+  try { return JSON.parse(content) } catch { return undefined }
+}
+const scanProduct = (envelope: unknown, secrets: readonly string[], where: string): string[] => [
+  ...leaksIn(envelope, secrets, `${where} envelope`),
+  ...leaksIn(decodedContent(envelope), secrets, `${where} decoded`),
+  ...leaksIn(JSON.stringify(envelope), secrets, `${where} serialized`),
+]
+
 // ---- always runs: the release gate and the shape of the seams ----------------------------------------------------------------------
 
 describe("the packaged composition is off, and the seams exist only for a qualified composition", () => {
@@ -635,31 +671,33 @@ suite(`F5 capture wiring through the real core: one shared registry and bridge, 
   }
 
   // ---- C9: what a caller can actually see ----
-  test("C9 the serialized product: no key, fingerprint, handle, observation number, generation or binding appears in any Loom tool response, error, hook result, warning or ledger row", async () => {
+  test("C9 the product's returns: the envelope, the DECODED content and the serialized form of every Loom tool call, error and hook result, and the ledger rows decoded, carry no key, fingerprint, key ID, handle, observation number, generation or binding", async () => {
     const warnings: string[] = []
     const spies = (["log", "warn", "error", "info", "debug"] as const).map(name => { const original = console[name]; console[name] = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")) }; return () => { console[name] = original } })
     const handles: string[] = []
-    const seen: string[] = []
+    const returned: Array<{ call: string; envelope: unknown }> = []
+    const failures: string[] = []
     try {
       const w = await build()
       w.native()
       const registry = seam(w).sessionRegistry, issue = registry.issueAnswer
       registry.issueAnswer = input => { const out = issue(input); if (out.kind === "issued") for (const o of out.byId.values()) if (o.kind === "issued") handles.push(o.handle); return out }
       const tool = async (name: string, input: unknown, session = "ses_x") => {
+        const label = `${name}:${(input as { operation?: string }).operation ?? "-"}#${returned.length + failures.length}`
         try {
-          const out = await w.f.tools.get(name).execute(input, { sessionID: session, agent: "author", messageID: "message", id: "tool-call", signal: new AbortController().signal })
-          seen.push(JSON.stringify(out)) // the whole returned value, exactly as a host would serialize it
-          return out.content ? JSON.parse(out.content) : undefined
-        } catch (error) { seen.push("THROWN " + String((error as Error)?.message)); return undefined }
+          const envelope = await w.f.tools.get(name).execute(input, { sessionID: session, agent: "author", messageID: "message", id: "tool-call", signal: new AbortController().signal })
+          returned.push({ call: label, envelope }) // exactly what the host receives, not re-serialized first
+          return decodedContent(envelope) as { result: { id: string } } | undefined
+        } catch (error) { failures.push(`${label} THROWN ${String((error as Error)?.message)}`); return undefined }
       }
       const action = await tool("action", { operation: "create", title: "A", goal: "G" })
-      const actionID = action.result.id as string
+      const actionID = action!.result.id
       await tool("plan", { operation: "save", action_id: actionID, expected_revision: 0, nodes: [{ id: "n1", kind: "task", title: "T" }] })
       await tool("context", { action_id: actionID, node_id: "n1" })
       await tool("record", { operation: "add", kind: "result", statement: "explicit", action_id: actionID })
       await tool("record", { operation: "add", kind: "result", statement: "implicit" })
       const asked = await tool("record", { operation: "ask", question: "Which policy?", to_agent: "researcher", blocking: false })
-      await tool("record", { operation: "answer", question_id: asked.result.id, answer: "LRU" }, "ses_o2")
+      await tool("record", { operation: "answer", question_id: asked!.result.id, answer: "LRU" }, "ses_o2")
       await tool("record", { operation: "query", session_only: true })
       await tool("record", { operation: "query", view: "full_thread", action_id: actionID })
       // The failing paths a caller can reach: invalid input, a stale Plan revision, an unknown question.
@@ -668,21 +706,65 @@ suite(`F5 capture wiring through the real core: one shared registry and bridge, 
       await tool("record", { operation: "answer", question_id: "00000000-0000-4000-8000-000000000000", answer: "x" }, "ses_o2")
       for (const [phase, event] of [["execute.before", call("ses_x", "c1")], ["execute.after", { ...call("ses_x", "c1"), status: "completed", result: { content: "done" } }],
         ["execute.before", subagent("k1")], ["execute.after", { ...subagent("k1"), ...completed }], ["execute.after", { ...call("ses_x", "orphan"), status: "completed", result: { content: "done" } }]] as const)
-        seen.push("HOOK " + JSON.stringify((await w.f.hooks.get(phase)(event)) ?? null))
+        returned.push({ call: `hook ${phase}`, envelope: (await w.f.hooks.get(phase)(event)) ?? null })
       const key = w.key()!
       const keyIDs = w.rows("SELECT DISTINCT hex(key_id) AS id FROM session_lifetime_mark WHERE key_id IS NOT NULL").map(row => String(row.id))
-      const ledger = w.rows("SELECT data FROM ledger").map(row => String(row.data)).join("\n")
+      const ledger = w.rows("SELECT seq, data FROM ledger ORDER BY seq").map(row => ({ call: `ledger row ${row.seq}`, envelope: JSON.parse(String(row.data)) as unknown }))
       const secrets = [key.toString("hex"), key.toString("hex").toUpperCase(), key.toString("base64"), expected(key, "ses_x"), expected(key, "ses_x").toLowerCase(), expected(key, "ses_c"), expected(key, "ses_c").toLowerCase(),
         ...keyIDs, ...keyIDs.map(id => id.toLowerCase()), ...handles]
-      // Non-vacuity: the flow really stored marks and issued handles, so there was something to leak.
+      // Non-vacuity: the flow stored marks, issued handles, and returned JSON that really decodes, so each of the three forms had something to be checked on.
       expect(handles.length).toBeGreaterThan(3)
       expect(keyIDs.length).toBeGreaterThan(0)
       expect(w.rows("SELECT count(*) AS n FROM session_lifetime_mark")[0]!.n).toBeGreaterThan(5)
-      expect(seen.length).toBeGreaterThan(14)
-      const visible = [...seen, ...warnings, ...w.reports, ledger].join("\n")
-      for (const secret of secrets) expect(visible).not.toContain(secret)
-      expect(visible).not.toMatch(/startObs|hPre\b|hPost\b|"g":\s*\d/)
+      expect(returned.filter(entry => decodedContent(entry.envelope) !== undefined).length).toBeGreaterThanOrEqual(8)
+      expect(returned.filter(entry => entry.call.startsWith("hook")).length).toBe(5)
+      expect(failures.length).toBeGreaterThan(1)
+      const problems = [
+        ...returned.flatMap(entry => scanProduct(entry.envelope, secrets, entry.call)),
+        ...ledger.flatMap(entry => leaksIn(entry.envelope, secrets, entry.call)),
+        ...failures.flatMap((text, index) => leaksIn(text, secrets, `failure ${index}`)),
+        ...warnings.flatMap((text, index) => leaksIn(text, secrets, `console ${index}`)),
+        ...w.reports.flatMap((text, index) => leaksIn(text, secrets, `report ${index}`)),
+      ]
+      expect(problems).toEqual([])
+      expect(/startObs|hPre\b|hPost\b/.test([...failures, ...warnings, ...w.reports, JSON.stringify(returned)].join("\n"))).toBe(false)
     } finally { for (const restore of spies) restore() }
+  })
+})
+
+// ---- always runs: the C9 scanner can fail, on each private field alone and in each of its three forms ------------------------------------------
+
+describe("C9 the leak scanner fails on a generation alone and on a binding alone, in the envelope, in the decoded content and in the serialized form", () => {
+  const secrets = ["feedbeef".repeat(8)]
+  const clean = { content: JSON.stringify({ result: { id: "a", title: "T" }, warnings: [] }) }
+  const generationOnly = { content: JSON.stringify({ result: { id: "a" }, g: 0 }) }
+  const bindingOnly = { content: JSON.stringify({ result: { id: "a" }, binding: { id: "ses_x" } }) }
+  const nestedGeneration = { content: JSON.stringify({ result: { items: [{ id: "a", meta: { g: 3 } }] } }) }
+
+  test("a clean return gives no finding", () => { expect(scanProduct(clean, secrets, "clean")).toEqual([]) })
+
+  test("a generation alone in the DECODED content is found by key, and so is a binding alone, at any depth", () => {
+    expect(leaksIn(decodedContent(generationOnly), secrets, "d")).toEqual(["d.g: a private key"])
+    expect(leaksIn(decodedContent(bindingOnly), secrets, "d")).toEqual(["d.binding: a private key"])
+    expect(leaksIn(decodedContent(nestedGeneration), secrets, "d")).toEqual(["d.result.items[0].meta.g: a private key"])
+  })
+
+  test("a generation alone or a binding alone in the ENVELOPE (beside the content, not inside it) is found", () => {
+    expect(leaksIn({ ...clean, metadata: { g: 2 } }, secrets, "e")).toEqual(["e.metadata.g: a private key"])
+    expect(leaksIn({ ...clean, binding: { id: "ses_x" } }, secrets, "e")).toEqual(["e.binding: a private key"])
+  })
+
+  test("the SERIALIZED envelope shows the escaped form, which the review's pattern could not see: the scanner finds it, the old pattern does not", () => {
+    const serialized = JSON.stringify(generationOnly)
+    expect(/"g":\s*\d/.test(serialized)).toBe(false) // the pattern the first C9 test used: blind, because the content's quotes are escaped here
+    expect(leaksIn(serialized, secrets, "s")).toEqual(["s: a quoted private key in text"])
+    expect(leaksIn(JSON.stringify(bindingOnly), secrets, "s")).toEqual(["s: a quoted private key in text"])
+  })
+
+  test("scanProduct reports a generation alone and a binding alone from all three forms of one return, and a secret value in any string", () => {
+    expect(scanProduct(generationOnly, secrets, "p").length).toBe(3) // content text, decoded key, serialized text
+    expect(scanProduct(bindingOnly, secrets, "p").length).toBe(3)
+    expect(scanProduct({ content: JSON.stringify({ result: { note: `x ${secrets[0]} y` } }) }, secrets, "p").length).toBe(3)
   })
 })
 
