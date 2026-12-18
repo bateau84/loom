@@ -509,11 +509,11 @@ test("the catalog headers are the only route to data: the page never calls the l
 const headingsOf = (tab: Tab) => tab.dom.get("journal").children.filter(node => node.tag === "h2").map(node => node.textContent)
 const ownTime = (iso: string) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(iso))
 const dayOf = (iso: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date(iso))
-// ADR-007 section 5's fixed coverage note, whose last three sentences are ADR-008's passage, as the decision words them.
+// ADR-007 section 5's fixed coverage note, whose last four sentences are the fixed Dispatch passage of DS-004 "Isolated Part A".
 const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
   "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
   "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
-  "Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session."
+  "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
 
 /**
  * A crafted answer for the Session the page asked about (the page's own wire checks are under test). It is the fallback form

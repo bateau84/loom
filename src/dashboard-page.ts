@@ -1073,6 +1073,10 @@ function entryLink(text, link, key, name) {
 }
 
 const linkText = link => KINDS.get(link.kind)[0] + " · " + stamp.format(new Date(link.at))
+// DS-004 "Isolated Part A": the Timeline row of a retained start whose tool is exactly "subagent" (no other spelling) says it is a dispatch
+// attempt that started. Only the row's label changes. A finish, an entry's detail and its links keep the kind's own name, and nothing
+// is joined to another entry, inferred or added: only a retained fact carries a tool, so a witnessed fact is never relabelled.
+const rowName = fact => fact.kind === "tool-started" && fact.tool === "subagent" ? "Tool call · Dispatch started" : KINDS.get(fact.kind)[0]
 const inline = (parent, label, value) => { parent.appendChild(make("span", "", label)); parent.appendChild(make("bdi", "", value)); return parent }
 
 // What the list says of one entry beyond its kind and agent, from the closed keys of its kind: the tool, skill or lens, the
@@ -1165,7 +1169,7 @@ function renderFacts(from) {
       el.journal.appendChild(title)
       el.journal.appendChild(list)
     }
-    const [name, basis] = KINDS.get(fact.kind)
+    const basis = KINDS.get(fact.kind)[1]
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
     const time = document.createElement("time")
@@ -1176,7 +1180,7 @@ function renderFacts(from) {
     const kind = document.createElement("span")
     kind.className = "kind"
     kind.setAttribute("id", "ek-" + index)
-    kind.textContent = name
+    kind.textContent = rowName(fact)
     const by = make("p", "by")
     by.appendChild(make("bdi", "actor", fact.agent))
     by.appendChild(kind)
@@ -2517,12 +2521,12 @@ void loadList(current, "", false)
 const mark = `<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stroke="#a8d6bc" stroke-width="5" d="M4 4v21q0 10 10 10h21M13 4v19q0 3 4 3h18M22 4v13h13"/><path fill="none" stroke="#edaf77" stroke-width="5" d="M4 9h21q7 0 7 8v19M22 23v13M13 29v7"/></svg>`
 
 const scope = "Sessions from the OpenCode instance serving this page; other open instances aren't included."
-// ADR-007 section 5: the one fixed coverage note, identical for every Session. Its last three sentences are ADR-008's accepted passage,
-// verbatim: the site shows no dispatch prompt, no subagent return and no assignment binding.
+// ADR-007 section 5: the one fixed coverage note, identical for every Session. Its last four sentences are DS-004 "Isolated Part A"'s fixed
+// passage: no dispatch prompt, no subagent return, no link from a call to a child Session, and what a host status does not say.
 const coverage = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
   "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
   "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
-  "Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session."
+  "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
 // ADR-007: for a Session that is no longer in this site's scope, only what this instance itself recorded is shown. No reason is named.
 const fallback = "Showing only what this OpenCode instance itself recorded for this Session."
 // ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.

@@ -26,6 +26,16 @@ function call(site: WitnessedJournal, session: string, agent: string, id: string
   const finished = at(iso(time + 1), () => observer.after({ ...event, status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
   return { started: started!, finished: finished! }
 }
+/** DS-004 "Isolated Part A": the fixed end of the coverage note, identical for every Session. */
+const DISPATCH_COVERAGE = "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
+const DISPATCH_START = "Tool call · Dispatch started"
+const observerOf = (site: WitnessedJournal) => { if (!observers.has(site)) observers.set(site, new Observer(site.store)); return observers.get(site)! }
+const hostEvent = (session: string, agent: string, id: string, tool: string) => ({ sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } })
+/** Only the host's start of a call, as the real observer records it; `finish` records only its end. Each takes the recorded time in seconds. */
+const begin = (site: WitnessedJournal, session: string, agent: string, id: string, tool: string, time: number) =>
+  at(iso(time), () => observerOf(site).before(hostEvent(session, agent, id, tool) as never))
+const finish = (site: WitnessedJournal, session: string, agent: string, id: string, tool: string, time: number, status: "completed" | "error" = "completed") =>
+  at(iso(time), () => observerOf(site).after({ ...hostEvent(session, agent, id, tool), status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
 const claim = (site: WitnessedJournal, session: string, time: number, statement: string, agent = "coder", kind: "claim" | "result" | "concern" = "claim") =>
   at(iso(time), () => site.store.record(actor(session, agent), undefined, { kind, statement }))
 const classify = (site: WitnessedJournal, id: string) => site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
@@ -374,8 +384,8 @@ test("24 the coverage note, with ADR-008's passage verbatim, is the same for eve
     notes.push(noteOf())
     expect(tab.dom.visible("scope-note")).toBe(true)
     expect(new Set(notes).size).toBe(1)
-    expect(notes[0]).toContain("Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session.")
-    expect(notes[0]).toBe("Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session.")
+    expect(notes[0]).toContain(DISPATCH_COVERAGE)
+    expect(notes[0]).toBe("Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " + DISPATCH_COVERAGE)
     expect(tab.dom.text("view-session")).not.toMatch(/OpenCode instance recorded and could verify/)
   })
 })
@@ -895,3 +905,89 @@ for (const width of [1280, 320]) {
     }, { plans: true })
   })
 }
+
+// DS-004 "Isolated Part A", existing wire only: a retained `tool-started` fact whose tool is exactly `subagent` is relabelled in its own row at
+// its own place. Nothing is paired, inferred or added: a finish keeps its own words and status, an unfinished or unmatched call says nothing
+// more, and entry details, other tools, other spellings and the wire stay as they were.
+test("a retained subagent start reads Tool call · Dispatch started in place; finishes, other tools, other spellings, orphans and unfinished starts keep their own words", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    begin(site, "ses_0", "coder", "bash1", "bash", 0); finish(site, "ses_0", "coder", "bash1", "bash", 1)
+    for (const [id, time, status] of [["d1", 10, "completed"], ["d2", 20, "completed"], ["d3", 30, "error"]] as const) { // Repeated and failed attempts stay distinct.
+      begin(site, "ses_0", "general", id, "subagent", time); finish(site, "ses_0", "general", id, "subagent", time + 1, status)
+    }
+    begin(site, "ses_0", "general", "d4", "subagent", 40)      // Started and never finished.
+    finish(site, "ses_0", "general", "orphan", "subagent", 50) // Finished with no start of its own.
+    for (const [id, tool, time] of [["m1", "Subagent", 60], ["m2", "SUBAGENT", 70], ["m3", "subagents", 90]] as const) { begin(site, "ses_0", "general", id, tool, time); finish(site, "ses_0", "general", id, tool, time + 1) }
+    begin(site, "ses_0", "general", "amb", "subagent", 100); begin(site, "ses_0", "general", "amb", "subagent", 101) // Two starts for one host call ID:
+    finish(site, "ses_0", "general", "amb", "subagent", 102)                                                      // the finish cannot name its start.
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 19)
+    const [S, F] = [DISPATCH_START, "Tool finished"]
+    expect(kindsOf(tab)).toEqual(["Tool started", F, S, F, S, F, S, F, S, F, "Tool started", F, "Tool started", F, "Tool started", F, S, S, F])
+    expect(entriesOf(tab).map(item => within(item, "div", "what")!.textContent)).toEqual([
+      "Tool: bash", "Tool: bash · Host status: completed",
+      "Tool: subagent", "Tool: subagent · Host status: completed", "Tool: subagent", "Tool: subagent · Host status: completed", "Tool: subagent", "Tool: subagent · Host status: error",
+      "Tool: subagent", "Tool: subagent · Host status: completed",
+      "Tool: Subagent", "Tool: Subagent · Host status: completed", "Tool: SUBAGENT", "Tool: SUBAGENT · Host status: completed", "Tool: subagents", "Tool: subagents · Host status: completed",
+      "Tool: subagent", "Tool: subagent", "Tool: subagent · Host status: completed"])
+    // Only the failed finish is set apart, and no row says anything of an outcome, a recipient, a running call or a pairing.
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 7))
+    for (const item of entriesOf(tab)) {
+      expect(item.textContent).not.toMatch(/outcome|recipient|running|refus|assign|Dispatch finished|paired/i)
+      // The same single control as every entry: one Entry details button, no link and no added tab stop.
+      expect(item.descendants().filter(node => node.tag === "a")).toHaveLength(0)
+      expect(item.descendants().filter(node => node.tag === "button").map(node => node.textContent)).toEqual(["Entry details"])
+    }
+    // The disclosure is still named by what it opens, which now includes the row's own label.
+    expect(buttonOf(tab, 2).getAttribute("aria-labelledby")).toBe("eb-2 ek-2")
+    expect(within(entriesOf(tab)[2]!, "span", "kind")!.getAttribute("id")).toBe("ek-2")
+    expect(within(entriesOf(tab)[2]!, "span", "kind")!.textContent).toBe(S)
+    // Entry details are unchanged: their words and their links keep the entry kinds' own names.
+    await openEntry(tab, 2)
+    expect(detailOf(tab, 2).textContent).toContain("Tool: subagent")
+    expect(detailOf(tab, 2).textContent).not.toMatch(/Dispatch/)
+    expect(anchorsIn(detailOf(tab, 2)).map(link => link.textContent.split(" · ")[0])).toEqual([F])
+    await openEntry(tab, 3)
+    expect(detailOf(tab, 3).textContent).not.toMatch(/Dispatch/)
+    expect(anchorsIn(detailOf(tab, 3)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
+    // The fixed coverage passage ends the one note, and the wire is the same one request: its handle and nothing else.
+    expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
+    expect(timelinePosts(tab).map(request => Object.keys(JSON.parse(request.body)))).toEqual([["handle"]])
+  })
+})
+
+test("dispatch starts keep their label on every appended page, and a finish on a later page keeps its own words", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 48; i++) claim(site, "ses_0", i, `Fact ${i}`)
+    begin(site, "ses_0", "general", "p1", "subagent", 100)  // Both starts end the first page (facts 49 and 50);
+    begin(site, "ses_0", "general", "p2", "subagent", 101)
+    finish(site, "ses_0", "general", "p1", "subagent", 102) // their finishes and a third start are on the second.
+    finish(site, "ses_0", "general", "p2", "subagent", 103, "error")
+    begin(site, "ses_0", "general", "p3", "subagent", 104)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 50)
+    expect(kindsOf(tab).slice(-3)).toEqual(["Claim", DISPATCH_START, DISPATCH_START])
+    tab.click("more")
+    await until("second page", () => entriesOf(tab).length === 53)
+    expect(kindsOf(tab).slice(-5)).toEqual([DISPATCH_START, DISPATCH_START, "Tool finished", "Tool finished", DISPATCH_START])
+    expect(entriesOf(tab).slice(-3).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent · Host status: completed", "Tool: subagent · Host status: error", "Tool: subagent"])
+    expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
+  })
+})
+
+test("a witness-only journal keeps Tool started for every start, carries no tool name, and ends with the same fixed coverage passage", async () => {
+  const inventory = nativeInventory(sessions(1))
+  await withSite(inventory, async (origin, site) => {
+    // Written through the witness's bound route, as the plugin's hooks do, so this instance itself witnessed them.
+    site.witness.bound("ses_0", () => { begin(site, "ses_0", "general", "w1", "subagent", 0); finish(site, "ses_0", "general", "w1", "subagent", 1); begin(site, "ses_0", "coder", "w2", "bash", 2) })
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    inventory.state.rows[0]!.local = false // The list still names it, but it has left this site's scope: only what this instance witnessed is shown.
+    tab.open("Session 1")
+    await until("fallback", () => tab.dom.visible("scope-note") && entriesOf(tab).length === 3)
+    expect(kindsOf(tab)).toEqual(["Tool started", "Tool finished", "Tool started"])
+    expect(entriesOf(tab).every(item => within(item, "button") === undefined && within(item, "div", "what") === undefined)).toBe(true)
+    expect(entriesOf(tab).map(item => item.textContent).join()).not.toMatch(/subagent|Dispatch/)
+    expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
+  })
+})

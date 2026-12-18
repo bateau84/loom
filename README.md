@@ -371,10 +371,16 @@ Limits of what the site shows:
 - Loom's own structured fields are left out: tool inputs, results and error
   text, skill text, fingerprints, record IDs and other native identifiers, the
   dispatch prompt, the subagent return and which call started a child Session.
-  The coverage note says so for the last three
-  ("Dispatch prompt unavailable. Return unavailable. This site does not show
-  which call sent work to a child Session."). Loom has no eligible source for
-  those three, so it does not infer an assignment from family, timing or names.
+  The coverage note says so for the last three, and what a host status does not
+  say ("Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't
+  linked to child Sessions. Host outcomes describe tool calls, not whether the
+  assigned work succeeded."). Loom has no eligible source for those three, so
+  it does not infer an assignment from family, timing or names. A recorded start
+  whose tool is exactly `subagent` is labelled "Tool call · Dispatch started"
+  in the Timeline, in its own row at its own time. That is the only change to
+  the row: its finish keeps "Tool finished" with its own host status, no
+  start is matched to a finish or to a child Session, and entry details keep
+  "Tool started".
 - The journal is not a complete history. Work Loom did not record, other
   instances' unrecorded work and some later activity can be missing. A Session
   with nothing verified says so without claiming that nothing happened.
