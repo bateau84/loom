@@ -371,7 +371,12 @@ name unchanged, no Retry, and the Session view's named return and Back to
 Sessions as the way back; the handle is not asked about again. The same view
 is shown when the entry answers "changed" while the Session is redisplayed with
 Back, Forward or a switch from Plan to Timeline; an "unavailable" answer there is
-still the page-level "This view changed" with Start again. **Current limit:**
+still the page-level "This view changed" with Start again. From then on, for as long
+as the page lives (nothing is stored), nothing more is asked about that Session's
+handle: not its Actions, Plans, entries or Timeline, whether by a link, Back, Forward
+or reads still queued; its Plan view and Plan links are gone, and Back to Sessions and
+any named return stay. An answer that links to its own Session is refused wherever it
+arrives, so it observes no title even after the entry was closed. **Current limit:**
 the page reads this shape (ARS-025 section 4.4) but the entry route does not send
 it yet, so it is not activated. Parent and Child Sessions
 appear as links with a named return, only on an OpenCode version whose profile

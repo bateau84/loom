@@ -1,7 +1,7 @@
 import { test, expect, setSystemTime } from "bun:test"
 import { entriesOf, FakeNode, hex, json, openTab, titleOf, until, withSite, withinNode as within, NO_TITLE, type Tab } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
-import { ENTRY_HANDLE, ENTRY_ROUTE, entryFiles, entryFixture, entryText, timelineWith } from "./helpers/entry-detail-fixtures.js"
+import { ENTRY_HANDLE, ENTRY_ROUTE, entryFiles, entryFixture, entryText, rowEntry, rowHandle, timelineRows, timelineWith } from "./helpers/entry-detail-fixtures.js"
 import { CHANGED, familyFixture, familyText, railOf, STATISTICS, unread } from "./helpers/recorded-activity-fixtures.js"
 
 // ARS-025 section 4.4 on the page (DS-004 "Session titles and lookalikes", "Recovery and continuity"): the real page script and the real listener (which serves only the
@@ -339,15 +339,18 @@ for (const viewport of [1280, 320]) {
       expect(tab.dom.text("activity-state")).toMatch(/^This view changed\./)
       expect(tab.dom.active).toBe(tab.dom.get("h-session"))
       expect(focusShown(tab)).toBe(true)
-      // The history entry no longer remembers the entry that was open: Back and Forward read the Session again and do not ask for the entry. Nothing says
-      // it changed, because the Timeline itself still answers; the entry simply is not open.
-      const before = asked.length
+      // Once the entry has said changed nothing more is asked about this handle: Back and Forward show the same changed view with the same ways back, from no request.
+      const posts = tab.sent.length
       tab.history.back(); await until("parent again", () => titleOf(tab.dom.get("h-session")) === RAIL_TITLE && tab.dom.get("journal").textContent.includes("Reported recipient"))
-      tab.history.forward(); await until("child again", () => titleOf(tab.dom.get("h-session")) === child && tab.dom.visible("journal-view") && entriesOf(tab).length === 1)
+      const parentReads = tab.sent.length - posts
+      expect(parentReads).toBeGreaterThan(0) // The parent is another handle: it is read as ever.
+      const childPosts = () => tab.sent.filter(request => request.path !== "/catalog/sessions" && JSON.parse(request.body || "{}").handle === C).length
+      const before = childPosts()
+      tab.history.forward(); await until("child again", () => tab.dom.visible("journal-changed") && titleOf(tab.dom.get("h-session")) === child)
       await nothing(60)
-      expect(asked.length).toBe(before)
-      expect(buttonOf(tab).getAttribute("aria-expanded")).toBe("false")
-      expect(tab.dom.visible("journal-changed")).toBe(false)
+      expect(childPosts()).toBe(before)
+      expect(standing(tab)).toMatchObject({ view: "session", changedState: true, back: true, named: true, startAgain: false, open: [], pane: "timeline" })
+      expect(tab.dom.active).toBe(tab.dom.get("h-session"))
       // The named return reads the parent again.
       tab.click("return")
       await until("parent", () => titleOf(tab.dom.get("h-session")) === RAIL_TITLE && tab.dom.visible("journal-view") && !tab.dom.visible("journal-changed"))
@@ -394,7 +397,7 @@ test("a reader who has left before a redisplayed entry answers changed is not mo
   })
 })
 
-test("a changed answer for an entry the reader closed before it arrived is dropped; opening it again asks again and shows the changed view", async () => {
+test("a changed answer for an entry the reader closed before it arrived is dropped, but the handle is known superseded: opening it again shows the changed view without asking", async () => {
   await inEntry("valid/claim-best-effort.json", async (tab, asked) => {
     await openIt(tab)
     buttonOf(tab).focus(); buttonOf(tab).click()
@@ -406,10 +409,12 @@ test("a changed answer for an entry the reader closed before it arrived is dropp
     expect(standing(tab)).toMatchObject({ changedState: false, view: "session" })
     expect(tab.dom.get("journal").children.length).toBeGreaterThan(0)
     expect(buttonOf(tab).getAttribute("aria-expanded")).toBe("false")
+    // The dropped answer was still the entry route's word that this handle is superseded: opening it again shows the changed view and asks nothing.
     buttonOf(tab).focus(); buttonOf(tab).click()
     await until("changed", () => tab.dom.visible("journal-changed"))
-    expect(asked).toHaveLength(2)
-  }, { reply: (_request, count) => count === 1 ? held.then(CHANGED_BODY) : CHANGED_BODY() })
+    await nothing(40)
+    expect(asked).toHaveLength(1)
+  }, { reply: () => held.then(CHANGED_BODY) })
 })
 let release: () => void = () => {}
 const held = new Promise<void>(resolve => { release = resolve })
@@ -456,4 +461,126 @@ test("Plan to Timeline whose open entry now answers changed shows the Timeline's
       tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
     }, { plans: true })
   }
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Shared acceptance, and nothing more is asked about a handle the entry route has said is superseded
+
+const asking = (tab: Tab, handle: string) => tab.sent.filter(request => request.path !== "/catalog/sessions" && JSON.parse(request.body || "{}").handle === handle)
+
+test("an answer that links to its own Session is refused before it can name anyone, also when it arrives after the reader closed the entry; the same answer without the link does name them", async () => {
+  const renamed = (fixture: string) => ({ ...entryFixture(fixture), session: { handle: X, title: "Renamed" } })
+  for (const [fixture, name] of [["invalid/question-names-its-own-session.json", RAIL_TITLE], ["valid/answer-question-withheld.json", "Renamed"]] as const) {
+    let release: () => void = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    await inEntry(fixture, async (tab, asked) => {
+      await openIt(tab)
+      buttonOf(tab).focus(); buttonOf(tab).click()
+      await until("asked", () => asked.length === 1)
+      buttonOf(tab).click() // Closed while the answer is outstanding: nothing is shown from it, but a title it observes would be.
+      release()
+      await nothing(60)
+      expect(tab.dom.views()[0], fixture).toBe("session") // Not an unexpected-answer page either: the answer was for a disclosure that is gone.
+      expect(titleOf(tab.dom.get("h-session")), fixture).toBe(name)
+      expect(tab.dom.labels().includes("Renamed"), fixture).toBe(name === "Renamed")
+    }, { reply: async () => { await held; return json(renamed(fixture)) } })
+  }
+})
+
+test("reads still queued when an entry says changed are never sent: a restored Session with six open entries asks four, shows the changed view, and asks no more", async () => {
+  await withSite(undefined, async origin => {
+    let flipped = false
+    const tab = await openTab(origin, (path, text) => {
+      const request = text ? JSON.parse(text) : {}
+      if (path === "/catalog/sessions") return json(railOf(X, RAIL_TITLE))
+      if (path === "/catalog/session/timeline") return json(timelineRows(X, RAIL_TITLE, 6))
+      if (path === ENTRY_ROUTE) {
+        const index = Array.from({ length: 6 }, (_, i) => i).find(i => rowHandle(i) === request.entry)!
+        return flipped ? CHANGED_BODY() : json({ session: { handle: X, title: RAIL_TITLE }, entry: rowEntry(index) })
+      }
+      return path === STATISTICS ? unread(path) : json({ status: "unavailable" })
+    }, 1280, undefined, { bridge: false })
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open(RAIL_TITLE); await until("session", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 6)
+    for (let index = 0; index < 6; index++) {
+      const button = within(entriesOf(tab)[index]!, "button")!
+      button.focus(); button.click()
+      await until("open " + index, () => button.getAttribute("aria-expanded") === "true" && within(entriesOf(tab)[index]!, "div", "detail")!.getAttribute("aria-busy") === null)
+    }
+    expect(state(tab).open).toHaveLength(6)
+    tab.history.back(); await until("list", () => tab.dom.views()[0] === "list")
+    flipped = true
+    const before = asking(tab, X).filter(request => request.path === ENTRY_ROUTE).length
+    tab.history.forward()
+    await until("changed view", () => tab.dom.visible("journal-changed"))
+    await nothing(80)
+    expect(asking(tab, X).filter(request => request.path === ENTRY_ROUTE).length - before).toBe(4) // The pool's four; the two queued behind them were never sent.
+    expect(standing(tab)).toMatchObject({ view: "session", changedState: true, back: true, startAgain: false, open: [], pane: "timeline", heading: RAIL_TITLE })
+  })
+})
+
+test("once an entry has said changed, Actions, Plan and a redisplay by Back or Forward ask nothing about that handle; the Plan view and the Plan links are gone, and Back to Sessions stays", async () => {
+  const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + seconds * 1000).toISOString()
+  const actor = (session: string, agent = "coder") => ({ session_id: session, agent })
+  await withSite(nativeInventory(Array.from({ length: 2 }, (_, i) => ({ id: `ses_${i}` }))), async (origin, site) => {
+    setSystemTime(new Date(iso(0)))
+    try { site.store.record(actor("ses_0") as never, undefined, { kind: "claim", statement: "Cache fixed" }) } finally { setSystemTime() }
+    const action = site.store.create("Fix cache expiry", "g", actor("ses_0") as never)
+    site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner") as never)
+    let flipped = false
+    const tab = await openTab(origin, path => path === ENTRY_ROUTE && flipped ? CHANGED_BODY() : undefined)
+    await until("list", () => tab.dom.labels().length > 0)
+    tab.open("Session 1"); await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1)
+    await until("plans offered", () => tab.dom.visible("views") && tab.dom.visible("related"))
+    const handle = JSON.parse(tab.sent.find(request => request.path === "/catalog/session/timeline")!.body).handle as string
+    tab.click("go-plan"); await until("plan", () => tab.dom.visible("plan-view"))
+    tab.click("go-timeline"); await until("timeline", () => tab.dom.visible("timeline-pane") && entriesOf(tab).length === 1)
+    buttonOf(tab).focus(); flipped = true; buttonOf(tab).click()
+    await until("changed view", () => tab.dom.visible("journal-changed"))
+    await nothing(40)
+    const sent = asking(tab, handle).length
+    // No Plan view, no Plan link, no more Actions: nothing offers what would be asked.
+    expect([tab.dom.visible("views"), tab.dom.visible("related"), tab.dom.visible("more-actions")]).toEqual([false, false, false])
+    expect(tab.dom.text("related-note")).toContain("aren't available")
+    expect(tab.dom.get("related-list").children).toHaveLength(0)
+    // History redisplay of every entry this Session has (the Plan view and the Timeline) is the same changed view, from no request, and never the Plan.
+    tab.history.back(); await until("redisplayed", () => tab.dom.visible("journal-changed") && tab.history.index === 2)
+    await nothing(40)
+    expect(standing(tab)).toMatchObject({ view: "session", changedState: true, back: true, open: [], pane: "timeline", heading: "Session 1" })
+    expect(tab.dom.visible("plan-view")).toBe(false)
+    tab.history.forward(); await until("forward", () => tab.history.index === 3 && tab.dom.visible("journal-changed"))
+    await nothing(40)
+    expect(asking(tab, handle).length).toBe(sent)
+    // Back to Sessions is still the way out, and the other Session is read as ever.
+    tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 2"); await until("other", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 2")
+    expect(asking(tab, handle).length).toBe(sent)
+    expect(tab.dom.visible("journal-changed")).toBe(false)
+  }, { plans: true })
+})
+
+test("a superseded child opened again from its parent is the changed view with the same named return, from no request about the child; the parent is read as ever", async () => {
+  await inChild(async (tab, asked, mode) => {
+    tab.open(RAIL_TITLE); await until("parent", () => tab.dom.views()[0] === "session" && tab.dom.get("journal").textContent.includes("Reported recipient"))
+    const control = () => tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+    control().focus(); control().click()
+    await until("child", () => titleOf(tab.dom.get("h-session")) !== RAIL_TITLE && entriesOf(tab).length === 1)
+    const child = titleOf(tab.dom.get("h-session"))
+    mode.reply = CHANGED_BODY
+    buttonOf(tab).focus(); buttonOf(tab).click()
+    await until("changed", () => tab.dom.visible("journal-changed"))
+    const childPosts = asking(tab, C).length
+    tab.click("return"); await until("parent", () => titleOf(tab.dom.get("h-session")) === RAIL_TITLE && tab.dom.visible("journal-view"))
+    const parentPosts = asking(tab, X).length
+    control().focus(); control().click()
+    await until("again", () => tab.dom.visible("journal-changed") && titleOf(tab.dom.get("h-session")) === child)
+    await nothing(60)
+    expect(asking(tab, C).length).toBe(childPosts)
+    expect(asked).toHaveLength(1)
+    expect(standing(tab)).toMatchObject({ view: "session", changedState: true, back: true, named: true, startAgain: false })
+    expect(tab.dom.text("return")).toMatch(/^Back to Session/)
+    expect(tab.dom.active).toBe(tab.dom.get("h-session"))
+    tab.click("return"); await until("parent again", () => titleOf(tab.dom.get("h-session")) === RAIL_TITLE && tab.dom.visible("journal-view"))
+    expect(asking(tab, X).length).toBeGreaterThan(parentPosts)
+  })
 })

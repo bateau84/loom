@@ -32,3 +32,15 @@ export function timelineWith(handle: string, title: string | null, entry: any) {
   return { ...base, session: { handle, title }, tracking: attribution !== null,
     occurrences: [{ occurrence: "fact", dated: true, tied: false, attribution, fact: listRow(entry) }] }
 }
+
+/** `count` provisional claims of one Session, each with its own sealed handle and its own minute (10:00, 10:01, ...): a Timeline whose rows can all stay open at once. */
+export const rowHandle = (index: number) => `e${index}_` + "A".repeat(37)
+export function rowEntry(index: number) {
+  const entry = entryFixture("valid/claim-provisional.json").entry
+  return { ...entry, recorded_at: `2026-12-18T10:${String(index).padStart(2, "0")}:00.000Z`, text: `Row ${index}` }
+}
+export function timelineRows(handle: string, title: string | null, count: number) {
+  const base = familyFixture("timeline/valid/retained-family-unavailable-last-page.json")
+  return { ...base, session: { handle, title }, tracking: true,
+    occurrences: Array.from({ length: count }, (_, index) => ({ occurrence: "fact", dated: true, tied: false, attribution: "provisional", fact: listRow(rowEntry(index), rowHandle(index)) })) }
+}

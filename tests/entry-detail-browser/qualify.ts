@@ -12,7 +12,7 @@ import { createHash } from "node:crypto"
 import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
-import { ENTRY_ROUTE, entryFiles, entryFixture, entryText, timelineWith } from "../helpers/entry-detail-fixtures.js"
+import { ENTRY_ROUTE, entryFiles, entryFixture, entryText, rowEntry, rowHandle, timelineRows, timelineWith } from "../helpers/entry-detail-fixtures.js"
 import { familyFixture, familyText, railOf } from "../helpers/recorded-activity-fixtures.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
@@ -29,7 +29,13 @@ const BEST = "Session attribution: best effort", PROVISIONAL = "Provisional · S
 type Answer = { status: number; body: string }
 /** What the fixture "server" answers right now for the entry route; a check changes it between steps. */
 const state = { entry: (_request: { handle: string; entry: string }): Answer => ({ status: 200, body: entryText("valid/claim-best-effort.json") }), asked: [] as Array<{ handle: string; entry: string }>,
-  fixture: "valid/claim-best-effort.json", family: false, plans: false }
+  fixture: "valid/claim-best-effort.json", family: false, plans: false, rows: 0,
+  /** Every request the page sent to a Session route since the page opened, in order: what a check says was or was not asked. */
+  trace: [] as Array<{ path: string; handle: string; entry: string }>,
+  /** When set, the entry route's answer is held until it settles: a reply that arrives after the reader has moved on. */
+  hold: null as Promise<void> | null }
+/** What was sent about one Session since the trace had `mark` requests. */
+const asking = (handle: string, mark = 0) => state.trace.slice(mark).filter(request => request.handle === handle)
 const ACTION = "a".repeat(64)
 /** The fixture's entry for whichever Session was asked: only its identity (handle and title) is set. */
 const entryFor = (request: { handle: string }): Answer => ({ status: 200, body: JSON.stringify({ ...entryFixture("valid/claim-best-effort.json"), session: { handle: request.handle, title: "Run tests" } }) })
@@ -52,6 +58,7 @@ function doubled(html: string, csp: string) {
 }
 
 async function openPage(width: number, options: { double?: boolean; height?: number } = {}) {
+  state.trace = []
   const context = await browser.newContext({ viewport: { width, height: options.height ?? 800 } })
   const page = await context.newPage()
   const problems: string[] = []
@@ -67,13 +74,15 @@ async function openPage(width: number, options: { double?: boolean; height?: num
   await page.route("**/catalog/**", async (route: any) => {
     const url = new URL(route.request().url())
     const request = route.request().postDataJSON() ?? {}
+    if (url.pathname.startsWith("/catalog/session/")) state.trace.push({ path: url.pathname, handle: request.handle, entry: request.entry })
     const reply = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: typeof body === "string" ? body : JSON.stringify(body) })
     if (url.pathname === "/catalog/sessions") return reply(railOf(X, TITLE))
     if (url.pathname === "/catalog/session/timeline") {
       if (state.family && request.handle === X) return reply(familyFixture("timeline/valid/retained-tracking-first-page.json"))
+      if (state.rows && request.handle === X) return reply(timelineRows(X, TITLE, state.rows))
       return reply(timelineWith(request.handle, request.handle === X ? TITLE : "Run tests", entryFixture(state.fixture).entry))
     }
-    if (url.pathname === ENTRY_ROUTE) { state.asked.push(request); const answer = state.entry(request); return reply(answer.body, answer.status) }
+    if (url.pathname === ENTRY_ROUTE) { state.asked.push(request); const answer = state.entry(request); if (state.hold) await state.hold; return reply(answer.body, answer.status) }
     // One Action with a saved Plan, when a check needs the Plan view (the Plan routes are not this proof's subject; they only have to be a valid answer).
     if (state.plans && url.pathname === "/catalog/session/actions") return reply({ session: { handle: request.handle }, actions: [{ handle: ACTION, title: TITLE, goal: "Fix it", state: "active", ties: ["plan-save"], plan: { state: "saved", revision: 1 } }], continuation: null })
     if (state.plans && url.pathname === "/catalog/session/plan") return reply({ session: { handle: request.handle }, action: { handle: ACTION, title: TITLE }, plan: { state: "saved", revision: 1, progress: "withheld", nodes: [{ id: "t1", kind: "task", title: "Repro" }] } })
@@ -238,6 +247,28 @@ try {
       check(tag + "an unavailable entry answer is the page's existing state, with Start again reachable by keyboard", (await tabTo(page, "restart")) && /Start again/.test(await text(page, "changed-text")))
       await context.close()
     }
+    // 5b. An answer that links to its own Session is refused before it can name anyone, also when it arrives after the reader closed the entry; the same answer
+    // without the link does name the Session (so the refusal is the link's, not the delay's).
+    for (const fixture of ["invalid/question-names-its-own-session.json", "valid/answer-question-withheld.json"]) {
+      state.fixture = fixture; state.family = false; state.plans = false; state.rows = 0; state.asked = [] // The Timeline lists the entry the answer is for.
+      state.entry = request => ({ status: 200, body: JSON.stringify({ ...entryFixture(fixture), session: { handle: request.handle, title: "Renamed" } }) })
+      let release: () => void = () => {}
+      state.hold = new Promise<void>(resolve => { release = resolve })
+      const { context, page } = await openPage(width, { double })
+      await openSelf(page)
+      const before = await page.evaluate(() => document.getElementById("h-session")!.textContent)
+      await openEntryByKeyboard(page)
+      while (state.asked.length < 1) await page.waitForTimeout(20)
+      await page.keyboard.press("Space") // Closed while the answer is outstanding.
+      release(); state.hold = null
+      await page.waitForTimeout(400)
+      const seen = await page.evaluate(() => ({ heading: document.getElementById("h-session")!.textContent, rail: [...document.querySelectorAll("#sessions a")].map(a => a.textContent), body: document.body.textContent,
+        expanded: document.getElementById("eb-0")?.getAttribute("aria-expanded") }))
+      const names = (seen.body ?? "").includes("Renamed") || (seen.rail as string[]).some(item => item.includes("Renamed")) || seen.heading !== before
+      check(tag + `a delayed ${fixture.split("/")[0]} answer ${fixture.startsWith("invalid") ? "that links to its own Session names no one: heading, rail and page keep their name" : "without that link does name the Session"}`, fixture.startsWith("invalid") ? !names && (await views(page))[0] === "session" && seen.expanded === "false" : names, JSON.stringify({ before, heading: seen.heading, rail: seen.rail }))
+      await context.close()
+    }
+    state.hold = null
     // 6. Back to a child whose open entry now answers changed: the browser's own Back and Forward, then the Timeline's changed view, with the named return and Back
     // to Sessions, not the page-level state with Start again alone.
     {
@@ -266,18 +297,20 @@ try {
       const focus = await focusSeen(page, "h-session")
       check(tag + "focus is on the Session heading, in the window, showing focus", focus.ok, focus.why)
       await page.waitForTimeout(300)
+      const mark = state.trace.length
       check(tag + "the entry was asked once more on Forward and not again", state.asked.length === asked + 1, String(state.asked.length - asked))
       const layout = await layoutOf(page)
       check(tag + "the redisplayed changed view keeps the layout: no sideways scroll, nothing clipped, every target at least 24 CSS px", layoutOk(layout) && !problems.length, JSON.stringify(layout) + problems.join("; "))
       if (out) await page.screenshot({ path: `${out}/entry-changed-on-forward-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
       check(tag + "Tab reaches the named return and Enter leads to the parent read again", (await tabTo(page, "return")) && (await (async () => { await page.keyboard.press("Enter"); await page.waitForFunction(() => document.getElementById("journal-changed")!.hidden && /Reported recipient/.test(document.getElementById("journal")!.textContent ?? "")); return true })()))
-      // The history entry no longer remembers the open entry: Forward reads the child again and does not ask for it.
-      const again = state.asked.length
+      // Nothing more is asked about the child: its return, the parent's own read, and Forward to the child show the same changed view with the same ways back, from no
+      // request about the child, even though the owner would now answer the entry validly.
       state.entry = entryFor
       await page.goForward()
-      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 1 && !document.getElementById("journal-view")!.hidden)
-      await page.waitForTimeout(200)
-      check(tag + "Forward to the same child again asks for no entry and shows it closed", state.asked.length === again && (await page.evaluate(() => document.getElementById("eb-0")!.getAttribute("aria-expanded"))) === "false", String(state.asked.length - again))
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      await page.waitForTimeout(300)
+      check(tag + "after the entry said changed, return, Back and Forward send no request about the child, and the parent is still read", asking(CHILD, mark).length === 0 && asking(X, mark).length > 0, JSON.stringify(state.trace.slice(mark).map(request => request.path.split("/").pop() + ":" + (request.handle === CHILD ? "child" : "parent"))))
+      check(tag + "Forward to the superseded child is the changed view with its named return and Back to Sessions, and focus on the heading", (await shown(page, "return")) && (await shown(page, "back")) && !(await shown(page, "restart")) && (await focusSeen(page, "h-session")).ok)
       await context.close()
     }
     // 6b. An unavailable answer in the same redisplay is not the changed view: the page-level state, with Start again reachable.
@@ -325,10 +358,51 @@ try {
       const layout = await layoutOf(page)
       check(tag + "the changed view after a Plan switch keeps the layout", layoutOk(layout) && !problems.length, JSON.stringify(layout) + problems.join("; "))
       if (out) await page.screenshot({ path: `${out}/entry-changed-after-plan-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
+      const mark = state.trace.length
+      check(tag + "no Plan is offered any more: no Plan view link, no Related Actions, no Plan link reachable by Tab", !(await shown(page, "go-plan")) && !(await shown(page, "related")) && !(await tabTo(page, "go-plan", 40)))
+      // Back and Forward redisplay the same changed view, in place of the Plan the history entry used to hold, from no request about the Session.
+      await page.goBack()
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      await page.waitForTimeout(200)
+      check(tag + "Back from the changed view is still the changed view, never the Plan", !(await shown(page, "plan-view")) && (await shown(page, "journal-changed")))
+      await page.goForward()
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      await page.waitForTimeout(300)
+      check(tag + "Back and Forward after the entry said changed send no request about the Session", asking(X, mark).length === 0, JSON.stringify(state.trace.slice(mark)))
       check(tag + "Back to Sessions is reachable by keyboard and returns to the list", await tabTo(page, "back"))
       await page.keyboard.press("Enter")
       await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      // Opened again from the list it is the same changed view, still from no request about it.
+      await page.click("#sessions a:first-of-type .name")
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      await page.waitForTimeout(300)
+      check(tag + "opening the superseded Session again from the list is the changed view with Back to Sessions, from no request about it", asking(X, mark).length === 0 && (await shown(page, "back")) && !(await shown(page, "restart")) && !(await shown(page, "go-plan")), JSON.stringify(state.trace.slice(mark)))
       await context.close()
+    }
+    // 6d. Six entries open, restored with Forward, and the first one read says changed: the reads still queued are never sent.
+    {
+      state.fixture = "valid/claim-best-effort.json"; state.family = false; state.plans = false; state.rows = 6; state.asked = []
+      state.entry = request => { const index = [0, 1, 2, 3, 4, 5].find(i => rowHandle(i) === request.entry)!; return { status: 200, body: JSON.stringify({ session: { handle: request.handle, title: TITLE }, entry: rowEntry(index) }) } }
+      const { context, page, problems } = await openPage(width, { double, height: 480 })
+      await openSelf(page)
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 6)
+      for (let index = 0; index < 6; index++) {
+        await tabTo(page, "eb-" + index)
+        await page.keyboard.press("Enter")
+        await page.waitForFunction((i: number) => document.getElementById("eb-" + i)!.getAttribute("aria-expanded") === "true" && !document.getElementById("en-" + i)!.hidden && !document.getElementById("en-" + i)!.getAttribute("aria-busy"), index)
+      }
+      await page.goBack()
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      state.entry = () => CHANGED
+      const mark = state.trace.length
+      await page.goForward()
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      await page.waitForTimeout(500)
+      const sent = state.trace.slice(mark).filter(request => request.path === ENTRY_ROUTE && request.handle === X).length
+      check(tag + "six open entries restored: four are asked (the pool), the two queued behind them are never sent, and the changed view is shown", sent === 4 && (await shown(page, "back")) && !(await shown(page, "restart")), String(sent))
+      check(tag + "the changed view after a queued restore keeps the Session's name and the layout", (await page.evaluate(() => document.getElementById("h-session")!.textContent))!.includes(TITLE) && layoutOk(await layoutOf(page)) && !problems.length, problems.join("; "))
+      await context.close()
+      state.rows = 0
     }
     // 7. The page's text really is doubled in the doubled view.
     {

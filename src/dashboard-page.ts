@@ -374,6 +374,10 @@ let screen = null
 // number is dropped and "floor" rises to that number: an observation for a handle without a state applies only above the floor, so a dropped name
 // is not revived by an older answer either.
 let sentRequests = 0
+// The handles an entry answer has said name a superseded lifetime ("changed", ARS-025 section 4.4), for as long as this page lives. Nothing is stored: not in the
+// history state, not in storage, not in an address, so a fresh page asks again. A handle names one lifetime, so it can never become current again; once it is here
+// nothing more is asked about it, and every other handle is untouched.
+const supersededHandles = new Set()
 const titles = new Map()   // handle -> { n, title }
 let floor = 0
 const mounted = new Map()  // handle -> the name elements on screen for it, so a new state reaches every one of them in place
@@ -555,6 +559,9 @@ function setBusy(on) {
 // "accepts" is the caller's own check that an answer is the one its request asked for (the Session, scope and entry it named); a title is observed
 // only from an answer that passes it, whether or not the reader has since left the view the request was for. Unavailable answers carry nothing to check.
 async function post(path, body, accepts) {
+  // Nothing is sent about a handle known to be superseded, whoever asks (a queued read, a Plan, a redisplay, a link): the one place that enforces it. The
+  // callers say what the reader sees; one that does not still gets "failed", never a request.
+  if (body && typeof body.handle === "string" && supersededHandles.has(body.handle)) return { status: 0, data: null, failure: "superseded" }
   // The request number is taken as the request is SENT (this function runs up to its first await before it returns), and never reused.
   const n = ++sentRequests
   const controller = new AbortController()
@@ -619,7 +626,10 @@ const readStatistics = once(parseStatistics)
 // What makes an answer the one its request asked for. The journal answer must name the Session asked about (and, for a later page, be of the scope
 // the pages before it were); the entry answer must name that Session and be the entry the list showed, by kind, agent and recorded time.
 const journalFor = (handle, scope) => page => page.session.handle === handle && (scope === undefined || page.scope === scope)
-const entryFor = (handle, fact) => answer => answer.session.handle === handle && !!fact && answer.entry.kind === fact.kind && answer.entry.agent === fact.agent && answer.entry.at === fact.at
+// A link to this very Session is written without a Session (ARS-025 section 4.4 rule 1); one that names the Session asked about is not the closed wire. This is part
+// of the one acceptance test, so such an answer observes no title either, whoever is still waiting for it.
+const entryFor = (handle, fact) => answer => answer.session.handle === handle && !!fact && answer.entry.kind === fact.kind && answer.entry.agent === fact.agent && answer.entry.at === fact.at &&
+  !(answer.entry.question && answer.entry.question.session === handle)
 
 const noAnswer = result => (result.failure === "timeout" ? "Loom didn't answer in time. " : "Loom's local site couldn't be reached. ") + reopen
 
@@ -1101,7 +1111,10 @@ async function openJournal(target, via, key, entry, rk) {
   say(entry ? "Opening linked entry…" : "Opening Session…")
   // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
   // them being available, and a failed Actions read only says so (the Timeline stays usable).
-  const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))])
+  // A handle already known to be superseded is not asked about: it opens as the changed view, with the named return that was used.
+  const known = supersededHandles.has(target.handle)
+  const [found, result] = known ? [null, { status: 200, data: { status: "changed" }, failure: "" }]
+    : await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))])
   if (mine !== nav) return
   if (result.status === 0) {
     const text = (entry ? "Couldn't open the linked entry. " : "Couldn't open this Session. ") + noAnswer(result)
@@ -1130,7 +1143,7 @@ async function openJournal(target, via, key, entry, rk) {
     page = reached
   }
   const at = { handle: target.handle }
-  const related = relatedOf(found, at)
+  const related = known ? noRelated() : relatedOf(found, at)
   if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   // The departing entry remembers which control opened this Session (focus), and this Session entry remembers
   // which entry opened it (openedFrom). Only a traversal from this entry back to that one is a return that puts focus
@@ -1147,7 +1160,7 @@ async function openJournal(target, via, key, entry, rk) {
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
     pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], arrived: entry || "", reached: page.unavailable || page.superseded ? 0 : page.occurrences.length }
   history.pushState(current, "")
-  enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry })
+  enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry, superseded: known })
 }
 
 // The loaded sequence of one Session's Timeline: the pages read so far, as one list. "grow" adds the next page only if it continues this one
@@ -1487,15 +1500,14 @@ function paintEntry(handle) {
 async function fetchEntry(target, handle, fact) {
   const accepts = entryFor(target.handle, fact)
   const result = await post("/catalog/session/entry", { handle: target.handle, entry: handle }, accepts)
+  if (result.failure === "superseded") return { failure: "changed", result }
   if (result.status === 0) return { failure: "network", result }
   const answer = readEntry(result)
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
-  if (answer.changed) return { failure: "changed", result }
-  // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time.
+  if (answer.changed) { supersededHandles.add(target.handle); return { failure: "changed", result } }
+  // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time, and no link to itself.
   if (!accepts(answer)) return { failure: "bad", result }
-  // A link to this very Session is written without a Session (ARS-025 section 4.4 rule 1); one that names the Session being read is not the closed wire.
-  if (answer.entry.question && answer.entry.question.session === target.handle) return { failure: "bad", result }
   return { detail: answer.entry }
 }
 
@@ -1572,6 +1584,11 @@ function entryChanged(owner) {
   // The history entry no longer remembers entries of a journal that cannot be shown: Back and Forward do not ask for them again.
   if (validState(current) && current.view === "session") { current = { ...current, open: [], reached: 0 }; history.replaceState(current, "") }
   supersededStatistics(on)
+  // Nothing of its Actions and Plans is offered or read again: the Plan view link, the Plan links and "Show more Actions" go, and the reader is told once.
+  for (const key of [...familyLinks.keys()]) if (key.startsWith("action:")) familyLinks.delete(key)
+  on.related = noRelated()
+  renderRelated()
+  renderViews()
   el.sessionHeading.focus()
   say("This view changed.")
 }
@@ -1694,6 +1711,8 @@ async function readRelated(target, count) {
   return { related, found }
 }
 const readable = related => related.actions.filter(action => action.plan.state === "saved")
+// What a Session known to be superseded says of its Actions and Plans: nothing is read, so no Plan is offered and the reader is told once, as for a first page that said so.
+const noRelated = () => ({ status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null })
 
 // Recorded activity (ARS-025 section 7, BR-012): what Loom recorded for the Session on screen and its eligible descendants, from the one closed
 // statistics route. The page accepts only that exact answer, key by key and in the order listed. Every number is Loom's eligible recorded
@@ -2098,6 +2117,7 @@ function paintStatistics(owner) {
 // The read of recorded activity. "again" is the reader's Retry of a read that failed: the old words leave at once, the control stays (and keeps focus)
 // while it reads, and the reader's place is held like any other change above the journal.
 async function loadStatistics(owner, again) {
+  if (supersededHandles.has(owner.target.handle)) { if (screen === owner && !owner.retired) supersededStatistics(owner); return }
   if (again) holdPlace(() => { owner.stats = { phase: "reading", retrying: true }; paintStatistics(owner) })
   const result = await post("/catalog/session/statistics", { handle: owner.target.handle })
   // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
@@ -2558,9 +2578,10 @@ async function togglePanel(panel) {
 // rechecked before anything is shown again): the journal from its first page until the last recorded time the reader had reached is
 // covered with all the entries that share it, and the Actions as far as they had been loaded. Work committed into that range
 // meanwhile appears in place; a range that cannot be reached again is the changed view. Returns { page, related } or exactly one of
-// { gone }, { changed }, { network: the failed answer } and { down: the text to say }. "noJournal": the reader's view had no
+// { gone }, { changed }, { superseded } (the handle is known to be a superseded lifetime: nothing was asked), { network: the failed answer } and { down: the text to say }. "noJournal": the reader's view had no
 // journal, so a journal that is still unavailable is not a change.
 async function rereadSession(target, state, mine, noJournal, rk) {
+  if (supersededHandles.has(target.handle)) return { superseded: true }  // Nothing is asked: the Session is shown as the changed view, with its way back.
   const answer = await post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))
   const first = readJournal(answer)
   if (mine !== nav) return { gone: true }
@@ -2578,7 +2599,7 @@ async function rereadSession(target, state, mine, noJournal, rk) {
     if (page === "changed") return { changed: true }
     if (page === "stopped") return { down: "Loom couldn't finish reading this Timeline just now. Open the Session again to retry." }
   }
-  if (first.superseded) return { page, related: { status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null } }
+  if (first.superseded) return { page, related: noRelated() }
   const { related, found } = await readRelated(target, state.loaded)
   if (mine !== nav) return { gone: true }
   if (!related) return { down: "Loom gave an unexpected answer (status " + found.status + ")." }
@@ -2631,14 +2652,16 @@ async function readOpened(target, page, wanted, near, focusKey, mine) {
     .sort((a, b) => Math.abs(place.get(a) - near) - Math.abs(place.get(b) - near))).slice(0, EAGER)
   const read = new Map()
   let next = 0
-  const worker = async () => { while (next < eager.length) { const entry = eager[next++]; read.set(entry, await fetchEntry(target, entry, page.occurrences[place.get(entry)].fact)) } }
+  const worker = async () => { while (next < eager.length && !supersededHandles.has(target.handle)) { const entry = eager[next++]; read.set(entry, await fetchEntry(target, entry, page.occurrences[place.get(entry)].fact)) } }
   await Promise.all(Array.from({ length: Math.min(POOL, eager.length) }, worker))
   if (mine !== nav) return { gone: true }
   const missing = [...read.values()].filter(outcome => !outcome.detail)
   const first = failure => missing.find(outcome => outcome.failure === failure)
   if (first("network")) return { network: first("network").result }
   if (first("bad")) return { down: "Loom gave an unexpected answer (status " + first("bad").result.status + ")." }
-  if (missing.length) return missing.every(outcome => outcome.failure === "changed") ? { superseded: true } : { changed: true }
+  if (missing.some(outcome => outcome.failure !== "changed")) return { changed: true }
+  // Reads still queued when one said "changed" were never sent: the lifetime is superseded whether or not every one of them was answered.
+  if (missing.length || supersededHandles.has(target.handle)) return { superseded: true }
   return { opened: new Map(wanted.map(entry => [entry, read.has(entry) ? read.get(entry).detail : null])) }
 }
 
@@ -2664,22 +2687,23 @@ async function switchPane(pane, key, only) {
     if (read.changed) { changed(); return }
     if (read.down) { problem("down", read.down); return }
     if (read.network) { refuse("Couldn't open the Timeline. " + noAnswer(read.network), key); return }
-    const opened = await readOpened(target, read.page, current.open, saved && saved.index !== undefined ? saved.index : 0, "", mine)
+    // A handle already known to be superseded is not read at all.
+    const opened = read.superseded ? { superseded: true } : await readOpened(target, read.page, current.open, saved && saved.index !== undefined ? saved.index : 0, "", mine)
     if (mine !== nav || screen !== owner || opened.gone) return
     if (opened.changed) { changed(); return }
     if (opened.down) { problem("down", opened.down); return }
     if (opened.network) { refuse("Couldn't open the Timeline. " + noAnswer(opened.network), key); return }
     // The entry route said this Session's handle names a superseded lifetime: the Timeline view is the changed view, in the same place a first page that
-    // said so is shown, and no entry is asked for again.
+    // said so is shown, and nothing is asked about the handle again.
     const replaced = !!opened.superseded
     savePosition()
     history.replaceState({ ...current, focus: key }, "")
-    screen.related = read.related
+    if (!replaced) screen.related = read.related
     current = viewEntry("timeline", [])
     if (replaced) current = { ...current, open: [], reached: 0 }
     history.pushState(current, "")
     el.openStatus.hidden = true
-    enterSession(target, current.via || null, replaced ? { superseded: true } : read.page, "", replaced ? undefined : saved, { pane: "timeline", related: read.related, opened: replaced ? new Map() : opened.opened, heading: "timeline", superseded: replaced })
+    enterSession(target, current.via || null, replaced ? { superseded: true } : read.page, "", replaced ? undefined : saved, { pane: "timeline", related: replaced ? noRelated() : read.related, opened: replaced ? new Map() : opened.opened, heading: "timeline", superseded: replaced })
     return
   }
   say("Opening Plans…")
@@ -2928,6 +2952,14 @@ async function restart() {
   history.pushState(state, "")
 }
 
+// A Session whose handle names a superseded lifetime (the entry route said so, now or earlier on this page) is shown as the Timeline's changed view with the history
+// entry's own named return and Back to Sessions. No Plan, Action or entry of it comes back, nothing is asked about it, and the history entry stops remembering them.
+function restoreSuperseded(target, state) {
+  current = { ...state, pane: "timeline", seen: [], open: [], reached: 0, arrived: "" }
+  history.replaceState(current, "")
+  enterSession(target, state.via || null, { superseded: true }, "", undefined, { pane: "timeline", related: noRelated(), opened: new Map(), superseded: true })
+}
+
 // Back, Forward and restored pages: every destination is read again, so
 // eligibility is rechecked before anything is redisplayed.
 async function restore(state) {
@@ -2957,6 +2989,7 @@ async function restore(state) {
   if (read.network) { changed(); return }
   if (read.changed) { changed(); return }
   if (read.down) { problem("down", read.down); return }
+  if (read.superseded) { restoreSuperseded(target, state); return }
   const { page, related } = read
   // The control is where its identity says, or this view changed: the reader is told and focus goes to the nearest surviving control, never to a substitute.
   const found = rk && !page.unavailable && !page.superseded ? locate(page, rk) : -1
@@ -2983,14 +3016,7 @@ async function restore(state) {
   if (opened.changed) { changed(); return }
   if (opened.network) { problem("down", noAnswer(opened.network)); return }
   if (opened.down) { problem("down", opened.down); return }
-  if (opened.superseded) {
-    // The entry route said this Session's handle names a superseded lifetime. The Session is shown as the Timeline's changed view, with the history
-    // entry's own named return and Back to Sessions; no Plan and no entry of it comes back, and the history entry stops remembering them.
-    current = { ...state, pane: "timeline", seen: [], open: [], reached: 0, arrived: "" }
-    history.replaceState(current, "")
-    enterSession(target, state.via || null, { superseded: true }, "", undefined, { pane: "timeline", related, opened: new Map(), superseded: true })
-    return
-  }
+  if (opened.superseded) { restoreSuperseded(target, state); return }
   // The Plan view is a different place from the Timeline it was reached from. Where the reader was reading that Timeline stays with
   // the history entry it was left as (the one this view was switched from), so it comes back when Timeline is chosen again.
   const saved = state.pane === "plan" ? positions.get(state.switchedFrom) : undefined
