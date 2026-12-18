@@ -6,6 +6,7 @@ import {
   type MergedKey,
   type OccurrencePosition,
   type PlacedOccurrence,
+  type NoteEvidence,
   type SequenceChild,
   type SequenceFact,
 } from "./occurrence-sequence.js"
@@ -133,6 +134,8 @@ export type DispatchPageInput = Readonly<{
   reads: DispatchReads
   /** `recipientLifetime(finish.seq, child, coherentRow(child))`, called only at the release and only where B2 step 6.5 asks for it. */
   recipientClass: (finish: Readonly<{ seq: number; id: string }>, child: string) => Classification
+  /** The epoch, conflict state and qualification every note of this read carries (ADR-013 rule 4), bound into C_seq. Absent: none is bound. */
+  noteEvidence?: NoteEvidence
 }>
 
 const LABELS = { seq: "loom.prefix.seq.v1", out: "loom.prefix.out.v1", bind: "loom.prefix.bind.v1" } as const
@@ -315,7 +318,7 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
     const binding = computed.bound.get(fact.seq)
     return { seq: fact.seq, time: fact.time, meta: fact.meta, attribution: fact.author, target: binding ? { child: binding.child, lifetime: binding.lifetime } : null }
   })
-  const children: SequenceChild[] = computed.members.map(member => ({ child: member.child, lifetime: member.lifetime, created: member.created }))
+  const children: SequenceChild[] = computed.members.map(member => ({ child: member.child, lifetime: member.lifetime, created: member.created, ...(input.noteEvidence ? { evidence: input.noteEvidence } : {}) }))
   const page = readOccurrencePage({ facts, children }, after?.sequence, limit, { omitTargets: true, digest: list => mac(LABELS.seq, list) })
   if (page.status === "changed") return { status: "changed" }
 

@@ -332,6 +332,21 @@ export function classifyFresh(snapshot: SessionSnapshot, item: Item): Fresh {
   return classifyAttribution(cur, effectiveMark(item), context, downgraded)
 }
 
+/**
+ * `recipientLifetime` (ADR-014 section 7, ARS-023 B9 U3; authority `07228829` at `d6bf809`; dispatcher answer `9e277aed`, pending the architects'
+ * reconciliation). The fresh table matches only when the ID is not vetoed, and the veto is section 7's own, not section 4's: a snapshot whose
+ * generation G has g >= 1 and is not `sep(G)` (G's fingerprint unknown, or an earlier generation's unknown, under another key, or equal)
+ * never matches, at ANY position of the finish: before, at or after `openHw`. Section 7.3's positional downgrade replaces only section 4's
+ * table and is not consulted here. The veto reads the registry's own issuance records (G and the generations before it), never the fresh
+ * `cur`: it is the same for every finish, so a later fresh read cannot lift it. A first generation (g = 0) and a separable one keep their
+ * match; a comparable unequal mark stays different. Nothing here creates a match that `classifyFresh` does not give.
+ */
+export function classifyRecipientLifetime(snapshot: SessionSnapshot, item: Item): Fresh {
+  const fresh = classifyFresh(snapshot, item)
+  const { G, generations } = stateOf(snapshot)
+  return fresh === "matched" && G.g >= 1 && !separable(generations, G) ? "unestablished" : fresh
+}
+
 // ---- links and controls (section 9, rules 1 and 2) ----------------------------------------------------------------------------------
 
 /**

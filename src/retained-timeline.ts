@@ -3,13 +3,14 @@ import {
   type CandidateIdentity, type Classification, type DispatchFact, type DispatchItem, type DispatchPosition, type DispatchReads, type FamilyMember, type Modes, type OwnerRead,
 } from "./dispatch-recipient.js"
 import { releaseDispatchPage, type GenerationGuard, type ReleasedAnswer } from "./dispatch-release.js"
+import type { NoteEvidence } from "./occurrence-sequence.js"
 import { releasedRetainedFact, type JournalFact, type RetainedJournal, type TimelineRow } from "./retained-journal.js"
 import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { SessionIdentity } from "./session-catalog.js"
 import { attributionContext, directHistory } from "./session-fingerprint.js"
 import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"
 import type { Evidence, Reference } from "./session-registry.js"
-import { classifyFresh, prepareSession, type Item, type SessionSnapshot } from "./session-window.js"
+import { classifyFresh, classifyRecipientLifetime, prepareSession, type Item, type SessionSnapshot } from "./session-window.js"
 import type { SQL } from "./store.js"
 
 // The retained Timeline's backend projection (ARS-025 section 3 and 4.1 steps 5b to 10), over the ONE Loom Store snapshot of the answer.
@@ -28,6 +29,20 @@ import type { SQL } from "./store.js"
 // It reads no native record and issues no handle. Eligibility is never an input: it comes from the Store's rule and the marks, and a caller
 // cannot assert it. Steps 1 to 5a of ARS-025 section 4.1 (unknown handle or continuation, T6/T7, an O3 continuation, an admitted but superseded
 // handle) are the owner's and are decided before this runs; the O3 witness body is the journal owner's (`journal-rule`).
+//
+// Recipient lifetime (ADR-014 section 7, ARS-023 B9 U3). Critic's resolution of 0ac746f9 (dispatcher answer 9e277aed, conservative until the
+// architects reconcile; authority 07228829 at d6bf809): a child whose admitted generation has g >= 1 and is not sep(G) (its own or an earlier
+// generation's fingerprint unknown, incomparable or equal) never binds a reported recipient, at any position of the finish, before, at or
+// after `openHw`. That veto is section 7's own, read from the registry's issuance records alone, and is distinct from section 4's fresh
+// classifier (ARS-024 section 7.3 supersedes only the latter). A first-generation child and a child whose generations are all separable still
+// match; an indistinguishable post-`openHw` link is neither delayed nor genuine and is not bound. The call and the child's own family note
+// stay. The downstream requirement is R7: see `child`.
+//
+// Note identity (ADR-013 rule 4). A note's epoch, conflict state and qualification are bound into the consumed prefix and every tie group; the
+// epoch survives a null current fingerprint because it is read from the stored direct history, not from the current read.
+//
+// Failures. A read that fails inside the snapshot, a child's own history read, or the snapshot itself is a failed L_f, decided by the same
+// release block as every other: X's loss first, a superseded generation next, then Interrupted (later page) or unavailable (first page).
 //
 // Private handling (OC-003). Nothing returned or thrown here carries a fingerprint, key, ledger `seq`, record ID, digest, native ID or count.
 
@@ -80,7 +95,12 @@ export type TimelineInput = Readonly<{
   tracking: boolean
   /** X's fresh admission. Required when `tracking` is true; with `cur` null (K off, an optional miss) nothing classifies beyond unestablished. */
   subject?: TimelineSubject
-  /** A family member's fresh admission, asked only when a recipient lifetime must be decided (B2 step 6.5). Undefined: unestablished. */
+  /**
+   * A family member's fresh admission, asked only when a recipient lifetime must be decided (B2 step 6.5). Undefined: unestablished.
+   * Downstream requirement (R7): the admission, the member's `handle` in `reads.family` and the generation guard must all come from the SAME
+   * answer. A reference whose generation is not the member's handle, or not its ID's last, never matches; equal ID and `g` are never inferred
+   * to be the same generation. A generation g >= 1 that is not sep(G) never binds a recipient, at any position (ADR-014 section 7).
+   */
   child: (child: string) => TimelineSubject | undefined
   /** N_X, N_F and the released host batches. L_f is read here. */
   reads: Pick<DispatchReads, "owner" | "family" | "lookups">
@@ -120,6 +140,37 @@ export function stoppedAnswer(answer: Exclude<ReleasedAnswer, { status: "page" }
 /** A broken input contract is the caller's bug and is never an answer. The message names the rule, never a value. */
 const caller: (what: string) => never = what => { throw new RangeError(`retained timeline: ${what}`) }
 
+/**
+ * Runs a Store read and turns its failure into undefined. A RangeError or TypeError is a broken contract (the caller's, or a module's own
+ * check of its input), never a storage failure: it is thrown on, so a bug is not read as an unavailable Store.
+ */
+function contained<T>(read: () => T): T | undefined {
+  try { return read() } catch (error) {
+    if (error instanceof RangeError || error instanceof TypeError) throw error
+    return undefined
+  }
+}
+
+/**
+ * The key the Session's stored direct history is read under when no current fingerprint names one: the latest generation that knows it, else the
+ * one key every stored direct mark of the ID carries. Marks under several keys name no key (nothing is guessed): the history is then unestablished.
+ */
+function storedKey(reference: Reference, direct: readonly unknown[]): Uint8Array | undefined {
+  for (let index = reference.generations.length - 1; index >= 0; index--) {
+    const generation = reference.generations[index]!
+    const key = generation.keyId ?? generation.cmpKeyId
+    if (key !== null) return key
+  }
+  const keys = new Map<string, Uint8Array>()
+  for (const mark of direct as Array<Record<string, unknown>>) {
+    if (mark.sessionId === reference.id && mark.keyId instanceof Uint8Array) keys.set(Buffer.from(mark.keyId).toString("hex"), mark.keyId)
+  }
+  return keys.size === 1 ? [...keys.values()][0] : undefined
+}
+
+/** What a note carries when no history was read (no tracking): nothing is established, nothing is qualified. */
+const UNREAD_NOTE: NoteEvidence = { epoch: null, conflict: null, qualified: false }
+
 export class RetainedTimeline {
   constructor(private journal: RetainedJournal, private db: SQL, private limits: { page: number }) {}
 
@@ -130,11 +181,11 @@ export class RetainedTimeline {
    */
   candidates(input: { session: string; boundary: number; tracking: boolean }): { status: "available"; candidates: CandidateIdentity[] } | { status: "unavailable" } {
     if (!input.tracking) return { status: "available", candidates: [] }
-    const read = withOwnerSnapshots([this.db], () => {
+    const read = contained(() => withOwnerSnapshots([this.db], () => {
       const rows = this.journal.timelineRows(input.session, input.boundary)
       if (rows.status !== "available") return undefined
-      try { return { rows: rows.rows, marks: this.rowMarks(input.session, input.boundary) } } catch { return undefined }
-    })
+      return { rows: rows.rows, marks: this.rowMarks(input.session, input.boundary) }
+    }))
     return read ? { status: "available", candidates: selectCandidates(dispatchFacts(read.rows, read.marks), input.boundary) } : { status: "unavailable" }
   }
 
@@ -142,7 +193,9 @@ export class RetainedTimeline {
   page(input: TimelineInput): TimelineAnswer {
     this.check(input)
     const later = input.after !== undefined
-    const read = withOwnerSnapshots([this.db], () => this.read(input))
+    // A failure of the snapshot itself (opening, reading outside the journal's own guards, releasing) is a failed L_f like any other: the same
+    // release block decides it, so an established loss of X still outranks it and a stale generation is never read as a failure (ARS-024 section 9).
+    const read = contained(() => withOwnerSnapshots([this.db], () => this.read(input))) ?? this.failedRead(input)
     if (read.kind === "stopped") return { status: read.status }
     const body = this.body(input, read)
     return body === undefined ? { status: later ? "interrupted" : "unavailable" } : { status: "page", body }
@@ -178,16 +231,20 @@ export class RetainedTimeline {
       for (const fact of facts) classes.set(fact.seq, tracked ? classify(tracked.snapshot, fact, byId, marks) : "unestablished")
       final = { status: "ok", facts: facts.map(fact => ({ ...fact, author: classes.get(fact.seq)! })) }
     }
+    // A child's own history is read here, inside the snapshot, when the release first needs it. A failed read throws out of the snapshot, and
+    // `page` decides it as a failed L_f with the same release block (X's loss first), exactly as a failed read of X's own marks is.
     const children = new Map<string, SessionSnapshot | null>()
+    const memberHandles = new Map<string, string | null>(input.reads.family.status === "ok" ? input.reads.family.members.map(member => [member.child, member.handle]) : [])
     const recipientClass = (finish: Readonly<{ seq: number; id: string }>, child: string): Classification => {
       const mark = marks.get(finish.seq)?.reported
       if (!tracked || mark === undefined) return "unestablished"
-      if (!children.has(child)) children.set(child, this.prepareChild(input.child(child), child))
+      if (!children.has(child)) children.set(child, this.prepareChild(input.child(child), child, memberHandles.get(child)))
       const snapshot = children.get(child)
-      return snapshot ? classifyFresh(snapshot, { eligible: true, position: { kind: "ledger", seq: finish.seq }, mark }) : "unestablished"
+      return snapshot ? classifyRecipientLifetime(snapshot, { eligible: true, position: { kind: "ledger", seq: finish.seq }, mark }) : "unestablished"
     }
     const released = releaseDispatchPage({ boundary: input.boundary, limit: input.limit, ...(input.after ? { after: input.after } : {}), key: input.key,
-      reads: { owner: input.reads.owner, final, family: input.reads.family, lookups: input.reads.lookups }, recipientClass, generations: input.generations })
+      reads: { owner: input.reads.owner, final, family: input.reads.family, lookups: input.reads.lookups }, recipientClass, generations: input.generations,
+      noteEvidence: tracked?.note ?? UNREAD_NOTE })
     if (released.status !== "page") return stopped(released)
     const onPage = new Set(released.items.flatMap(item => item.kind === "fact" ? [item.fact.seq] : []))
     const bodies = this.journal.timelineFacts(input.session, input.boundary, rows.status === "available" ? rows.rows.filter(row => onPage.has(row.seq)) : [])
@@ -195,18 +252,35 @@ export class RetainedTimeline {
     return { kind: "released", items: released.items, next: released.next, modes: released.modes, facts: bodies.facts, classes, replaced: tracked?.replaced === true }
   }
 
-  private prepare(subject: TimelineSubject, direct: readonly unknown[]) {
-    const snapshot = prepareSession(subject.reference, subject.cur, direct)
-    // A note is qualified only when ADR-014 section 4 establishes a known replacement of the viewed Session; it carries no class of its own.
-    const context = subject.cur === null ? undefined : attributionContext(directHistory(subject.reference.id, subject.cur.keyId, direct), subject.cur)
-    return { snapshot, replaced: context?.kind === "context" && context.knownReplacement }
+  /** A read that failed outside the journal's own guards: the release block decides it as a failed L_f, with X's loss and generation first. */
+  private failedRead(input: TimelineInput): Stopped {
+    const released = releaseDispatchPage({ boundary: input.boundary, limit: input.limit, ...(input.after ? { after: input.after } : {}), key: input.key,
+      reads: { owner: input.reads.owner, final: { status: "failed" }, family: input.reads.family, lookups: input.reads.lookups },
+      recipientClass: () => "unestablished", generations: input.generations })
+    return { kind: "stopped", status: released.status === "page" ? (input.after ? "interrupted" : "unavailable") : stoppedAnswer(released, input.reads.owner, input.after !== undefined) }
   }
 
-  /** A child's snapshot for the lifetime of a reported-child mark: only its ID's LAST generation can be matched (ADR-014 section 7). */
-  private prepareChild(subject: TimelineSubject | undefined, child: string): SessionSnapshot | null {
+  private prepare(subject: TimelineSubject, direct: readonly unknown[]) {
+    const snapshot = prepareSession(subject.reference, subject.cur, direct)
+    // A note is qualified only when ADR-014 section 4 establishes a known replacement of the viewed Session. The stored history is the evidence:
+    // a null current fingerprint (K off, an optional miss) removes only the current comparison, never the epoch the marks already show.
+    const key = subject.cur?.keyId ?? storedKey(subject.reference, direct)
+    const history = key ? directHistory(subject.reference.id, key, direct) : undefined
+    const context = history ? attributionContext(history, subject.cur) : undefined
+    const replaced = context?.kind === "context" && context.knownReplacement
+    const note: NoteEvidence = { epoch: history?.kind === "history" ? history.epoch : null, conflict: context?.kind === "context" ? context.conflict : null, qualified: replaced }
+    return { snapshot, replaced, note }
+  }
+
+  /**
+   * A child's snapshot for the lifetime of a reported-child mark. Only the admission that IS the family read's member handle, and is its ID's
+   * LAST generation, can match (ADR-014 section 7; R7): equal ID and generation number prove nothing. Anything else is unestablished.
+   */
+  private prepareChild(subject: TimelineSubject | undefined, child: string, memberHandle: string | null | undefined): SessionSnapshot | null {
     if (subject === undefined) return null
     if (subject.reference.id !== child) caller("a child's admission names another Session")
     if (subject.reference.g !== subject.reference.generations.length - 1) return null
+    if (memberHandle === undefined || subject.reference.generations[subject.reference.g]!.handle !== memberHandle) return null
     return prepareSession(subject.reference, subject.cur, this.directMarks(child))
   }
 

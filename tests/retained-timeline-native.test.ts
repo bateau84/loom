@@ -6,6 +6,8 @@ import { join } from "node:path"
 import type { CandidateIdentity, DispatchPosition, FamilyMember, LookupRead, OwnerRead } from "../src/dispatch-recipient.js"
 import type { GenerationGuard, ReleasedAnswer } from "../src/dispatch-release.js"
 import type { JournalFact } from "../src/retained-journal.js"
+import { classifyFresh, classifyRecipientLifetime, prepareSession } from "../src/session-window.js"
+import { readOccurrencePage } from "../src/occurrence-sequence.js"
 import { stoppedAnswer, type TimelineAnswer, type TimelineInput, type TimelinePage, type TimelineSubject } from "../src/retained-timeline.js"
 import { installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { createSessionRegistry, type Evidence, type IssueOutcome, type MarksSince } from "../src/session-registry.js"
@@ -33,6 +35,7 @@ const callData = (phase: "started" | "finished", id: string, extra: Record<strin
   ...(phase === "started" ? { capture_gap: false } : { result_digest: "r".repeat(64), status: "completed" }), ...extra })
 
 type Admitted = { handle: string; subject: TimelineSubject }
+const ioFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_IOERR", errno: 10 })
 
 let world: World
 /** One disposable Store with the private mark tables, the real registry for every Session of the case, and what the native host would supply. */
@@ -42,10 +45,19 @@ class World {
   readonly raw = sqliteConnection(this.db)
   /** A statement matching this fails on the real connection with an external I/O failure (the only thing faked), never inside the code under test. */
   fail: RegExp | undefined
+  /** A statement matching this fails when it is EXECUTED with these parameters (a read of one Session's marks, not another's). */
+  failRun: ((sql: string, params: unknown[]) => boolean) | undefined
+  /** A statement matching this fails as a whole: the snapshot's own SAVEPOINT, for instance. */
+  failExec: RegExp | undefined
   readonly connection: SQL = {
     get inTransaction() { return world.raw.inTransaction },
-    exec: sql => this.raw.exec(sql),
-    prepare: sql => { if (this.fail?.test(sql)) throw Object.assign(new Error("injected"), { code: "SQLITE_IOERR", errno: 10 }); return this.raw.prepare(sql) },
+    exec: sql => { if (this.failExec?.test(sql)) throw ioFailure(); return this.raw.exec(sql) },
+    prepare: sql => {
+      if (this.fail?.test(sql)) throw ioFailure()
+      const statement = this.raw.prepare(sql), failRun = () => this.failRun
+      return { get: (...p) => statement.get(...p), run: (...p) => statement.run(...p),
+        all: (...p) => { if (failRun()?.(sql, p)) throw ioFailure(); return statement.all(...p) } }
+    },
   }
   readonly store: Store
   readonly hist: Store["engineeringHistory"]
@@ -618,6 +630,288 @@ describe("outcomes and the release guard (ARS-025 section 4.1 from step 5a; ARS-
       const other = w.subject(w.issue("ses_o", 1, ev(30), w.boundary()), ev(30)).subject
       expect(() => ask(w, { subject: other, reads })).toThrow(/another Session/)
       expect(() => w.hist.sessionRetainedTimeline({ ...({} as TimelineInput), session: X, boundary: 1, limit: 1, tracking: true })).toThrow(/fresh admission/)
+    } finally { w.close() }
+  })
+})
+
+
+describe("a child's recipient lifetime: the veto of ADR-014 section 7 at every finish position (authority 07228829; dispatcher answer 9e277aed)", () => {
+  const replace = (w: World, id: string, created: number, cur: Evidence) => {
+    const next = w.subject(w.issue(id, created, cur, w.boundary()), cur)
+    const index = w.members.findIndex(member => member.child === id)
+    w.members.splice(index, 1, { child: id, lifetime: next.handle, created, handle: next.handle })
+    w.children.set(id, next)
+    return next
+  }
+  const bound = (w: World) => dispatchOf(page(ask(w)))
+
+  test("an equal-tag earlier generation vetoes a finish AFTER openHw: the call and the child's note stay, no recipient; the fresh classifier would bind it", () => {
+    const w = open()
+    try {
+      w.admitX(); w.addChild("ses_c", ms(5), 21)
+      const next = replace(w, "ses_c", ms(5) + 1, ev(21))
+      const { finished } = call(w, 10, "a", { id: "ses_c", fp: 21 }) // written after the replacement was issued: its seq is beyond openHw
+      expect(w.seq(finished.id)).toBeGreaterThan(next.subject.reference.generations[1]!.openHw!)
+      const body = page(ask(w))
+      expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
+      expect(kinds(body)).toEqual(["note:Title of c", "tool-started", "tool-finished"]) // the note sits at the child's creation time
+      expect(notes(body).map(n => n.child.handle)).toEqual([next.handle])
+      // The same snapshot, mark and position: section 4's fresh table says matched; section 7's veto is what withholds it.
+      const snapshot = prepareSession(next.subject.reference, ev(21), [])
+      const item = { eligible: true, position: { kind: "ledger", seq: w.seq(finished.id) }, mark: { fp: fpOf(21), keyId: KEY } } as const
+      expect(classifyFresh(snapshot, item)).toBe("matched")
+      expect(classifyRecipientLifetime(snapshot, item)).toBe("unestablished")
+      // Equal ID and generation number never stand for the same generation: a member whose handle is not the admission's own cannot match either.
+      w.members.splice(0, 1, { ...w.members[0]!, handle: w.x.handle, lifetime: w.x.handle })
+      expect(bound(w).reported_recipient).toBeNull()
+    } finally { w.close() }
+  })
+
+  test("a generation whose OWN issuance is unknown, or an earlier one that is incomparable, vetoes even when the fresh read would be separable", () => {
+    const wOwn = open()
+    try {
+      wOwn.admitX(); wOwn.addChild("ses_c", ms(5), 20)
+      // g1 was issued with no fingerprint (an optional miss); the answer's fresh read later knows one that differs from g0's.
+      const next = wOwn.subject(wOwn.issue("ses_c", ms(5) + 1, null, wOwn.boundary()), ev(21))
+      wOwn.members.splice(0, 1, { child: "ses_c", lifetime: next.handle, created: ms(5) + 1, handle: next.handle }); wOwn.children.set("ses_c", next)
+      call(wOwn, 10, "a", { id: "ses_c", fp: 21 })
+      expect(bound(wOwn).reported_recipient).toBeNull()
+    } finally { wOwn.close() }
+    const wKey = open()
+    try {
+      wKey.admitX()
+      // g0 was compared under ANOTHER key: marks cannot tell it from g1, whatever the fingerprints are.
+      const otherKey: Evidence = { fp: fpOf(20), keyId: new Uint8Array(8).fill(9) }
+      const first = wKey.subject(wKey.issue("ses_c", ms(5), otherKey, wKey.boundary()), otherKey)
+      wKey.children.set("ses_c", first); wKey.members.push({ child: "ses_c", lifetime: first.handle, created: ms(5), handle: first.handle })
+      replace(wKey, "ses_c", ms(5) + 1, ev(21))
+      call(wKey, 10, "a", { id: "ses_c", fp: 21 })
+      expect(bound(wKey).reported_recipient).toBeNull()
+      expect(notes(page(ask(wKey)))).toHaveLength(1)
+    } finally { wKey.close() }
+  })
+
+  test("a first-generation child and a separable replacement keep their match after openHw; a comparable unequal mark is different and never binds", () => {
+    const first = open()
+    try {
+      first.admitX(); first.addChild("ses_c", ms(5), 21); call(first, 10, "a", { id: "ses_c", fp: 21 })
+      expect(bound(first).reported_recipient).not.toBeNull()
+      // R7: the admission must be the family read's own member generation. A member carrying any other handle, whatever its ID and generation
+      // number, is not that admission: unestablished, with the call and the child's note kept.
+      first.members.splice(0, 1, { ...first.members[0]!, handle: first.x.handle, lifetime: first.x.handle })
+      expect(bound(first).reported_recipient).toBeNull()
+      expect(notes(page(ask(first)))).toHaveLength(1)
+    } finally { first.close() }
+    const unknown = open()
+    try {
+      // g0 whose own fingerprint is unknown is not separable, but the veto is for g >= 1 only: a first generation keeps its match.
+      unknown.admitX()
+      const g0 = unknown.subject(unknown.issue("ses_c", ms(5), null, unknown.boundary()), ev(21))
+      unknown.children.set("ses_c", g0); unknown.members.push({ child: "ses_c", lifetime: g0.handle, created: ms(5), handle: g0.handle })
+      call(unknown, 10, "a", { id: "ses_c", fp: 21 })
+      expect(bound(unknown).reported_recipient).toEqual({ handle: g0.handle, title: "Title of c" })
+    } finally { unknown.close() }
+    const separable = open()
+    try {
+      separable.admitX(); separable.addChild("ses_c", ms(5), 20)
+      const next = replace(separable, "ses_c", ms(5) + 1, ev(21)) // g0 = 20, g1 = 21: marks separate them
+      call(separable, 10, "a", { id: "ses_c", fp: 21 })
+      expect(bound(separable).reported_recipient).toEqual({ handle: next.handle, title: "Title of c" })
+    } finally { separable.close() }
+    const different = open()
+    try {
+      different.admitX(); different.addChild("ses_c", ms(5), 20)
+      replace(different, "ses_c", ms(5) + 1, ev(21))
+      call(different, 10, "a", { id: "ses_c", fp: 20 }) // the report names g0's fingerprint: comparable and unequal to g1
+      expect(bound(different).reported_recipient).toBeNull()
+    } finally { different.close() }
+  })
+})
+
+describe("a note's epoch, conflict and qualification are part of the consumed prefix and every tie group (ADR-013 rules 4 and 5)", () => {
+  const as = (w: World, fp: number): { subject: TimelineSubject } => ({ subject: { reference: w.x.subject.reference, cur: ev(fp) } })
+  /** Three notes, X's own history written AFTER them, a first page of two notes, and the frozen boundary the chain continues at. */
+  function firstPage(w: World, history: number[], fp: number) {
+    w.admitX()
+    for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
+    history.forEach((mark, i) => claim(w, 100 + i, `history ${i}`, mark))
+    const frozen = w.boundary()
+    table.length = 0
+    const first = page(ask(w, { boundary: frozen, limit: 2, ...as(w, fp) }))
+    return { first, frozen, after: table[0]! }
+  }
+  const next = (w: World, frozen: number, after: DispatchPosition, fp: number) => ask(w, { boundary: frozen, limit: 2, after, ...as(w, fp) })
+
+  test("qualification alone: X becomes a known replacement between pages, so the consumed notes change and the continuation is a changed read", () => {
+    const w = open()
+    try {
+      const { first, frozen, after } = firstPage(w, [2], 2) // history [2], current 2: no replacement
+      expect(notes(first).map(n => n.attribution)).toEqual([null, null])
+      expect(page(next(w, frozen, after, 2)).occurrences.length).toBeGreaterThan(0) // the same read continues
+      expect(next(w, frozen, after, 4)).toEqual({ status: "changed" }) // current 4 differs from the last entry: the notes are now qualified
+    } finally { w.close() }
+  })
+
+  test("conflict alone: the same epoch and qualification, but the current fingerprint now recurs, so the continuation is a changed read", () => {
+    const w = open()
+    try {
+      const { first, frozen, after } = firstPage(w, [2, 3], 4) // history [2, 3], current 4: replacement, no conflict
+      expect(notes(first).map(n => n.attribution)).toEqual(["provisional", "provisional"])
+      expect(page(next(w, frozen, after, 4)).occurrences.length).toBeGreaterThan(0)
+      expect(next(w, frozen, after, 2)).toEqual({ status: "changed" }) // current 2 equals an earlier entry: conflict, with epoch 1 and the qualification unchanged
+    } finally { w.close() }
+  })
+
+  test("epoch alone: a direct mark that commits after the frozen cutoff adds a change but not a conflict, and the qualification stays: still a changed read", () => {
+    const w = open()
+    try {
+      const { first, frozen, after } = firstPage(w, [9], 1) // history [9], current 1: replacement, epoch 0, no conflict
+      expect(notes(first).map(n => n.attribution)).toEqual(["provisional", "provisional"])
+      claim(w, 200, "a later change", 7) // [9, 7], current 1: epoch 1, still a replacement, still no conflict
+      expect(w.boundary()).toBeGreaterThan(frozen)
+      expect(next(w, frozen, after, 1)).toEqual({ status: "changed" })
+    } finally { w.close() }
+  })
+
+  test("a tie group longer than a page binds the same evidence: the continuation inside the group changes with the qualification", () => {
+    const w = open()
+    try {
+      w.admitX()
+      for (let i = 0; i < 60; i++) w.addChild(`ses_t${i}`, ms(100))
+      claim(w, 200, "history", 2)
+      const frozen = w.boundary()
+      table.length = 0
+      page(ask(w, { boundary: frozen, limit: 50, ...as(w, 2) }))
+      const after = table[0]!
+      expect(after.sequence.group).toBeDefined() // ended inside the tie group
+      expect(page(ask(w, { boundary: frozen, limit: 50, after, ...as(w, 2) })).occurrences.length).toBe(11) // ten notes and the matched claim
+      expect(ask(w, { boundary: frozen, limit: 50, after, ...as(w, 4) })).toEqual({ status: "changed" })
+    } finally { w.close() }
+  })
+
+  test("the sequence itself compares the evidence: a note whose epoch, conflict or qualification differs is another occurrence", () => {
+    const children = (evidence: { epoch: number | null; conflict: boolean | null; qualified: boolean }) => [0, 1, 2].map(i => ({ child: `c${i}`, lifetime: "L", created: 10 + i, evidence }))
+    const base = { epoch: 0, conflict: false, qualified: false }
+    const first = readOccurrencePage({ facts: [], children: children(base) }, undefined, 2)
+    if (first.status !== "page" || first.next === null) throw new Error("fixture")
+    expect(readOccurrencePage({ facts: [], children: children(base) }, first.next, 2).status).toBe("page")
+    for (const changed of [{ ...base, epoch: 1 }, { ...base, conflict: true }, { ...base, qualified: true }, { epoch: null, conflict: null, qualified: false }]) {
+      expect(readOccurrencePage({ facts: [], children: children(changed) }, first.next, 2), JSON.stringify(changed)).toEqual({ status: "changed" })
+    }
+    expect(() => readOccurrencePage({ facts: [], children: children({ epoch: -1, conflict: false, qualified: false }) }, undefined, 2)).toThrow(/note evidence/)
+  })
+})
+
+describe("stored replacement evidence survives a null current fingerprint (ADR-014 section 4: epoch is read from the marks)", () => {
+  const asNull = (w: World): TimelineSubject => ({ reference: w.x.subject.reference, cur: null })
+
+  test("a known replacement still qualifies the notes with the current read missing; an empty history does not", () => {
+    const w = open()
+    try {
+      w.admitX() // g0 was issued with fingerprint 1, so the history key is known to the registry
+      claim(w, 1, "an earlier lifetime", 9); claim(w, 2, "a later lifetime", 7)
+      w.addChild("ses_c", ms(30))
+      const body = page(ask(w, { subject: asNull(w) }))
+      expect(notes(body).map(n => n.attribution)).toEqual(["provisional"])
+      expect(body.occurrences.filter(o => o.occurrence === "fact").every(o => o.attribution === "provisional")).toBe(true)
+    } finally { w.close() }
+    const clean = open()
+    try {
+      clean.admitX(); claim(clean, 1, "one lifetime", 9); clean.addChild("ses_c", ms(30))
+      expect(notes(page(ask(clean, { subject: asNull(clean) }))).map(n => n.attribution)).toEqual([null])
+    } finally { clean.close() }
+  })
+
+  test("the evidence is part of the note's identity: a read that lost the current fingerprint is not the read that had it", () => {
+    const w = open()
+    try {
+      w.admitX(); for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
+      claim(w, 100, "one", 9); claim(w, 101, "two", 7)
+      const frozen = w.boundary()
+      table.length = 0
+      page(ask(w, { boundary: frozen, limit: 2 })) // current 1: history [9, 7] is a replacement with epoch 1, no conflict
+      const after = table[0]!
+      expect(page(ask(w, { boundary: frozen, limit: 2, after, subject: asNull(w) })).occurrences.length).toBeGreaterThan(0) // same evidence without the current read
+    } finally { w.close() }
+  })
+})
+
+describe("failures outside the journal's own guards are failed reads, never exceptions, and the release precedence still holds (ARS-024 section 9)", () => {
+  const withOwner = (w: World, owner: OwnerRead, lookups: LookupRead = w.lookups(w.boundary())): TimelineInput["reads"] => ({ owner, family: { status: "ok", members: w.members }, lookups })
+  const lostGuard = (w: World): GenerationGuard => ({ callerCurrent: () => false, handleCurrent: handle => w.registry.current(handle) })
+  /** X, a call that reported a child (so the child's own marks are read), a first page already served and the continuation of it. */
+  function recipientChain(w: World) {
+    w.admitX(); claim(w, 0, "Plan"); call(w, 10, "a", { id: "ses_c" }); w.addChild("ses_c", ms(10.5)); claim(w, 20, "Later one"); claim(w, 21, "Later two")
+    table.length = 0
+    expect(page(ask(w, { limit: 2 })).occurrences.length).toBeGreaterThan(0)
+    return { after: table[0]!, reads: withOwner(w, { status: "admitted", lifetime: w.x.handle }) }
+  }
+  const childRead = (id: string) => (sql: string, params: unknown[]) => /m\.role='author' AND m\.kind='direct'/.test(sql) && params[0] === id
+  const admitted = (w: World): OwnerRead => ({ status: "admitted", lifetime: w.x.handle })
+
+  test("a read of ONLY the recipient child's marks fails: a first page is unavailable, a later page Interrupted, and no exception, page or continuation comes out", () => {
+    const w = open()
+    try {
+      const { after, reads } = recipientChain(w)
+      table.length = 0
+      w.failRun = childRead("ses_c")
+      expect(ask(w, { reads })).toEqual({ status: "unavailable" })
+      expect(ask(w, { after, reads })).toEqual({ status: "interrupted" })
+      expect(table).toHaveLength(0)
+      w.failRun = undefined
+      expect(page(ask(w, { after, reads })).occurrences.length).toBeGreaterThan(0) // the same continuation succeeds when the read does
+    } finally { w.close() }
+  })
+
+  test("X's loss outranks a failed child read: a refused or superseded X is the journal rule or a changed view, never Interrupted", () => {
+    const w = open()
+    try {
+      const { after, reads } = recipientChain(w)
+      w.failRun = childRead("ses_c")
+      expect(ask(w, { after, reads: { ...reads, owner: { status: "lost" } } })).toEqual({ status: "journal-rule" })
+      expect(ask(w, { reads: { ...reads, owner: { status: "lost" } } })).toEqual({ status: "journal-rule" })
+      expect(ask(w, { after, reads, generations: lostGuard(w) })).toEqual({ status: "changed" }) // X admitted, its generation superseded
+      expect(ask(w, { reads: { ...reads, owner: { status: "failed" } } })).toEqual({ status: "journal-rule" }) // 5b on a first page
+      expect(ask(w, { after, reads: { ...reads, owner: { status: "admitted", lifetime: "another" } } })).toEqual({ status: "changed" })
+    } finally { w.close() }
+  })
+
+  test("a chain that never asked for recipients does not read a child: an outcomes-only continuation is unaffected by the child's failing read", () => {
+    const w = open()
+    try {
+      w.admitX(); claim(w, 0, "Plan"); call(w, 10, "a", { id: "ses_c" }); w.addChild("ses_c", ms(10.5)); claim(w, 20, "Later one"); claim(w, 21, "Later two")
+      const reads = withOwner(w, admitted(w), { status: "failed" }) // the optional host lookup failed: outcomes only
+      table.length = 0
+      page(ask(w, { limit: 2, reads }))
+      w.failRun = childRead("ses_c")
+      expect(page(ask(w, { after: table[0]!, reads })).occurrences.length).toBeGreaterThan(0)
+    } finally { w.close() }
+  })
+
+  test("the snapshot itself failing to open is a failed read: unavailable or Interrupted, with the same precedence, and candidates are unavailable", () => {
+    const w = open()
+    try {
+      const { after, reads } = recipientChain(w)
+      table.length = 0
+      w.failExec = /^SAVEPOINT loom_owner_read/
+      expect(ask(w, { reads })).toEqual({ status: "unavailable" })
+      expect(ask(w, { after, reads })).toEqual({ status: "interrupted" })
+      expect(ask(w, { after, reads: { ...reads, owner: { status: "lost" } } })).toEqual({ status: "journal-rule" })
+      expect(ask(w, { reads: { ...reads, owner: { status: "failed" } } })).toEqual({ status: "journal-rule" })
+      expect(ask(w, { after, reads, generations: lostGuard(w) })).toEqual({ status: "changed" })
+      expect(w.hist.sessionTimelineCandidates({ session: X, boundary: w.boundary(), tracking: true })).toEqual({ status: "unavailable" })
+      expect(table).toHaveLength(0)
+      w.failExec = undefined
+      expect(page(ask(w, { after, reads })).occurrences.length).toBeGreaterThan(0)
+    } finally { w.close() }
+  })
+
+  test("a broken contract is still the caller's bug while the Store is failing: it is thrown, never turned into an unavailable answer", () => {
+    const w = open()
+    try {
+      const { reads } = recipientChain(w)
+      w.failExec = /^SAVEPOINT loom_owner_read/
+      expect(() => ask(w, { reads, limit: 51 })).toThrow(/limit/)
     } finally { w.close() }
   })
 })
