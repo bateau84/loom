@@ -18,8 +18,29 @@ Capture is on only when **all** of these hold, and otherwise every write is iden
 4. the owner's key is `ready`.
 
 When on: the hooks and Loom tools write the actor's own author/origin/selection marks, computed from the native record the same event already
-read (no new lookup); a **completed** `subagent` finish whose metadata names its child reads that one child (`ctx.session.get`, parent must be the
-actor, local) and writes a reported-child mark. `error` finishes and progress events never produce a lookup or a mark.
+read (no new lookup).
+
+A **completed** `subagent` finish whose `result.metadata.sessionID` names a child reads that one child (`ctx.session.get`; its parent must be the
+actor and it must be local) and the Store writes one reported-child mark (ARS-023 D27 W1) only when X and the child are admitted in one snapshot, the
+child is X's non-fork child and the creation times agree. Any other outcome writes no mark and keeps the finish (W3); a failing mark insert rolls back
+its own savepoint and keeps the finish (W4). An **`error` finish never produces a child lookup or a reported-child mark**, whatever its metadata (W2,
+ADR-014 section 7 rule 1); it is still written, and, being the finish of an authored start, it may carry the **copied author mark** like any other
+finish. Progress events are never subscribed to (W7).
+
+## What may be stored, and where
+
+The mark tables are private to the Store. These rows and bytes are **permitted**, and only these:
+
+- `session_fingerprint_key`: the one owner key row, and nowhere else the key.
+- `session_lifetime_mark`: per row, a 32-byte HMAC fingerprint `fp` and an 8-byte `key_id`, with the **role-specific shape the table enforces**:
+  `author` (direct or copied; the actor's Session ID in `session_id`), `selection` and `ref:*` (copied), plan and focus author marks, and
+  `reported-child` (**direct only, `session_id` NULL, `basis` NULL**; its `fp` is the child's fingerprint, never the parent's).
+
+Everything else is an **unauthorized surface** and must hold none of these values: every other Loom table and column, ledger `data`, responses, logs,
+errors, owner reports, dashboard pages, URLs, browser state, derived reports and artifacts. A scan therefore asks two different questions and must not
+conflate them: (a) outside the two private tables, no slug, key, fingerprint or canary child ID appears (OC-003 channels, ARS-023 D22 and S6);
+(b) inside them, no slug and no canary child ID appears in any row or new column (D27 W6), and each row has the shape above. A fingerprint or key
+inside `session_lifetime_mark` / `session_fingerprint_key` is expected and is not a finding.
 
 ## Stock proof: how to exercise it
 
@@ -31,15 +52,26 @@ revision's evidence.
    reviewed build (`HOST_PROFILES[].builds` in `src/host-version.ts`), else the placement source reports unbound and the owner stays absent (that is correct,
    and a useful negative check).
 3. Load `qualification/session-marks-server.ts` as the plugin entry for that run only (a project-local `plugin` entry in the disposable config).
-4. Proofs, per ADR-014 section 7 and ARS-023 Part B ("S1–S6 and S-C1e"), reading the disposable database read-only as the oracle:
-   - **S-C1**: at Loom's after-hook of a completed call, hook session/message/call keys equal the persisted part key and
-     `result.metadata.sessionID` is the one field read.
-   - **S-C1e**: for each genuine failure (depth limit, unknown agent, primary agent, permission denial, missing Session, not X's child) the flag
-     "`error.metadata.sessionID` is a string" is false; one `finished` row with status `error` and the hook's key; **0** reported-child marks on it.
-   - **S1**: new child, follow-up, follow-up to a running child, depth refusal, abort, Code Mode in the same message: each completed call has a
-     reported-child mark; failures have none.
-   - **S2–S6**: binding after restart; a second plugin rewriting `sessionID`; recreation; host-safety comparisons; a byte scan for canaries, slugs
-     and fingerprints (none may appear in any Loom table).
+4. Proofs, per ADR-014 section 7 and ARS-023 Part B ("S1–S6 and S-C1e"). The reviewer may read the disposable database read-only as an oracle for
+   **stored** facts (rows, counts, shapes) only. It cannot show what a hook received, and it says nothing about a downstream answer; the three
+   observations below are separate, and none stands in for another.
+   - **S-C1** (hook observation): at Loom's after-hook of a completed call, the hook Session, message and call keys equal the persisted part key
+     (H10) and `result.metadata.sessionID` is the one field read. It proves nothing about values after the hook (H6, H12).
+   - **S-C1e, hook-metadata observation** (not in this revision): for each genuine failure (depth limit, unknown agent, primary agent, permission
+     denial, missing Session, not X's child) the flag "`error.metadata.sessionID` is a string" at Loom's shipped hook is false. The database cannot
+     establish this flag, and this revision adds no instrument for it: the reviewer must supply an **independent** observation at the hook, retaining
+     the boolean only and never the value. A true flag is a host-fact defect for the architect (the H15 revisit trigger); the call still never binds.
+     Until that observation exists the flag item is unobserved, whatever the database shows.
+   - **S-C1e, database inspection** (stored facts, counts not values): one `finished` row with status `error` and the hook's key, **0 reported-child
+     marks on it** (the oracle names the row positively by key and status, not by a null lookup), and the copied author mark on it is permitted.
+     Also confirm no child lookup happened for it (the child is read only by a completed finish).
+   - **S-C1e, downstream binding** (ARS-023 Part A/B consumer; not this revision, which has no consumer): the start is unbound, the outcome shows
+     `error` and the child, where one exists, keeps its family note. Record it only where that consumer is present.
+   - **S1**: new child, follow-up, follow-up to a running child, depth refusal, abort (record whether a Loom finish exists), Code Mode in the same
+     message. A **completed call with an eligible child** has exactly one reported-child mark on its finish; a failure, an ineligible child or a
+     depth refusal has none, and the finish is still written.
+   - **S2–S6**: binding after restart; a second plugin rewriting `sessionID`; recreation; host-safety comparisons; and the byte scan, scoped as
+     "What may be stored, and where" says (a) and (b), not as "no fingerprint in any Loom table".
 5. **Skills and lifecycle**: confirm the Loom skill is still registered (`ctx.skill.transform`), then exercise setup, hook calls, reload and
    dispose (the placement source disposes first, then the lifetime aborts, then the owner closes). After dispose no further mark may be written.
 
