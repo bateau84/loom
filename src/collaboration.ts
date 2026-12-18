@@ -2,6 +2,8 @@ import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, 
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
+import { SELECTION_NOT_APPLIED, SessionMarkWriteError, copyReferenceMarks, implicitSelection, writeRecordMarks,
+  type ImplicitSelection, type OriginMarkCapture, type RecordMarkCapture, type ReferenceSource, type SessionMarkCapture } from "./session-mark-capture.js"
 
 /** A reference to read work, not execution authority or proof that it was performed. */
 export type WorkRef = { action_id: string; node_id: string; action_revision: number; plan_revision: number; hash: string }
@@ -193,10 +195,27 @@ export class Collaboration {
     this.db.prepare("INSERT OR IGNORE INTO action_versions(action_id,revision,data) VALUES(?,?,?)")
       .run(action.id, action.revision, canonical(action, new ProcessingBudget(PROCESSING_LIMITS.recordChars)))
   }
-  private atomic<T>(write: boolean, run: () => T): T {
+  /**
+   * `marked` is true only for a write that carries ADR-014 F3a marks (after `Store.captured`). Only such a write takes the Store's failure
+   * boundary, which is also the Store's own and never begins a transaction of its own; every other write keeps its original path.
+   */
+  private atomic<T>(write: boolean, run: () => T, marked = false): T {
     this.db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN")
     try { const result = run(); this.db.exec("COMMIT"); return result }
-    catch (error) { this.db.exec("ROLLBACK"); throw error }
+    catch (error) {
+      if (marked) return this.store.failTransaction(error)
+      this.db.exec("ROLLBACK"); throw error
+    }
+  }
+  private captured<T>(requested: T | undefined): T | undefined { return this.store.captured(requested) }
+  /**
+   * Rule 3.3 for a write whose Action came from the saved selection. Decided inside the write transaction from the current selection mark
+   * and the author fingerprint the caller supplied, before any scope-dependent validation. Nothing is judged without tracking or without a
+   * selection: an Action the author named (explicit, identity-scoped and system writes) never reaches here.
+   */
+  private judged(actor: Actor, marks: SessionMarkCapture | undefined, focus: Focus | undefined): ImplicitSelection | undefined {
+    if (!marks || !focus) return undefined
+    return implicitSelection(this.db, actor.session_id, marks.author, focus, this.store.selected(actor.session_id))
   }
   private originalAction(current: Action, revision: number): Action {
     if (current.revision === revision) return current
@@ -239,25 +258,48 @@ export class Collaboration {
     if (!node) throw new Error("Historical work definition is unavailable")
     return { action, plan, node }
   }
-  complete(actor: Actor, input: { work_ref: WorkRef; statement: string; artifact_refs?: string[] }): LedgerRecord {
+  /** `marks` is ADR-014 F3a capture, off unless supplied. The call names its work_ref, so the author's basis is explicit; nothing is judged. */
+  complete(actor: Actor, input: { work_ref: WorkRef; statement: string; artifact_refs?: string[] }, requested?: SessionMarkCapture): LedgerRecord {
+    const marks = this.captured(requested)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     const ref = checkedRef(input.work_ref), statement = text(input.statement, "statement"), artifact_refs = references(input.artifact_refs)
     return this.atomic(true, () => {
       const original = this.verifyReference(ref)
-      return this.store.append({ ...actor, action_id: ref.action_id, node_id: ref.node_id, kind: "completion",
+      const record = this.store.append({ ...actor, action_id: ref.action_id, node_id: ref.node_id, kind: "completion",
         data: { statement, work_ref: ref,
           work_goal: { title: original.title, goal: original.goal }, artifact_refs, verification: "Performing agent reports work finished; not acceptance or proof" } })
-    })
+      if (marks) writeRecordMarks(this.db, record.id, actor.session_id, marks.author, "explicit", undefined)
+      return record
+    }, marks !== undefined)
   }
-  reopen(actor: Actor, focus: Focus, statement: string): LedgerRecord {
-    const node = uid(focus.node_id, "node id"), reason = text(statement, "statement")
+  /**
+   * `marks` is ADR-014 F3a capture, off unless supplied. `provenance` is how the caller obtained the Action (the call named `action_id`, or
+   * the saved selection was applied). Only an implicit one is judged (rule 3.3); a blocked selection proceeds as with no selection, which
+   * for a reopening is the existing "Provide action_id or select an Action" refusal, plus the fixed remedy.
+   */
+  reopen(actor: Actor, focus: Focus, statement: string, requested?: RecordMarkCapture): LedgerRecord {
+    const marks = this.captured(requested)
+    const judging = marks?.provenance === "implicit"
+    // A judged selection is decided before the scope-dependent node check, so a blocked one never meets it (rule 3.3, "Order").
+    const early = judging ? undefined : uid(focus.node_id, "node id"), reason = text(statement, "statement")
     return this.atomic(true, () => {
+      const selection = judging ? this.judged(actor, marks, focus) : undefined
+      if (selection?.blocked) throw new Error(`Provide action_id or select an Action for this operation (${SELECTION_NOT_APPLIED})`)
+      const node = early ?? uid(focus.node_id, "node id")
       const plan = this.store.plan(focus.action_id), previous = this.latest(focus.action_id, node)
       if (!plan.nodes.some(n => n.id === node) && !previous) throw new Error("Unknown node without progress history")
-      return this.store.append({ ...actor, ...focus, kind: "reopen", data: { statement: reason, previous_report_id: previous?.id, plan_revision: plan.revision } })
-    })
+      const record = this.store.append({ ...actor, ...focus, kind: "reopen", data: { statement: reason, previous_report_id: previous?.id, plan_revision: plan.revision } })
+      if (marks) writeRecordMarks(this.db, record.id, actor.session_id, marks.author, marks.provenance, judging ? selection?.mark : undefined)
+      return record
+    }, marks !== undefined)
   }
-  ask(actor: Actor, focus: Focus | undefined, input: Record<string, unknown>, target: QuestionTarget = {}): LedgerRecord {
+  /**
+   * `marks` is ADR-014 F3a capture, off unless supplied. The basis is derived here, because only this method knows where the Action came
+   * from: `explicit` when the call named `action_id` or `reference`, `implicit` when the saved selection `focus` was applied (and then
+   * judged by rule 3.3, a blocked one leaving the question with no Action, as with no selection), `none` otherwise.
+   */
+  ask(actor: Actor, focus: Focus | undefined, input: Record<string, unknown>, target: QuestionTarget = {}, requested?: SessionMarkCapture): LedgerRecord {
+    const marks = this.captured(requested)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     fields(input, ["question", "to_agent", "recipient", "session_id", "action_id", "blocking", "context", "context_attachments", "reference", "answer_type", "choices"])
     const question = text(input.question, "question"), format = questionFormat(input)
@@ -276,6 +318,11 @@ export class Collaboration {
     const blocking = input.blocking, context = input.context === undefined ? undefined : text(input.context, "context", 8000)
     const context_attachments = references(input.context_attachments, "context_attachments")
     return this.atomic(true, () => {
+      // Rule 3.3, before any scope-dependent step: only a saved selection that is about to supply the Action is judged. A blocked one is
+      // not inherited, so the question has no Action, exactly as with no selection.
+      const named = input.action_id !== undefined || input.reference !== undefined
+      const selection = named ? undefined : this.judged(actor, marks, focus)
+      const applied = selection?.blocked ? undefined : focus
       let reference: QuestionReference | undefined
       if (input.action_id !== undefined) {
         const actionID = uid(input.action_id, "action_id")
@@ -287,10 +334,10 @@ export class Collaboration {
         const r = ref as Record<string, unknown>, action_id = uid(r.action_id), id = uid(r.id)
         if (r.kind !== "action" && r.kind !== "phase" && r.kind !== "wave" && r.kind !== "task" && r.kind !== "subtask") throw new Error("Invalid reference kind")
         reference = { action_id, id, kind: r.kind }
-      } else if (focus) {
-        const node = focus.node_id === undefined ? undefined : this.store.plan(focus.action_id).nodes.find(n => n.id === focus.node_id)
-        if (focus.node_id !== undefined && !node) throw new Error("Unknown or removed selected node")
-        reference = { action_id: focus.action_id, id: focus.node_id ?? focus.action_id, kind: node?.kind ?? "action" }
+      } else if (applied) {
+        const node = applied.node_id === undefined ? undefined : this.store.plan(applied.action_id).nodes.find(n => n.id === applied.node_id)
+        if (applied.node_id !== undefined && !node) throw new Error("Unknown or removed selected node")
+        reference = { action_id: applied.action_id, id: applied.node_id ?? applied.action_id, kind: node?.kind ?? "action" }
       }
       let association: Focus | undefined, revisions: Record<string, number> = {}
       if (reference) {
@@ -304,10 +351,12 @@ export class Collaboration {
         association = { action_id: action.id, ...(reference.kind !== "action" ? { node_id: reference.id } : {}) }
         revisions = { action_revision: action.revision, plan_revision: plan.revision }
       }
-      return this.store.append({ ...actor, ...association, kind: "question", data: { format: recipient || destination ? "loom-question/v2" : "loom-question/v1",
+      const record = this.store.append({ ...actor, ...association, kind: "question", data: { format: recipient || destination ? "loom-question/v2" : "loom-question/v1",
         question, ...format, ...(recipient ? { recipient, ...target } : destination ? { expected_session: destination } : { to_agent }), blocking,
         context, context_attachments, reference, ...revisions } })
-    })
+      if (marks) writeRecordMarks(this.db, record.id, actor.session_id, marks.author, !reference ? "none" : named ? "explicit" : "implicit", named ? undefined : selection?.mark)
+      return record
+    }, marks !== undefined)
   }
   // Routing preflight reads the exact question, not unrelated answer pages.
   // The actual mutation rechecks the same question and its dependencies after
@@ -327,7 +376,8 @@ export class Collaboration {
       [question.action_id??null,...(through===undefined?[]:[through]),...(after===undefined?[]:[after]),question.id])
   }
   /** Bind one verified native child before allowing it to receive or answer the question. */
-  bindRespondent(questionID: string, sessionID: string, agent: string, dispatcherSession?: string): LedgerRecord {
+  bindRespondent(questionID: string, sessionID: string, agent: string, dispatcherSession?: string, requested?: OriginMarkCapture): LedgerRecord {
+    const marks = this.captured(requested)
     uid(sessionID, "respondent Session"); uid(questionID, "question ID")
     return this.atomic(true, () => {
       const question = this.record(questionID, "question")
@@ -339,16 +389,26 @@ export class Collaboration {
         AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
         AND json_extract(data,'$.data.question_id')=? LIMIT 1`).get(questionID)
       if (bound) throw new Error("Question respondent is already bound")
-      return this.store.append({ session_id: question.session_id, agent: "system",
+      const record = this.store.append({ session_id: question.session_id, agent: "system",
         ...(question.action_id ? { action_id: question.action_id } : {}),
         ...(question.node_id ? { node_id: question.node_id } : {}),
         kind: "result", data: { format: "loom-question-respondent-binding/v1",
           question_id: questionID, session_id: sessionID, agent,
           ...(dispatcherSession ? { parent_session_id: dispatcherSession } : {}),
           qualification: "Verified respondent Session identity, not proof of delivery, execution or answer" } })
-    })
+      // A system record has no actor (rule 3.5): no author mark and no basis. Its row Session is the question's author, an origin; the
+      // respondent and dispatcher Session IDs in data are arbitrary IDs and get no mark.
+      if (marks?.copy === true) copyReferenceMarks(this.db, record.id, [{ field: "question_id", recordId: question.id }])
+      return record
+    }, marks !== undefined)
   }
-  answer(actor: Actor, input: Record<string, unknown>, verifiedParentSession?: string): AnswerCommit {
+  /**
+   * `marks` is ADR-014 F3a capture, off unless supplied. The answerer is the actor and gets the only direct mark. The question's author
+   * is an origin and gets only a copy of its author mark as `ref:question_id`. The answer takes its question's Action, so its basis is
+   * `explicit` when the question has one and `none` when it has none; nothing is judged (identity-scoped, never selection-scoped).
+   */
+  answer(actor: Actor, input: Record<string, unknown>, verifiedParentSession?: string, requested?: SessionMarkCapture): AnswerCommit {
+    const marks = this.captured(requested)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     fields(input, ["question_id", "answer", "context_attachments", "choice_id", "reason", "status"])
     const context_attachments = references(input.context_attachments, "context_attachments")
@@ -391,10 +451,14 @@ export class Collaboration {
           verification: question.data.format === "loom-question/v2"
             ? "Intended respondent identity checked; response only, not resolution, approval, user provenance or execution permission"
             : "Response only; not resolution, approval or execution permission" } })
+      if (marks) {
+        writeRecordMarks(this.db, record.id, actor.session_id, marks.author, record.action_id ? "explicit" : "none", undefined)
+        copyReferenceMarks(this.db, record.id, [{ field: "question_id", recordId: question.id }])
+      }
       const position=this.db.prepare("SELECT seq FROM ledger WHERE id=?").get(record.id) as {seq:number}|undefined
       if(!position||!Number.isSafeInteger(position.seq))throw new Error("Committed answer position unavailable")
       return { record, question, first: !prior, position:position.seq }
-    })
+    }, marks !== undefined)
     // atomic() has returned only after COMMIT succeeded. No callback or native I/O
     // runs inside the transaction. Later answers never inherit a lost handoff.
     const { record, question, first } = committed
@@ -416,7 +480,7 @@ export class Collaboration {
   /** Recheck the exact already-committed basis after the native target lookup.
    * Later independent answers cannot change which answer was first at its
    * commit boundary. This is not a new permission or native delivery grant. */
-  private admitAnswerHandoff(committed:AnswerCommit):void {
+  private admitAnswerHandoff(committed:AnswerCommit):LedgerRecord {
     const {resume,basis,record}={resume:committed.resume,basis:committed.resume_basis,record:committed.record}
     if(!resume||!basis||resume.answer_id!==record.id)throw new SemanticReaderUnavailable()
     const question=this.record(resume.question_id,"question")
@@ -437,17 +501,28 @@ export class Collaboration {
         AND json_extract(data,'$.data.question_id')=? AND seq<=? LIMIT 1`).get(question.id,basis.answer_sequence) as {session_id?:string}|undefined
       if(bound?.session_id!==record.session_id)throw new SemanticReaderUnavailable()
     }
+    return question
   }
   assertAnswerHandoff(committed:AnswerCommit):void {
-    this.atomic(false,()=>this.admitAnswerHandoff(committed))
+    this.atomic(false,()=>{this.admitAnswerHandoff(committed)})
   }
-  annotateAnswerHandoff(committed:AnswerCommit,data:Record<string,unknown>):LedgerRecord {
+  /** `marks` is ADR-014 F3a capture, off unless supplied. A system record: no author mark and no basis, only the origin copies of rule 3.5. */
+  annotateAnswerHandoff(committed:AnswerCommit,data:Record<string,unknown>,requested?:OriginMarkCapture):LedgerRecord {
+    const marks=this.captured(requested)
     return this.atomic(true,()=>{
-      this.admitAnswerHandoff(committed)
+      const question=this.admitAnswerHandoff(committed)
       const record=committed.record
-      return this.store.append({session_id:record.session_id,agent:"system",kind:"result",
+      const saved=this.store.append({session_id:record.session_id,agent:"system",kind:"result",
         ...(record.action_id?{action_id:record.action_id}:{}),...(record.node_id?{node_id:record.node_id}:{}),data})
-    })
+      if(marks?.copy===true&&data.format==="loom-answer-resume/v1"){
+        // The IDs the data names, only where they are exactly the records the admission above just read: the answer and its question.
+        const sources:ReferenceSource[]=[]
+        if(data.answer_id===record.id)sources.push({field:"answer_id",recordId:record.id})
+        if(data.question_id===question.id)sources.push({field:"question_id",recordId:question.id})
+        copyReferenceMarks(this.db,saved.id,sources)
+      }
+      return saved
+    }, marks !== undefined)
   }
   private latest(action: string, node: string, allowance: ReadAllowance = { bytes: 0 }) {
     requireLegacyLedger(this.db, "action_id=? AND kind IN ('completion','reopen')", [action])
@@ -665,8 +740,11 @@ export class Collaboration {
         next_after: rows.length > limit ? rows[limit - 1].seq : null, note: semantics }
     })
   }
-  /** Route only the new operations; original ledger add/query behavior stays in the plugin. */
-  execute(actor: Actor, input: Record<string, unknown>, focus?: Focus): unknown {
+  /**
+   * Route only the new operations; original ledger add/query behavior stays in the plugin. `marks` is ADR-014 F3a capture, off unless
+   * supplied; each operation derives its own basis, as the methods it calls do.
+   */
+  execute(actor: Actor, input: Record<string, unknown>, focus?: Focus, marks?: SessionMarkCapture): unknown {
     const operation = input.operation, view = input.view
     const key = operation === "query" ? `query:${view}` : String(operation)
     const allowed: Record<string, string[]> = {
@@ -684,15 +762,17 @@ export class Collaboration {
     if (operation === "complete") {
       const ref = checkedRef(input.work_ref as WorkRef)
       if ((input.action_id !== undefined && input.action_id !== ref.action_id) || (input.node_id !== undefined && input.node_id !== ref.node_id)) throw new Error("Explicit scope disagrees with work_ref")
-      return this.complete(actor, { work_ref: ref, statement: input.statement as string, artifact_refs: input.artifact_refs as string[] | undefined })
+      return this.complete(actor, { work_ref: ref, statement: input.statement as string, artifact_refs: input.artifact_refs as string[] | undefined }, marks)
     }
     const { operation: _operation, ...content } = input
-    if (operation === "answer") return this.answer(actor, content).record
+    if (operation === "answer") return this.answer(actor, content, undefined, marks).record
     if (view === "thread") return this.thread(input.question_id as string, input.after as number | undefined, input.limit as number | undefined, input.action_id as string | undefined)
     if (view === "inbox") return this.inbox(actor.session_id, input.question_state as QuestionQuery["state"], input.after as number | undefined, input.limit as number | undefined)
-    if (operation === "ask") return this.ask(actor, focus, content)
+    if (operation === "ask") return this.ask(actor, focus, content, {}, marks)
     if (!focus) throw new Error("Provide action_id or select an Action for this operation")
-    if (operation === "reopen") return this.reopen(actor, focus, input.statement as string)
+    // The caller's focus is the call's own `action_id` or the saved selection, and only this input says which.
+    if (operation === "reopen") return this.reopen(actor, focus, input.statement as string,
+      marks && { ...marks, provenance: input.action_id !== undefined ? "explicit" : "implicit" })
     if (view === "progress") return this.progress(focus.action_id, focus.node_id, input.offset as number | undefined, input.limit as number | undefined)
     // Unlike ordinary ledger queries, questions default to the selected Action,
     // not its Task: the recipient can discover incoming questions from other nodes.

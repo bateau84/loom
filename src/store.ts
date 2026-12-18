@@ -215,22 +215,31 @@ export class Store {
   containUnconfirmedRollback(): SessionMarkWriteError {
     return containUnconfirmedRollback(this.db, reason => this.ledgerObserver?.invalidate(reason))
   }
-  private captured<T>(requested: T | undefined): T | undefined { return this.captureAvailable ? requested : undefined }
+  /**
+   * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,
+   * on any other they are ignored and the write runs exactly as it did without them. A collaborator never decides this itself.
+   */
+  captured<T>(requested: T | undefined): T | undefined { return this.captureAvailable ? requested : undefined }
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
-    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) {
-      // SQLite ends the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that
-      // would follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
-      if (this.db.inTransaction === false) throw e
-      try { this.db.exec("ROLLBACK") } catch (rollback) {
-        // The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. Whether the
-        // transaction is really over, and what a transaction that is not over costs, is decided by the shared containment
-        // (session-mark-capture.ts). Any other failure keeps its rollback error, exactly as before.
-        if (e instanceof SessionMarkWriteError) throw this.containUnconfirmedRollback()
-        throw rollback
-      }
-      throw e
+    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) { return this.failTransaction(e) }
+  }
+  /**
+   * The one failure path of a write transaction that this Store's adapter began, shared with a collaborator's transaction that carries
+   * marks (ADR-014 F3a): call it from the `catch` after BEGIN and let it throw. It never returns, and it never begins a transaction.
+   *  - SQLite ended the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that would
+   *    follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
+   *  - The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. Whether the
+   *    transaction is really over, and what one that is not over costs, is decided by the shared containment
+   *    (`containUnconfirmedRollback`). Any other failure keeps its rollback error, exactly as before.
+   */
+  failTransaction(e: unknown): never {
+    if (this.db.inTransaction === false) throw e
+    try { this.db.exec("ROLLBACK") } catch (rollback) {
+      if (e instanceof SessionMarkWriteError) throw this.containUnconfirmedRollback()
+      throw rollback
     }
+    throw e
   }
   action(id: string): Action {
     const row = this.db.prepare(`SELECT ${guardedData()} FROM actions WHERE id=?`).get(uid(id))
