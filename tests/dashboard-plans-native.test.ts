@@ -582,7 +582,7 @@ test("every new control is a native link, button or summary with a name, a state
 // position, with focus and position asserted on every leg, at both layouts.
 for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320, rowHeight: 200 }]) {
   test(`a composed journey through views, Back and Forward, a child's views and its named return keeps the whole Session, focus and place (${width} px)`, async () => {
-    const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0" }]
+    const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: Date.UTC(2026, 11, 11) }] // A family note, created after every fact (ARS-025 section 3).
     await withSite(nativeInventory(rows), async (origin, site) => {
       for (let i = 0; i < 107; i++) site.record("ses_0", "reviewer") // With the seed's two reports (retained facts of the same agent): 109.
       site.record("ses_1", "debugger")
@@ -693,8 +693,8 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
 
       // Leg 11: Back to Sessions from a Plan view is a new list destination; the Session it left is focused in the list.
       tab.click("back")
-      await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 2)
-      expect(tab.active()).toBe("Session 2")
+      await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 1)
+      expect(tab.active()).toBe("rail-refresh") // The child is a family note, not a rail row: the list's refresh control takes focus.
 
       const everything = tab.dom.all().join("\n")
       for (const leaked of ["ses_0", "ses_1", a.id, b.id, child.id, "REPORT-TEXT-SECRET", "parentID"]) expect(everything).not.toContain(leaked)

@@ -693,7 +693,8 @@ test("entering another Session starts from nothing: no scope, limit, read time o
 // answer is replaced (the owner's route still answers its earlier wire): by the shared fixture the test names, under the Session identity the owner gave.
 
 const actor = (session: string) => ({ session_id: session, agent: "coder" })
-const FAMILY = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p" }, { id: "ses_b", parentID: "ses_p" }]
+// Children are dated family notes of the parent's Timeline (ARS-025 section 3), not rail rows: only the root is listed, and the children are created after every fact.
+const FAMILY = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p", created: Date.UTC(2026, 11, 11) }, { id: "ses_b", parentID: "ses_p", created: Date.UTC(2026, 11, 11) }]
 /** A parent with two direct children (the first answered with a different fixture, so a figure says whose it is) and one Action with a saved Plan. */
 function inFamily<T>(body: (tab: Tab, origin: string, gate: Array<() => void>) => Promise<T>, options: { hold?: (count: number) => boolean } = {}) {
   return withSite(nativeInventory(FAMILY), async (origin, site) => {
@@ -703,7 +704,7 @@ function inFamily<T>(body: (tab: Tab, origin: string, gate: Array<() => void>) =
     const gate: Array<() => void> = []
     let count = 0
     const tab = await openTab(origin, recordedOver(origin, title => title === "Session 1" ? "valid/inclusive-tracking.json" : "valid/inclusive-recorded.json", () => options.hold?.(++count) ? gate : undefined))
-    await until("list", () => tab.dom.labels().length === 3)
+    await until("list", () => tab.dom.labels().length === 1)
     return body(tab, origin, gate)
   }, { plans: true })
 }
@@ -836,7 +837,7 @@ test("a changed answer for a child opened from its parent leaves the named retur
   await withSite(nativeInventory(FAMILY), async (origin, site) => {
     for (const id of ["ses_p", "ses_a", "ses_b"]) site.record(id, "coder")
     const tab = await openTab(origin, recordedOver(origin, title => title === "Session 1" ? "valid/inclusive-tracking.json" : "changed"))
-    await until("list", () => tab.dom.labels().length === 3)
+    await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1"); await until("parent", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await settled(tab)
     expect(figures(tab)[0]).toEqual(parentFigure)
