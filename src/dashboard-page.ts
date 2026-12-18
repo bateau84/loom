@@ -555,6 +555,36 @@ function setRail(open) {
   el.browse.setAttribute("aria-expanded", String(open))
 }
 
+// A reader deep in a Session who goes up to Browse Sessions (the button is above the title and not sticky) comes back to the place they were reading: the same entry at the same
+// distance from the top of the window, with focus on the control they had (DS-004 "Refresh Sessions": preserve the reading pane, position and return context), also after a
+// Refresh Sessions that made the list longer. The place is the one they were at before they went up. Going to the button by Home or by Shift+Tab, which walks back up through the
+// controls and their focus, is travelling and does not move it; so is the button taking focus (a jump to it). Travelling ends when the reader reads again: the wheel, touch, a pointer
+// press, or any other key (Tab forward is reading, whatever the distance to the next control). A reader who scrolls up to the button with the wheel or scrollbar takes the place with them.
+// Nothing moves the place while the list is open. It belongs to the Session shown when the list was opened and is dropped with it.
+let calmY = 0, travelling = false, paneFocus = null, railTrip = null
+function trackReading() {
+  if (!travelling && el.rail.classList.contains("collapsed") && document.activeElement !== el.browse) calmY = window.scrollY
+}
+function startRailTrip() {
+  if (!screen || views.session[0].hidden) return null
+  const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
+  const shift = window.scrollY - calmY   // nothing has changed the layout since the reader was at calmY, so an item's place there is its place now plus this
+  const node = [...items, el.sessionHeading].find(item => item.getBoundingClientRect().bottom + shift > 0)
+  return node ? { screen, pane: current.pane, node, offset: node.getBoundingClientRect().top + shift, focus: paneFocus } : null
+}
+function endRailTrip() {
+  const trip = railTrip
+  railTrip = null
+  if (!trip || trip.screen !== screen || trip.pane !== current.pane || views.session[0].hidden || !trip.node.isConnected || trip.node.getClientRects().length === 0) return
+  window.scrollTo(0, Math.max(0, window.scrollY + trip.node.getBoundingClientRect().top - trip.offset))
+  calmY = window.scrollY
+  travelling = false
+  if (inView(el.browse)) return   // the button the reader pressed is still where they can see it: it keeps focus
+  const had = trip.focus
+  if (had && had.isConnected && views.session[0].contains(had) && had.getClientRects().length > 0 && inView(had)) had.focus({ preventScroll: true })
+  else keepSight()
+}
+
 function setBusy(on) {
   busy = on
   el.list.setAttribute("aria-busy", String(on))
@@ -2073,6 +2103,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     renderSequence(-1)
   }
   paintReturn(via, target)
+  railTrip = null
   setRail(false)
   renderTeam()
   renderRelated()
@@ -2121,6 +2152,8 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     : (reading.facts.length === 1 ? "1 entry" : reading.facts.length + " entries") + " shown." + (reading.continuation ? " More activity is available." : "")))
   // The invoking link of a return from a child opened in the records is not there yet; see restoreInvoker.
   screen.restore = focusKey && focusKey.startsWith("stat:") ? { key: focusKey, resting: document.activeElement } : undefined
+  calmY = window.scrollY
+  travelling = false
   void loadStatistics(screen)
   if (reading) pump(reading)
 }
@@ -2973,7 +3006,20 @@ el.goPlan.addEventListener("click", event => { event.preventDefault(); void swit
 // Deliberate reader input ends the wait of a return that is still reading the records, so focus is never pulled back to the link after
 // the reader has scrolled, pressed a key or pointed somewhere. The page's own scrolling is not input and does not.
 for (const type of ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"]) window.addEventListener(type, () => { inputs++; if (screen) screen.restore = undefined }, { capture: true, passive: true })
-el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
+el.browse.addEventListener("click", () => {
+  const opening = el.rail.classList.contains("collapsed")
+  if (opening) railTrip = startRailTrip()
+  setRail(opening)
+  if (!opening) endRailTrip()
+})
+views.session[0].addEventListener("focusin", event => { if (!travelling) paneFocus = event.target })
+window.addEventListener("scroll", trackReading, { passive: true })
+window.addEventListener("keydown", event => {
+  if (event.key === "Tab") travelling = event.shiftKey
+  else if (event.key === "Home") travelling = true
+  else if (event.key !== "Shift" && event.key !== "Control" && event.key !== "Alt" && event.key !== "Meta") travelling = false
+}, { capture: true, passive: true })
+for (const type of ["wheel", "touchstart", "pointerdown"]) window.addEventListener(type, () => { travelling = false }, { capture: true, passive: true })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
 window.addEventListener("popstate", event => { savePosition(); void restore(event.state) })

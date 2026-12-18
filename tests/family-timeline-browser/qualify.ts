@@ -189,7 +189,6 @@ async function tabTo(page: any, id: string, limit = 60) {
  */
 async function refreshCase({ width, height, double, tag }: Mode, problems: string[]) {
   const narrow = width < 700
-  const first = load("rail/valid/first-page.json")
   state.timeline = wholeTimeline; state.hold = null
   state.rail = () => "rail/valid/first-page.json"
   const refreshed = await openPage(width, double, height)
@@ -197,8 +196,7 @@ async function refreshCase({ width, height, double, tag }: Mode, problems: strin
   await openSelf(page)
   if (narrow) { await page.click("#browse"); await settle(page) }
   const before = await tops(page)
-  // Rail rows of the refreshed page: both roots as they were, with no rename (the Session being read has had its title cleared by its unavailable statistics, so its row says none either; a rename would repaint the heading) and 67 more, the 69 a page can hold.
-  state.rail = () => ({ ...first, rows: [{ ...first.rows[0], title: null }, ...first.rows.slice(1), ...Array.from({ length: 67 }, (_, i) => ({ handle: (i + 16).toString(16).padStart(64, "b"), title: `Another Session with a title that wraps ${i + 1}` }))] })
+  state.rail = longRail
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
   check(tag + "Tab reaches Refresh Sessions", await tabTo(page, "rail-refresh"))
   // The reader has scrolled a little (the button stays on screen) so that the reading place is where they put it, not the top of the page.
@@ -386,6 +384,92 @@ async function section6({ width, height, double, tag }: Mode, problems: string[]
     })
     state.hold = null
   }
+}
+
+/** The refreshed rail: both roots as they were (the Session read has had its title cleared by its unavailable statistics, so a rename would repaint the heading) and 67 more, the 69 a page can hold. */
+const longRail = () => { const first = load("rail/valid/first-page.json"); return { ...first, rows: [{ ...first.rows[0], title: null }, ...first.rows.slice(1), ...Array.from({ length: 67 }, (_, i) => ({ handle: (i + 16).toString(16).padStart(64, "b"), title: `Another Session with a title that wraps ${i + 1}` }))] } }
+const keyUntil = async (page: any, key: string, id: string, limit = 400) => { for (let i = 0; i < limit; i++) { if (await page.evaluate((want: string) => document.activeElement?.id === want, id)) return true; await page.keyboard.press(key) } return page.evaluate((want: string) => document.activeElement?.id === want, id) }
+
+/**
+ * A reader deep in a Session goes up to Browse Sessions and closes it again, with the keyboard alone and with the pointer, with the list as it was (2 rows) and after Refresh Sessions
+ * (69 rows): the same entry comes back at the same distance from the top of the window, with focus on the control they had, visible. DS-004 "Refresh Sessions".
+ */
+async function railTripCase({ width, height, double, tag }: Mode, problems: string[]) {
+  if (width >= 700) return
+  state.hold = null
+  state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(load(request.continuation === undefined ? "timeline/valid/retained-tracking-page-1.json" : "timeline/valid/retained-tracking-page-2.json"), X, "Fix cache expiry")
+  const read = (page: any) => page.evaluate(() => {
+    const rows = [...document.querySelectorAll("#journal .events > li")], at = rows.findIndex(row => row.getBoundingClientRect().bottom > 0), a = document.activeElement
+    return { y: Math.round(window.scrollY), max: Math.round(document.documentElement.scrollHeight - innerHeight), entry: at, top: Math.round(at < 0 ? 0 : rows[at]!.getBoundingClientRect().top), child: [...document.querySelectorAll("#journal .child a")].indexOf(a as Element), active: a?.id ?? "",
+      collapsed: document.getElementById("rail")!.classList.contains("collapsed"), expanded: document.getElementById("browse")!.getAttribute("aria-expanded"), rows: document.querySelectorAll("#sessions a").length }
+  })
+  for (const route of ["keyboard", "pointer", "Home then pointer"] as const) for (const refresh of [false, true]) {
+    const label = `${tag}${route}, rail ${refresh ? "2 → 69" : "2 → 2"} rows: `
+    state.rail = () => "rail/valid/first-page.json"
+    const { context, page, problems: errs } = await openPage(width, double, height)
+    try {
+      await openSelf(page)
+      await page.click("#more")
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 6 && document.querySelectorAll("#journal .child a").length === 3)
+      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+      check(label + "Tab reaches the last child control", await tabToChild(page, 2))
+      await settle(page)
+      const before = await read(page)
+      check(label + "the reader is deep in the Session", before.y > 0 && before.entry >= 0 && before.child === 2, JSON.stringify(before))
+      // Up to Browse Sessions and open it.
+      if (route === "keyboard") { check(label + "Shift+Tab reaches Browse Sessions", await keyUntil(page, "Shift+Tab", "browse")); await page.keyboard.press("Enter") }
+      else {
+        if (route === "Home then pointer") { await page.keyboard.press("Home"); await page.waitForFunction(() => window.scrollY < 1); await settle(page) }
+        await page.click("#browse")
+      }
+      await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
+      await settle(page)
+      const open = await read(page), openRing = await ringOfActive(page)
+      check(label + "the list is open and focus is on Browse Sessions, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), open.active === "browse" && !open.collapsed && openRing.onScreen && (route !== "keyboard" || openRing.ok), JSON.stringify({ open, openRing }))
+      if (refresh) {
+        state.rail = longRail
+        if (route === "keyboard") { check(label + "Tab reaches Refresh Sessions", await keyUntil(page, "Tab", "rail-refresh")); await page.keyboard.press("Enter") } else await page.click("#rail-refresh")
+        await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 69)
+        await settle(page)
+        const ring = await ringOfActive(page)
+        check(label + "Refresh Sessions keeps focus, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), ring.id === "rail-refresh" && ring.onScreen && (route !== "keyboard" || ring.ok), JSON.stringify(ring))
+        // Back to Browse Sessions.
+        if (route === "keyboard") check(label + "Shift+Tab reaches Browse Sessions again", await keyUntil(page, "Shift+Tab", "browse"))
+      }
+      if (route === "keyboard") await page.keyboard.press("Enter"); else await page.click("#browse")
+      await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "false")
+      await settle(page)
+      const after = await read(page), ring = await ringOfActive(page)
+      check(label + "after closing, the same entry is at the same distance from the top of the window (and, with the list as it was, the same scroll position)", after.collapsed && after.entry === before.entry && Math.abs(after.top - before.top) <= 1 && (refresh || Math.abs(after.y - before.y) <= 1) && after.rows === (refresh ? 69 : 2), JSON.stringify({ before, after }))
+      check(label + "focus is on the control the reader had, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), after.child === 2 && ring.onScreen && (route !== "keyboard" || ring.ok), JSON.stringify({ after, ring }))
+    } finally { await context.close() }
+    check(label + "no console or CSP error", errs.length === 0, errs.join(" | "))
+  }
+
+  // Switching Session while the list is open: the old Session's place is not pulled back to, in the new one or later.
+  state.rail = () => "rail/valid/first-page.json"
+  const { context, page, problems: errs } = await openPage(width, double, height)
+  try {
+    await openSelf(page)
+    await page.click("#more")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .child a").length === 3)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+    await tabToChild(page, 2)
+    await settle(page)
+    const deep = await read(page)
+    await page.click("#browse")
+    await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
+    await page.evaluate(() => { const rows = [...document.querySelectorAll("#sessions a")] as HTMLElement[]; rows.find(row => !row.hasAttribute("aria-current"))!.click() })
+    await page.waitForFunction(() => document.getElementById("rail")!.classList.contains("collapsed") && document.getElementById("h-session")!.textContent !== "")
+    await settle(page)
+    const other = await read(page)
+    await page.click("#browse"); await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
+    await page.click("#browse"); await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "false")
+    await settle(page)
+    const again = await read(page)
+    check(tag + "after switching Session with the list open, neither the new Session nor opening and closing the list again goes back to the old place", deep.y > 0 && other.child === -1 && other.active === "h-session" && Math.abs(again.y - other.y) <= 1, JSON.stringify({ deep, other, again }))
+  } finally { await context.close() }
+  check(tag + "no console or CSP error (switch)", errs.length === 0, errs.join(" | "))
 }
 
 try {
@@ -636,6 +720,9 @@ try {
 
     // 9. The return rules of ARS-025 section 6 and the reader's own input.
     await section6(mode, problems)
+
+    // 10. Browse Sessions at a narrow width: the reading place and focus come back.
+    await railTripCase(mode, problems)
   }
 } finally {
   await browser.close()
