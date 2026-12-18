@@ -117,8 +117,11 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   type Request = {
     /** Each admitted child's creation time, as its family read named it, and the observation taken before that read. */
     pending: Readonly<{ observation: Observation; created: ReadonlyMap<string, number> }> | undefined
-    /** What each placement-admitted child's snapshot said, once per ID. */
-    reads: Map<string, AdmittedRead>
+    /**
+     * Every admitted reading of a child, one per native read that named it, in arrival order. An ID can be read more than once (X again under one of its own
+     * descendants, a descendant under two parents); none is dropped, because the registry judges all readings of one ID together (ARS-024 I3b).
+     */
+    reads: AdmittedRead[]
     /** The Sessions whose family the walk read, in order: X first, then each descendant that was read. */
     reached: string[]
     lifetimes: Map<string, LifetimeInput>
@@ -180,7 +183,7 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     const x = await admitX(id)
     if (x.kind !== "admitted") return UNAVAILABLE
 
-    const state: Request = { pending: undefined, reads: new Map(), reached: [], lifetimes: new Map(), changed: false }
+    const state: Request = { pending: undefined, reads: [], reached: [], lifetimes: new Map(), changed: false }
 
     /** One native family read, with its own observation taken before it (I3a). A failure is the walk's failed read; this module reports nothing for it. */
     const family = async (parent: string) => {
@@ -212,23 +215,23 @@ export function createSessionStatisticsOwner(deps: Readonly<{
           const created = read.created.get(child)
           if (created === undefined) throw new TypeError("a placed record that the family read did not name")
           admitted.add(child)
-          if (!state.reads.has(child)) state.reads.set(child, { id: child, created, ...lookupOf(snapshot, child), observation: read.observation })
+          state.reads.push({ id: child, created, ...lookupOf(snapshot, child), observation: read.observation })
         }
       }
       return { available: true, admitted }
     }
 
-    /** The one issuance (step 4). Returns whether the final snapshot may open. */
+    /**
+     * The one issuance (step 4). Returns whether the final snapshot may open. It covers X's admission and EVERY admitted reading of X, whatever the walk
+     * became (a walk that failed or withheld the descendants still read X again, and a reading that contradicts X's admission is a conflict, ARS-024 I3b: the
+     * answer is unavailable and nothing is issued), and, only for a walk that settled, every reading of each descendant it read. A descendant the walk did
+     * not read, or a walk that did not settle, issues no control for it.
+     */
     const issue = (walked: boolean): boolean => {
       const reads: AdmittedRead[] = [{ id, created: x.created, ...x.lookup, observation }]
-      if (walked) {
-        for (const member of state.reached) {
-          if (member === id) continue
-          const read = state.reads.get(member)
-          if (read === undefined) throw new TypeError("a descendant the walk read has no admission")
-          reads.push(read)
-        }
-      }
+      const members = new Set<string>(walked ? state.reached.filter(member => member !== id) : [])
+      for (const member of members) if (!state.reads.some(read => read.id === member)) throw new TypeError("a descendant the walk read has no admission")
+      for (const read of state.reads) if (read.id === id || members.has(read.id)) reads.push(read)
       const outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
       // The owner ended: abandoned. I3b (reads of one ID conflict) leaves no read that can be trusted: a failed answer.
       if (outcome.kind === "aborted") return false
@@ -241,6 +244,8 @@ export function createSessionStatisticsOwner(deps: Readonly<{
       for (const read of reads) {
         const issued = outcome.byId.get(read.id)
         if (issued?.kind !== "issued") continue // a stale descendant has no lifetime: the statistics fall back to X's own figures
+        // The first reading of an ID gives its evidence: for X, its own admission. The registry has already judged the readings together.
+        if (state.lifetimes.has(read.id)) continue
         const lifetime = lifetimeOf(issued.handle, read.id, read.cur, keyId)
         if (lifetime !== undefined) state.lifetimes.set(read.id, lifetime)
       }

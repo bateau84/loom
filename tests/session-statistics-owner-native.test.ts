@@ -80,22 +80,27 @@ function world(options: Options) {
     unavailableFor: new Set<string>(),
     calls: [] as string[][],
     state: "ready" as "ready" | "latched",
+    /** What the reader says of the nth reading of one Session in this world (1 is the first), over the fields above: a Session read twice can say two things. */
+    rule: undefined as ((id: string, nth: number) => Partial<{ slug: string | null; mismatch: boolean; refused: boolean }> | undefined) | undefined,
   }
+  const readings = new Map<string, number>()
   const reader: Pick<SharedReader, "readLookup" | "state"> = {
     state: () => script.state,
     readLookup(request): LookupRead {
       if (request.kind !== "ordinary") throw new Error("the statistics ask only ordinary lookups")
       const ids = request.sessions.map(record => record.id as string)
       script.calls.push(ids)
+      const rules = new Map(ids.map(id => { const nth = (readings.get(id) ?? 0) + 1; readings.set(id, nth); return [id, script.rule?.(id, nth)] as const }))
       if (ids.some(id => script.unavailableFor.has(id))) return { placement: { available: false, reason: "busy", latched: false, evidence: {} }, lookup: { available: false, reason: "placement-unavailable" } }
       const rows = request.sessions.map(record => ({
-        id: record.id as string, projectID: PROJECT, workspaceType: script.refused.has(record.id as string) ? "text" : "null",
+        id: record.id as string, projectID: PROJECT, workspaceType: script.refused.has(record.id as string) || rules.get(record.id as string)?.refused ? "text" : "null",
         directory: (record.location as { directory: string }).directory, timeUpdated: (record.time as { updated: number }).updated,
       }))
       const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>()
       for (const id of ids) {
-        if (script.mismatch.has(id)) results.set(id, { state: "mismatch" })
-        else { const slug = script.slug(id); if (slug !== null) results.set(id, { state: "slug", slug }) }
+        const rule = rules.get(id)
+        if (script.mismatch.has(id) || rule?.mismatch) results.set(id, { state: "mismatch" })
+        else { const slug = rule !== undefined && "slug" in rule ? rule.slug! : script.slug(id); if (slug !== null) results.set(id, { state: "slug", slug }) }
       }
       return { placement: { available: true, rows, evidence: {} }, lookup: { available: true, results } }
     },
@@ -496,6 +501,101 @@ describe("attribution marks keep their partitions apart from scope", () => {
   })
 })
 
+describe("repeated admitted readings of one Session are judged together (ARS-024 I3b), whatever became of the walk", () => {
+  const X = FAMILY.root, A = "ses_a", B = "ses_b", C = "ses_c"
+  /** X again under its own child A: a second arrival that withholds the descendants, after the second reading of X was admitted. `created` is that reading's. */
+  const loop = (created: number): NativeRow[] => [{ id: X }, { id: A, parentID: X, created: 10 }, { id: X, parentID: A, created }]
+  const deep = (created: number): NativeRow[] => [{ id: X }, { id: A, parentID: X, created: 10 }, { id: B, parentID: A, created: 20 }, { id: X, parentID: B, created }]
+  /** X under two children, A and B (`swap` reverses which is read first), each with its own creation time for X. */
+  const twice = (a: number, b: number, swap = false): NativeRow[] => [{ id: X }, { id: A, parentID: X, created: swap ? 20 : 10 }, { id: X, parentID: A, created: a },
+    { id: B, parentID: X, created: swap ? 10 : 20 }, { id: X, parentID: B, created: b }]
+  /** The walk fails (C's family cannot be read) AFTER A's family named X again: the failed traversal still owes the registry that reading. */
+  const failing = (created: number): NativeRow[] => [{ id: X }, { id: A, parentID: X, created: 10 }, { id: C, parentID: X, created: 30 }, { id: X, parentID: A, created }]
+
+  async function attempt(rows: NativeRow[], options: Partial<Options> = {}, arrange: (w: World) => void = () => {}) {
+    const w = world({ rows, tracking: true, ...options })
+    w.load(X, 1); w.load(A, 4)
+    const handle = w.handleOf(X)
+    arrange(w)
+    const before = { size: w.registry.size(), handles: new Set(w.issued.handles) }
+    const answer = await w.read(handle)
+    return { w, answer, before }
+  }
+  /** Nothing was issued: the registry is exactly what it was, and no fact of any Session was read. */
+  const issuedNothing = ({ w, before }: Awaited<ReturnType<typeof attempt>>) => {
+    expect(w.registry.size()).toEqual(before.size)
+    expect(w.issued.handles).toEqual(before.handles)
+    expect(w.spy.rows).toEqual([])
+  }
+  /** The selected Session's own figures: its one load, no descendant, and only X ever issued (no control for the unrelated descendant A). */
+  const ownOnly = ({ w, answer }: Awaited<ReturnType<typeof attempt>>) => {
+    const { scope, tools } = split(answer)
+    expect(scope).toBe("own")
+    expect(tools.attributed.skill_loads + tools.provisional.skill_loads).toBe(1)
+    expect(w.registry.size()).toEqual({ ids: 1, generations: 1 })
+  }
+
+  test("the same reading again is no conflict: X's own figures answer, and no unrelated descendant is issued", async () => {
+    for (const rows of [loop(1), deep(1), twice(1, 1), twice(1, 1, true)]) ownOnly(await attempt(rows))
+  })
+
+  test("a second reading with another creation time is a conflict: unavailable, nothing issued, no fact read", async () => {
+    for (const [name, rows] of [["X under A", loop(2)], ["X under B under A", deep(2)], ["second of two", twice(1, 2)], ["first of two", twice(2, 1)], ["both", twice(2, 2)], ["both, swapped", twice(2, 3, true)]] as const) {
+      const run = await attempt(rows)
+      expect(run.answer, name).toEqual(UNAVAILABLE)
+      issuedNothing(run)
+      expect(run.w.reports, name).toEqual([STATISTICS_FAILED_MESSAGE])
+    }
+  })
+
+  test("a second reading under another fingerprint is a conflict: unavailable, nothing issued, no fact read", async () => {
+    const run = await attempt(loop(1), {}, w => { w.script.rule = (id, nth) => (id === X && nth === 2 ? { slug: "another-slug" } : undefined) })
+    expect(run.answer).toEqual(UNAVAILABLE)
+    issuedNothing(run)
+    expect(run.w.reports).toEqual([STATISTICS_FAILED_MESSAGE])
+    // A reading that found no slug establishes no fingerprint, and one known fingerprint cannot be contradicted by it: the same readings, own figures.
+    ownOnly(await attempt(loop(1), {}, w => { w.script.rule = (id, nth) => (id === X && nth === 2 ? { slug: null } : undefined) }))
+  })
+
+  test("a second reading that the F2 lookup calls a mismatch (T7) leaves X without statistics: unavailable, no registry change, no fact read", async () => {
+    for (const rows of [loop(1), twice(1, 1)]) {
+      const run = await attempt(rows, {}, w => { w.script.rule = (id, nth) => (id === X && nth === 2 ? { mismatch: true } : undefined) })
+      expect(run.answer).toEqual(UNAVAILABLE)
+      issuedNothing(run)
+    }
+  })
+
+  test("X's first known fingerprint judges its facts: a later reading that found no slug does not erase it", async () => {
+    const run = await attempt(loop(1), {}, w => {
+      w.load(X, 2, { mark: w.now(X) }) // X's own marked facts: attributed only while its lifetime holds the fingerprint of its admission
+      w.script.rule = (id, nth) => (id === X && nth === 2 ? { slug: null } : undefined)
+    })
+    const { scope, tools } = split(run.answer)
+    expect(scope).toBe("own")
+    expect([tools.attributed.skill_loads, tools.provisional.skill_loads]).toEqual([2, 1])
+  })
+
+  test("a failed traversal still owes the registry the readings it admitted: a conflict is unavailable, the same reading is X's own figures", async () => {
+    const failRead = new Set([C])
+    const conflict = await attempt(failing(2), { failRead })
+    expect(conflict.answer).toEqual(UNAVAILABLE)
+    issuedNothing(conflict)
+    expect(conflict.w.reports).toEqual(["Family traversal read failed (family)", STATISTICS_FAILED_MESSAGE])
+    const same = await attempt(failing(1), { failRead })
+    ownOnly(same)
+    expect(same.w.reports).toEqual(["Family traversal read failed (family)"])
+  })
+
+  test("a reading that placement refuses is not an admitted observation: the legitimate refusal changes nothing, and the walk settles without it", async () => {
+    // X under A is refused by placement (it has a workspace in the host's database), so A has no admitted child, and its creation time is not compared.
+    const run = await attempt(loop(2), {}, w => { w.script.rule = (id, nth) => (id === X && nth === 2 ? { refused: true } : undefined) })
+    const { scope, tools } = split(run.answer)
+    expect(scope).toBe("inclusive")
+    expect(tools.attributed.skill_loads + tools.provisional.skill_loads).toBe(1 + 4) // X and A: A is an ordinary read descendant here
+    expect(run.w.registry.size()).toEqual({ ids: 2, generations: 2 })
+  })
+})
+
 describe("failures, fallbacks and the active lifetime", () => {
   test("an unknown or malformed handle is the unavailable answer and starts no read", async () => {
     const w = world({ rows: familyRows() })
@@ -526,6 +626,8 @@ describe("failures, fallbacks and the active lifetime", () => {
       { name: "2.5.1 positive absence", version: { value: "2.5.1" }, error: absence("Session.NotFoundError"), reports: [] },
       { name: "2.6.1 positive absence", version: { value: "2.6.1" }, error: absence("SessionNotFoundError"), reports: [] },
       { name: "the other build's tag", version: { value: "2.5.1" }, error: absence("SessionNotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "an explicit undefined name", version: { value: "2.5.1" }, error: { _tag: "Session.NotFoundError", name: undefined, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "an explicit null name", version: { value: "2.5.1" }, error: { _tag: "Session.NotFoundError", name: null, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
       { name: "another Session's ID", version: { value: "2.5.1" }, error: absence("Session.NotFoundError", "ses_other"), reports: [STATISTICS_FAILED_MESSAGE] },
       { name: "a host version with no reviewed profile", version: { value: "9.9.9" }, error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
       { name: "no host version supplied", error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
