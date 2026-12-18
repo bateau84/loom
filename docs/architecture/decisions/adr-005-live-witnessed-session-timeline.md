@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-005 — Witness host-bound Session events; release a closed, attributed Session timeline
 description: Occurrence binding and an exact committed-writer witness for a private Session timeline projection; occurrence-bound eligibility after a Session moves or changes; the accepted release contract with configured agent IDs and native Parent/Child Session links.
 tags: [architecture, history, dashboard, sessions, disclosure]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Two parts with different standing.
@@ -432,21 +432,29 @@ reuses an existing child across dispatches
 which dispatch, prompt, completion or result produced or used the child
 (`5368e0c1`, `3b0c250e`).
 
-**Host version.** The immutability is source-qualified for OpenCode 2.5.1 only.
+**Host version.** The immutability was source-qualified for OpenCode 2.5.1 only.
 The implementation does not rely on the qualification alone: the owner reads and
-releases family links only when the host reports exactly
-`QUALIFIED_OPENCODE_HOST` (`2.5.1`, `src/host-version.ts`) as `ctx.app.version`.
-Any other reported version, or none, reads nothing and releases no link, without
-a placeholder. (The accepted text said Loom had no runtime check; the existing
-gate supplies one, and withholding on an unqualified identity is the stricter
+releases family links only when the host profile for the exact reported
+`ctx.app.version` lists the `dashboard-family` capability (`hostCapability`,
+`src/host-version.ts`; consumed as `familyQualified` in `src/plugin.ts`). Any
+other reported version, or none, reads nothing and releases no link, without a
+placeholder. (The accepted text said Loom had no runtime check; the gate
+supplies one, and withholding on an unqualified identity is the stricter
 reading of "withhold family links (B1)".) Adopting a new host still needs the
-requalification of the three source points above and a change of that one value.
-The agent label and the timeline do not depend on this. *Proposed by
-[ADR-012](adr-012-opencode-host-compatibility-profiles.md), not implemented: the
-single value becomes a per-version profile, and family links are read only
-when the profile for the exact reported version lists the `dashboard-family`
-capability. The three source points are re-read at `v2.6.1` (unchanged; see
-the OpenCode 2.6.1 compatibility profile, A9).*
+requalification of the three source points above and a reviewed addition to
+the profile table. The agent label and the timeline do not depend on this.
+The three source points are re-read at `v2.6.1` (unchanged; see the OpenCode
+2.6.1 compatibility profile, A9). Profiles exist in code for 2.5.1 and 2.6.1,
+both listing `dashboard-family`; the 2.6.1 entry is a candidate whose
+installed proof is still open.
+
+*History of this gate.* Until the profile mechanism of
+[ADR-012](adr-012-opencode-host-compatibility-profiles.md) (runtime commit
+`f37733f`), the gate compared `ctx.app.version` with the single constant
+`QUALIFIED_OPENCODE_HOST` (`2.5.1`, `src/host-version.ts`). The constant no
+longer exists. The installed reviews cited in this ADR ran under it on 2.5.1;
+the 2.5.1 profile lists the same capability, so family links on 2.5.1 behave as
+those reviews observed, but those reviews did not run the profile mechanism.
 
 ### Hold through send
 
@@ -562,8 +570,9 @@ Action's other milestones.
      request's budget of 50 native reads includes the requested Session's own
      read, so at most 49 other witnessed Sessions, in first-admission order, are
      examined as possible children. No completeness is claimed.
-  3. *Host gate.* See "Host version": the association is withheld unless
-     `ctx.app.version` is exactly the qualified host; nothing is read otherwise.
+  3. *Host gate.* See "Host version": the association is withheld unless the
+     profile for the exact `ctx.app.version` lists `dashboard-family`; nothing
+     is read otherwise.
   4. *Continuation.* An opaque 64-hex token bound to this owner, the Session and
      the last returned position; the 64 newest are kept and a token works only
      with its own Session's handle.

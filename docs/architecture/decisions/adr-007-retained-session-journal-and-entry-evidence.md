@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-007 — Build the Session journal from Loom's retained records and open the evidence behind each entry
 description: "M3 work trail: the journal reads the selected Session's own retained ledger rows (current and past, across restarts), admitted on every read, with the user's occurrence-bound rule kept for facts this instance witnessed; each entry shows who acted, the tool, skill or lens used, the host status and the agent's records, opens its record and typed evidence links, and returns to the same place; task reports link to their exact entry; ADR-008's fixed passage is shown."
 tags: [architecture, history, dashboard, sessions, evidence, journal]
-timestamp: 2026-12-16T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Accepted for implementation on the static contract of the fourth
@@ -290,8 +290,12 @@ runs inside a request.
 ### Family links (B1)
 
 B1 (`6f9cb905`): a Parent or Child link appears only when **each journal is
-independently eligible**, excluding forks. Reads run before the block, only on
-the exact qualified host (`QUALIFIED_OPENCODE_HOST`):
+independently eligible**, excluding forks. Reads run before the block, only
+when the host profile for the exact reported `ctx.app.version` lists the
+`dashboard-family` capability (`hostCapability`, `src/host-version.ts`,
+[ADR-012](adr-012-opencode-host-compatibility-profiles.md); when this ADR was
+accepted the gate was an equality test against the single constant
+`QUALIFIED_OPENCODE_HOST`, `2.5.1`, which no longer exists):
 
 - **Parent:** `ctx.session.get(S)` gives `parentID` with no `fork`. Then
   admission (`get` and `sessionIsLocal`) of the parent.
@@ -633,7 +637,7 @@ links.
 **Journal route:**
 
 1. Boundary M (synchronous).
-2. Asynchronously: admission of S, and family reads on the qualified host.
+2. Asynchronously: admission of S, and family reads on a host whose profile lists `dashboard-family`.
 3. One synchronous block, with no `await`, callback or timer:
    - owner live; handle and continuation resolve;
    - choose `retained` (admitted) or `this-instance` (not admitted, witness
@@ -991,8 +995,8 @@ with a nearby permitted case.
     `entry`.
 20. **Family eligibility:** a real child, linked both ways. A fork, a child in
     another worktree, and a child whose journal exceeds 100,000 rows are not
-    linked. A failed read omits only its own link. An unqualified host reads
-    and links nothing.
+    linked. A failed read omits only its own link. A host whose profile does not
+    list `dashboard-family` reads and links nothing.
 21. **Empty journal:** "Loom has no records it can show for this Session",
     never a claim that nothing happened.
 22. **Navigation:** citing entry → cited entry → named return → Back → Forward,

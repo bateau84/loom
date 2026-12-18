@@ -24,10 +24,11 @@ single hardcoded executable hash with compatibility checks that accommodate
 future upgrades. Preserve database integrity and workspace isolation checks";
 the user's requirement "There should not be a required path, since there are so
 many ways of installing opencode"; the accepted
-[BR-011 "OpenCode compatibility" amendment](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility)
-(`39d019112faa893331f21f66743171758404f2d8`, on branch
-`docs/requirements-261-e3d57090`; the anchor resolves once that branch is
-integrated); operator decisions `47e370ca` and `1b97b43a`.
+[BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md),
+its "OpenCode compatibility" section (accepted at
+`39d019112faa893331f21f66743171758404f2d8` on branch
+`docs/requirements-261-e3d57090`; integrated as `e51bb68d595eac0f727e830531b959abb7591763`,
+which has the identical tree); operator decisions `47e370ca` and `1b97b43a`.
 
 **Inputs this revision relies on.** OpenCode source at `v2.5.1`
 (`d98c6c183c72d0f9aa66108721b2a27c04936df2`) and `v2.6.1`

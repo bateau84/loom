@@ -3,7 +3,7 @@ type: Qualification Report
 title: OpenCode 2.5.1 adoption candidate
 description: Moves the single qualified host from OpenCode 2.4.2 to 2.5.1 and keeps SDK 2.4.2; installed qualification pending.
 tags: [opencode, upgrade, compatibility, qualification]
-timestamp: 2026-12-11T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 # OpenCode 2.5.1 adoption candidate
@@ -14,33 +14,52 @@ merged or pushed, and no CI has run on it. Adoption is a separate user decision.
 The [2.4.2 compatibility candidate](opencode-2.4.2.md) and the evidence recorded
 against 2.4.2 remain historical records.
 
+**Current host policy.** This record describes the adoption candidate as it
+was. Its single-host policy and its `QUALIFIED_OPENCODE_HOST` constant are
+**superseded** by [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md),
+implemented in runtime commit `f37733f`: `src/host-version.ts` now holds a
+frozen table of per-version profiles, and each host-gated capability asks
+whether the profile of the exact reported `ctx.app.version` lists it. OpenCode
+2.5.1 has a profile listing all four capabilities (`dashboard-placement`,
+`dashboard-family`, `semantic-native-read`, `request-local-routing`); 2.6.1 has
+a candidate profile listing the two dashboard capabilities only (see the
+[OpenCode 2.6.1 compatibility profile](opencode-2.6.1.md)). The statements
+below that name the constant are kept as the record of the adoption and are
+marked where they no longer describe the code.
+
 ## Policy
 
 - Exactly one qualified host: OpenCode **2.5.1** (upstream tag `v2.5.1`,
   `d98c6c183c72d0f9aa66108721b2a27c04936df2`). Host-gated native capabilities
   fail closed on any other reported `ctx.app.version`, including 2.4.2 and
-  2.5.0. Loom does not support two host versions at once. *Proposed for
-  replacement by [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md)
-  (not implemented): exact per-version profiles of reviewed builds, each
-  listing the capabilities qualified for it, so that 2.5.1 (all capabilities)
-  and 2.6.1 (dashboard only) can be supported together. Until then this policy
-  is what the code does.*
+  2.5.0. Loom does not support two host versions at once. *Superseded by
+  ADR-012 (implemented, see "Current host policy"): exact per-version profiles
+  of reviewed builds, each listing the capabilities qualified for it, so that
+  2.5.1 (all capabilities) and 2.6.1 (dashboard only) are supported together.
+  The fail-closed rule for any version without a profile listing the capability
+  is unchanged.*
 - The plugin SDK stays at `@opencode/plugin@2.4.2`; no incompatibility has been
   found that requires a change. The host version and the SDK version are
   separate identities.
-- Version sources: `src/host-version.ts` (`QUALIFIED_OPENCODE_HOST`) for the
-  runtime gates, `tests/host_versions.py` (`HOST_VERSION`, `SDK_VERSION`) for
-  the installed harnesses, and `package.json` for the SDK. Tests
-  (`tests/test_host_versions.py`) require the three to agree and require every
-  workflow's `@opencode/cli@…` install to equal `HOST_VERSION`.
+- Version sources: `src/host-version.ts` for the runtime gates (at adoption the
+  constant `QUALIFIED_OPENCODE_HOST`; now the `HOST_PROFILES` table),
+  `tests/host_versions.py` (`HOST_VERSION`, `SDK_VERSION`) for the installed
+  harnesses, and `package.json` for the SDK. Tests
+  (`tests/test_host_versions.py`) require `HOST_VERSION` to be a profile in
+  `src/host-version.ts` that lists all four capabilities, require `SDK_VERSION`
+  to equal the `package.json` dependency, and require every workflow's
+  `@opencode/cli@…` install to equal `HOST_VERSION`.
 
 ## Changes
 
 - Runtime gates in `src/semantic-native-read.ts` (native ledger read) and
-  `src/request-local-model-routing.ts` (request-local selection candidate) now
-  compare against `QUALIFIED_OPENCODE_HOST`. Tests show 2.4.2, 2.5.0, 2.5.1-dev,
-  2.5.2, an empty value and a missing value are refused
-  (`tests/host-version-gate-native.test.ts`,
+  `src/request-local-model-routing.ts` (request-local selection candidate)
+  compared against `QUALIFIED_OPENCODE_HOST` at adoption; they now ask
+  `hostCapability(ctx.app.version, "semantic-native-read")` and
+  `hostCapability(ctx.app.version, "request-local-routing")`. Tests show 2.4.2,
+  2.5.0, 2.5.1-dev, 2.5.2, an empty value and a missing value are refused, and
+  that 2.6.1, which has a dashboard-only profile, is refused for both
+  capabilities (`tests/host-version-gate-native.test.ts`,
   `tests/request-local-model-routing-native.test.ts`).
 - Installed harnesses check the host against `HOST_VERSION` and check the
   installed SDK against `SDK_VERSION`. Before this change, several harnesses
@@ -54,7 +73,8 @@ against 2.4.2 remain historical records.
   execution.
 - The focused compatibility witness `tests/installed_opencode_242.py` with
   `tests/opencode-242-host/` becomes the witness for the qualified host. Its
-  fixture now gates on `QUALIFIED_OPENCODE_HOST`. The file names are kept
+  fixture gated on `QUALIFIED_OPENCODE_HOST` at adoption; it now pins its own
+  `FIXTURE_HOST` (`"2.5.1"`, `tests/opencode-242-host/server.ts`). The file names are kept
   because retained receipts and the 2.4.2 record refer to them.
 - [ARS-013](../spec/ars-013-tool-discovery.md) now records fifteen registered
   tools and the 2.5.x Code Mode catalog, which shows `loom (15 tools, none
