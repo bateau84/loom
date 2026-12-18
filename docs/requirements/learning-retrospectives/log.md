@@ -9,6 +9,14 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+**Update**: Operator adjustment `b5ac80ef` replaces absolute Identity B with
+[best-effort tracking](../requirements/learning-retrospectives/br-013-separate-session-generations.md).
+The [private fingerprint grant](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)
+qualifies the prior no-receipt rule only for the reported child at finish.
+Updated [recipient links](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+[statistics attribution](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+and the three indexes. Family A and existing access restrictions stand.
+
 **Update**: Operator decision `9d6784a9` replaces the investigation-only
 family direction (`caeaf386`, not its title rule) with [bounded child
 navigation and reported recipients](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
