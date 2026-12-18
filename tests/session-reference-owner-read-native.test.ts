@@ -4,7 +4,7 @@ import { rmSync } from "node:fs"
 import { createReporterControls } from "../src/session-reference-controls.js"
 import { createSessionReferenceTies } from "../src/session-reference-ties.js"
 import { createWitnessAccess, WITNESS_CONTINUATION_BOUND, WITNESS_PAGE_LIMIT, type WitnessAnswer } from "../src/session-witness-access.js"
-import { checkpointBusy, hookedAdapter, injected, ownerReadScenarios, SECRET, spyContainment, type Hooked, type OwnerFixture, type OwnerPath } from "./helpers/owner-read-faults.js"
+import { checkpointBusy, hookedAdapter, injected, ownerReadScenarios, SECRET, spyContainment, whileReading, type Hooked, type OwnerFixture, type OwnerPath } from "./helpers/owner-read-faults.js"
 import { actor, authorOf, lifetime, openWorld, type World } from "./helpers/reference-world.js"
 
 // ADR-016 at O2 (Action list, ties and the Plan reporters' controls) and O3 (the witness page): each owner reads through `Store.ownerRead` on the shared connection
@@ -138,5 +138,20 @@ test("a continuation that cannot be minted after the read closed cleanly is the 
     expect(w.connection.inTransaction).toBe(false) // the owned read had closed before the mint
     expect(tokens.every(opens)).toBe(true) // none was evicted
     expect(first().body.continuation).toEqual(expect.any(String)) // and the next page is served
+  } finally { w.close() }
+})
+
+test("an owner whose lifetime ends while the page is read: the read closes cleanly, but the page is dropped, unavailable, and no continuation is stored", () => {
+  let hooked!: Hooked
+  const w = openWorld({ adapter: tapped => { hooked = hookedAdapter(tapped); return hooked.shared } })
+  try {
+    const handle = witnessed(w, WITNESS_PAGE_LIMIT + 1)
+    const owner = access(w)
+    const opened = whileReading(hooked, () => w.abort.abort()) // the registry's signal is aborted at the first statement of the owned read
+    const answer = owner.page({ entry: "first", handle, family: null })
+    expect(opened.fired()).toBe(true)
+    expect(answer).toEqual({ status: "unavailable" })
+    expect(w.connection.inTransaction).toBe(false) // the end itself was clean
+    expect(hooked.trace.filter(sql => /^RELEASE loom_owner_txn_\d+$/.test(sql))).toHaveLength(1)
   } finally { w.close() }
 })
