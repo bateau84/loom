@@ -31,6 +31,24 @@ failures. It changes no transition, window, release rule or wire. It
 lifts no hold: the Confirmation's "Integration gate for F5" lists what is
 met and what is still owed.
 
+**Delta for critic QA `24d63d34`** (concern `927e6628`, at `3a61d56`).
+Section 14.4 now sorts capture outcomes into four classes, and C2 tests
+each class with its own oracle:
+- **Optional misses** leave the Store writable. The record is written
+  unbound.
+- **An aborted lifetime** is the existing hook stop.
+- **A latched bridge** is a retirement: no write succeeds through the
+  retired adapter.
+- **Defensive mappings** cover outcomes that one observation cannot
+  reach: `issueAnswer`'s `unavailable` and `aborted`, and a foreign
+  transaction. No conformance case may claim them as reachable.
+
+Section 14.5 separates eligibility for the reported-child lookup, checked
+before the child read, from the final pairing, which comes after it. C5
+and C7 now cover the eligible-but-unpaired and ineligible cases, with
+exact read counts. No access, read or retry is added. Concern `8481cbc5`
+is answered in ADR-014's F3a hold 1, not here.
+
 **Delta for critic QA `e3bcc96b` and `235c2e8b`** (concerns `0e731254`,
 `1e95c2f4`, `046d8226`, `69ea74f1`; Q1 and T5 are excluded as
 superseded). It changes only these rules, and their vectors decide them.
@@ -1257,10 +1275,10 @@ A Session named in data, a reference or a copied mark never issues
    - for a Loom tool, immediately before the entry read of the caller's
      native record.
 
-   If `observe()` throws (lifetime aborted, the bridge latched, the
-   connection in a transaction or unable to say, or the boundary
-   unreadable), the event has no observation. The capture continues with
-   no issuance. No other native read takes an observation for capture.
+   If `observe()` throws, the event has no observation and capture issues
+   nothing. Section 14.4 says what happens to the write in each case:
+   some leave the Store writable, some are existing stops, and some are
+   retirements. No other native read takes an observation for capture.
 2. **Unchanged awaits.** The native read, the path check, configuration,
    permission checks and every other existing `await` run as they do
    today.
@@ -1299,14 +1317,59 @@ A Session named in data, a reference or a copied mark never issues
 
 ### 14.4 Binding by outcome
 
+Capture outcomes fall into four classes. They differ in what happens to
+the write, so each class has its own test oracle (section 14.8). Capture
+adds no write, no stop and no retry to any of them.
+
+**Bound or optional misses: the Store stays writable, and the record is
+written as it would be without F5.**
+
 | Outcome for X | Witness rows of the write | Author mark |
 | --- | --- | --- |
 | `issued` T1, T2 or T4 | `{ id: X, g }` of the returned generation | `cur` if known |
-| `issued` T3 | Unbound | `cur` if known |
-| `stale` T6 | Unbound | `cur` if known |
+| `issued` T3 (including a `marksSince` of `unknown`) | Unbound | `cur` if known |
+| `stale` T6 (clauses a, b and c) | Unbound | `cur` if known |
 | `stale` T7 (`lookup = mismatch`) | Unbound | None (`cur` is null) |
-| `unavailable` or `aborted` | Unbound | `cur` if known |
-| No observation, X not admitted, placement unavailable, or `decide` refused or threw | Unbound | `cur` if known, else none |
+| X not admitted, or its lookup `absent` | Unbound | None |
+| Placement unavailable from the shared reader: unbound, latched under ADR-011, or its read refused. This is the placement reader, not the bridge's latch | Unbound | None |
+| `observe()` threw for a statement-local failure of the ledger-boundary read, with the connection still free and the bridge not latched | Unbound | `cur` if known |
+| `decide` refused after its owned read ended and was confirmed (ADR-016 core: rollback confirmed, bridge not latched). Example: the `hPost` read failed inside the read | Unbound | `cur` if known |
+
+**Existing stop: the lifetime was aborted.** The abort listeners run
+synchronously and do three things:
+- they close the mark owner, so tracking is off;
+- they dispose the witness, which then admits nothing;
+- they drop the registry's tables.
+
+The hooks' existing guards return before the write: `tool.execute.before`
+at `src/plugin.ts:2559`, and `tool.execute.after` at `:2575` and, after
+the child read, `:2593`, all at `7411801`. A Loom tool write that still
+proceeds after an abort runs as with tracking off (section 14.6) and is
+not witnessed. F5 does not decide whether a write happens after an abort.
+
+**Retirement: the Store is not writable.** The bridge latches only after a
+containment whose end could not be confirmed. That containment retires the
+shared adapter and invalidates the witness (`src/roots-source-bridge.ts:198–202`
+at `48a9169`; ADR-016). This includes a `decide` whose end could not be
+confirmed, and every later `observe()`, `snapshot` or `decide` on the
+latched bridge. The write then fails as a mandatory storage failure of the
+retired adapter, as it does today. There is no binding, no retry and no
+reopen.
+
+**Not reachable from a capture (defensive mapping only).** These map to
+unbound, but no conformance case may claim them as reachable capture
+outcomes:
+- `issueAnswer` returning `unavailable`. It needs two conflicting reads of
+  one ID (I3b; `src/session-registry.ts:244–245,349–357` at `79d6c05`), and
+  capture passes exactly one read;
+- `issueAnswer` returning `aborted` inside step 3. That step contains no
+  `await`, and nothing in it aborts the lifetime; an abort before it is
+  the stop above;
+- `observe()` or `decide` refused because the connection is in another
+  transaction or cannot say. Between Loom's synchronous writes the
+  connection holds no transaction. A leaked transaction is an existing
+  fault: the witness settles it as `open-transaction`, and the Store's
+  behavior is unchanged.
 
 `SessionWitness.bound` already refuses a binding that names another Session
 or has a malformed `g`, and writes such rows unbound
@@ -1334,18 +1397,40 @@ admits carries the same binding.
   A delayed finish therefore never acquires a replacement's generation
   (ADR-014 rule 3.1). The Store's pairing (`src/store.ts:577–619` at
   `7411801`) is unchanged.
-- **The reported-child lookup is separate and still required.** For a
-  completed `subagent` finish whose start is unfinished and paired, the
-  ADR-014 section 7 capture keeps its own reads, exactly as at `7411801`:
-  - one native `get` of the child named by `result.metadata.sessionID`;
-  - one guarded `reported-child` lookup through the mark owner.
+- **The reported-child lookup is separate and still required.** Its reads
+  follow eligibility before the write; the final pairing comes after them.
+  The ADR-014 section 7 capture keeps exactly the reads and guards of
+  `7411801` (`src/plugin.ts:2587–2595`, `src/store.ts:563–569,577–619`):
+  1. **Eligibility before any child read.** All of these must hold:
+     - the mark owner is on, so a key is loaded and usable;
+     - the tool is `subagent`;
+     - `observer.has(event)` is true. That means exactly one unfinished
+       start with this call's correlation key exists for this actor. It
+       establishes eligibility only, not the pairing;
+     - `reportedChildLookupKey(event)` returns a string. That requires
+       status `completed` and a usable ID in `result.metadata.sessionID`.
 
-  An `error` finish, or any other status, has no lookup key, no child read
-  and no mark. This lookup is not a registry observation and issues
-  nothing for X or for the child. The child's generation is issued only by
-  the answer that later reads it (`recipientLifetime`, section 9 and
-  ARS-023 D27 R7). The finish row's binding still comes only from its
-  start.
+     If any of these fails, there is no child read and no lookup. That
+     includes an `error` finish, missing or invalid metadata, an owner
+     that is off, and no unfinished start.
+  2. **At most one native `get` of the child.** If it fails, or the record
+     is not that ID, not X's child or not local, no lookup follows, and
+     the finish is still written without the mark.
+  3. **At most one guarded `reported-child` lookup**, through the mark
+     owner, while the finish capture argument is built before the Store
+     write.
+  4. **The final pairing comes after these reads**, inside
+     `finishObservation`'s transaction. It can still fail, for example
+     after a changed input digest, a capture gap, an observer restart,
+     another finish, or an actor mismatch. Then the finish is written
+     unmatched: no copied marks, no reported-child mark, and an unbound
+     witness row. The reads already made are not repeated, retried or
+     compensated.
+
+  This lookup is not a registry observation, and it issues nothing for X
+  or for the child. The child's generation is issued only by the answer
+  that later reads it (`recipientLifetime`, section 9 and ARS-023 D27 R7).
+  The finish row's binding still comes only from its start.
 
 ### 14.6 Tracking off and failures
 
@@ -1358,10 +1443,11 @@ admits carries the same binding.
   Stored rows and the statements run on the Store are byte-identical to
   `7411801` for the same inputs. The registry still exists and the routes
   still use it (14.1).
-- **Optional misses never stop a record.** Every outcome of step 1 or 3
-  other than a mandatory storage failure of the write itself gives an
-  unbound row and, when available, the author mark. The record is still
-  written (ADR-014 rule 3.2).
+- **Optional misses never stop a record.** Every optional miss in section
+  14.4 leaves the Store writable. The row is unbound, carries the author
+  mark when one is available, and is still written (ADR-014 rule 3.2). An
+  aborted lifetime is the existing stop, and a latched bridge is a
+  retirement. Section 14.4 states both, and neither is an optional miss.
 - **Issuance is not compensated.** A generation that capture created or
   confirmed stays when the write later fails, throws or rolls back. A
   generation records an observed lifetime, not a write.
@@ -1380,8 +1466,10 @@ admits carries the same binding.
 - **No added native access.** The host reads of an event are exactly those
   at `7411801`:
   - one `ctx.session.get` of the author per hook or tool entry;
-  - for a completed, paired `subagent` finish only, one `ctx.session.get`
-    of the reported child.
+  - at most one `ctx.session.get` of the reported child, and only for a
+    finish that meets the eligibility of section 14.5 step 1 before its
+    write. A finish whose final pairing then fails has made that read and
+    no other.
 
   For each witness-bound write, at most one ordinary F2 lookup snapshot is
   read through the existing shared reader, under ADR-011's read authority,
@@ -1405,13 +1493,32 @@ observed for this section.
 - **C1, one instance.** The registry used by capture and the one exposed to
   the routes are the same object. A handle issued at capture resolves
   through `registry.resolve`, and `current` agrees.
-- **C2, binding by outcome.** Each row of section 14.4 is exercised with
-  the real registry, bridge, Store and witness on a file-backed WAL fixture.
-  - T1 binds `g` 0; T2 keeps `g`; T4 binds `g + 1`.
-  - T3, T6 (clauses a, b and c, as V21, V21b and V42) and T7 are unbound
-    (V17b).
-  - A refused `observe()` or a refused `decide`, an aborted lifetime and a
-    latched bridge give an unbound row, and the record is still written.
+- **C2, binding by outcome.** Each reachable class of section 14.4 is
+  exercised with the real registry, bridge, Store and witness on a
+  file-backed WAL fixture.
+  - **Bound:** T1 binds `g` 0; T2 keeps `g`; T4 binds `g + 1`.
+  - **Optional misses, Store still writable:** each of these is written,
+    unbound, with the author mark exactly as in section 14.4. The Store and
+    the bridge stay usable for the next capture:
+    - T3, including a `marksSince` of `unknown`;
+    - T6 clauses a, b and c (V21, V21b, V42) and T7 (V17b);
+    - X not admitted, and lookup `absent`;
+    - placement unavailable from the shared reader;
+    - a statement-local failure of the boundary read, injected only into
+      that `SELECT`;
+    - a `decide` refusal whose owned read ended and was confirmed
+      (injected failure of the `hPost` read; the bridge is not latched
+      afterwards).
+  - **Existing stop:** with the lifetime aborted before the write, the
+    hooks write nothing (`7411801` guards at `src/plugin.ts:2559,2575,2593`).
+    A Loom tool write after the abort runs with tracking off and is not
+    witnessed. No capture call runs after the abort.
+  - **Retirement:** C8.
+  - **Not tested as reachable:** `unavailable`, `aborted` from
+    `issueAnswer`, and a foreign transaction at `observe()` or `decide`
+    (section 14.4). A pure mapping test may show that they map to unbound,
+    but its inputs must be marked synthetic (section 10) and not cited as
+    capture behavior.
 - **C3, one snapshot.** For every captured write, the direct mark's `fp`
   and `key_id` equal the issued read's `cur`. Exactly one `readLookup` runs
   per witness-bound write. On the F3a capture tests, the stored marks are
@@ -1424,20 +1531,44 @@ observed for this section.
   - An unmatched finish, a finish whose start was unbound, and a finish
     after a witness restart or invalidation are unbound.
   - A finish calls no `observe()`, `snapshot` or `decide`.
-  - A completed `subagent` finish still makes exactly one child `get` and
-    one `reported-child` lookup; an `error` finish makes neither.
+  - **Eligible and paired:** a completed `subagent` finish, with an owner
+    that is on, an unfinished start and a usable `result.metadata.sessionID`,
+    makes one child `get` and one `reported-child` lookup. It is paired and
+    written with the reported-child mark and its start's binding.
+  - **Eligible but not paired:** the same finish, with the input digest
+    changed after the start. It makes the same one `get` and one lookup,
+    then the final pairing fails. It is written unmatched, with no copied
+    or reported-child mark, unbound, and with no further read.
+  - **Not eligible:** each of these makes zero child reads and zero
+    lookups, and the finish is still written:
+    - an `error` finish;
+    - a completed finish with missing or invalid metadata;
+    - an owner that is off;
+    - no unfinished start.
+  - **Eligible, child refused:** a child `get` that fails, or returns a
+    record that is not X's local child, makes no lookup.
 - **C6, tracking off.** In each off state of section 14.6, there are zero
   calls to `observe()`, `snapshot` or `decide`. The rows and the Store
   statement trace are byte-identical to `7411801`.
-- **C7, access count.** Host-read counts per hook and per tool entry equal
-  those at `7411801`, using the S-C1e method that counts reads at Loom's
-  own hooks.
-- **C8, failure.**
+- **C7, access count.** For every C5 case and for every hook and tool
+  entry, the host-read count equals the count at `7411801` for the same
+  inputs:
+  - one author `get` per hook or tool entry;
+  - one child `get` only in the eligible cases;
+  - zero child reads otherwise.
+
+  Count with the S-C1e method, at Loom's own hooks. F5 adds no host read,
+  no reader lookup beyond section 14.3 step 3.1, and no retry.
+- **C8, failure and retirement.**
   - A write that throws after its insert invalidates the witness, and the
     registry keeps the generation.
   - A rolled-back write leaves no admitted row.
-  - A `decide` whose end is unconfirmed retires the adapter once and
-    invalidates the witness.
+  - A `decide` whose end is unconfirmed retires the adapter once,
+    invalidates the witness and latches the bridge. That capture's write
+    then fails as a mandatory storage failure.
+  - Every later `observe()`, `snapshot` or `decide` refuses and runs no
+    statement, and no capture write succeeds through the retired adapter.
+  - Nothing retries or reopens.
 - **C9, privacy.** No binding, `g`, `startObs`, fingerprint or key appears
   in errors, logs, responses or ledger bytes (I5, OC-003).
 
@@ -1481,13 +1612,13 @@ mean this document re-verified the run.
 | --- | --- | --- |
 | Pure model V1–V43 (this Confirmation; ADR-014 F4 row) | `1455dc5`; critic QA `01cf4ea4` approved the model only | Met, model only |
 | "Confirm exact run" of the model gate before F4 and F5 integration (QA `01cf4ea4`) | Independent run `0c56429e`: `bun test tests/ars024/ tests/session-fingerprint-native.test.ts`, 351 pass and 0 fail at `1455dc5` | Met |
-| This revision, including section 14, accepted for integration (Status; ADR-014 "Allowed now") | None located | **Owed: the critic's integration decision** |
-| ADR-014 F3a integration holds 1–3: schema generation and older writers, optional writes keep their record, verifier tests (ADR-014 "Implementation slices") | Reviewed F3a owner binding `a9a03f28`, merged as reviewed in `c15532c`; static pass `bc8ff48e` on `9c8fb79` (classification after installation, paired-only finish copies). No record names holds 1–3 as discharged | **Owed: the critic confirms each hold against named tests** |
+| This revision, including section 14, accepted for integration (Status; ADR-014 "Allowed now") | QA `24d63d34` at `3a61d56`: changes required (concern `927e6628`); isolated qualification implementation only, no wiring. This revision answers `927e6628` in sections 14.4, 14.5 and C2, C5, C7, C8 | **Owed: targeted critic review of this revision, then the integration decision** |
+| ADR-014 F3a integration holds 1–3: schema generation and older writers, optional writes keep their record, verifier tests (ADR-014 "Implementation slices") | QA `24d63d34`, static, at `7411801`/`79d6c05`. Hold 2: named tests `session-lifetime-marks-native:757`, `session-mark-capture-native:354,802` and `session-mark-owner-native:169,374,386,442`; installation cleanup `a9a03f28`/`3be77892`. Hold 3: `session-lifetime-marks-backup-native:299,372,423,468` and `manual-backup-restore:362,378,422`. Both are coverage, not execution. Hold 1 is open (concern `8481cbc5`). ADR-014 hold 1 now says the frozen v1 writers' refusal is the existing version rule, and names `5d84e8b` as the version-compatible earlier writer | Holds 2 and 3: named coverage, run owed with the composition. **Hold 1 owed: the `5d84e8b` reopen proof in ADR-014** |
 | Shared F1 predicate in the assembled path (QA `01cf4ea4`) | Section 14.3 rule 4 | Specified; **test C3 owed** |
 | F2 lookup refuses U+FFFD (V34; QA `01cf4ea4`) | `5669489f`, `src/placement-lookup.ts:75–76`, cited as corrected in QA `01cf4ea4` | Met for the fixture; assembled path covered by C3 |
-| Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session | **Owed: `decide` on the core, implemented and reviewed, before F5 capture uses it** |
+| Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6 | **Owed: `decide` on the core, implemented and reviewed, before F5 capture uses it** |
 | One composition base for `7411801` and `79d6c05` | `git merge-tree` reports conflicts in `src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts` and `tests/session-mark-capture-native.test.ts` (two separate merges of `2a4dde8`: `a6e4db5` and `6b9f7c0`) | **Owed: a reviewed composition** |
-| Section 14 conformance C1–C9 | None | **Owed** (implementation) |
+| Section 14 conformance C1–C9 | None | **Owed** (implementation), with review on the actual F5 qualification composition (QA `24d63d34`) |
 
 What this gate does not decide: F4 routes, the release guard `95b6b3c`
 (review `9e4e47f1`, carried by F4), S-C1, S-C1e, the S-W measurements,
