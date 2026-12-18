@@ -65,7 +65,9 @@ test("the owner gives the placement source the host's own version and channel la
     try {
       expect(owners).toHaveLength(1)
       expect(owners[0]!.app).toEqual({ version: hostVersion, channel: hostChannel })
-      expect(Object.keys(owners[0]!).sort()).toEqual(["app", "lifetime", "projectID", "report", "workspaceID"])
+      // F4 (ARS-025 section 12.1, deliberate update): `bound` is always offered; it fills the bridge's reader slot and is the only addition. Nothing else of the host is passed.
+      expect(Object.keys(owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "projectID", "report", "workspaceID"])
+      expect(typeof owners[0]!.bound).toBe("function")
     } finally { await f.close() }
   }
 })

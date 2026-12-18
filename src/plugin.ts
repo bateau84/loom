@@ -539,22 +539,30 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     }
     // ARS-024 section 14.1: ONE roots-source bridge and ONE registry for this plugin lifetime, created here beside the Store and the witness and
     // given to every consumer (F5 capture now; the F4 routes take these same two instances). Creating them runs no statement. The tracking state never
-    // decides whether they exist: with tracking off the routes may still use them, and capture calls neither. `placementReader` is the ONE shared reader
-    // the placement source bound (offered below, only when the gate is on); `key` is the mark owner's K, lent per snapshot and never kept.
+    // decides whether they exist: with tracking off the routes may still use them, and capture calls neither. `placementReader` is the reader slot of
+    // ARS-025 section 12.1: the ONE shared reader the placement source bound, filled by `offerReader` below WHETHER OR NOT the mark gate is on (empty
+    // until it binds, for good when it does not, and read as empty once it is disposed). `key` is the mark owner's K, from its single `lend()`: it is
+    // lent per snapshot and never kept, and it is null whenever there is no owner, the owner is off or its binding failed, which is what keeps the
+    // bridge on the placement-only read (section 12.3).
     let placementReader: SharedReader | undefined
     const rootsBridge = createRootsSourceBridge({
       reader: () => placementReader && placementReader.state() !== "disposed" ? placementReader : undefined,
-      projectID: ctx.location.project.id, store: actionSQL, contain: () => store.containUnclosedTransaction(), key: () => markOwner?.key() ?? null,
+      projectID: ctx.location.project.id, store: actionSQL, contain: () => store.containUnclosedTransaction(), key: () => markOwner?.lend()?.key ?? null,
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
     const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })
     const bindMarkOwner = (reader: SharedReader) => {
-      if (markOwner || !marksGate) return
-      placementReader = reader
+      if (markOwner) return
       const hostVersion = ctx.app?.version, sqliteVersion = reviewedSqlite()
       if (typeof hostVersion !== "string" || sqliteVersion === undefined) return // No reviewed engine for this host: unqualified, so off.
       markOwner = bindSessionMarkOwner({ qualification: { capability: "session-fingerprint-read", hostVersion, sqliteVersion },
         store, reader, projectID: ctx.location.project.id, lifetime: lifetime.signal })
+    }
+    // ARS-025 section 12.1: the placement source's one callback. The reader slot is filled first, always; only the mark gate decides whether the SAME reader
+    // is also offered to the mark owner, so a throw there (contained by the source) cannot empty the slot.
+    const offerReader = (reader: SharedReader) => {
+      placementReader = reader
+      if (marksGate) bindMarkOwner(reader)
     }
     const checkedSession = async (sessionID: string) => {
       const session = payload(unwrapped(await ctx.session.get({ sessionID: sessionID })))
@@ -2748,10 +2756,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     }
     // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,
     // and whenever it does not, the routes answer unavailable.
-    // The owner callback exists only when this composition's gate is on: the ONE shared reader that binds is offered once to the mark owner, no second
-    // reader is bound anywhere (ADR-014 F3a). Off, the owner's shape is exactly what it was.
+    // The owner callback is always passed (ARS-025 section 12.1): the ONE shared reader that binds fills the reader slot of the bridge and, only when this
+    // composition's gate is on, is offered once to the mark owner. No second reader is bound anywhere (ADR-014 F3a). It runs no statement and grants nothing.
     const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal,
-      app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message), ...(marksGate ? { bound: bindMarkOwner } : {}) })
+      app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message), bound: offerReader })
     // Neutral Session identities of this instance's own scope for the local site
     // (ADR-004). Project filter only: archived, child and unlinked Sessions are
     // included, and sessionIsLocal (real paths) decides admission, so aliases

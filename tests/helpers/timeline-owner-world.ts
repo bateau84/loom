@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { DispatchCandidate } from "../../src/dispatch-recipient-lookup.js"
 import { createNativeFamilyInventory, type NativeSessionQuery } from "../../src/native-family-inventory.js"
-import type { LookupRead, PlacementEvidence, PlacementRow, RecipientsResult, SharedReader } from "../../src/placement-reader.js"
+import type { LookupRead, PlacementEvidence, PlacementResult, PlacementRow, RecipientsResult, SharedReader } from "../../src/placement-reader.js"
 import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
 import { createEntryHandles } from "../../src/session-catalog.js"
 import { installSessionMarkSchema, sessionKeyId } from "../../src/session-lifetime-marks.js"
@@ -48,7 +48,7 @@ export type Hooks = {
 }
 
 /** What every scripted dependency was asked, in order: the evidence that nothing was reused between requests. */
-export type Calls = { get: string[]; list: Array<string | null>; snapshots: string[][]; batches: number[]; issued: string[][]; releases: number }
+export type Calls = { get: string[]; list: Array<string | null>; snapshots: string[][]; /** Placement-only `read` snapshots (no key lent). */ placementReads: string[][]; batches: number[]; issued: string[][]; releases: number }
 
 export class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-timeline-owner-"))
@@ -82,7 +82,7 @@ export class World {
   readonly lookupAs = new Map<string, "absent" | "mismatch">()
   /** What the persisted subagent part reports for a call (by `call_id`): a child ID, or nothing. */
   readonly reports = new Map<string, string | null>()
-  readonly calls: Calls = { get: [], list: [], snapshots: [], batches: [], issued: [], releases: 0 }
+  readonly calls: Calls = { get: [], list: [], snapshots: [], placementReads: [], batches: [], issued: [], releases: 0 }
   readonly hooks: Hooks = {}
   readonly reported: string[] = []
   placementDown = false
@@ -168,22 +168,29 @@ export class World {
     const data = [...this.rows.values()].filter(row => row.parentID === query.parentID).slice(0, query.limit).map(row => this.record(row.id))
     return { data, cursor: { next: null } }
   }
-  private readonly reader: Pick<SharedReader, "readLookup" | "state"> = {
+  /** The placement answer for these IDs: what `read` returns and what `readLookup` carries as its `placement` (the reader's own contract: they are byte-identical). */
+  private placementOf(ids: readonly string[]): PlacementResult {
+    if (this.placementDown) return { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }
+    const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
+      id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+    return { available: true, rows, evidence: NO_EVIDENCE }
+  }
+  private readonly reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => "ready",
+    read: ids => { this.calls.placementReads.push([...ids]); return this.placementOf(ids) },
     readLookup: (request): LookupRead => {
       if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
       const ids = request.sessions.map(session => session.id as string)
       this.calls.snapshots.push(ids)
-      if (this.placementDown) return { placement: { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }, lookup: { available: false, reason: "placement-unavailable" } }
-      const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
-        id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+      const placement = this.placementOf(ids)
+      if (!placement.available) return { placement, lookup: { available: false, reason: "placement-unavailable" } }
       const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>()
       for (const id of ids) {
         const mode = this.lookupAs.get(id)
         if (mode === "absent" || !this.rows.has(id)) continue
         results.set(id, mode === "mismatch" ? { state: "mismatch" } : { state: "slug", slug: this.rows.get(id)!.slug })
       }
-      return { placement: { available: true, rows, evidence: NO_EVIDENCE }, lookup: { available: true, results } }
+      return { placement, lookup: { available: true, results } }
     },
   }
   private recipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult {

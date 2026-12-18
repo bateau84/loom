@@ -79,13 +79,21 @@ function world(options: Options) {
     refused: new Set<string>(),
     unavailableFor: new Set<string>(),
     calls: [] as string[][],
+    reads: [] as string[][],
     state: "ready" as "ready" | "latched",
     /** What the reader says of the nth reading of one Session in this world (1 is the first), over the fields above: a Session read twice can say two things. */
     rule: undefined as ((id: string, nth: number) => Partial<{ slug: string | null; mismatch: boolean; refused: boolean }> | undefined) | undefined,
   }
   const readings = new Map<string, number>()
-  const reader: Pick<SharedReader, "readLookup" | "state"> = {
+  // The native records the bridge was last asked about: what the host's database row would echo, for the placement-only `read(ids)` that has no record of its own.
+  const natives = new Map<string, Record<string, unknown>>()
+  const reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => script.state,
+    // `calls` is every snapshot the reader took; `reads` is the subset taken by the placement-only operation (no key lent), `lookups` the rest.
+    read: ids => {
+      script.reads.push([...ids])
+      return reader.readLookup({ kind: "ordinary", sessions: ids.map(id => natives.get(id)!) }, PROJECT).placement
+    },
     readLookup(request): LookupRead {
       if (request.kind !== "ordinary") throw new Error("the statistics ask only ordinary lookups")
       const ids = request.sessions.map(record => record.id as string)
@@ -108,7 +116,7 @@ function world(options: Options) {
   const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (tracking ? KEY : null), store: owner, contain: () => store.containUnclosedTransaction() })
   const spy = { decide: 0, snapshots: [] as string[][], rows: [] as Array<{ boundary: number; rows: number }>, boundaries: 0, journalDecide: [] as number[], savepoints: 0 }
   const source: RootsSource = {
-    snapshot: records => { spy.snapshots.push(records.map(record => record.id as string)); return bridge.source.snapshot(records) },
+    snapshot: records => { spy.snapshots.push(records.map(record => record.id as string)); for (const record of records) natives.set(record.id as string, record); return bridge.source.snapshot(records) },
     decide: run => { spy.decide++; return (options.decide ? options.decide(bridge.source.decide) : bridge.source.decide)(run) },
   }
 
@@ -650,13 +658,14 @@ describe("failures, fallbacks and the active lifetime", () => {
   })
 
   test("a Session that is not admitted, failed to read, or has no usable lookup has no statistics: unavailable, with nothing of its own", async () => {
-    for (const [name, arrange] of [
-      ["host get fails", (w: World) => { w.getFails.add(FAMILY.root) }],
-      ["path check refuses", (w: World) => { w.script.refused.add(FAMILY.root) }],
-      ["placement unavailable", (w: World) => { w.script.unavailableFor.add(FAMILY.root) }],
-      ["F2 lookup mismatch (T7)", (w: World) => { w.script.mismatch.add(FAMILY.root) }],
+    for (const [name, arrange, tracking] of [
+      ["host get fails", (w: World) => { w.getFails.add(FAMILY.root) }, false],
+      ["path check refuses", (w: World) => { w.script.refused.add(FAMILY.root) }, false],
+      ["placement unavailable", (w: World) => { w.script.unavailableFor.add(FAMILY.root) }, false],
+      // A lookup state exists only where the lookup ran, and it runs only while a key is lent (ARS-025 section 12.3): tracking on.
+      ["F2 lookup mismatch (T7)", (w: World) => { w.script.mismatch.add(FAMILY.root) }, true],
     ] as const) {
-      const w = world({ rows: familyRows() })
+      const w = world({ rows: familyRows(), tracking })
       w.load(FAMILY.root, 2)
       const handle = w.handleOf(FAMILY.root)
       arrange(w)
@@ -696,20 +705,33 @@ describe("failures, fallbacks and the active lifetime", () => {
     expect(await w.read(w.handleOf(FAMILY.root))).toEqual(UNAVAILABLE)
   })
 
+  test("tracking off lends no key, so no lookup runs: a scripted lookup mismatch is never read, and every snapshot is the placement-only read (ARS-025 12.3)", async () => {
+    const w = world({ rows: familyRows() })
+    w.load(FAMILY.root, 2); w.load(FAMILY.kid, 3)
+    w.script.mismatch.add(FAMILY.root); w.script.mismatch.add(FAMILY.kid)
+    const { scope, tools } = counted(await w.read(w.handleOf(FAMILY.root)))
+    expect(scope).toBe("inclusive") // a mismatch (T7) would have made the Session unavailable, or the family own-only
+    expect(tools.skill_loads).toBe(2 + 3)
+    expect(w.script.calls.length).toBeGreaterThan(0)
+    expect(w.script.reads).toEqual(w.script.calls) // every snapshot the reader took was the placement-only operation
+  })
+
   test("a descendant that cannot be read gives the selected Session's own figures, in the same snapshot, with no cause and no prefix", async () => {
     const cases: ReadonlyArray<Readonly<{ name: string; options?: Partial<Options>; arrange?: (w: World) => void }>> = [
       { name: "family read fails", options: { failRead: new Set([FAMILY.kid]) } },
       { name: "placement unavailable for the kid's children", arrange: w => { w.script.unavailableFor.add(FAMILY.grandA) } },
-      { name: "lookup mismatch for a descendant (T7)", arrange: w => { w.script.mismatch.add(FAMILY.kid) } },
+      { name: "lookup mismatch for a descendant (T7)", options: { tracking: true }, arrange: w => { w.script.mismatch.add(FAMILY.kid) } },
     ]
     for (const { name, options, arrange } of cases) {
       const w = world({ rows: familyRows(), ...options })
       w.load(FAMILY.root, 2); w.load(FAMILY.kid, 3); w.load(FAMILY.grandA, 4)
       const handle = w.handleOf(FAMILY.root)
       arrange?.(w)
-      const { scope, tools } = counted(await w.read(handle))
+      const answer = await w.read(handle)
+      // Tracking on (the T7 case) answers the split figures: nothing here is marked, so every load is provisional.
+      const { scope, loads } = options?.tracking ? (({ scope, tools }) => ({ scope, loads: tools.attributed.skill_loads + tools.provisional.skill_loads }))(split(answer)) : (({ scope, tools }) => ({ scope, loads: tools.skill_loads }))(counted(answer))
       expect(scope, name).toBe("own")
-      expect(tools.skill_loads, name).toBe(2) // the root's own loads and nothing of any descendant
+      expect(loads, name).toBe(2) // the root's own loads and nothing of any descendant
       expect(JSON.stringify(w.reports), name).not.toContain("SECRET")
     }
   })
