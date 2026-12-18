@@ -452,12 +452,13 @@ for (const version of HOST_VERSIONS) {
           const before = { wal: descriptorsOf(fixture.wal).length, shm: descriptorsOf(fixture.shm).length }
           const ids = [...ASKED, "ses_kid"]
           const fault = { finalize: new Error("injected finalize") }
-          const { placement, lookup, child } = probe.read(reader, ids, arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" }, ...(which === "fingerprint" ? { fingerprint: fault } : { childFaults: fault }) }))
+          // A request is ordinary (fingerprint statement) or child-only (guarded statement), never both.
+          const { placement, lookup, child } = probe.read(reader, ids, arm({ native: natives(ids), ...(which === "fingerprint" ? { fingerprint: fault } : { child: { id: "ses_kid", parent: "ses_ok" }, childFaults: fault }) }))
           expect(placement, which).toMatchObject({ available: false, reason: "lifecycle-failure", latched: true })
           expect(placement).not.toHaveProperty("rows")
           expect(lookup).toEqual({ status: "withheld", reason: "placement-unavailable" })
           expect(child).toEqual({ status: "withheld", reason: "placement-unavailable" })
-          expect(probe.stats().finalized).toBe(2) // the engine did finalize both; the reader is told a finalize failed
+          expect(probe.stats().finalized).toBe(1) // the engine did finalize the one optional statement; the reader is told a finalize failed
           expect({ wal: descriptorsOf(fixture.wal).length, shm: descriptorsOf(fixture.shm).length }).toEqual(before) // and the placement connection was closed regardless
           const opens = rec.opens.length
           expect(probe.read(reader, ids, arm({ native: natives(ids) })).placement).toMatchObject({ available: false, reason: "latched", latched: true })
@@ -656,8 +657,10 @@ for (const version of HOST_VERSIONS) {
         const fixture = build([...DEFAULT_ROWS, { id: "ses_kid", updated: 100, parent: "ses_ok", slug: "kid-slug", time: 5 }])
         const { probe, reader, rec } = await bindProbe(fixture)
         const ids = [...ASKED, "ses_kid"]
-        probe.read(reader, ids, arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" } }))
-        expect(rec.statements).toEqual([...COMMON_STATEMENTS(ids.length), LOOKUP_SQL, CHILD_SQL, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit])
+        probe.read(reader, ids, arm({ native: natives(ids) })) // an ordinary request
+        probe.read(reader, ids, arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" } })) // a child-only request
+        const read = [...COMMON_STATEMENTS(ids.length)], tail = [PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit]
+        expect(rec.statements).toEqual([...read, LOOKUP_SQL, ...tail, ...read, CHILD_SQL, ...tail]) // one optional statement per read, never both
         for (const sql of rec.statements) expect(isPlacementSql(sql) !== isLookupSql(sql), sql).toBe(true)
         expect(rec.statements.filter(sql => !isPlacementSql(sql))).toEqual([LOOKUP_SQL, CHILD_SQL])
         const named = rec.statements.join("\n").match(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)/g)!.map(match => match.replace(/^(?:FROM|JOIN)\s+/, ""))
@@ -686,17 +689,84 @@ for (const version of HOST_VERSIONS) {
       const ids = rows.map(row => row.id)
       const none = (id: string, over: Partial<ArmedLookup> = {}) => arm({ native: ids.map(i => native(i)), child: { id, parent: X }, ...over })
 
-      test(`a child of the dispatching Session, admitted in the snapshot, gets its inputs; the fingerprint statement and the child statement agree and both run in this transaction${TAG}`, async () => {
+      test(`positive control: a child of the dispatching Session, admitted in the snapshot, gets its inputs from the guarded statement alone, run in this transaction${TAG}`, async () => {
         const fixture = build(rows)
         const { probe, reader, rec } = await bindProbe(fixture)
         const { placement, lookup, child } = probe.read(reader, ids, none("ses_child"))
         expect(child).toEqual({ status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } })
-        expect(entriesOf(lookup).find(entry => entry.id === "ses_child")).toEqual({ id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } })
-        expect(probe.stats().sql.slice(-1)).toEqual([CHILD_SQL])
-        expect(probe.stats().bound.slice(-1)).toEqual([["ses_child", 11, X]]) // r, r's own native creation time, X
-        expect(rec.statements.filter(isOptionalStatement)).toHaveLength(2)
+        expect(lookup).toEqual({ status: "none", reason: "child-only-request" }) // the ordinary fingerprint statement did not run, so r's slug was projected once, guarded
+        expect(probe.stats().sql).toEqual([CHILD_SQL])
+        expect(probe.stats().bound).toEqual([["ses_child", 11, X]]) // r, r's own native creation time, X
+        expect(probe.engineRows()).toEqual([[["child-slug"]]])
+        expect(rec.statements.filter(isOptionalStatement)).toEqual([CHILD_SQL])
         const plain = await bindPlain(fixture)
         expect(text(placement)).toBe(text(expectAvailable(plain.reader.read(ids))))
+      })
+
+      test(`R4 table: for the positive control and EVERY negative, the bound calls and the engine's raw rows show that only the guarded statement ran and no slug but the eligible child's ever left SQL${TAG}`, async () => {
+        const fixture = build(rows)
+        const { probe, reader } = await bindProbe(fixture)
+        type Case = Readonly<{ name: string; id: string; parent: string; created?: unknown; child: unknown; bound: readonly (readonly unknown[])[]; raw: readonly unknown[] }>
+        const noRow = (id: string) => ({ status: "released", entry: { id, absent: "no-row" } })
+        const none = (reason: string) => ({ status: "none", reason })
+        const ran = (id: string, created: number, parent = X) => [[id, created, parent]]
+        const cases: readonly Case[] = [
+          { name: "POSITIVE CONTROL: an eligible child", id: "ses_child", parent: X, child: { status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } }, bound: ran("ses_child", 11), raw: [[["child-slug"]]] },
+          { name: "a child of another parent", id: "ses_other_child", parent: X, child: noRow("ses_other_child"), bound: ran("ses_other_child", 14), raw: [[]] },
+          { name: "a fork (parent_id null, fork_session_id set)", id: "ses_fork", parent: X, child: noRow("ses_fork"), bound: ran("ses_fork", 15), raw: [[]] },
+          { name: "a HYBRID fork (parent_id X and fork_session_id set): only the explicit fork guard excludes it", id: "ses_hybrid", parent: X, child: noRow("ses_hybrid"), bound: ran("ses_hybrid", 16), raw: [[]] },
+          { name: "a non-child", id: "ses_nonchild", parent: X, child: noRow("ses_nonchild"), bound: ran("ses_nonchild", 17), raw: [[]] },
+          { name: "the parent itself as r", id: X, parent: X, child: noRow(X), bound: ran(X, 10), raw: [[]] },
+          { name: "an admitted Session with no relation to X", id: "ses_elsewhere", parent: X, child: noRow("ses_elsewhere"), bound: ran("ses_elsewhere", 18), raw: [[]] },
+          { name: "an eligible child with a stale native creation time", id: "ses_child", parent: X, created: 12, child: noRow("ses_child"), bound: ran("ses_child", 12), raw: [[]] },
+          { name: "an unadmitted child (placed in a workspace)", id: "ses_child_placed", parent: X, child: none("not-admitted"), bound: [], raw: [] },
+          { name: "an unadmitted child (another project)", id: "ses_child_other_project", parent: X, child: none("not-admitted"), bound: [], raw: [] },
+          { name: "an ID that was not read", id: "ses_unread", parent: X, child: none("not-admitted"), bound: [], raw: [] },
+          { name: "an ID that is not in the database", id: "ses_missing", parent: X, child: none("not-admitted"), bound: [], raw: [] },
+          { name: "KID OF A PLACED PARENT: the child is admitted, its parent is not", id: "ses_kid_of_placed", parent: "ses_parent_placed", child: none("parent-not-admitted"), bound: [], raw: [] },
+          { name: "an eligible child asked under a parent that was not read", id: "ses_child", parent: "ses_unread", child: none("parent-not-admitted"), bound: [], raw: [] },
+          { name: "an invalid child ID", id: "x') OR 1=1 --", parent: X, child: none("invalid-ids"), bound: [], raw: [] },
+          { name: "an invalid parent ID", id: "ses_child", parent: "a\u0000b", child: none("invalid-ids"), bound: [], raw: [] },
+          { name: "an eligible child with a missing native creation time", id: "ses_child", parent: X, created: undefined, child: { status: "released", entry: { id: "ses_child", absent: "native-time-invalid" } }, bound: [], raw: [] },
+          { name: "POSITIVE CONTROL AGAIN, on the same reader after every negative", id: "ses_child", parent: X, child: { status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } }, bound: ran("ses_child", 11), raw: [[["child-slug"]]] },
+        ]
+        const everySlug = rows.map(row => String(row.slug))
+        for (const c of cases) {
+          const calls = probe.stats().bound.length, sqls = probe.stats().sql.length, seen = probe.engineRows().length
+          const records = ids.map(i => ("created" in c && i === c.id ? native(i, { time: { created: c.created, updated: 100 } }) : native(i)))
+          const { child, lookup, placement } = probe.read(reader, ids, arm({ native: records, child: { id: c.id, parent: c.parent } }))
+          const bound = probe.stats().bound.slice(calls), raw = probe.engineRows().slice(seen)
+          expect(child, c.name).toEqual(c.child as never)
+          expect(bound, `${c.name}: bound calls`).toEqual(c.bound as never)
+          expect(raw, `${c.name}: raw engine rows`).toEqual(c.raw as never)
+          // Only the guarded statement can have run, and the ordinary fingerprint statement never did, so no other Session's slug was projected.
+          expect(probe.stats().sql.slice(sqls), c.name).toEqual(c.bound.length ? [CHILD_SQL] : [])
+          expect(lookup, c.name).toEqual({ status: "none", reason: "child-only-request" })
+          const crossed = JSON.stringify(raw)
+          for (const slug of everySlug) if (!(c.raw.length && JSON.stringify(c.raw).includes(`"${slug}"`))) expect(crossed, `${c.name}: ${slug}`).not.toContain(`"${slug}"`)
+          expect(placement.available, c.name).toBe(true)
+        }
+        expect(reader.state()).toBe("ready")
+      })
+
+      test(`a child-only request never runs the ordinary fingerprint statement, and an ordinary request carries no child: no unguarded projection of any child's slug${TAG}`, async () => {
+        const fixture = build(rows)
+        const { probe, reader, rec } = await bindProbe(fixture)
+        const all = ids.map(i => native(i))
+        // Child-only, for each Session whose slug an UNGUARDED read would have projected (a fork, a hybrid, another parent's child, a child of a placed parent).
+        for (const id of ["ses_fork", "ses_hybrid", "ses_other_child", "ses_kid_of_placed"]) {
+          const seen = probe.engineRows().length, before = rec.statements.length
+          const { lookup } = probe.read(reader, ids, arm({ native: all, child: { id, parent: X } }))
+          expect(lookup, id).toEqual({ status: "none", reason: "child-only-request" })
+          expect(rec.statements.slice(before).filter(sql => sql === LOOKUP_SQL), id).toEqual([])
+          expect(JSON.stringify(probe.engineRows().slice(seen)), id).not.toMatch(/-slug/)
+        }
+        // An ordinary request is the other kind: it has no child and no guarded statement.
+        const before = rec.statements.length
+        const ordinary = probe.read(reader, ids, arm({ native: all }))
+        expect(ordinary.child).toEqual({ status: "none", reason: "not-requested" })
+        expect(rec.statements.slice(before).filter(isOptionalStatement)).toEqual([LOOKUP_SQL])
+        expect(ordinary.lookup.status).toBe("released")
       })
 
       test(`nothing for: another parent, a fork, a child that is also marked a fork, a Session with no parent, the parent itself, a Session that does not exist; no statement distinguishes them${TAG}`, async () => {
@@ -733,7 +803,7 @@ for (const version of HOST_VERSIONS) {
           const seen = probe.engineRows().length
           const { child, lookup } = probe.read(reader, ids, withCreated(value))
           expect(child, name).toEqual({ status: "released", entry: { id: "ses_child", absent } })
-          expect(entriesOf(lookup).find(entry => entry.id === "ses_child"), name).toEqual({ id: "ses_child", absent })
+          expect(lookup, name).toEqual({ status: "none", reason: "child-only-request" })
           expect(probe.stats().sql.filter(sql => sql === CHILD_SQL).length - before, name).toBe(runs ? 1 : 0)
           expect(JSON.stringify(probe.engineRows().slice(seen)), name).not.toContain('"child-slug"') // the mismatching slug never left the engine
           expect(text([child, lookup]), name).not.toContain('"slug":"child-slug"')
@@ -761,9 +831,9 @@ for (const version of HOST_VERSIONS) {
           const fixture = build(rows.map(row => ({ ...row, parent: table.parent === null ? undefined : row.parent, fork: table.fork === null ? undefined : row.fork })), table)
           const { probe, reader } = await bindProbe(fixture)
           const plain = await bindPlain(fixture)
-          const { placement, lookup, child } = probe.read(reader, ids, none("ses_child"))
+          const { placement, child } = probe.read(reader, ids, none("ses_child"))
           expect(child, JSON.stringify(table)).toEqual({ status: "none", reason: "undeclared" })
-          expect(lookup.status, JSON.stringify(table)).toBe("released") // slug TEXT and time_created INTEGER are still declared
+          expect(probe.read(reader, ids, arm({ native: ids.map(i => native(i)) })).lookup.status, JSON.stringify(table)).toBe("released") // slug TEXT and time_created INTEGER are still declared
           expect(probe.stats().sql.includes(CHILD_SQL)).toBe(false)
           expect(text(placement)).toBe(text(expectAvailable(plain.reader.read(ids))))
           disposeAllFixtures()
@@ -886,7 +956,8 @@ for (const version of HOST_VERSIONS) {
           expect(probe.engineRows().length >= seen, name).toBe(true)
         }
         // The same call with one native read feeding both decisions releases normally.
-        expect(probe.read(reader, ids, arm({ native: all, child })).lookup.status).toBe("released")
+        expect(probe.read(reader, ids, arm({ native: all, child })).child.status).toBe("released")
+        expect(probe.read(reader, ids, arm({ native: all })).lookup.status).toBe("released")
         expect(probe.stats().prepared).toBe(probe.stats().finalized)
       })
 
@@ -913,7 +984,8 @@ for (const version of HOST_VERSIONS) {
           const plain = await bindPlain(fixture)
           const { probe, reader } = await bindProbe(fixture)
           const baseline = expectAvailable(plain.reader.read(ASKED))
-          const { placement, lookup, child } = probe.read(reader, ASKED, arm({ child: { id: "ses_new", parent: "ses_ok" } }))
+          const { placement, lookup } = probe.read(reader, ASKED, arm())
+          const { child } = probe.read(reader, ASKED, arm({ child: { id: "ses_new", parent: "ses_ok" } }))
           expect(lookup, name).toEqual({ status: "none", reason: "undeclared" })
           expect(child, name).toEqual({ status: "none", reason: "undeclared" })
           expectPlacementUnchanged(placement, baseline)
@@ -940,9 +1012,11 @@ for (const version of HOST_VERSIONS) {
         const ids = [...ASKED, "ses_kid"]
         const leaky = new Error(`${fixture.R} brave-otter 1700000000000 secret-token ${fixture.base}`)
         const reads = [
+          probe.read(reader, ids, arm({ native: natives(ids) })),
           probe.read(reader, ids, arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" } })),
           probe.read(reader, ids, arm({ native: natives(ids), fingerprint: { prepare: leaky } })),
-          probe.read(reader, ids, arm({ native: natives(ids), fingerprint: { values: leaky }, childFaults: { values: leaky }, child: { id: "ses_kid", parent: "ses_ok" } })),
+          probe.read(reader, ids, arm({ native: natives(ids), fingerprint: { values: leaky } })),
+          probe.read(reader, ids, arm({ native: natives(ids), childFaults: { values: leaky }, child: { id: "ses_kid", parent: "ses_ok" } })),
           probe.read(reader, ids, arm({ native: natives(ids), fingerprint: { rows: rows => [...rows, ["quiet-fox"]] } })),
           probe.read(reader, ids, arm({ native: natives(ids), fingerprint: { finalize: leaky } })), // latches: the rest of this test reads a latched source
           probe.read(reader, ids, arm({ native: natives(ids) })),
@@ -979,12 +1053,14 @@ for (const version of HOST_VERSIONS) {
         const plain = await bindPlain(fixture)
         const { probe, reader, rec } = await bindProbe(fixture)
         const baseline = expectAvailable(plain.reader.read(ASKED))
-        const { placement, lookup, child } = probe.read(reader, ASKED, arm({ child: { id: "ses_new", parent: "ses_ok" } }))
+        const { placement, lookup } = probe.read(reader, ASKED, arm())
+        const { child } = probe.read(reader, ASKED, arm({ child: { id: "ses_new", parent: "ses_ok" } }))
         expect(lookup).toEqual({ status: "none", reason: "undeclared" })
         expect(child).toEqual({ status: "none", reason: "undeclared" })
         expectPlacementUnchanged(placement, baseline)
         expect(probe.stats()).toEqual({ prepared: 0, finalized: 0, bound: [], sql: [] })
-        expect(rec.statements).toEqual([...COMMON_STATEMENTS(ASKED.length), PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit]) // exactly the placement read, nothing added
+        const onePlacementRead = [...COMMON_STATEMENTS(ASKED.length), PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit]
+        expect(rec.statements).toEqual([...onePlacementRead, ...onePlacementRead]) // exactly the placement read, twice (the ordinary and the child-only request), nothing added
         expect(reader.state()).toBe("ready")
       })
     })
@@ -1056,8 +1132,10 @@ for (const version of HOST_VERSIONS) {
         const fixture = build([...DEFAULT_ROWS, { id: "ses_kid", updated: 100, parent: "ses_ok", slug: "kid-slug", time: 5 }])
         const { probe, reader } = await bindProbe(fixture)
         const ids = [...ASKED, "ses_kid"]
-        const armed = () => arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" } })
-        probe.read(reader, ids, armed()) // the first read may leave one deferred read-only descriptor of R; the baseline is taken after it
+        const ordinary = () => arm({ native: natives(ids) })
+        const childOnly = () => arm({ native: natives(ids), child: { id: "ses_kid", parent: "ses_ok" } })
+        probe.read(reader, ids, ordinary()) // the first read may leave one deferred read-only descriptor of R; the baseline is taken after it
+        probe.read(reader, ids, childOnly())
         const paths = [fixture.R, fixture.wal]
         const before = {
           hashes: hashFiles(paths), states: paths.map(fileState), files: fixture.files(),
@@ -1066,8 +1144,8 @@ for (const version of HOST_VERSIONS) {
         }
         expect(before.locks.main).toEqual(["POSIX READ 1073741826-1073742335"])
         for (let read = 0; read < 15; read++) {
-          const { lookup, child } = probe.read(reader, ids, armed())
-          expect([lookup.status, child.status]).toEqual(["released", "released"])
+          expect(probe.read(reader, ids, ordinary()).lookup.status).toBe("released")
+          expect(probe.read(reader, ids, childOnly()).child.status).toBe("released")
         }
         expect(hashFiles(paths)).toEqual(before.hashes)
         expect(paths.map(fileState)).toEqual(before.states)

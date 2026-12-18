@@ -16,7 +16,8 @@
 //      `time_created INTEGER`, and for the child variant also `parent_id TEXT`, `fork_session_id TEXT` (ARS-023 R3 / H2). Anything else is "no fingerprint".
 //   3. The fingerprint statement, run once per ADMITTED supplied ID whose native `time.created` is a valid creation time, binding that native value:
 //        SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?
-//      and, for one (child r, parent X) pair with BOTH admitted independently, the guarded child variant (section 7):
+//      A request is EITHER ordinary (this statement, for the supplied IDs) OR child-only: for one (child r, parent X) pair with BOTH admitted independently, only the
+//      guarded child statement of section 7 runs and the ordinary statement does not run at all, so no unguarded statement ever projects r's slug:
 //        SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NULL
 //      The creation time is part of the predicate, not a filter after the projection: an incoherent row yields no row, so its slug never leaves SQL.
 //      No row means incoherent or gone, and the two are indistinguishable by design.
@@ -160,7 +161,7 @@ export type LookupInputs = Readonly<{ slug: string; timeCreated: number }>
 export type LookupEntry = Readonly<{ id: string; inputs: LookupInputs }> | Readonly<{ id: string; absent: LookupAbsent }>
 /** A statement answered with more rows than its predicate can select (the id is a primary key), or with a row of the wrong shape. */
 export type LookupContradiction = "row-shape" | "duplicate-row"
-export type LookupNone = "not-requested" | "admission-unavailable" | "admission-disagreement" | "undeclared" | "statement-error" | "contradiction"
+export type LookupNone = "not-requested" | "child-only-request" | "admission-unavailable" | "admission-disagreement" | "undeclared" | "statement-error" | "contradiction"
 export type LookupObservation =
   /** Placement succeeded and the optional read was coherent: one entry per ADMITTED supplied ID, in supplied order. Others get no entry at all. */
   | Readonly<{ status: "released"; entries: readonly LookupEntry[] }>
@@ -262,7 +263,11 @@ export type ArmedLookup = Readonly<{
   native: readonly Record<string, unknown>[]
   /** The owner's project, as `createPlacementCheck` takes it. */
   projectID: string
-  /** The guarded child variant for one pair: `id` is the reported child r, `parent` the dispatching Session X. */
+  /**
+   * A CHILD-ONLY request (ADR-014 section 7): `id` is the reported child r, `parent` the dispatching Session X. It is a different kind of request from an
+   * ordinary fingerprint read and the two never share a read: the ordinary statement is not run for any ID, so r's slug can only ever be projected by the
+   * guarded statement (parent, fork filter, native creation time, both admitted). The ordinary observation of such a read is `child-only-request`.
+   */
   child?: Readonly<{ id: string; parent: string }>
   fingerprint?: StatementFaults
   childFaults?: StatementFaults
@@ -414,8 +419,10 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
       return undefined
     }
     const created = nativeCreatedOf(arm.native)
-    // Fingerprint statement: ADMITTED supplied IDs only, in supplied order, each bound with its own validated native creation time.
-    if (!declares(columns, FINGERPRINT_DECLARATIONS)) observation = { status: "none", reason: "undeclared" }
+    // Fingerprint statement: ADMITTED supplied IDs only, in supplied order, each bound with its own validated native creation time. Never in a child-only
+    // request: the ordinary statement has no parent or fork guard, so it must not project the reported child's slug (or anyone else's) there.
+    if (arm.child) observation = { status: "none", reason: "child-only-request" }
+    else if (!declares(columns, FINGERPRINT_DECLARATIONS)) observation = { status: "none", reason: "undeclared" }
     else {
       const plan = planLookup(asked.filter(id => admitted.has(id)), created)
       const todo = runnable(plan)
@@ -427,7 +434,7 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
         if (failure !== undefined) failures.push(failure)
       }
     }
-    // Guarded child variant: r AND the dispatching Session X must each be admitted, independently, in this same snapshot; r's native creation time is bound.
+    // Guarded child statement (child-only request): r AND the dispatching Session X must each be admitted, independently, in this same snapshot; r's native creation time is bound.
     if (!arm.child) childObservation = { status: "none", reason: "not-requested" }
     else if (!validLookupId(arm.child.id) || !validLookupId(arm.child.parent)) childObservation = { status: "none", reason: "invalid-ids" }
     else if (!admitted.has(arm.child.id)) childObservation = { status: "none", reason: "not-admitted" }
