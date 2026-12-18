@@ -1,0 +1,368 @@
+/**
+ * ADR-014 (79c8f60, previously a136c15) slice F3a, isolated preparation only: the two private tables, the focus invalidation triggers,
+ * key creation and transactional mark writes of sections 1, 2 and 3 (rules 3.2 and 3.3), including `ledger_hw` on Plan and focus marks.
+ *
+ * NOT CONNECTED. Nothing imports this module. The Store constructor does not call `installSessionMarkSchema`, no startup or live Store is
+ * migrated, no capture, selection, inheritance block, route, handle, evidence, reader binding, witness or receipt uses it, and no
+ * capability is activated. The caller supplies fingerprints (F1 computes them) and the Store connection, and decides what to write: this
+ * module owns only the private rows, their shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
+ * mark (`readSessionMark`) written again with kind `copied`; a missing mark copies as missing. The reported-child mark is F3b and is not
+ * written here, although the table keeps its role so that F3b does not need a table rebuild.
+ *
+ * Private handling (OC-003). A result, a thrown message or a log line produced here never carries a key, a fingerprint, a Session ID, a
+ * slug or a creation time. Failures are fixed codes. SQLite's own messages for the failures rethrown here name no value.
+ *
+ * Failure classes (ADR-014 rule 3.2):
+ *  - optional: no capability or schema, key off, invalid input, a constraint, a bind error, a missing or changed subject, or a Plan or
+ *    focus mark outside its write transaction. The mark is not written, the savepoint is rolled back and the record the caller is
+ *    writing is kept;
+ *  - mandatory, unchanged: busy, I/O, full, corruption, read-only and every other SQLite or unknown failure is rethrown, so the whole
+ *    write fails exactly as it would without tracking.
+ */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { uid } from "./model.js"
+import type { SQL } from "./store.js"
+
+const KEY_BYTES = 32
+const KEY_ID_BYTES = 8
+const FP_BYTES = 32
+const KEY_ID_DOMAIN = "loom.key-id.v1"
+const MAX_MARKS_PER_CALL = 8
+const SAVEPOINT_MARKS = "loom_session_marks"
+const SAVEPOINT_SCHEMA = "loom_session_mark_schema"
+
+export const SESSION_FINGERPRINT_KEY_TABLE = "session_fingerprint_key"
+export const SESSION_LIFETIME_MARK_TABLE = "session_lifetime_mark"
+/** Both tables are private. Verifiers, exports and reports must list them by name and never print a row. */
+export const SESSION_PRIVATE_TABLES: readonly string[] = Object.freeze([SESSION_FINGERPRINT_KEY_TABLE, SESSION_LIFETIME_MARK_TABLE])
+
+/**
+ * The definitions exactly as `sqlite_schema.sql` stores them (the stored text has no `IF NOT EXISTS`). The key table is ADR-014 section 1
+ * verbatim. The mark table restates section 2: one subject kind per row shape, the role rules of its "Rules by record" table, and
+ * `basis` on ledger author marks only, `ledger_hw` on Plan and focus marks only. `subject_id` has no declared type so that a ledger `seq` stays an INTEGER and a Plan or focus
+ * identifier stays TEXT. Triggers are part of the database, so they fire for every writer, older Loom versions included (rule 3.3).
+ * A mirror in any offline verifier must copy these strings.
+ */
+export const SESSION_MARK_DEFINITIONS: readonly Readonly<{ type: "table" | "trigger"; name: string; tbl_name: string; sql: string }>[] = Object.freeze([
+  {
+    type: "table", name: SESSION_FINGERPRINT_KEY_TABLE, tbl_name: SESSION_FINGERPRINT_KEY_TABLE,
+    sql: "CREATE TABLE session_fingerprint_key(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key BLOB NOT NULL CHECK (length(key) = 32), key_id BLOB NOT NULL CHECK (length(key_id) = 8))",
+  },
+  {
+    type: "table", name: SESSION_LIFETIME_MARK_TABLE, tbl_name: SESSION_LIFETIME_MARK_TABLE,
+    sql: "CREATE TABLE session_lifetime_mark(" +
+      "subject TEXT NOT NULL CHECK (subject IN ('ledger','plan','focus')), " +
+      "subject_id NOT NULL, " +
+      "role TEXT NOT NULL, " +
+      "session_id TEXT, " +
+      "fp BLOB NOT NULL CHECK (typeof(fp) = 'blob' AND length(fp) = 32), " +
+      "key_id BLOB NOT NULL CHECK (typeof(key_id) = 'blob' AND length(key_id) = 8), " +
+      "kind TEXT NOT NULL CHECK (kind IN ('direct','copied')), " +
+      "basis TEXT CHECK (basis IS NULL OR basis IN ('explicit','implicit','none')), " +
+      "ledger_hw INTEGER CHECK (ledger_hw IS NULL OR (typeof(ledger_hw) = 'integer' AND ledger_hw BETWEEN 0 AND 9007199254740991)), " +
+      "PRIMARY KEY (subject, subject_id, role), " +
+      "CHECK (typeof(role) = 'text' AND (session_id IS NULL OR (typeof(session_id) = 'text' AND length(session_id) BETWEEN 1 AND 120)) AND (" +
+      "(subject = 'ledger' AND ledger_hw IS NULL AND typeof(subject_id) = 'integer' AND subject_id BETWEEN 1 AND 9007199254740991 AND (" +
+      "(role = 'author' AND session_id IS NOT NULL AND basis IS NOT NULL) OR " +
+      "(role = 'selection' AND kind = 'copied' AND session_id IS NOT NULL AND basis IS NULL) OR " +
+      "(substr(role,1,4) = 'ref:' AND length(role) BETWEEN 5 AND 68 AND substr(role,5) NOT GLOB '*[^A-Za-z0-9_.-]*' AND kind = 'copied' AND session_id IS NOT NULL AND basis IS NULL) OR " +
+      "(role = 'reported-child' AND kind = 'direct' AND session_id IS NULL AND basis IS NULL))) OR " +
+      "(subject = 'plan' AND ledger_hw IS NOT NULL AND typeof(subject_id) = 'text' AND subject_id GLOB '[1-9]*:?*' AND length(subject_id) <= 140 AND role = 'author' AND kind = 'direct' AND session_id IS NOT NULL AND basis IS NULL) OR " +
+      "(subject = 'focus' AND ledger_hw IS NOT NULL AND typeof(subject_id) = 'text' AND role = 'author' AND kind = 'direct' AND session_id = subject_id AND basis IS NULL))))",
+  },
+  {
+    type: "trigger", name: "session_lifetime_mark_focus_insert", tbl_name: "focus",
+    sql: "CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN DELETE FROM session_lifetime_mark WHERE subject = 'focus' AND subject_id = NEW.session_id; END",
+  },
+  {
+    type: "trigger", name: "session_lifetime_mark_focus_update", tbl_name: "focus",
+    sql: "CREATE TRIGGER session_lifetime_mark_focus_update AFTER UPDATE ON focus BEGIN DELETE FROM session_lifetime_mark WHERE subject = 'focus' AND (subject_id = OLD.session_id OR subject_id = NEW.session_id); END",
+  },
+  {
+    type: "trigger", name: "session_lifetime_mark_focus_delete", tbl_name: "focus",
+    sql: "CREATE TRIGGER session_lifetime_mark_focus_delete AFTER DELETE ON focus BEGIN DELETE FROM session_lifetime_mark WHERE subject = 'focus' AND subject_id = OLD.session_id; END",
+  },
+])
+
+const normalizedSQL = (sql: string) => sql.trim().replace(/\s+/g, " ")
+const withIfNotExists = (sql: string) => sql.replace(/^CREATE (TABLE|TRIGGER) /, "CREATE $1 IF NOT EXISTS ")
+
+// ---- failure classification -----------------------------------------------------------------------------------------------------
+
+/** SQLite primary result code of a thrown error, or undefined for anything that is not a SQLite error. */
+function sqlitePrimaryCode(error: unknown): number | undefined {
+  const errno = (error as { errno?: unknown } | null)?.errno
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code !== "string" || !code.startsWith("SQLITE_") || typeof errno !== "number") return undefined
+  return errno & 0xff
+}
+const SQLITE_ERROR = 1
+const SQLITE_BUSY = 5
+const SQLITE_CONSTRAINT = 19
+/** A failure of the tracking statement itself: a constraint, a missing or changed object, or a bind. Never I/O, full, busy or corruption. */
+function isLocalTrackingFailure(error: unknown): boolean {
+  const primary = sqlitePrimaryCode(error)
+  if (primary === undefined) return error instanceof TypeError
+  return primary === SQLITE_ERROR || primary === SQLITE_CONSTRAINT
+}
+/** Cleanup after a failure must never replace the failure being reported. SQLite may already have rolled the transaction back (for example when full). */
+function bestEffort(db: SQL, statement: string): void {
+  try { db.exec(statement) } catch { /* the original failure is the one that matters */ }
+}
+const rollbackSavepoint = (db: SQL, name: string) => bestEffort(db, `ROLLBACK TO ${name}`)
+const releaseSavepoint = (db: SQL, name: string) => bestEffort(db, `RELEASE ${name}`)
+
+// ---- schema -------------------------------------------------------------------------------------------------------------------------
+
+export type SessionMarkSchemaState = "intact" | "absent" | "defective"
+type SchemaRow = { type: string; name: string; tbl_name: string; sql: string | null }
+
+/**
+ * Compares every private object with its exact definition. `absent` means none of the five exists, which is a Store that was never
+ * prepared. `defective` means some exist or differ: a missing trigger would leave a stale focus mark behind an older writer's selection,
+ * so nothing may rely on marks in that Store. Nothing is repaired, dropped or rewritten here.
+ */
+export function inspectSessionMarkSchema(db: SQL): SessionMarkSchemaState {
+  // Everything that is, or hangs on, a private object: by name, by owning table, and by this module's trigger prefix.
+  const rows = db.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name IN (?,?,?,?,?) OR tbl_name IN (?,?) OR name GLOB 'session_lifetime_mark_*'`)
+    .all(...SESSION_MARK_DEFINITIONS.map(definition => definition.name), ...SESSION_PRIVATE_TABLES) as SchemaRow[]
+  if (rows.length === 0) return "absent"
+  const defined = new Set(SESSION_MARK_DEFINITIONS.map(definition => definition.name))
+  // SQLite's own automatic index of the composite PRIMARY KEY has no `sql`; any other object here is foreign to the definitions.
+  const stray = rows.some(row => !defined.has(row.name) && !(row.type === "index" && row.sql === null && row.name.startsWith("sqlite_autoindex_") && SESSION_PRIVATE_TABLES.includes(row.tbl_name)))
+  if (stray) return "defective"
+  for (const definition of SESSION_MARK_DEFINITIONS) {
+    const row = rows.find(candidate => candidate.name === definition.name)
+    if (!row || row.type !== definition.type || row.tbl_name !== definition.tbl_name || row.sql === null || normalizedSQL(row.sql) !== normalizedSQL(definition.sql)) return "defective"
+  }
+  return "intact"
+}
+
+/**
+ * Creates the two tables and three triggers, all or nothing, with `IF NOT EXISTS` and no `user_version` change (section 1). It runs
+ * inside the caller's transaction when there is one (the Store constructor's single `BEGIN IMMEDIATE`) and otherwise in its own, through
+ * a savepoint. A missing object is created; an existing object is never altered, dropped or rewritten: a mismatch is reported as
+ * `defective`, not repaired. Creating a missing trigger over an existing mark table also drops every focus mark (see below). A local DDL
+ * failure leaves the Store as it was and also reports `defective`. Mandatory failures (busy, I/O, full, corruption) are rethrown.
+ */
+export function installSessionMarkSchema(db: SQL): "intact" | "defective" {
+  db.exec(`SAVEPOINT ${SAVEPOINT_SCHEMA}`)
+  try {
+    const existing = new Set((db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'").all() as { name: string }[]).map(row => row.name))
+    for (const definition of SESSION_MARK_DEFINITIONS) db.exec(withIfNotExists(definition.sql))
+    // A focus mark is trustworthy only because a trigger removes it whenever the focus row changes. If a trigger was missing, a writer may
+    // have changed the selection unseen, so a mark left from before no longer describes the current selection. Absence of a mark is always
+    // safe (rule 3.3), so every focus mark is dropped when a trigger had to be created over an existing mark table.
+    const created = SESSION_MARK_DEFINITIONS.filter(definition => definition.type === "trigger" && !existing.has(definition.name))
+    if (created.length > 0 && existing.has(SESSION_LIFETIME_MARK_TABLE)) db.exec(`DELETE FROM ${SESSION_LIFETIME_MARK_TABLE} WHERE subject='focus'`)
+    db.exec(`RELEASE ${SAVEPOINT_SCHEMA}`)
+  } catch (error) {
+    rollbackSavepoint(db, SAVEPOINT_SCHEMA)
+    releaseSavepoint(db, SAVEPOINT_SCHEMA)
+    if (isLocalTrackingFailure(error)) return "defective"
+    throw error
+  }
+  return inspectSessionMarkSchema(db) === "intact" ? "intact" : "defective"
+}
+
+const schemaChecked = new WeakMap<SQL, { generation: number; state: SessionMarkSchemaState }>()
+const schemaGeneration = (db: SQL) => (db.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+/** Re-inspected only when SQLite reports a new schema generation on this connection. */
+function currentSchemaState(db: SQL): SessionMarkSchemaState {
+  const generation = schemaGeneration(db)
+  const cached = schemaChecked.get(db)
+  if (cached?.generation === generation) return cached.state
+  const state = inspectSessionMarkSchema(db)
+  schemaChecked.set(db, { generation, state })
+  return state
+}
+
+// ---- Store key K --------------------------------------------------------------------------------------------------------------------
+
+export type SessionKeyUnavailable = "in-transaction" | "schema-unavailable" | "busy" | "storage-error" | "key-invalid"
+export type SessionKeyResult =
+  | Readonly<{ status: "ready"; key: Uint8Array; keyId: Uint8Array }>
+  | Readonly<{ status: "off"; reason: SessionKeyUnavailable }>
+
+/** `key_id = HMAC(K, "loom.key-id.v1")[0..8]`: the domain tag alone, no field (ADR-014 section 1). */
+export function sessionKeyId(key: Uint8Array): Uint8Array {
+  if (!(key instanceof Uint8Array) || key.length !== KEY_BYTES) throw new Error("A Session key must be 32 bytes")
+  return Uint8Array.from(createHmac("sha256", key).update(KEY_ID_DOMAIN, "utf8").digest().subarray(0, KEY_ID_BYTES))
+}
+const isBytes = (value: unknown, length: number): value is Uint8Array => value instanceof Uint8Array && value.length === length
+
+/**
+ * Creates the one key row when it is missing, and loads it. ADR-014 section 1: the creating process does so when its reader is first
+ * bound, in its **own** `BEGIN IMMEDIATE` (`INSERT OR IGNORE`, then `SELECT`), never nested in another Store transaction, so two
+ * processes agree on one key. Every failure is optional: it turns fingerprints off for this process and never throws or touches a record
+ * write. A stored row whose `key_id` is not the HMAC of its key is `key-invalid`: it is never repaired or replaced (there is no
+ * rotation), so older marks stay incomparable rather than different. The returned arrays are copies the caller owns and should zero.
+ */
+export function ensureSessionFingerprintKey(db: SQL): SessionKeyResult {
+  if (db.inTransaction === true) return { status: "off", reason: "in-transaction" }
+  let began = false
+  try {
+    if (currentSchemaState(db) !== "intact") return { status: "off", reason: "schema-unavailable" }
+    db.exec("BEGIN IMMEDIATE")
+    began = true
+    const fresh = randomBytes(KEY_BYTES)
+    try {
+      db.prepare(`INSERT OR IGNORE INTO ${SESSION_FINGERPRINT_KEY_TABLE}(singleton,key,key_id) VALUES(1,?,?)`).run(fresh, sessionKeyId(fresh))
+    } finally { fresh.fill(0) }
+    const row = db.prepare(`SELECT key,key_id FROM ${SESSION_FINGERPRINT_KEY_TABLE} WHERE singleton=1`).get() as { key?: unknown; key_id?: unknown } | undefined
+    db.exec("COMMIT")
+    began = false
+    if (!row || !isBytes(row.key, KEY_BYTES) || !isBytes(row.key_id, KEY_ID_BYTES)) return { status: "off", reason: "key-invalid" }
+    const expected = sessionKeyId(row.key)
+    if (!timingSafeEqual(expected, row.key_id)) return { status: "off", reason: "key-invalid" }
+    return { status: "ready", key: Uint8Array.from(row.key), keyId: expected }
+  } catch (error) {
+    if (began) bestEffort(db, "ROLLBACK")
+    return { status: "off", reason: sqlitePrimaryCode(error) === SQLITE_BUSY ? "busy" : "storage-error" }
+  }
+}
+
+// ---- marks --------------------------------------------------------------------------------------------------------------------------
+
+export type MarkSubject = "ledger" | "plan" | "focus"
+export type MarkKind = "direct" | "copied"
+export type MarkBasis = "explicit" | "implicit" | "none"
+/**
+ * Field names match the F1 history input, so a stored mark can be handed to it unchanged. `subjectId` is the ledger `seq` (a number), the
+ * Plan identifier of `planMarkSubjectId`, or the focus Session ID. `sessionId` is null only for `reported-child`.
+ */
+export type SessionMarkInput = Readonly<{
+  subject: MarkSubject
+  subjectId: number | string
+  role: string
+  sessionId: string | null
+  fp: Uint8Array
+  keyId: Uint8Array
+  kind: MarkKind
+  basis: MarkBasis | null
+}>
+/**
+ * A stored mark. `ledgerHw` is the Store's highest ledger `seq` when a Plan or focus mark was written (0 for an empty ledger), and null for
+ * a ledger mark. It orders a Plan revision or a selection against ledger rows (section 4, "Bounds"); it is not fingerprint data. A
+ * writer never supplies it: `writeSessionMarks` reads it in the writing transaction.
+ */
+export type SessionMark = SessionMarkInput & Readonly<{ ledgerHw: number | null }>
+export type MarkSkipReason = "invalid-mark" | "schema-unavailable" | "subject-missing" | "not-in-transaction" | "constraint" | "bind"
+export type MarkWriteResult = Readonly<{ status: "written"; count: number }> | Readonly<{ status: "skipped"; reason: MarkSkipReason }>
+
+/**
+ * ADR-014 names the Plan subject "the Plan's Action ID and revision" without a wire form. An Action ID may contain `:` (`uid`), a
+ * revision is only digits, so `<revision>:<action_id>` splits at the first `:` and is injective. A revision is at least 1: the empty
+ * virtual Plan 0 is never stored.
+ */
+export function planMarkSubjectId(actionId: string, revision: number): string {
+  uid(actionId, "action id")
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("A Plan revision must be a positive integer")
+  return `${revision}:${actionId}`
+}
+
+const ROLE_REFERENCE = /^ref:[A-Za-z0-9_.-]{1,64}$/
+const PLAN_SUBJECT = /^[1-9][0-9]*:[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/
+const usableId = (value: unknown): value is string => {
+  try { uid(value); return true } catch { return false }
+}
+/**
+ * Pure; mirrors the table's CHECKs so an invalid mark is refused before any statement runs. `stored` accepts what the table can hold
+ * (including the F3b `reported-child` role and a `ledgerHw`); a write accepts only the F3a roles and never a caller-supplied `ledgerHw`.
+ */
+function validMark(mark: unknown, stored = false): mark is SessionMark {
+  if (typeof mark !== "object" || mark === null) return false
+  const { subject, subjectId, role, sessionId, fp, keyId, kind, basis, ledgerHw } = mark as Partial<Record<keyof SessionMark, unknown>>
+  if (!isBytes(fp, FP_BYTES) || !isBytes(keyId, KEY_ID_BYTES) || (kind !== "direct" && kind !== "copied")) return false
+  if (basis !== null && basis !== "explicit" && basis !== "implicit" && basis !== "none") return false
+  if (typeof role !== "string" || (sessionId !== null && !usableId(sessionId))) return false
+  const hwOk = (needed: boolean) => stored ? (needed ? Number.isSafeInteger(ledgerHw) && (ledgerHw as number) >= 0 : ledgerHw === null) : ledgerHw === undefined
+  if (subject === "ledger") {
+    if (typeof subjectId !== "number" || !Number.isSafeInteger(subjectId) || subjectId < 1 || !hwOk(false)) return false
+    if (role === "author") return sessionId !== null && basis !== null
+    if (role === "selection" || ROLE_REFERENCE.test(role)) return kind === "copied" && sessionId !== null && basis === null
+    return stored && role === "reported-child" && kind === "direct" && sessionId === null && basis === null
+  }
+  if (subject === "plan") return typeof subjectId === "string" && subjectId.length <= 140 && PLAN_SUBJECT.test(subjectId) && role === "author" && kind === "direct" && sessionId !== null && basis === null && hwOk(true)
+  if (subject === "focus") return usableId(subjectId) && role === "author" && kind === "direct" && sessionId === subjectId && basis === null && hwOk(true)
+  return false
+}
+
+/** The mark must describe a subject that exists now: a mark never outlives or precedes the row it describes. */
+function subjectExists(db: SQL, mark: SessionMarkInput): boolean {
+  if (mark.subject === "ledger") return !!db.prepare("SELECT 1 FROM ledger WHERE seq=?").get(mark.subjectId)
+  if (mark.subject === "plan") {
+    const [revision, ...rest] = (mark.subjectId as string).split(":")
+    return !!db.prepare("SELECT 1 FROM plans WHERE action_id=? AND revision=?").get(rest.join(":"), Number(revision))
+  }
+  // A cleared selection stores the JSON text `null` and has no mark (rule 3.3): only a live selection can be described.
+  return !!db.prepare("SELECT 1 FROM focus WHERE session_id=? AND data<>'null'").get(mark.subjectId)
+}
+
+/**
+ * Writes the marks of one record, all or none, in a nested savepoint, so it works under a caller's transaction and in autocommit.
+ * Call it in the record's own write transaction, right after the INSERT that produced the subject (the ledger `seq` is the rowid of that
+ * same insert: the caller must take it before any other insert on the connection). A focus mark is only written after the focus row
+ * changed in the same transaction; the triggers have already removed the previous mark.
+ *
+ * A Plan or focus mark carries `ledger_hw`, the Store's highest ledger `seq`, read here, inside the savepoint. It places the save
+ * exactly against ledger rows only if it is read in the same write transaction as the save, so those marks are refused
+ * (`not-in-transaction`) when the caller has no transaction open: an autocommit write would read it after the save had committed.
+ * The caller must not insert ledger rows between the save and this call.
+ *
+ * Optional failures return `skipped` with a fixed reason and leave nothing behind; the caller keeps its record. Mandatory SQLite
+ * failures are rethrown after the savepoint is rolled back as far as SQLite allows. Existing rows are never replaced. Call it once per
+ * group of marks that must stand or fall together; independent marks use separate calls. The F3b `reported-child` mark is refused.
+ */
+export function writeSessionMarks(db: SQL, marks: readonly SessionMarkInput[]): MarkWriteResult {
+  if (!Array.isArray(marks) || marks.length < 1 || marks.length > MAX_MARKS_PER_CALL || !marks.every(mark => validMark(mark))) return { status: "skipped", reason: "invalid-mark" }
+  const keys = marks.map(mark => `${mark.subject}\0${typeof mark.subjectId}\0${mark.subjectId}\0${mark.role}`)
+  if (new Set(keys).size !== keys.length) return { status: "skipped", reason: "invalid-mark" }
+  const needsHighWater = marks.some(mark => mark.subject !== "ledger")
+  // Read before the savepoint: a savepoint opened in autocommit would itself start a transaction and hide that there was none.
+  if (needsHighWater && db.inTransaction !== true) return { status: "skipped", reason: "not-in-transaction" }
+  db.exec(`SAVEPOINT ${SAVEPOINT_MARKS}`)
+  const abandon = (reason: MarkSkipReason): MarkWriteResult => {
+    rollbackSavepoint(db, SAVEPOINT_MARKS)
+    releaseSavepoint(db, SAVEPOINT_MARKS)
+    return { status: "skipped", reason }
+  }
+  try {
+    if (currentSchemaState(db) !== "intact") return abandon("schema-unavailable")
+    let highWater: number | null = null
+    if (needsHighWater) {
+      highWater = (db.prepare("SELECT COALESCE(MAX(seq),0) AS hw FROM ledger").get() as { hw?: unknown } | undefined)?.hw as number | null
+      if (typeof highWater !== "number" || !Number.isSafeInteger(highWater) || highWater < 0) return abandon("schema-unavailable")
+    }
+    for (const mark of marks) {
+      if (!subjectExists(db, mark)) return abandon("subject-missing")
+      db.prepare(`INSERT INTO ${SESSION_LIFETIME_MARK_TABLE}(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES(?,?,?,?,?,?,?,?,?)`)
+        .run(mark.subject, mark.subjectId, mark.role, mark.sessionId, mark.fp, mark.keyId, mark.kind, mark.basis, mark.subject === "ledger" ? null : highWater)
+    }
+    db.exec(`RELEASE ${SAVEPOINT_MARKS}`)
+    return { status: "written", count: marks.length }
+  } catch (error) {
+    if (!isLocalTrackingFailure(error)) {
+      rollbackSavepoint(db, SAVEPOINT_MARKS)
+      releaseSavepoint(db, SAVEPOINT_MARKS)
+      throw error
+    }
+    const primary = sqlitePrimaryCode(error)
+    return abandon(primary === SQLITE_CONSTRAINT ? "constraint" : primary === undefined ? "bind" : "schema-unavailable")
+  }
+}
+
+export type StoredMark = { status: "absent" } | { status: "malformed" } | { status: "present"; mark: SessionMark }
+/**
+ * Exact-key read of one mark, for a copy within the writing transaction (a start's selection mark copies the current focus mark; a
+ * finish copies its start's marks). A row whose shape is not exactly what `writeSessionMarks` accepts is `malformed`, never a value.
+ * It does not enumerate, join or classify; history and classification are F1 and the held routes.
+ */
+export function readSessionMark(db: SQL, subject: MarkSubject, subjectId: number | string, role: string): StoredMark {
+  if (currentSchemaState(db) !== "intact") return { status: "absent" }
+  const row = db.prepare(`SELECT subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw FROM ${SESSION_LIFETIME_MARK_TABLE} WHERE subject=? AND subject_id=? AND role=?`)
+    .get(subject, subjectId, role) as Record<string, unknown> | undefined
+  if (!row) return { status: "absent" }
+  const mark = { subject: row.subject, subjectId: row.subject_id, role: row.role, sessionId: row.session_id, fp: row.fp, keyId: row.key_id, kind: row.kind, basis: row.basis, ledgerHw: row.ledger_hw }
+  return validMark(mark, true) ? { status: "present", mark } : { status: "malformed" }
+}
