@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Store, type SQL } from "../src/store.js"
-import { sqliteConnection } from "../src/sqlite-connection.js"
+import { Store, type RetirableSQL, type SQL } from "../src/store.js"
+import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
 import { installSessionMarkSchema, readSessionMark } from "../src/session-lifetime-marks.js"
 import { SELECTION_NOT_APPLIED, SessionMarkWriteError, type SessionMarkAuthor } from "../src/session-mark-capture.js"
 
@@ -19,7 +19,7 @@ const fpOf = (fill: number) => new Uint8Array(32).fill(fill)
 const author = (fill: number, keyId = KEY): SessionMarkAuthor => ({ fp: fpOf(fill), keyId })
 const NODES = [{ id: "n1", kind: "task", title: "Synthetic task" }]
 
-function open(options: { schema?: boolean; wrap?: (connection: SQL) => SQL } = {}) {
+function open(options: { schema?: boolean; wrap?: (connection: RetirableSQL) => SQL } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "loom-mark-capture-"))
   const db = new Database(join(dir, "ledger.sqlite"))
   const connection = sqliteConnection(db)
@@ -46,10 +46,11 @@ const ioFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_IOE
 const fullFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_FULL", errno: 13 })
 const constraintFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_CONSTRAINT_CHECK", errno: 275 })
 /** Chosen statements fail on the real connection. `insert` sees each private-table INSERT (1-based) before it runs. */
-function faulty(fault: { exec?: (statement: string) => void; insert?: (n: number) => void }): (connection: SQL) => SQL {
+function faulty(fault: { exec?: (statement: string) => void; insert?: (n: number) => void }): (connection: RetirableSQL) => RetirableSQL {
   return real => {
     let inserts = 0
     return {
+      retire: () => real.retire(), // Capture needs a retirable adapter; the injected failures wrap the real one and never replace its retirement.
       get inTransaction() { return real.inTransaction },
       exec: statement => { fault.exec?.(statement); return real.exec(statement) },
       prepare: statement => {
@@ -485,13 +486,14 @@ test("a failed cleanup followed by a failed outer rollback throws a fixed error 
   const secret = "ses_PRIVSENT_" + "y".repeat(20)
   const nested = () => Object.assign(new Error(`${secret} hex ${hex(2)} key ${KEY_HEX}`), { code: "SQLITE_IOERR", errno: 10 })
   for (const [label, go] of WRITE_PATHS) for (const unwind of ["ROLLBACK TO", "RELEASE"]) {
-    let armed = false
+    let armed = false, fired = 0
     const f = open({ wrap: faulty({
       insert: () => { armed = true; throw constraintFailure() },
-      exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) throw nested() },
+      exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) { fired++; throw nested() } },
     }) })
     try {
       const error = thrown(() => go(f)) as SessionMarkWriteError
+      expect(fired, `${label}/${unwind}: the injected cleanup and rollback failures really ran`).toBe(2)
       expect(error, `${label}/${unwind}`).toBeInstanceOf(SessionMarkWriteError)
       expect(error.code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
       expect(error.message).toBe("Session mark cleanup failed and the rollback was not confirmed")
@@ -500,14 +502,14 @@ test("a failed cleanup followed by a failed outer rollback throws a fixed error 
       expect(Object.keys(error).sort()).toEqual(["code", "name"])
       expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(secret)
       expect(String(error.stack)).not.toContain(secret)
-      // The rollback really did not happen, so the Store reports the truth: the transaction is still open. Nothing is committed, and
-      // the caller's own rollback (here the test's, after the faults are spent) discards the uncommitted write.
-      expect(f.db.inTransaction, `${label}/${unwind}`).toBe(true)
-      armed = false
-      f.db.exec("ROLLBACK")
-      expect(rows(f, "SELECT 1 FROM ledger WHERE session_id='A'").length, label).toBe(0)
-      expect(rows(f, "SELECT 1 FROM plans").length, label).toBe(0)
-      expect(marksOf(f), label).toEqual([])
+      // The rollback really did not happen, so the Store does not leave the possibly open transaction behind: the shared adapter is
+      // retired (its connection force-closed, which rolls the uncommitted write back and frees the lock). The full containment proof
+      // (second connection, every sharer, witness, shutdown) is tests/session-mark-containment-native.test.ts.
+      expect(thrown(() => f.connection.exec("SELECT 1")), `${label}/${unwind}`).toBeInstanceOf(SqlAdapterRetiredError)
+      const fresh = new Database(join(f.dir, "ledger.sqlite"))
+      try {
+        for (const table of ["ledger", "plans", "session_lifetime_mark"]) expect(fresh.query(`SELECT 1 FROM ${table}`).all().length, `${label}/${table}`).toBe(0)
+      } finally { fresh.close(true) }
     } finally { f.close() }
   }
 })
