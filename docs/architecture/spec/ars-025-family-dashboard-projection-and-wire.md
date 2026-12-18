@@ -302,8 +302,8 @@ established loss and a transient failure; steps 6–10 are ARS-024 section 9
 | 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
 | 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
 | 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`) | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
-| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`) | later **retained** page: `interrupted`; the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
-| 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the release | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
+| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`) | later **retained** page: `interrupted` **only if** the request handle's generation is still current at the final release (`GenerationGuard.callerCurrent()`); the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). If it is no longer current, 5b does not apply and step 6 decides. First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
+| 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the final release under **any** module status, including after a failed admission read (ARS-024 section 9 row 1; `src/dispatch-release.ts:34–39` at `3f219600`) | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
 | 7 | Release row 2: the module returns `changed` (later page only) | `changed` |
 | 8 | Release row 3: `interrupted` on a later page; `unavailable` on a first page | later page: `interrupted`. First page: unavailable (X was admitted, so the journal rule gives no O3) |
 | 9 | Release row 4: a release stop, or a status the module cannot return (ARS-024 section 9) | later page: `interrupted`. First page: unavailable, **with no O3 fallback** |
@@ -317,7 +317,9 @@ ARS-024's filters):
 - X is admitted: never O3. A retained continuation whose admission read
   completed and refused X goes to this rule (step 5a), so it becomes a
   fresh fallback, not a scope-switch `changed`. A retained continuation
-  whose admission read failed never reaches this rule (step 5b).
+  whose admission read failed reaches this rule only when the request
+  handle's generation is no longer current at the final release (step 6);
+  while it is still current, the answer is `interrupted` (step 5b).
 
 **Page handling.**
 
@@ -674,7 +676,8 @@ stated):
 
 | Request | X's admission read | Witness rows showable | Body | Page result |
 | --- | --- | --- | --- | --- |
-| Retained continuation | failed | any | `{"status":"interrupted"}` (5b) | Rows kept; Retry posts the same continuation |
+| Retained continuation | failed; X's generation still current at the final release | any | `{"status":"interrupted"}` (5b) | Rows kept; Retry posts the same continuation |
+| Retained continuation | failed; another answer superseded X's generation (for example by T4) before the final release | yes / no | O3 first page / unavailable (6, journal rule; X was not admitted in this request) | Retained rows cleared; the chain ends. Never `interrupted` |
 | Retained continuation | refused | yes | O3 first page (5a) | Retained rows cleared; O3 chain starts |
 | Retained continuation | refused | no | unavailable (5a) | "History unavailable"; chain cleared |
 | Retained continuation | admitted, chain lifetime differs | any | `{"status":"changed"}` (4 or 6) | Chain cleared; reload |
@@ -682,6 +685,18 @@ stated):
 | First page | failed | no | unavailable (5b, journal rule) | "History unavailable" |
 | O3 continuation | refused or failed | yes | O3 page | Appended to the O3 chain |
 | O3 continuation | admitted | any | `{"status":"changed"}` (3) | Chain cleared; reload gives the retained Timeline |
+
+Traces for the two failed-admission retained cases, with handle `h0` for
+generation g0 and a stored retained continuation:
+- **Current:** steps 1–4 do not match (`h0` is known, no `issue` runs
+  because X was not admitted, there is no O3 continuation, and X is not
+  admitted). 5a does not match (the read did not complete). 5b: the read
+  failed, it is a retained continuation, and `callerCurrent()` is true at
+  the final release, so the body is `interrupted`.
+- **Superseded:** the same up to 5b, but `callerCurrent()` is false at the
+  final release, so 5b does not apply. Step 6 matches (g0 superseded under
+  any module status). X was not admitted in this request, so the journal
+  rule gives the O3 first page or the unavailable body, and the chain ends.
 
 **O3 fresh fallback** (step 5a: X's admission read completed and refused
 X when a later retained page was requested). Titles are null, the unbound row is provisional, and
