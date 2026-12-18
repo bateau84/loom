@@ -83,9 +83,9 @@ async function openPage(width: number, options: { double?: boolean; height?: num
       return reply(timelineWith(request.handle, request.handle === X ? TITLE : "Run tests", entryFixture(state.fixture).entry))
     }
     if (url.pathname === ENTRY_ROUTE) { state.asked.push(request); const answer = state.entry(request); if (state.hold) await state.hold; return reply(answer.body, answer.status) }
-    // One Action with a saved Plan, when a check needs the Plan view (the Plan routes are not this proof's subject; they only have to be a valid answer).
-    if (state.plans && url.pathname === "/catalog/session/actions") return reply({ session: { handle: request.handle }, actions: [{ handle: ACTION, title: TITLE, goal: "Fix it", state: "active", ties: ["plan-save"], plan: { state: "saved", revision: 1 } }], continuation: null })
-    if (state.plans && url.pathname === "/catalog/session/plan") return reply({ session: { handle: request.handle }, action: { handle: ACTION, title: TITLE }, plan: { state: "saved", revision: 1, progress: "withheld", nodes: [{ id: "t1", kind: "task", title: "Repro" }] } })
+    // One Action with a saved Plan, when a check needs the Plan view (the Plan routes are not this proof's subject; they only have to be a valid ARS-025 section 11 answer, untracked).
+    if (state.plans && url.pathname === "/catalog/session/actions") return reply({ session: { handle: request.handle }, tracking: false, actions: [{ handle: ACTION, title: TITLE, goal: "Fix it", state: "active", ties: [{ tie: "plan-save", attribution: null }], plan: { state: "saved", revision: 1 } }], continuation: null })
+    if (state.plans && url.pathname === "/catalog/session/plan") return reply({ session: { handle: request.handle }, tracking: false, action: { handle: ACTION, title: TITLE, attribution: null }, plan: { state: "saved", revision: 1, progress: "withheld", nodes: [{ id: "t1", kind: "task", title: "Repro" }] } })
     // Recorded activity is not this proof's subject: a read that failed, which says nothing about any title.
     if (url.pathname === "/catalog/session/statistics") return reply({ status: "unavailable-host" }, 503)
     return reply({ status: "unavailable" })

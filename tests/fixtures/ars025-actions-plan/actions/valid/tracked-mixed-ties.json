@@ -1,0 +1,44 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "tracking": true,
+  "actions": [
+    {
+      "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Fix cache expiry",
+      "goal": "Stale reads stop after TTL",
+      "state": "active",
+      "ties": [
+        {
+          "tie": "plan-save",
+          "attribution": "best-effort"
+        },
+        {
+          "tie": "selection",
+          "attribution": "provisional"
+        }
+      ],
+      "plan": {
+        "state": "saved",
+        "revision": 3
+      }
+    },
+    {
+      "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "title": "Regression coverage",
+      "goal": "Cover the TTL path",
+      "state": "active",
+      "ties": [
+        {
+          "tie": "activity",
+          "attribution": "provisional"
+        }
+      ],
+      "plan": {
+        "state": "none"
+      }
+    }
+  ],
+  "continuation": null
+}

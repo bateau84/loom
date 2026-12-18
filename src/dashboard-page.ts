@@ -81,6 +81,8 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .kind{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
 .warn .kind{color:#973b17}
 .qual{display:block;color:#53656b;font-size:13px}
+.qual.inline{display:inline}
+.job>.qual{margin:0 0 10px}
 .events .tie.qual{color:#41575c;font-weight:650}
 .what{margin:2px 0}
 .what h3{font:650 17px/1.36 system-ui,sans-serif;margin:0 0 4px}
@@ -360,7 +362,7 @@ let busy = false
 let reading = null   // the Session journal on screen: { target, facts, continuation, loading }
 let familyLinks = new Map()  // controls a history entry can name as the one that opened it: family links, view links, Action links
 // The Session on screen: its Related Actions read, the view showing, and the Plan panels of this view.
-// { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, actions, continuation, loading }, panels, saved: the reading place the Timeline was left at,
+// { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, tracking (ok only), actions, continuation, loading }, panels, saved: the reading place the Timeline was left at,
 // which a Plan view restored from history gets back from the entry it was switched from }
 let screen = null
 
@@ -873,33 +875,41 @@ function parseEntry(result) {
   return entry ? { session: data.session, entry } : null
 }
 
-// The exact Actions answer of ADR-006, or null for anything else. Order is the owner's: oldest-created Action first.
+// The exact Actions answer of ARS-025 section 11.2, or null for anything else: every object has exactly the keys the wire lists, in that order. Order of the
+// Actions is the owner's: oldest-created Action first. "tracking" is the owner's one decision per instance: without it every tie's attribution is null, and with
+// it every tie is "best-effort" or "provisional" (an excluded tie is never sent, so there is no third value and no way to tell that one was dropped).
 function readActions(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
-  if (keysOf(data) !== "actions,continuation,session" || !isHandleOnly(data.session)) return null
+  if (!inOrder(data, ["session", "tracking", "actions", "continuation"]) || !isHandleOnly(data.session) || typeof data.tracking !== "boolean") return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
   if (!Array.isArray(data.actions) || data.actions.length > MAX_ACTIONS) return null
-  const actions = [], seen = new Set()
+  const actions = [], seen = new Set(), order = [...TIES.keys()]
   for (const item of data.actions) {
-    if (!isObject(item) || keysOf(item) !== "goal,handle,plan,state,ties,title") return null
+    if (!inOrder(item, ["handle", "title", "goal", "state", "ties", "plan"])) return null
     if (typeof item.handle !== "string" || !HANDLE.test(item.handle) || seen.has(item.handle)) return null
     if (!textOf(item.title, 4000) || !textOf(item.goal, 100000) || !STATES.includes(item.state)) return null
-    // Which ties apply, in the owner's fixed order; an Action is only listed because at least one does.
+    // Which ties apply, in the owner's fixed order; an Action is only listed because at least one does. Each tie names its own attribution.
     if (!Array.isArray(item.ties) || item.ties.length < 1 || item.ties.length > TIES.size) return null
-    const order = [...TIES.keys()]
-    if (!item.ties.every((tie, index) => order.includes(tie) && (index === 0 || order.indexOf(tie) > order.indexOf(item.ties[index - 1])))) return null
+    const ties = []
+    for (const tie of item.ties) {
+      if (!inOrder(tie, ["tie", "attribution"]) || !order.includes(tie.tie) || (ties.length > 0 && order.indexOf(tie.tie) <= order.indexOf(ties[ties.length - 1].tie))) return null
+      if (data.tracking ? !ATTRIBUTIONS.includes(tie.attribution) : tie.attribution !== null) return null
+      ties.push({ tie: tie.tie, attribution: tie.attribution })
+    }
     const plan = item.plan
     if (!isObject(plan)) return null
     if (plan.state === "saved") {
-      if (keysOf(plan) !== "revision,state" || !Number.isInteger(plan.revision) || plan.revision < 1 || plan.revision > 1000000000) return null
-    } else if ((plan.state !== "none" && plan.state !== "unavailable") || keysOf(plan) !== "state") return null
+      if (!inOrder(plan, ["state", "revision"]) || !Number.isInteger(plan.revision) || plan.revision < 1 || plan.revision > 1000000000) return null
+    } else if ((plan.state !== "none" && plan.state !== "unavailable") || !inOrder(plan, ["state"])) return null
     seen.add(item.handle)
-    actions.push({ handle: item.handle, title: item.title, goal: item.goal, state: item.state, ties: item.ties,
+    // The Action's own attribution is the best of its ties (ARS-025 section 11.2), which a Plan answer for it must say again.
+    const attribution = !data.tracking ? null : ties.some(tie => tie.attribution === "best-effort") ? "best-effort" : "provisional"
+    actions.push({ handle: item.handle, title: item.title, goal: item.goal, state: item.state, ties, attribution,
       plan: plan.state === "saved" ? { state: "saved", revision: plan.revision } : { state: plan.state } })
   }
-  return { session: data.session, actions, continuation: data.continuation }
+  return { session: data.session, tracking: data.tracking, actions, continuation: data.continuation }
 }
 
 function readProgress(value) {
@@ -942,16 +952,19 @@ function readNode(raw, shown) {
   return node
 }
 
-// The exact Plan answer of ADR-006 for one Action, or null for anything else.
+// The exact Plan answer of ARS-025 section 11.2 for one Action, or null for anything else: the wrapper's keys in the order the wire lists them, around ADR-006's Plan
+// body. The Action's attribution qualifies the Plan's association with this Session (null exactly when "tracking" is false), never the Plan's text or progress.
 function readPlan(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
-  if (keysOf(data) !== "action,plan,session" || !isHandleOnly(data.session)) return null
-  if (!isObject(data.action) || keysOf(data.action) !== "handle,title" || typeof data.action.handle !== "string" || !HANDLE.test(data.action.handle) || !textOf(data.action.title, 4000)) return null
+  if (!inOrder(data, ["session", "tracking", "action", "plan"]) || !isHandleOnly(data.session) || typeof data.tracking !== "boolean") return null
+  const action = data.action
+  if (!inOrder(action, ["handle", "title", "attribution"]) || typeof action.handle !== "string" || !HANDLE.test(action.handle) || !textOf(action.title, 4000)) return null
+  if (data.tracking ? !ATTRIBUTIONS.includes(action.attribution) : action.attribution !== null) return null
   const plan = data.plan
   if (!isObject(plan)) return null
-  const answer = { session: data.session, action: data.action }
+  const answer = { session: data.session, tracking: data.tracking, action: { handle: action.handle, title: action.title, attribution: action.attribution } }
   if (plan.state === "none" || plan.state === "unavailable") return keysOf(plan) === "state" ? { ...answer, state: plan.state } : null
   const wanted = plan.saved_by === undefined ? "nodes,progress,revision,state" : "nodes,progress,revision,saved_by,state"
   if (plan.state !== "saved" || keysOf(plan) !== wanted || !Number.isInteger(plan.revision) || plan.revision < 1 || plan.revision > 1000000000) return null
@@ -1692,10 +1705,11 @@ function relatedOf(found, target) {
   if (!answer) return null
   if (answer.unavailable) return { status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null }
   if (answer.session.handle !== target.handle) return null
-  return { status: "ok", text: "", actions: answer.actions, continuation: answer.continuation, loading: false }
+  return { status: "ok", text: "", tracking: answer.tracking, actions: answer.actions, continuation: answer.continuation, loading: false }
 }
 // The Actions read again as far as the reader had read them: the first page, then continuations until the count Actions are
-// covered or the list ends. A later page that is not the same Session's, or repeats a handle, is the changed view.
+// covered or the list ends. A later page that is not the same Session's, repeats a handle or decides tracking differently from the pages before it (the owner
+// decides it once, so another value is a different lifetime of the owner) is the changed view.
 async function readRelated(target, count) {
   let found = await post("/catalog/session/actions", { handle: target.handle })
   let related = relatedOf(found, target)
@@ -1705,7 +1719,7 @@ async function readRelated(target, count) {
     const next = readActions(found)
     if (!next) return { related: null, found }
     const known = new Set(related.actions.map(action => action.handle))
-    if (next.unavailable || next.session.handle !== target.handle || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
+    if (next.unavailable || next.session.handle !== target.handle || next.tracking !== related.tracking || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
     related = { ...related, actions: related.actions.concat(next.actions), continuation: next.continuation }
   }
   return { related, found }
@@ -2305,7 +2319,25 @@ function make(tag, className, text) {
   return node
 }
 
-// Related Actions (ADR-006): every Action Loom's records tie to this Session, in the owner's order, with its title,
+// "Session attribution" in visible text, beside what it qualifies and in reading order, never by colour or tooltip (DS-004 "When a Session moves or is replaced").
+const labelled = (text, attribution) => {
+  const line = make("p", "note", text + " · ")
+  line.appendChild(make("span", "qual inline", ATTRIBUTION_TEXT.get(attribution)))
+  return line
+}
+// The lines of one Action's state and ties (ARS-025 section 11.4). Without tracking every attribution is null and the line is the earlier one, with no label. With it,
+// an Action whose ties all carry one value shows that value once, after the ties (a group that is unambiguous); otherwise each tie has its own line with its own label
+// beside the tie's words, so one label never speaks for ties it does not describe.
+function tieLines(action) {
+  const head = "State: " + action.state + " · Tied to this Session by:"
+  const values = new Set(action.ties.map(tie => tie.attribution))
+  if (values.size > 1) return [make("p", "note", head)].concat(action.ties.map(tie => labelled(TIES.get(tie.tie), tie.attribution)))
+  const text = head + " " + action.ties.map(tie => TIES.get(tie.tie)).join(", ")
+  const [attribution] = values
+  return [attribution === null ? make("p", "note", text) : labelled(text, attribution)]
+}
+
+// Related Actions (ADR-006, ARS-025 section 11): every Action Loom's records tie to this Session, in the owner's order, with its title,
 // goal and state as written. An Action without a saved Plan stays listed and says so; nothing is implied from a
 // Plan that is not shown. The list is in both views: it is the Session's, not a filter of the Timeline.
 function relatedItem(action, index) {
@@ -2315,7 +2347,7 @@ function relatedItem(action, index) {
   name.setAttribute("id", "rt-" + index)
   item.appendChild(name)
   item.appendChild(make("p", "note text", "Goal: " + action.goal))
-  item.appendChild(make("p", "note", "State: " + action.state + " · Tied to this Session by: " + action.ties.map(tie => TIES.get(tie)).join(", ")))
+  for (const line of tieLines(action)) item.appendChild(line)
   if (action.plan.state === "saved") {
     const link = make("a", "", "View Plan · Revision " + action.plan.revision)
     link.setAttribute("id", "rl-" + index)
@@ -2482,6 +2514,10 @@ function addPanel(action, plan, expanded) {
   const title = make("h3", "text", action.title)
   title.setAttribute("id", "pt-" + index)
   section.appendChild(title)
+  // The heading names the Action and the revision; beside it, in the Session's own words, how well that Action is tied to this Session (ARS-025 section 11.4). The label
+  // qualifies the association, never the Plan's text or progress, and it is the Action's attribution the Plan answer must repeat (fetchPlan), so it is the same
+  // whether the panel is closed or open. Without tracking there is none. The names of the heading, the link and the button do not change.
+  if (action.attribution !== null) section.appendChild(make("span", "qual", ATTRIBUTION_TEXT.get(action.attribution)))
   const toggle = make("button", "quiet", "View plan · Revision " + action.plan.revision)
   toggle.setAttribute("type", "button")
   toggle.setAttribute("aria-expanded", "false")
@@ -2510,8 +2546,11 @@ function renderPlans(plans, expanded = new Map()) {
 }
 
 // One Plan, read fresh for an Action the list offered. It is shown only if it is that Action's saved revision as the
-// list said: a Plan revised or renamed since, or no longer saved, is a different view and is never spliced in.
-async function fetchPlan(target, action) {
+// list said: a Plan revised or renamed since, or no longer saved, is a different view and is never spliced in. So is one whose association with the Session reads
+// differently from the list's (another tracking decision, or another attribution of the same Action): two labels for one tie would be a splice of two reads. The
+// request names the Session by the very handle the list was read for and the Action by the handle that list issued (ARS-025 section 11.1); nothing else is sent.
+// This route is title-neutral (section 1): its answer, the unavailable one included, observes no title.
+async function fetchPlan(target, action, tracking) {
   const result = await post("/catalog/session/plan", { handle: target.handle, action: action.handle })
   if (result.status === 0) return { failure: "network", result }
   const answer = readPlan(result)
@@ -2519,7 +2558,8 @@ async function fetchPlan(target, action) {
   if (answer.unavailable) return { failure: "unavailable", result }
   if (answer.session.handle !== target.handle || answer.action.handle !== action.handle) return { failure: "bad", result }
   if (answer.state === "unavailable") return { failure: "unavailable", result }
-  if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title) return { failure: "changed", result }
+  if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title ||
+      answer.tracking !== tracking || answer.action.attribution !== action.attribution) return { failure: "changed", result }
   return { plan: answer }
 }
 
@@ -2556,7 +2596,7 @@ async function togglePanel(panel) {
   panel.region.replaceChildren(make("p", "note", "Loading Plan…"))
   el.planStatus.hidden = true
   say("Loading Plan…")
-  const outcome = await fetchPlan(owner.target, panel.action)
+  const outcome = await fetchPlan(owner.target, panel.action, owner.related.tracking)
   if (gen !== nav || screen !== owner || panel.token !== mine) return
   panel.loading = false
   panel.region.removeAttribute("aria-busy")
@@ -2723,7 +2763,7 @@ async function switchPane(pane, key, only) {
   if (related.status !== "ok" || plans.length === 0 || (only && !plans.some(action => action.handle === only))) { changed(); return }
   // One Plan opens directly; several stay collapsed, except the one an Action link named.
   const open = only ? plans.filter(action => action.handle === only) : plans.length === 1 ? plans : []
-  const fetched = await Promise.all(open.map(action => fetchPlan(target, action)))
+  const fetched = await Promise.all(open.map(action => fetchPlan(target, action, related.tracking)))
   if (mine !== nav || screen !== owner) return
   const failure = fetched.find(outcome => !outcome.plan)
   if (failure) {
@@ -2780,7 +2820,7 @@ async function moreRelated() {
   const answer = readActions(found)
   if (!answer) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   const known = new Set(related.actions.map(action => action.handle))
-  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.actions.some(action => known.has(action.handle))) { changed(); return }
+  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.tracking !== related.tracking || answer.actions.some(action => known.has(action.handle))) { changed(); return }
   el.openStatus.hidden = true
   const before = related.actions.length
   related.actions = related.actions.concat(answer.actions)
@@ -3000,7 +3040,7 @@ async function restore(state) {
   if (state.pane === "plan") {
     const offered = new Map(readable(related).map(action => [action.handle, action]))
     if (offered.size === 0 || state.seen.some(([name, revision]) => !offered.has(name) || offered.get(name).plan.revision !== revision)) { changed(); return }
-    const fetched = await Promise.all(state.seen.map(([name]) => fetchPlan(target, offered.get(name))))
+    const fetched = await Promise.all(state.seen.map(([name]) => fetchPlan(target, offered.get(name), related.tracking)))
     if (mine !== nav) return
     const failure = fetched.find(outcome => !outcome.plan)
     if (failure) { if (failure.failure === "network") problem("down", noAnswer(failure.result)); else if (failure.failure === "bad") problem("down", "Loom gave an unexpected answer (status " + failure.result.status + ")."); else changed(); return }

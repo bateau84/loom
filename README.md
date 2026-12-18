@@ -396,6 +396,25 @@ agent's own claim and is not independently checked. A Session with no
 readable Plan shows Timeline alone, and a read that fails says so without
 claiming that the Session has no Plans.
 
+Where the owner tracks Session identity, Related Actions and the Plan view say how
+well each Action is tied to the Session being read, in visible text and in the
+Timeline's words. Each tie of an Action (recorded activity, saved the Plan, current
+selection) shows its own label beside it, "Session attribution: best effort" or
+"Provisional · Session attribution not established"; an Action whose ties all agree
+shows that label once after its ties. Each Plan panel's heading, closed or open,
+carries the label for its Action, which is the best of its ties. The label qualifies
+the association, never the Plan's text, progress or a task. Without tracking there
+is no label and the tie line is the earlier one. A Plan whose answer describes the
+association differently from the list it was offered by (another tracking decision,
+or another attribution for the same Action), or a later page of Actions that decides
+tracking differently from the page before it, is "This view changed". Where the owner
+withholds progress the page says "Progress isn't available for this Plan" once and
+still shows the saved Plan; a task whose report has no link just shows the report,
+with no control and no reason. Neither route is a title observation. **Current
+limit:** the page reads these shapes (ARS-025 section 11) but the Actions and Plan
+routes do not send them yet (they still send ADR-006's bodies, without tracking or
+attribution), so it is not activated for them.
+
 Limits of what the site shows:
 
 - Loom's own structured fields are left out: tool inputs, results and error
