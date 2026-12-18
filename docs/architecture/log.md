@@ -8,6 +8,12 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Amended the O3 portions of [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) (sections 4.2, 12.4, 12.5, 12.9, 12.10, Confirmation) at `687447b` for critic QA `a4779e9c` findings 1–3, concern `0c357582` (review pending; no activation, permission, access, retention or shared configuration).
+  - Tracking on: ARS-024 section 7.4 at `3899d94`. Targets get no fresh placement or issuance, their evidence is their own binding through `handleOf`, the tests are equality only, and moved targets keep links.
+  - Tracking off: the user's Option A (`7a815ba3`). Unbound rows inside the live window are sent with `attribution: null`, except on a refused replacement. Links go only to targets admitted fresh and issued in the same answer, so moved targets stay unlinked. There is no `handleOf` or fingerprint lookup.
+  - Both modes: X's guard applies in both directions, and a superseded reference gets no links. O3 tokens bind to exactly their handle. The guard and `send` run in one synchronous block. Nothing substitutes across modes, generations or tables.
+  - ARS-024 sections 7.2 and 7.4 still record tracking off as open. Their owner is asked to align them.
+
 - Clarified [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 11 for the page at `06cf0ce` and minor concern `e6ac940e` (no access, server behavior or O3 section changed). List and Plan `action.attribution` may differ in either direction, and the page shows the changed view. A differing `tracking`, or a task link with `tracking: false`, cannot occur and is malformed. ADR-006 interior objects are closed sets with no normative order. O2 still answers a superseded handle, while the page keeps its no-repost rule. The task-links summary now says issuance may narrow the viewer only by T4, before classification.
 
 - Narrow follow-up to [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) at `8fd96b7` for critic QA `303718c0` and concern `78531b22` (review pending; no access added; no O3 section changed).
