@@ -17,7 +17,7 @@ import { createRootsSourceBridge, type RootsSourceBridge } from "../src/roots-so
 import { NATIVE_PAGE_LIMIT } from "../src/session-catalog.js"
 import { computeSessionFingerprint } from "../src/session-fingerprint.js"
 import { installSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE, sessionKeyId } from "../src/session-lifetime-marks.js"
-import { createSessionRegistry } from "../src/session-registry.js"
+import { createSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
 import { createRootsCatalog, type RootsPage, type RootsSnapshot } from "../src/session-roots-catalog.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store, type SQL } from "../src/store.js"
@@ -45,13 +45,34 @@ type StoreFixture = ReturnType<typeof openStore>
 const openStores = new Set<StoreFixture>()
 function openStore(options: { schema?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "loom-roots-bridge-"))
-  const db = new Database(join(dir, "ledger.sqlite"))
+  const path = join(dir, "ledger.sqlite")
+  const db = new Database(path)
+  // The real Store's own settings (`src/store.ts`): WAL, so a writer on another connection is not blocked by a reader's snapshot.
+  db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL")
+  expect((db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("wal")
   const connection = sqliteConnection(db)
   const store = new Store(connection)
   if (options.schema !== false) expect(installSessionMarkSchema(connection)).toBe("intact")
   let calls = 0
   const opened = {
-    db, connection, store,
+    db, connection, store, path,
+    /** An independent writer: its own connection and its own Store on the same file, as a second Loom process would have. */
+    second() {
+      const other = new Database(path)
+      other.exec("PRAGMA busy_timeout=2000")
+      const otherStore = new Store(sqliteConnection(other))
+      let n = 0
+      return {
+        db: other,
+        mark(session: string, fingerprint: Uint8Array, keyId: Uint8Array = KEY_ID): number {
+          const started = otherStore.startObservation({ session_id: session, agent: "fixture-engineer" }, {
+            phase: "started", tool: "bash", message_id: "msg", call_id: `second-${++n}`, correlation_key: `second-key-${n}`, observer_epoch: "epoch", input_digest: "d".repeat(64), capture_gap: false,
+          }, { author: { fp: fingerprint, keyId } })
+          return (other.query("SELECT seq FROM ledger WHERE id=?").get(started.id) as { seq: number }).seq
+        },
+        close() { other.close(true) },
+      }
+    },
     /** One ledger row of `session` with a direct author mark (`fp`, `keyId`): the Store's own write path. Returns the ledger `seq`. */
     mark(session: string, fingerprint: Uint8Array, keyId: Uint8Array = KEY_ID): number {
       const started = store.startObservation({ session_id: session, agent: "fixture-engineer" }, {
@@ -83,13 +104,25 @@ afterEach(() => { for (const opened of [...openStores]) opened.close(); disposeA
 const readerStub = (read: () => LookupRead, state: () => "ready" | "latched" | "disposed" = () => "ready"): Pick<SharedReader, "readLookup" | "state"> => ({ readLookup: read, state })
 const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY) =>
   createRootsSourceBridge({ reader, projectID: PROJECT, key, store })
+/** The intervening-mark probe exists only inside the answer's Store snapshot: one `decide` per question. */
+const probing = (store: SQL) => {
+  const { source } = bridgeOver(store)
+  return (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => source.decide(snapshot => snapshot.marksSince(id, baseline, hPre))
+}
+/** Every statement the Store connection is asked to run, in order: `BEGIN`, `COMMIT`, `ROLLBACK` as B, C, R; the two bridge reads as S (the ledger boundary) and M (the marks). */
+const labelOf = (sql: string) => (sql === "BEGIN" ? "B" : sql === "COMMIT" ? "C" : sql === "ROLLBACK" ? "R" : sql.includes("sqlite_sequence") ? "S" : sql.includes("session_lifetime_mark") ? "M" : sql)
+const traced = (real: SQL, log: string[], hooks: { before?: (label: string) => void } = {}): SQL => ({
+  get inTransaction() { return real.inTransaction },
+  exec: sql => { hooks.before?.(labelOf(sql)); log.push(labelOf(sql)); return real.exec(sql) },
+  prepare: sql => { hooks.before?.(labelOf(sql)); log.push(labelOf(sql)); return real.prepare(sql) },
+})
 const thrownBy = (fn: () => unknown): unknown => { try { fn() } catch (error) { return error } return undefined }
 /** An error from the bridge says what rule failed and nothing the dependency threw. */
 const expectFixed = (error: unknown) => {
   expect(error).toBeInstanceOf(Error)
   const { message, cause, stack, name } = error as Error
   expect(name).toBe("Error")
-  expect(message).toMatch(/^Session roots source: [a-z ]+$/)
+  expect(message).toMatch(/^Session roots source: [A-Za-z ]+$/)
   expect(cause).toBeUndefined()
   for (const text of [message, String(stack)]) expect(text).not.toContain("CANARY")
 }
@@ -97,20 +130,20 @@ const expectFixed = (error: unknown) => {
 // =============================================================================================================================================
 // (1) The Store reads
 
-describe("ledgerBoundary and highWater: SELECT seq FROM sqlite_sequence WHERE name = 'ledger', or 0", () => {
+describe("ledgerBoundary and hPost: SELECT seq FROM sqlite_sequence WHERE name = 'ledger', or 0", () => {
   test("an empty ledger is 0, each ledger row moves it, and a deleted row never lowers it", () => {
     const s = openStore()
     const bridge = bridgeOver(s.connection)
     expect(bridge.ledgerBoundary()).toBe(0)
-    expect(bridge.source.highWater()).toBe(0)
+    expect(bridge.source.decide(snapshot => snapshot.hPost)).toBe(0)
     s.mark("ses_a", fp(1)); s.mark("ses_b", fp(2))
     expect(bridge.ledgerBoundary()).toBe(2)
     s.db.exec("DELETE FROM ledger WHERE seq=2")
     expect(bridge.ledgerBoundary()).toBe(2) // AUTOINCREMENT: monotone for the life of the Store
     s.mark("ses_a", fp(1))
-    expect(bridge.source.highWater()).toBe(3)
-    // One function serves both sides of an answer (hPre of the registry and hPost of the catalog).
-    expect(bridge.source.highWater).toBe(bridge.ledgerBoundary)
+    expect(bridge.source.decide(snapshot => snapshot.hPost)).toBe(3)
+    // One statement serves both sides of an answer: hPre of the registry (autocommit, before a native read) and hPost (first read of the snapshot).
+    expect(bridge.source.decide(snapshot => snapshot.hPost)).toBe(bridge.ledgerBoundary())
   })
 
   test("a boundary that is not a count, or cannot be read, is a fixed-message refusal, never a number", () => {
@@ -122,7 +155,7 @@ describe("ledgerBoundary and highWater: SELECT seq FROM sqlite_sequence WHERE na
     }
     const unreadable = bridgeOver(failing(s.connection, sql => sql.includes("sqlite_sequence")))
     expectFixed(thrownBy(unreadable.ledgerBoundary))
-    expectFixed(thrownBy(unreadable.source.highWater))
+    expectFixed(thrownBy(() => unreadable.source.decide(() => "never run")))
   })
 })
 
@@ -131,7 +164,7 @@ describe("marksSince: a valid direct ledger author mark of the Session, under th
 
   test("contrary only for a different fingerprint inside the half-open range; the same fingerprint, the lower bound and the upper bound itself are decided exactly", () => {
     const s = openStore()
-    const probe = bridgeOver(s.connection).source.marksSince
+    const probe = probing(s.connection)
     const a1 = s.mark("ses_a", fp(1))
     const a2 = s.mark("ses_a", fp(1))
     const b = s.mark("ses_a", fp(9))
@@ -151,7 +184,7 @@ describe("marksSince: a valid direct ledger author mark of the Session, under th
 
   test("other Sessions, other keys, copied marks and other roles are not evidence about this lifetime", () => {
     const s = openStore()
-    const probe = bridgeOver(s.connection).source.marksSince
+    const probe = probing(s.connection)
     s.mark("ses_other", fp(9))
     s.mark("ses_a", fp(9), OTHER_KEY_ID) // incomparable, not different
     const selection = s.mark("ses_a", fp(1))
@@ -164,7 +197,7 @@ describe("marksSince: a valid direct ledger author mark of the Session, under th
 
   test("a malformed or ambiguous qualifying mark in the range is unknown, even beside a valid contrary one; outside the range it is ignored", () => {
     const s = openStore()
-    const probe = bridgeOver(s.connection).source.marksSince
+    const probe = probing(s.connection)
     s.rawMark(5, "ses_a", { fp: new Uint8Array(5) })
     expect(probe("ses_a", baseline(0), 4)).toBe("clear") // seq 5 is beyond hPre
     expect(probe("ses_a", baseline(5), 9)).toBe("clear") // and not after hw
@@ -181,11 +214,11 @@ describe("marksSince: a valid direct ledger author mark of the Session, under th
   test("a failed or impossible read is unknown, never clear and never contrary, and says nothing", () => {
     const s = openStore()
     s.mark("ses_a", fp(9))
-    expect(bridgeOver(failing(s.connection, sql => sql.includes("session_lifetime_mark"))).source.marksSince("ses_a", baseline(0), 5)).toBe("unknown")
-    expect(bridgeOver(failing(s.connection, () => true, { code: "SQLITE_IOERR", errno: 10 })).source.marksSince("ses_a", baseline(0), 5)).toBe("unknown")
+    expect(probing(failing(s.connection, sql => sql.includes("session_lifetime_mark")))("ses_a", baseline(0), 5)).toBe("unknown")
+    expect(probing(failing(s.connection, sql => sql.includes("session_lifetime_mark"), { code: "SQLITE_IOERR", errno: 10 }))("ses_a", baseline(0), 5)).toBe("unknown")
     const noSchema = openStore({ schema: false })
-    expect(bridgeOver(noSchema.connection).source.marksSince("ses_a", baseline(0), 5)).toBe("unknown")
-    expect(bridgeOver(s.connection).source.marksSince("not a valid id", baseline(0), 5)).toBe("unknown")
+    expect(probing(noSchema.connection)("ses_a", baseline(0), 5)).toBe("unknown")
+    expect(probing(s.connection)("not a valid id", baseline(0), 5)).toBe("unknown")
   })
 
   test("the probe is one SELECT with bound parameters, and writes nothing", () => {
@@ -194,12 +227,155 @@ describe("marksSince: a valid direct ledger author mark of the Session, under th
     const seen: string[] = []
     const spying: SQL = { get inTransaction() { return s.connection.inTransaction }, exec: sql => { seen.push(sql); return s.connection.exec(sql) }, prepare: sql => { seen.push(sql); return s.connection.prepare(sql) } }
     const before = s.db.query("SELECT count(*) AS n FROM session_lifetime_mark").get()
-    expect(bridgeOver(spying).source.marksSince("ses_a", baseline(0), 5)).toBe("contrary")
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toMatch(/^SELECT /)
-    expect(seen[0]).not.toContain("ses_a")
-    expect(seen[0]).toContain(` FROM ${SESSION_LIFETIME_MARK_TABLE} `) // the written-out table name is the mark module's
+    expect(probing(spying)("ses_a", baseline(0), 5)).toBe("contrary")
+    // The snapshot, its first read, the one probe, the close: and nothing else.
+    expect(seen.map(labelOf)).toEqual(["B", "S", "M", "C"])
+    const marks = seen[2]!
+    expect(marks).toMatch(/^SELECT /)
+    expect(marks).not.toContain("ses_a")
+    expect(marks).toContain(` FROM ${SESSION_LIFETIME_MARK_TABLE} `) // the written-out table name is the mark module's
     expect(s.db.query("SELECT count(*) AS n FROM session_lifetime_mark").get()).toEqual(before)
+  })
+})
+
+
+// =============================================================================================================================================
+// One actual synchronous Store snapshot (ARS-024 section 3): `decide`
+
+describe("decide: hPost, the probes and the decision run in ONE Store read snapshot, begun and ended inside one synchronous call", () => {
+  const baseline = (hw: number, fingerprint = fp(1), keyId = KEY_ID) => ({ fp: fingerprint, keyId, hw })
+  const free = (s: StoreFixture) => expect(s.db.inTransaction).toBe(false)
+
+  test("it begins a read transaction, takes hPost first, runs the decision inside it and ends it before returning the decision's own value", () => {
+    const s = openStore()
+    s.mark("ses_a", fp(1)); s.mark("ses_a", fp(9))
+    const log: string[] = []
+    const bridge = bridgeOver(traced(s.connection, log))
+    const states: boolean[] = []
+    const value = bridge.source.decide(snapshot => {
+      states.push(s.db.inTransaction)
+      expect(snapshot.hPost).toBe(2)
+      expect(snapshot.marksSince("ses_a", baseline(0), 2)).toBe("contrary")
+      states.push(s.db.inTransaction)
+      return { decided: true }
+    })
+    expect(value).toEqual({ decided: true })
+    expect(states).toEqual([true, true])
+    expect(log).toEqual(["B", "S", "M", "C"])
+    free(s)
+    expect(Object.isFrozen(bridge.source)).toBe(true)
+    expect("highWater" in bridge.source || "marksSince" in bridge.source).toBe(false) // a read outside a snapshot is not offered
+  })
+
+  test("an independent second writer cannot change what the snapshot reads, and is not blocked by it; its row is read by the next snapshot", () => {
+    const s = openStore()
+    s.mark("ses_a", fp(1)) // seq 1: the baseline's own fingerprint
+    const writer = s.second()
+    try {
+      const bridge = bridgeOver(s.connection)
+      const inside = bridge.source.decide(snapshot => {
+        expect(snapshot.hPost).toBe(1) // the first read fixed the snapshot
+        const seq = writer.mark("ses_a", fp(9)) // another connection commits another lifetime's mark, here, between hPost and the probe
+        expect(seq).toBe(2)
+        expect((writer.db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq).toBe(2) // committed and visible to its own connection
+        return {
+          probe: snapshot.marksSince("ses_a", baseline(0), 999), // 999 is far above what exists: only the snapshot keeps seq 2 out
+          rawMax: (s.db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq,
+          rawMarks: (s.db.query("SELECT count(*) AS n FROM session_lifetime_mark").get() as { n: number }).n,
+        }
+      })
+      expect(inside).toEqual({ probe: "clear", rawMax: 1, rawMarks: 1 })
+      free(s)
+      // The same question in the next snapshot sees what the writer committed.
+      expect(bridge.source.decide(snapshot => [snapshot.hPost, snapshot.marksSince("ses_a", baseline(0), 999)])).toEqual([2, "contrary"])
+      // A write committed before the snapshot began is part of it.
+      writer.mark("ses_a", fp(1))
+      expect(bridge.source.decide(snapshot => snapshot.hPost)).toBe(3)
+    } finally { writer.close() }
+  })
+
+  test("it never joins a transaction it did not begin: a connection in one, or one that cannot say, is refused before any statement, and left as found", () => {
+    const s = openStore()
+    const log: string[] = []
+    const bridge = bridgeOver(traced(s.connection, log))
+    s.db.exec("BEGIN")
+    let ran = false
+    expectFixed(thrownBy(() => bridge.source.decide(() => { ran = true })))
+    expect(ran).toBe(false)
+    expect(log).toEqual([]) // not even BEGIN: no COMMIT or ROLLBACK of somebody else's transaction
+    expect(s.db.inTransaction).toBe(true)
+    s.db.exec("ROLLBACK")
+    const mute: SQL = { exec: sql => { log.push(sql); return s.connection.exec(sql) }, prepare: sql => s.connection.prepare(sql) } // no `inTransaction` at all
+    expectFixed(thrownBy(() => bridgeOver(mute).source.decide(() => { ran = true })))
+    expect(ran).toBe(false)
+    expect(log).toEqual([])
+    expect(bridge.source.decide(() => "free again")).toBe("free again")
+  })
+
+  test("a decision that throws, a failed hPost read and a failed BEGIN each end in a fixed-message refusal with the connection free, and the value is never returned", () => {
+    const s = openStore()
+    s.mark("ses_a", fp(1))
+    const log: string[] = []
+    let calls = 0
+    const throwing = () => { calls++; throw new Error(CANARY) }
+    expectFixed(thrownBy(() => bridgeOver(traced(s.connection, log)).source.decide(throwing)))
+    expect([calls, log]).toEqual([1, ["B", "S", "R"]])
+    free(s)
+    log.length = 0
+    // The first read fails: the decision is never run.
+    expectFixed(thrownBy(() => bridgeOver(traced(failing(s.connection, sql => sql.includes("sqlite_sequence")), log)).source.decide(throwing)))
+    expect([calls, log]).toEqual([1, ["B", "S", "R"]]) // `traced` is outside `failing`, so the refused prepare is still logged
+    free(s)
+    log.length = 0
+    // BEGIN itself fails: nothing is open, so nothing is rolled back.
+    const noBegin: SQL = { get inTransaction() { return s.connection.inTransaction }, exec: sql => { log.push(labelOf(sql)); if (sql === "BEGIN") throw new Error(CANARY); return s.connection.exec(sql) }, prepare: sql => s.connection.prepare(sql) }
+    expectFixed(thrownBy(() => bridgeOver(noBegin).source.decide(throwing)))
+    expect([calls, log]).toEqual([1, ["B"]])
+    free(s)
+  })
+
+  test("a decision that is not synchronous, or that ends the transaction itself, is not one snapshot: refused and rolled back", () => {
+    const s = openStore()
+    const bridge = bridgeOver(s.connection)
+    expectFixed(thrownBy(() => bridge.source.decide(() => Promise.resolve("later"))))
+    free(s) // the transaction did not wait for the promise
+    expectFixed(thrownBy(() => bridge.source.decide(() => { s.db.exec("COMMIT"); return "released" })))
+    free(s)
+    expectFixed(thrownBy(() => bridge.source.decide(() => { s.db.exec("ROLLBACK"); throw new Error(CANARY) })))
+    free(s)
+    expect(bridge.source.decide(() => "still works")).toBe("still works")
+  })
+
+  test("a COMMIT that fails is rolled back and refused: the decision's value is not returned, and the bridge is not latched", () => {
+    const s = openStore()
+    const log: string[] = []
+    let failCommit = true
+    const flaky: SQL = { get inTransaction() { return s.connection.inTransaction }, exec: sql => { log.push(labelOf(sql)); if (sql === "COMMIT" && failCommit) throw new Error(CANARY); return s.connection.exec(sql) }, prepare: sql => s.connection.prepare(sql) }
+    const bridge = bridgeOver(flaky)
+    let decided = 0
+    expectFixed(thrownBy(() => bridge.source.decide(() => ++decided)))
+    expect([decided, log]).toEqual([1, ["B", "C", "R"]])
+    free(s)
+    failCommit = false
+    log.length = 0
+    expect(bridge.source.decide(() => ++decided)).toBe(2)
+    expect(log).toEqual(["B", "C"])
+  })
+
+  test("a transaction that cannot be ended latches the bridge: the failure is refused, and nothing is begun again", () => {
+    const s = openStore()
+    const log: string[] = []
+    const stuck: SQL = { get inTransaction() { return s.connection.inTransaction }, exec: sql => { log.push(labelOf(sql)); if (sql === "COMMIT" || sql === "ROLLBACK") throw new Error(CANARY); return s.connection.exec(sql) }, prepare: sql => s.connection.prepare(sql) }
+    const bridge = bridgeOver(stuck)
+    let decided = 0
+    expectFixed(thrownBy(() => bridge.source.decide(() => ++decided)))
+    expect(log).toEqual(["B", "C", "R"])
+    expect(s.db.inTransaction).toBe(true) // the fixture's own connection still holds it: the bridge reported it instead of hiding it
+    log.length = 0
+    expectFixed(thrownBy(() => bridge.source.decide(() => ++decided)))
+    expect([decided, log]).toEqual([1, []]) // latched: no BEGIN, no decision
+    expect(bridge.ledgerBoundary()).toBe(0) // the autocommit read is unaffected
+    s.db.exec("ROLLBACK")
   })
 })
 
@@ -402,7 +578,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
   beforeEach(() => useHostVersion("2.5.1"))
 
   type NativeRow = ReturnType<typeof native>
-  async function world(options: { rows?: readonly SessionRow[]; natives?: NativeRow[]; key?: boolean; wrap?: (store: SQL) => SQL } = {}) {
+  async function world(options: { rows?: readonly SessionRow[]; natives?: NativeRow[]; key?: boolean; wrap?: (store: SQL) => SQL; trace?: string[]; onNative?: (s: StoreFixture) => void } = {}) {
     const rows = options.rows ?? FIXED_ROWS
     const fixture = createFixture()
     rebuildSessions(fixture, rows)
@@ -415,6 +591,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
     const registry = createSessionRegistry({ signal: abort.signal, ledgerBoundary: bridge.ledgerBoundary })
     const hosted: NativeRow[] = options.natives ?? rows.map(row => native(row.id, { created: row.time, updated: row.updated }))
     const list: NativeSessionList = async query => {
+      options.onNative?.(s)
       let offset = 0
       if ("cursor" in query) offset = Number(/^cursor-(\d+)$/.exec(query.cursor)![1])
       const slice = hosted.slice(offset, offset + query.limit)
@@ -423,7 +600,16 @@ suite(`roots pages and select through the bridge, the real registry and the real
     const isLocal = async () => true
     const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal: abort.signal })
     const reports: string[] = []
-    const catalog = createRootsCatalog({ registry, inventory, get: async id => hosted.find(row => row.id === id)!, isLocal, source: bridge.source, report: message => reports.push(message) })
+    // The decision itself, seen from outside: the catalog must call it inside the Store snapshot (D+ and E+), never outside (D-, E-).
+    const observed: SessionRegistry = {
+      ...registry,
+      issueAnswer: input => {
+        options.trace?.push(s.db.inTransaction ? "D+" : "D-")
+        try { return registry.issueAnswer(input) } finally { options.trace?.push(s.db.inTransaction ? "E+" : "E-") }
+      },
+    }
+    const get = async (id: string) => { options.onNative?.(s); return hosted.find(row => row.id === id)! }
+    const catalog = createRootsCatalog({ registry: observed, inventory, get, isLocal, source: bridge.source, report: message => reports.push(message) })
     const ok = async (continuation?: string): Promise<RootsPage> => {
       const page = await catalog.page(continuation)
       if (page === "unavailable") throw new Error("expected a page")
@@ -561,6 +747,144 @@ suite(`roots pages and select through the bridge, the real registry and the real
     expect(new Set(w.reports)).toEqual(new Set([FIXED_REPORT]))
   })
 
+  // ---- one Store snapshot per answer (ARS-024 section 3) -------------------------------------------------------------------------------
+
+  test("hPre is read before each native read, outside any transaction; hPost, the probes and the registry's decision share one snapshot that is begun and ended inside one synchronous call, on page and on select", async () => {
+    const trace: string[] = []
+    const w = await world({ trace, wrap: real => traced(real, trace), onNative: s => trace.push(s.db.inTransaction ? "L+" : "L") })
+    const first = await w.ok()
+    // S L: hPre, then the native read. Twice (a page of 5 and the empty one that ends the listing). Then B S: the snapshot and its first read, D+ ... E+: the decision, C.
+    expect(trace).toEqual(["S", "L", "S", "L", "B", "S", "D+", "E+", "C"])
+    trace.length = 0
+    const second = await w.ok()
+    expect(handles(second)).toEqual(handles(first))
+    expect(trace).toEqual(["S", "L", "S", "L", "B", "S", "D+", "M", "M", "E+", "C"]) // the two probes are inside the decision, which is inside the snapshot
+    trace.length = 0
+    expect(await w.catalog.select(handles(first)[0]!)).toEqual({ title: "Title ok" })
+    expect(trace).toEqual(["S", "L", "B", "S", "D+", "M", "E+", "C"])
+    expect(w.s.db.inTransaction).toBe(false) // nothing is left open between answers
+    expect(w.reports).toEqual([])
+  })
+
+  test("an owner that ends inside the snapshot gets no page and no title: the transaction is closed, nothing is reported, and nothing is released", async () => {
+    for (const via of ["page", "select"] as const) {
+      const trace: string[] = []
+      let armed = false
+      let end = () => {}
+      const w = await world({ trace, wrap: real => traced(real, trace, { before: label => { if (armed && label === "M") { armed = false; end() } } }) })
+      end = () => w.abort.abort()
+      const first = await w.ok()
+      armed = true
+      trace.length = 0
+      const outcome = via === "page" ? await w.catalog.page() : await w.catalog.select(handles(first)[1]!)
+      expect(outcome).toBe("unavailable")
+      expect(trace.slice(-3)).toEqual(["M", "E+", "C"]) // the snapshot was still closed, by the decision's own return
+      expect(w.s.db.inTransaction).toBe(false)
+      expect(w.reports).toEqual([]) // an owner that ended is not a failure to report
+      expect(await w.catalog.page()).toBe("unavailable")
+    }
+  })
+
+  test("a Store snapshot that cannot be taken, read or closed refuses the whole answer: one fixed report, no row, no title, no continuation", async () => {
+    const rows: SessionRow[] = Array.from({ length: 120 }, (_, i) => ({ id: `ses_r${String(i).padStart(3, "0")}`, updated: 100, slug: `slug-${i}`, time: 1_700_000_000_000 + i }))
+    const state = { readFails: false, commitFails: false, beginFails: false }
+    const flaky = (real: SQL): SQL => ({
+      get inTransaction() { return real.inTransaction },
+      exec: sql => {
+        if (sql === "COMMIT" && state.commitFails) throw new Error(CANARY)
+        if (sql === "BEGIN" && state.beginFails) throw new Error(CANARY)
+        return real.exec(sql)
+      },
+      prepare: sql => { if (state.readFails && sql.includes("sqlite_sequence") && real.inTransaction === true) throw new Error(CANARY); return real.prepare(sql) },
+    })
+    const w = await world({ rows, wrap: flaky })
+    const good = await w.ok()
+    expect(good.rows).toHaveLength(NATIVE_PAGE_LIMIT)
+    for (const failure of ["readFails", "commitFails", "beginFails"] as const) {
+      w.reports.length = 0
+      state[failure] = true
+      // Nothing of the 50 admitted rows is released, even though the native and placement reads all succeeded.
+      expect(await w.catalog.page()).toBe("unavailable")
+      expect(await w.catalog.page(good.continuation!)).toBe("unavailable")
+      expect(await w.catalog.select(good.rows[3]!.handle)).toBe("unavailable")
+      expect(w.reports).toEqual([FIXED_REPORT, FIXED_REPORT, FIXED_REPORT])
+      expect(w.s.db.inTransaction).toBe(false)
+      state[failure] = false
+      // Recovered: the same Sessions have the same handles, so nothing that failed was ever shown.
+      expect(handles(await w.ok())).toEqual(handles(good))
+      expect(await w.catalog.select(good.rows[3]!.handle)).toEqual({ title: "Title r003" })
+    }
+    expect(w.reports.every(message => message === FIXED_REPORT)).toBe(true)
+  })
+
+  test("a decision made in a snapshot that failed to close is not released, and a connection that cannot be freed stops every later answer instead of being reused", async () => {
+    let stuck = false
+    const w = await world({ wrap: real => ({
+      get inTransaction() { return real.inTransaction },
+      exec: sql => { if (stuck && (sql === "COMMIT" || sql === "ROLLBACK")) throw new Error(CANARY); return real.exec(sql) },
+      prepare: sql => real.prepare(sql),
+    }) })
+    const first = await w.ok()
+    stuck = true
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(w.s.db.inTransaction).toBe(true) // the owner's own connection still holds it: reported by the refusal, not hidden
+    stuck = false
+    w.s.db.exec("ROLLBACK") // the test frees what the bridge could not
+    expect(await w.catalog.page()).toBe("unavailable") // latched: a connection that may have held a lock is not quietly reused
+    expect(await w.catalog.select(first.rows[0]!.handle)).toBe("unavailable")
+    expect(w.reports.length).toBeGreaterThanOrEqual(3)
+    expect(new Set(w.reports)).toEqual(new Set([FIXED_REPORT]))
+  })
+
+  test("a transaction somebody else holds on the Store connection is never joined, committed or rolled back: the answer is unavailable and the foreign transaction is left as it was", async () => {
+    const trace: string[] = []
+    const w = await world({ trace, wrap: real => traced(real, trace) })
+    const first = await w.ok()
+    w.s.db.exec("BEGIN")
+    trace.length = 0
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(await w.catalog.select(first.rows[0]!.handle)).toBe("unavailable")
+    expect(trace.filter(label => label === "B" || label === "C" || label === "R")).toEqual([])
+    expect(w.s.db.inTransaction).toBe(true)
+    expect(new Set(w.reports)).toEqual(new Set([FIXED_REPORT]))
+    w.s.db.exec("ROLLBACK")
+    expect(handles(await w.ok())).toEqual(handles(first))
+  })
+
+  test("an independent second writer: a contrary mark committed between answers, or in the middle of one, changes the lifetime exactly once and is never half seen", async () => {
+    const writerOf = (w: { s: StoreFixture }) => w.s.second()
+    // Between answers.
+    const between = await world()
+    const writer = writerOf(between)
+    try {
+      const first = await between.ok()
+      writer.mark("ses_ok", fp(9))
+      const second = await between.ok()
+      expect(handles(second)[0]).not.toBe(handles(first)[0])
+      expect(handles(second)[1]).toBe(handles(first)[1])
+      expect(await between.catalog.select(handles(first)[0]!)).toBe("changed")
+    } finally { writer.close() }
+    // In the middle of an answer's own snapshot: that answer decides on the Store it began with; the next one sees the mark.
+    const trace: string[] = []
+    let mid: ReturnType<StoreFixture["second"]> | undefined
+    let armed = false
+    const w = await world({ trace, wrap: real => traced(real, trace, { before: label => { if (armed && label === "M") { armed = false; mid!.mark("ses_ok", fp(9)) } } }) })
+    mid = writerOf(w)
+    try {
+      const first = await w.ok()
+      armed = true
+      const during = await w.ok()
+      expect(armed).toBe(false) // the write really happened inside the snapshot
+      expect(handles(during)).toEqual(handles(first))
+      const after = await w.ok()
+      expect(handles(after)[0]).not.toBe(handles(first)[0])
+      expect(handles(after)[1]).toBe(handles(first)[1])
+      expect(await w.catalog.select(handles(first)[0]!)).toBe("changed")
+      expect(await w.catalog.select(handles(after)[0]!)).toEqual({ title: "Title ok" })
+      expect(w.reports).toEqual([])
+    } finally { mid.close() }
+  })
+
   test("an owner whose lifetime ended answers nothing, and a new owner has new handles", async () => {
     const w = await world()
     const first = await w.ok()
@@ -605,5 +929,8 @@ describe("the bridge as a module", () => {
   test("it writes no SQL of placement or of the F2 lookup, and only two SELECT statements of its own", () => {
     expect(code).not.toMatch(/session_v2|workspace_id|project_id|time_updated|time_created|PLACEMENT_SQL|LOOKUP_SQL|CHILD_SQL|\bPRAGMA\b|\bINSERT\b|\bUPDATE\b|\bDELETE\b/i)
     expect([...code.matchAll(/"(SELECT [^"]*)"/g)].map(match => match[1]!.split(" ").slice(0, 4).join(" "))).toEqual(["SELECT seq FROM sqlite_sequence", "SELECT subject, subject_id AS"])
+    // The snapshot is a plain deferred read transaction: no write lock is taken, no savepoint, no pragma.
+    expect(code).toMatch(/begin: "BEGIN", commit: "COMMIT", rollback: "ROLLBACK"/)
+    expect(code).not.toMatch(/BEGIN IMMEDIATE|BEGIN EXCLUSIVE|SAVEPOINT/)
   })
 })

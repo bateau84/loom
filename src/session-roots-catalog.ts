@@ -22,9 +22,10 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
  * Adapter handoff (the accepting caller supplies `RootsSource`, and the one registry of the owner lifetime):
  *   snapshot   ONE ADR-011 placement snapshot acquired after the native reads of exactly the records given, in which the F2 ordinary lookup
  *              (ARS-024 section 8) also runs for the admitted IDs, giving each ID's `lookup` and its `captureFingerprint` evidence;
- *   highWater  the Store's ledger high-water mark, read after that snapshot closed (hPost, section 3);
- *   marksSince the intervening-mark probe over direct author marks (section 3), read from the same answer's Store snapshot.
- * Each is synchronous. Until they exist, a caller can supply `lookup: "absent"` and null evidence: every generation is then unverified (T3)
+ *   decide     ONE synchronous Store read snapshot (ARS-024 section 3) in which hPost (the ledger high-water mark, read after the placement
+ *              snapshot closed), every `marksSince` probe and the registry's own decision (`issueAnswer`) all run, and which is closed before
+ *              `decide` returns. The catalog never holds it across an await, and `hPre` stays the registry's own read before each native read.
+ * Both are synchronous. Until they exist, a caller can supply `lookup: "absent"` and null evidence: every generation is then unverified (T3)
  * and every handle stays valid until a creation time changes (ARS-024 L2).
  *
  * Owner lifetime (I3). One registry, one `AbortSignal`: after it aborts, every page and select answers unavailable, every continuation is
@@ -75,12 +76,18 @@ export type RootsSnapshot = Readonly<{
   lookups: ReadonlyMap<string, RootsLookup>
 }>
 
+/** What the answer's one Store snapshot gives the decision: hPost (never below an observation's `hPre`) and the intervening-mark probe, both read in that snapshot. */
+export type RootsStoreSnapshot = Readonly<{ hPost: number; marksSince: MarksSince }>
+
 export interface RootsSource {
   /** Synchronous, and called only after the native reads of `records` have completed. */
   snapshot(records: readonly Record<string, unknown>[]): RootsSnapshot
-  /** Synchronous; never below an observation's `hPre`. */
-  highWater(): number
-  marksSince: MarksSince
+  /**
+   * Runs `run` synchronously inside one Store read snapshot that opens before `run` and is closed again before this returns or throws (ARS-024
+   * section 3: hPost, every `marksSince` and the final registry decision see the same Store). `run` must not await. It returns what `run`
+   * returned, only when the snapshot closed cleanly; any other outcome throws, so nothing decided inside an unclosed snapshot is released.
+   */
+  decide<T>(run: (store: RootsStoreSnapshot) => T): T
 }
 
 export function createRootsCatalog(deps: Readonly<{
@@ -163,9 +170,11 @@ export function createRootsCatalog(deps: Readonly<{
           if (scanned >= SCAN_PAGE_BOUND) { coverage = "scan-incomplete"; break }
           cursor = next
         }
-        // One issuance for the whole answer, after every read and once hPost is known (section 3): a failed read or source issues nothing.
+        // One issuance for the whole answer, after every read (section 3): hPost, the probes and the decision share one Store snapshot, opened and
+        // closed inside this synchronous call. A failed read or source issues nothing, and nothing below is released unless it closed cleanly.
+        signal.throwIfAborted()
         const answer = reads.length === 0 ? undefined
-          : registry.issueAnswer({ reads, hPost: source.highWater(), marksSince: source.marksSince })
+          : source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
         if (answer?.kind === "aborted") return "unavailable"
         if (answer?.kind === "unavailable") return failed()
         const rows: SessionIdentity[] = []
@@ -211,11 +220,8 @@ export function createRootsCatalog(deps: Readonly<{
         if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) throw new Error("Native Session record has no valid creation time")
         const snapshot = source.snapshot([session])
         if (!snapshot.placement.available || !snapshot.placement.admitted.has(id)) return "unavailable"
-        const answer = registry.issueAnswer({
-          reads: [{ id, created, ...lookupOf(snapshot, id), observation }],
-          hPost: source.highWater(),
-          marksSince: source.marksSince,
-        })
+        signal.throwIfAborted()
+        const answer = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads: [{ id, created, ...lookupOf(snapshot, id), observation }], hPost, marksSince }))
         const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
         if (issued === undefined || issued.kind !== "issued" || !live()) return "unavailable"
         // The Session is admitted now. Only an unchanged lifetime is served; a superseded handle, or one this read superseded (T4), is changed.

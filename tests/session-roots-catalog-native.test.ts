@@ -164,12 +164,19 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
       }
       return { placement: { available: true, admitted }, lookups }
     },
-    highWater: () => { events.push("hPost"); maybeThrow("highWater"); return hw },
-    marksSince: (id, baseline, hPre) => {
-      events.push("marks")
-      maybeThrow("marks")
-      probes.push({ id, baselineHw: baseline.hw, hPre })
-      return state.contrary.has(id) ? "contrary" : "clear"
+    decide: run => {
+      // The one Store snapshot of the answer: hPost, the probes and the decision are all inside this call.
+      events.push("hPost")
+      maybeThrow("highWater")
+      return run({
+        hPost: hw,
+        marksSince: (id, baseline, hPre) => {
+          events.push("marks")
+          maybeThrow("marks")
+          probes.push({ id, baselineHw: baseline.hw, hPre })
+          return state.contrary.has(id) ? "contrary" : "clear"
+        },
+      })
     },
   }
   const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); maybeThrow("boundary"); return hw } })
