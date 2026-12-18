@@ -12,7 +12,7 @@ import { installSessionMarkSchema, sessionKeyId } from "../../src/session-lifeti
 import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../../src/session-registry.js"
 import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineAnswer, type TimelinePage } from "../../src/session-timeline-owner.js"
 import { sqliteConnection } from "../../src/sqlite-connection.js"
-import { Store } from "../../src/store.js"
+import { Store, type RetirableSQL } from "../../src/store.js"
 
 // A disposable synthetic world for the retained Timeline OWNER (`src/session-timeline-owner.ts`): the real Store with the private mark tables, the real
 // registry, the real roots-source bridge (so `decide` is a real Store read snapshot), the real native family inventory, the real entry codec and the real
@@ -43,6 +43,8 @@ export type Hooks = {
   list?: () => void | Promise<void>
   /** Runs inside the host's recipient batch, with the zero-based batch index and its size; it may throw as the reader would not. */
   batch?: (index: number, size: number) => void
+  /** Runs inside the projection's base read L0, when it is called: after the boundary has been read and before the candidate scan. */
+  l0?: () => void
 }
 
 /** What every scripted dependency was asked, in order: the evidence that nothing was reused between requests. */
@@ -52,7 +54,12 @@ export class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-timeline-owner-"))
   readonly db = new Database(join(this.dir, "ledger.sqlite"))
   readonly raw = sqliteConnection(this.db)
+  /** What the Store, the bridge and the history share: the real adapter, or a test's wrapper of it (a fault in a statement of the transaction). */
+  readonly conn: RetirableSQL
   readonly store: Store
+  /** Whether the Store connection was inside a transaction when L0's candidate scan began, and the statements it ran from then on. */
+  l0InTransaction: boolean | undefined
+  private second: { db: Database; store: Store } | undefined
   readonly abort = new AbortController()
   readonly rows = new Map<string, Row>()
   /** Rows the owner's path check refuses. */
@@ -92,16 +99,20 @@ export class World {
   readonly owner: RetainedTimelineOwner
   private slugs = 0
 
-  constructor() {
+  constructor(options: { adapter?: (raw: RetirableSQL) => RetirableSQL } = {}) {
     // The private objects move the schema generation, so they are installed into a stopped Store and the Store is opened again (`session-marks-private-state.ts`).
     new Store(this.raw)
     if (installSessionMarkSchema(this.raw) !== "intact") throw new Error("fixture: mark schema")
-    this.store = new Store(this.raw)
-    this.bridge = createRootsSourceBridge({ reader: () => this.reader, projectID: PROJECT, key: () => (this.keyOn ? KEY : null), store: this.raw, contain: () => this.store.containUnclosedTransaction() })
+    this.conn = options.adapter ? options.adapter(this.raw) : this.raw
+    this.store = new Store(this.conn)
+    this.bridge = createRootsSourceBridge({ reader: () => this.reader, projectID: PROJECT, key: () => (this.keyOn ? KEY : null), store: this.conn, contain: () => this.store.containUnclosedTransaction() })
     this.registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: () => this.bridge.ledgerBoundary() })
     const real = this.store.engineeringHistory
     const history = {
-      sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => { this.order.push("L0"); return real.sessionTimelineCandidates(input) },
+      sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => {
+        this.order.push("L0"); this.l0InTransaction = this.raw.inTransaction === true; this.hooks.l0?.()
+        return real.sessionTimelineCandidates(input)
+      },
       sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
     }
     const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) } }
@@ -185,6 +196,30 @@ export class World {
 
   // ---- what Loom would have recorded -------------------------------------------------------------------------------------------------
 
+  /**
+   * ANOTHER connection to the same WAL file, as another process's writer: it commits while this world's connection holds a read snapshot open. Its own Store
+   * writes rows exactly as the ledger author would, and `mark` is the row the dispatch capture writes for a finish.
+   */
+  writer() {
+    if (this.second === undefined) {
+      const db = new Database(join(this.dir, "ledger.sqlite"))
+      db.exec("PRAGMA busy_timeout=0")
+      this.second = { db, store: new Store(sqliteConnection(db)) }
+    }
+    return this.second
+  }
+  /** A claim of X written by the second connection at `seconds`: a late row, whose time decides where it would sort. */
+  writeClaimElsewhere(seconds: number, statement: string) {
+    const { store } = this.writer()
+    return at(seconds, () => store.record(actor(X), undefined, { kind: "claim", statement }, { provenance: "explicit", author: this.ev(X) }))
+  }
+  /** The reported-child mark of a finish, written by the second connection: it changes which finishes are candidates. */
+  markElsewhere(finishId: string, child: string) {
+    const { db } = this.writer()
+    const seq = (db.query("SELECT seq FROM ledger WHERE id=?").get(finishId) as { seq: number }).seq
+    db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'reported-child',NULL,?,?,'direct',NULL,NULL)").run(seq, this.ev(child).fp, KEY_ID)
+  }
+
   /** The fingerprint the real capture computes for this Session's own native read: what a mark of that Session carries. */
   ev(id: string): NonNullable<Evidence> {
     const row = this.rows.get(id)!
@@ -242,6 +277,7 @@ export class World {
   }
   close() {
     this.abort.abort()
+    try { this.second?.db.close(true) } catch { /* already closed */ }
     try { this.db.close(true) } catch { /* already retired */ }
     rmSync(this.dir, { recursive: true, force: true })
   }

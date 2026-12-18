@@ -5,6 +5,7 @@ import type { TimelinePage } from "../src/session-timeline-owner.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
 import { HOST_PROFILES } from "../src/host-version.js"
 import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
+import type { RetirableSQL } from "../src/store.js"
 import { KEY_ID, X, World, ms, pad } from "./helpers/timeline-owner-world.js"
 
 // The retained parent Timeline OWNER (`src/session-timeline-owner.ts`) over the real Store with its real marks, the real registry, the real roots-source
@@ -276,6 +277,9 @@ const CELLS: Cell[] = [
   { name: "a longer tag with no name", host: "2.6.1", rejects: { _tag: `${TAG_261}X`, sessionID: X }, absent: false },
   { name: "a name that is not the tag", host: "2.6.1", rejects: notFound(TAG_261, { name: "Error" }), absent: false },
   { name: "an Error with the default name", host: "2.6.1", rejects: Object.assign(new Error("gone"), { _tag: TAG_261, sessionID: X }), absent: false },
+  { name: "an explicit name: undefined (present, so it must be the tag)", host: "2.6.1", rejects: { _tag: TAG_261, name: undefined, sessionID: X }, absent: false },
+  { name: "an explicit name: undefined on 2.5.1", host: "2.5.1", rejects: { _tag: TAG_251, name: undefined, sessionID: X }, absent: false },
+  { name: "a name: null", host: "2.6.1", rejects: { _tag: TAG_261, name: null, sessionID: X }, absent: false },
   { name: "the name alone, no _tag", host: "2.6.1", rejects: { name: TAG_261, sessionID: X }, absent: false },
   { name: "a tag that only contains the tag", host: "2.6.1", rejects: notFound(`${TAG_261}X`), absent: false },
   { name: "a message that says not found", host: "2.6.1", rejects: new Error("Session not found"), absent: false },
@@ -426,6 +430,170 @@ describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates ar
     expect(JSON.stringify(pages[0])).not.toContain("Written after the boundary")
     const later = await w.walk(hx)
     expect(JSON.stringify(later)).toContain("Written after the boundary")
+  })
+})
+
+// ---- L0 is ONE real Store read transaction -----------------------------------------------------------------------------------------------
+
+/** What a statement of the Store connection does is chosen per test: COMMIT, ROLLBACK, the owner snapshot's RELEASE and ROLLBACK TO, and what `inTransaction` says. */
+type Fault = { commit: boolean; rollback: "ok" | "throw" | "ends-then-throw"; release: number; rollbackTo: number; retired: number; statements: string[] }
+const faulty = (fault: Fault) => (raw: RetirableSQL): RetirableSQL => ({
+  retire: () => { fault.retired++; raw.retire() },
+  get inTransaction(): boolean { return raw.inTransaction as boolean },
+  exec: sql => {
+    fault.statements.push(sql)
+    if (sql === "COMMIT" && fault.commit) throw new Error("CANARY /home/secret ses_leak")
+    if (sql === "ROLLBACK" && fault.rollback === "throw") throw new Error("CANARY /home/secret ses_leak")
+    if (sql === "ROLLBACK" && fault.rollback === "ends-then-throw") { raw.exec("ROLLBACK"); throw new Error("CANARY /home/secret ses_leak") }
+    // The next `n` such statements fail: the scan of L0 is the first owner snapshot of the answer, so later snapshots (the final release) run normally.
+    if (sql === "RELEASE loom_owner_read" && fault.release > 0) { fault.release--; throw new Error("CANARY /home/secret ses_leak") }
+    if (sql.startsWith("ROLLBACK TO loom_owner_read") && fault.rollbackTo > 0) { fault.rollbackTo--; throw new Error("CANARY /home/secret ses_leak") }
+    return raw.exec(sql)
+  },
+  prepare: sql => raw.prepare(sql),
+})
+const noFault = (): Fault => ({ commit: false, rollback: "ok", release: 0, rollbackTo: 0, retired: 0, statements: [] })
+
+describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE real SQLite read transaction, confirmed closed before the first await", () => {
+  /** X with an earlier call to child a whose finish has NO reported-child mark: not a candidate in the snapshot. */
+  function unmarkedCall(w: World) {
+    w.session("ses_a", X, ms(10.5), "Run tests")
+    const { finished } = w.call(10, "one", "ses_a", null)
+    for (let i = 0; i < 55; i++) w.claim(100 + i, `Claim ${i}`)
+    return { finished, hx: w.issue(X) }
+  }
+
+  test("the candidate scan runs inside the connection's transaction, and the connection is free again at the first await", async () => {
+    const w = open(), hx = paged(w)
+    await w.page(hx)
+    expect(w.l0InTransaction).toBe(true)
+    expect(w.openAtAwait.length).toBeGreaterThan(0)
+    expect(w.openAtAwait.every(open => open === false)).toBe(true)
+    expect(w.raw.inTransaction).toBe(false)
+  })
+
+  test("a second WAL writer commits a reported-child mark BETWEEN the boundary read and the scan: the snapshot does not see it, so the finish is no candidate; the next answer's snapshot does", async () => {
+    const w = open(), { finished, hx } = unmarkedCall(w)
+    let visible: { inside: number; elsewhere: number } | undefined
+    const count = (db: { query(sql: string): { get(): unknown } }) => (db.query("SELECT COUNT(*) AS n FROM session_lifetime_mark WHERE role='reported-child'").get() as { n: number }).n
+    w.hooks.l0 = () => {
+      w.hooks.l0 = undefined
+      w.markElsewhere(finished.id, "ses_a")
+      visible = { inside: count(w.db), elsewhere: count(w.writer().db) }
+    }
+    const body = await w.page(hx)
+    // The writer really committed, on another connection, and this connection's open snapshot really does not see it.
+    expect(visible).toEqual({ inside: 0, elsewhere: 1 })
+    expect(w.calls.batches).toEqual([])
+    expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
+    const next = await w.page(hx)
+    expect(w.calls.batches).toEqual([1])
+    expect(idOf(w, dispatchOf(next).reported_recipient!.handle)).toBe("ses_a")
+  })
+
+  test("a row a second writer commits between the boundary read and the scan, early enough to sort WITHIN the first page, is not in this answer's first page; the next answer's first page has it", async () => {
+    const w = open(), { hx } = unmarkedCall(w)
+    w.hooks.l0 = () => { w.hooks.l0 = undefined; w.writeClaimElsewhere(50, "Late row that sorts early") }
+    const first = await w.page(hx)
+    expect(JSON.stringify(first)).not.toContain("Late row that sorts early")
+    // It would sort inside the first page: the next answer, whose own boundary is after it, shows it there.
+    const next = await w.page(hx)
+    expect(JSON.stringify(next)).toContain("Late row that sorts early")
+    expect(next.occurrences.length).toBe(first.occurrences.length)
+  })
+
+  test("a transaction somebody else owns is never joined, committed or rolled back: no host read is made, the owner's rule is answered, and the foreign transaction is still open", async () => {
+    const w = open(), hx = paged(w)
+    w.raw.exec("BEGIN")
+    w.raw.exec("CREATE TEMP TABLE foreign_marker(x)")
+    const before = w.calls.get.length
+    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect([w.calls.get.length, w.calls.list.length, w.calls.batches.length, w.calls.issued.length]).toEqual([before, 0, 0, 0])
+    expect(w.raw.inTransaction).toBe(true)
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM foreign_marker").get()).toEqual({ n: 0 }) // the transaction's own work is intact
+    w.raw.exec("ROLLBACK")
+    expect(w.bridge.retired()).toBe(false)
+    expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE]) // one fixed report of the refused snapshot, and nothing else
+    expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("a COMMIT that fails whose rollback confirms the end is refused before any await and retires nothing; the next answer is a page", async () => {
+    const fault = noFault(), w = new World({ adapter: faulty(fault) }); worlds.push(w)
+    const hx = paged(w)
+    Object.assign(fault, { commit: true })
+    w.calls.get.length = 0
+    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    expect([w.calls.get.length, w.calls.list.length, w.calls.batches.length]).toEqual([0, 0, 0])
+    expect([fault.retired, w.bridge.retired(), w.raw.inTransaction]).toEqual([0, false, false])
+    expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE])
+    Object.assign(fault, { commit: false })
+    expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("a COMMIT and a ROLLBACK that both fail, or a rollback that ends and then throws: the first is contained (retired once, latched) and the second confirmed; neither awaits anything", async () => {
+    for (const rollback of ["throw", "ends-then-throw"] as const) {
+      const fault = noFault(), w = new World({ adapter: faulty(fault) }); worlds.push(w)
+      const hx = paged(w)
+      Object.assign(fault, { commit: true, rollback })
+      w.calls.get.length = 0
+      const answer = await w.ask(hx)
+      expect(answer.status === "page" || answer.status === "changed", rollback).toBe(false)
+      expect([w.calls.get.length, w.calls.list.length, w.calls.batches.length], rollback).toEqual([0, 0, 0])
+      expect([fault.retired, w.bridge.retired()], rollback).toEqual(rollback === "throw" ? [1, true] : [0, false])
+      expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
+      if (rollback === "throw") {
+        // Latched for good: every later answer fails closed with nothing awaited, and the shared connection says so itself.
+        const later = await w.ask(hx)
+        expect(later.status === "page").toBe(false)
+        expect(w.calls.get.length).toBe(0)
+        expect(() => w.raw.exec("SELECT 1")).toThrow()
+      }
+    }
+  })
+
+  test("a failed RELEASE and a failed ROLLBACK TO inside the candidate scan are swallowed by the snapshot helper, but the transaction is confirmed closed before the first await: no candidate, nothing retired, X's own admission still decides", async () => {
+    const fault = noFault(), w = new World({ adapter: faulty(fault) }); worlds.push(w)
+    const { hx } = unmarkedCall(w)
+    w.session("ses_a2", X, ms(11), "Other")
+    Object.assign(fault, { release: 1, rollbackTo: 1 })
+    w.hooks.l0 = () => { w.hooks.l0 = undefined }
+    w.openAtAwait.length = 0
+    const answer = await w.ask(hx)
+    expect(fault.statements).toContain("RELEASE loom_owner_read")
+    expect(fault.statements.some(sql => sql.startsWith("ROLLBACK TO loom_owner_read"))).toBe(true)
+    expect(w.openAtAwait.length).toBeGreaterThan(0)
+    expect(w.openAtAwait.every(open => open === false)).toBe(true)
+    expect([fault.retired, w.bridge.retired(), w.raw.inTransaction]).toEqual([0, false, false])
+    expect(w.calls.batches).toEqual([]) // the scan failed: no candidate exists to ask about
+    expect(answer.status).not.toBe("changed")
+    expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
+    // X's refusal still outranks that failure.
+    w.hidden.add(X)
+    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
+    w.hidden.delete(X)
+    expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("a tracked answer's first transaction is L0's (the scan nested inside it), then the issuance's: two transactions; an O3 continuation takes only the issuance's", async () => {
+    const w = open(), hx = paged(w)
+    const statements: string[] = []
+    const exec = w.raw.exec.bind(w.raw)
+    ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
+    try {
+      await w.owner.page({ handle: hx, instanceContinuation: true })
+      expect(statements).toEqual(["BEGIN", "COMMIT"])
+      statements.length = 0
+      await w.page(hx)
+      // L0: BEGIN, the scan's own (nested) savepoints, all released, then COMMIT; only then the issuance's BEGIN.
+      const firstCommit = statements.indexOf("COMMIT"), secondBegin = statements.indexOf("BEGIN", 1)
+      const inside = statements.slice(1, firstCommit)
+      expect(statements[0]).toBe("BEGIN")
+      expect(inside.length).toBeGreaterThan(0)
+      expect(inside.every(sql => sql === "SAVEPOINT loom_owner_read" || sql === "RELEASE loom_owner_read")).toBe(true)
+      expect(inside.filter(sql => sql.startsWith("SAVEPOINT")).length).toBe(inside.filter(sql => sql.startsWith("RELEASE")).length)
+      expect(secondBegin).toBeGreaterThan(firstCommit)
+      expect(statements.filter(sql => sql === "BEGIN").length).toBe(2)
+    } finally { (w.raw as { exec: (sql: string) => void }).exec = exec }
   })
 })
 

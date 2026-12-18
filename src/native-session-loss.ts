@@ -30,7 +30,8 @@ export function isEstablishedSessionLoss(error: unknown, sessionID: string, host
   try {
     if (typeof error !== "object" || error === null) return false
     const fields = error as Record<string, unknown>
-    return fields._tag === tag && (fields.name === undefined || fields.name === tag) && typeof fields.sessionID === "string" && fields.sessionID === sessionID
+    // "name, if present": a `name` property that is there at all, an explicit `undefined` and an inherited `Error` name included, must be the tag.
+    return fields._tag === tag && (!("name" in fields) || fields.name === tag) && typeof fields.sessionID === "string" && fields.sessionID === sessionID
   } catch {
     return false
   }

@@ -22,7 +22,12 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  * What it owns, and nothing else: the ONE answer of a Timeline request. It sequences the reads the projection needs, issues every handle that
  * answer names in ONE registry issuance, gives the projection that issuance's own evidence, and returns what the projection returned.
  *
- *   1. The ledger boundary b is the hPre of X's own observation, taken in the same synchronous step that starts X's admission read (ARS-023 B2 step 1).
+ *   1. L0, ONE real Store read transaction before any await: `source.decide`'s own transaction, whose first read fixes the snapshot and gives the
+ *      ledger boundary b (its hPost), and inside which the projection's base read `sessionTimelineCandidates` selects the provisional candidates at
+ *      that b. It is confirmed closed, or the shared connection is contained by the Store owner (ADR-014 F3a), before this module can yield; a
+ *      foreign or unconfirmed transaction, a latched bridge or a failed selection ends the answer there, with nothing awaited. X's own observation
+ *      (`registry.observe()`, hPre) is taken right after, so b <= hPre. `history` MUST be the Store whose connection the bridge reads: that is what
+ *      puts the selection inside the bridge's transaction (a test proves it with a second writer).
  *   2. N_X. X's native `get`, the path check and ONE placement snapshot (`source.snapshot`).
  *   3. N_F. ONE unpaged native family read (`inventory.family`, with its own observation), then the children in placement snapshots of at most
  *      `SNAPSHOT_IDS` records each, each acquired after every native read of it. A family of one read is never several reads of one family: a failed
@@ -32,8 +37,8 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      projection's `FamilyMember.handle`, its `child` evidence and its `subject` are all taken from THIS issuance, in the synchronous step that
  *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints.
  *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `DISPATCH_BATCH_SIZE` candidates, asked about
- *      exactly the candidates the projection's own base read L0 selected at b (`sessionTimelineCandidates`). L0 is taken in the SAME synchronous turn
- *      as b, before the first await (step 1), so no later change can add a candidate; the final release revalidates every pair. One failed batch fails
+ *      exactly the candidates L0 selected (step 1): that selection is never read again, so no later change can add a candidate, and the final
+ *      release revalidates every pair. One failed batch fails
  *      the lookups whole; no batch is retried, and nothing claims that two batches agree. No Store transaction is open across any await.
  *   6. L_f and the release: ONE synchronous `sessionRetainedTimeline` call, with the registry's `current` as the generation guard evaluated in that
  *      call's own turn. The projection decides eligibility, classification, the recipient lifetime, notes, order and the release table of ARS-024
@@ -233,16 +238,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined): Promise<TimelineAnswer> {
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
-    // The boundary b is X's own hPre: taken before the asynchronous admission read, in the same synchronous step as the observation (ARS-023 B2 step 1).
-    let observation: Observation | undefined
-    try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
-    const boundary = observation?.hPre ?? 0
-    // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates are frozen TOGETHER, in this one synchronous turn, before any asynchronous read.
-    // No Store transaction is held across an await: the selection is one short read that closes here. What the answer later learns can only revoke
-    // (a candidate with no exact host result is unbound), and the projection revalidates every pair at the final release.
-    const wantsRecipients = tracking && observation !== undefined && scope !== "instance"
-      && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
-    const base: BaseSelection | undefined = wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary, tracking: true }) : undefined
+    const wantsRecipients = tracking && scope !== "instance" && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
+    let boundary = 0
     const generations = { callerCurrent: () => registry.current(handle), handleCurrent: (other: string) => registry.current(other) }
 
     /** The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released. */
@@ -257,6 +254,22 @@ export function createRetainedTimelineOwner(deps: Readonly<{
       return history.sessionRetainedTimeline(input)
     }
 
+    // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates come from ONE real Store read transaction, taken here before any await. It is the
+    // bridge's own `decide` transaction: its first read fixes the snapshot and gives b (hPost), the candidates are selected inside it at that b, and it is
+    // closed and CONFIRMED closed (or the shared connection is contained, ADR-014 F3a) before this function can yield. A connection that is busy with
+    // someone else's transaction, a latched bridge, an unclosable snapshot or a failed selection stops the answer here: nothing is awaited from it.
+    // What the answer learns later can only revoke (a candidate with no exact host result is unbound) and the projection revalidates every pair at L_f.
+    let base: BaseSelection | undefined
+    if (scope !== "instance") {
+      try {
+        const l0 = source.decide(({ hPost }) => ({ hPost, base: wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary: hPost, tracking: true }) : undefined }))
+        boundary = l0.hPost
+        base = l0.base
+      } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
+    }
+    // X's own observation (hPre) follows b, so b <= hPre: the registry's mark window covers at least every row the page can show. Still before X's native read.
+    let observation: Observation | undefined
+    try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
     if (observation === undefined) return stopped({ status: "failed" })
     const x = await admitX(id)
     if (x.kind !== "admitted") return stopped({ status: x.kind === "refused" ? "lost" : "failed" })
