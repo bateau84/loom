@@ -132,7 +132,12 @@ describe("dispatch-recipient-lookup: statements and surface (always run)", () =>
     const importing = files.filter(file => /dispatch-recipient-lookup/.test(readFileSync(root + file, "utf8"))).sort()
     expect(importing).toEqual(["src/placement-reader.ts"])
     // The reader's `readRecipients` is the one use, and no module outside the reader calls it (the consumer, the plugin and the routes use only `read`).
-    expect(files.filter(file => /readRecipients|readReportedRecipients/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-reader.ts"])
+    const code = (file: string) => readFileSync(root + file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
+    expect(files.filter(file => /readReportedRecipients/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-reader.ts"])
+    // The retained Timeline owner is handed the operation as `source.recipients`; its one code mention is the type-level derivation of the candidate shape from the reader's operation, never a call.
+    expect(files.filter(file => /\breadRecipients\b/.test(code(file))).sort()).toEqual(["src/placement-reader.ts", "src/session-timeline-owner.ts"])
+    expect(code("src/session-timeline-owner.ts").match(/\breadRecipients\b[^\n]*/g)).toEqual(['readRecipients"]>[1][number]'])
+    expect(files.filter(file => /\breadRecipients\s*\(|\.readRecipients\b/.test(code(file))).sort()).toEqual(["src/placement-reader.ts"])
     expect(JSON.parse(readFileSync(root + "package.json", "utf8")).exports).toEqual({ ".": "./server.ts", "./server": "./server.ts" })
   })
 })

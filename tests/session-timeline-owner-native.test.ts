@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import type { TimelinePage } from "../src/session-timeline-owner.js"
+import type { TimelinePage, TimelineSource } from "../src/session-timeline-owner.js"
+import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "../src/dispatch-recipient-lookup.js"
+import { SNAPSHOT_IDS } from "../src/placement-admission.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
 import { HOST_PROFILES } from "../src/host-version.js"
 import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
@@ -736,6 +738,20 @@ describe("the reported recipients: independent host batches over the candidates 
     expect(pages.every(p => p.family === "links")).toBe(true)
   })
 
+  test("the owner imports neither the private lookup nor its batch size, and still batches by the lookup's own limit with the lookup's own candidate shape", async () => {
+    expect(SNAPSHOT_IDS).toBe(DISPATCH_BATCH_SIZE)
+    // The candidate the owner hands `source.recipients` is the lookup's `DispatchCandidate`, derived from the reader's operation: the same type in both directions (the typecheck is the proof).
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    const sameShape: Same<Parameters<TimelineSource["recipients"]>[1], readonly DispatchCandidate[]> = true
+    expect(sameShape).toBe(true)
+    // Exactly one full batch is ONE snapshot of 50, not 50 and an empty one; 51 above is 50 and 1.
+    const w = open()
+    w.children(X, 50, i => ms(1000 + i))
+    for (let i = 0; i < 50; i++) w.call(1 + 2 * i, `n${pad(i)}`, `ses_k${pad(i)}`)
+    const pages = await w.walk(w.issue(X))
+    expect(w.calls.batches).toEqual(pages.map(() => 50))
+  })
+
   test("repeated calls with identical text keep their own destinations, and a child reported by two calls binds both; the unbound call's child keeps its note", async () => {
     const w = open()
     w.session("ses_a", X, ms(10.5), "A"); w.session("ses_b", X, ms(20.5), "B"); w.session("ses_d", X, ms(40.5), "D")
@@ -974,9 +990,13 @@ describe("no second eligibility, classification or fallback implementation", () 
     const root = join(import.meta.dir, "..")
     const text = readFileSync(join(root, "src", "session-timeline-owner.ts"), "utf8")
     const imported = [...text.matchAll(/from "\.\/([a-z-]+)\.js"/g)].map(m => m[1]).sort()
-    expect(imported).toEqual(["dispatch-recipient", "dispatch-recipient-lookup", "engineering-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
+    // The private reported-recipient lookup is not among them: the reader alone imports it (ARS-023 D18). The owner names the shared reader's TYPES only and takes the batch limit from the pure `SNAPSHOT_IDS`.
+    expect(imported).toEqual(["dispatch-recipient", "engineering-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
       "session-catalog", "session-journal", "session-registry", "session-roots-catalog"])
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
+    expect(code.match(/^import .* from "\.\/placement-reader\.js"$/gm)).toEqual(['import type { RecipientsResult, SharedReader } from "./placement-reader.js"']) // type-only: no binder, no reader value
+    expect(code.match(/^import .* from "\.\/placement-admission\.js"$/gm)).toEqual(['import { SNAPSHOT_IDS } from "./placement-admission.js"'])
+    expect(code).not.toMatch(/dispatch-recipient-lookup|DISPATCH_BATCH_SIZE|readReportedRecipients|bindPlacementReader|placement-qualification/)
     expect(code).not.toMatch(/session_lifetime_mark|\.retire\(|createHmac|classifyFresh|classifyRecipientLifetime|session-witness|JournalRule|O3 body/)
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
     expect(sources.filter(file => /from "\.\/session-timeline-owner\.js"/.test(readFileSync(file, "utf8")))).toEqual([])

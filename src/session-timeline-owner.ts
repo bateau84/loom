@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto"
-import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "./dispatch-recipient-lookup.js"
 import type { DispatchPosition, FamilyMember, LookupRead, LookupResult } from "./dispatch-recipient.js"
 import type { EngineeringHistory } from "./engineering-history.js"
 import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
-import type { RecipientsResult } from "./placement-reader.js"
+import type { RecipientsResult, SharedReader } from "./placement-reader.js"
 import { releasedTitle, type EntryHandles, type SessionIdentity } from "./session-catalog.js"
 import { JOURNAL_CONTINUATION_BOUND, JOURNAL_PAGE_LIMIT } from "./session-journal.js"
 import type { AdmittedRead, AnswerOutcome, Evidence, Observation, SessionRegistry } from "./session-registry.js"
@@ -36,7 +35,7 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      registry's own decision). This is what makes the caller's and the children's admissions one answer (ARS-024 section 9; D27 R7): the
  *      projection's `FamilyMember.handle`, its `child` evidence and its `subject` are all taken from THIS issuance, in the synchronous step that
  *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints.
- *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `DISPATCH_BATCH_SIZE` candidates, asked about
+ *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `RECIPIENT_BATCH_LIMIT` candidates, asked about
  *      exactly the candidates L0 selected (step 1): that selection is never read again, so no later change can add a candidate, and the final
  *      release revalidates every pair. One failed batch fails
  *      the lookups whole; no batch is retried, and nothing claims that two batches agree. No Store transaction is open across any await.
@@ -85,7 +84,19 @@ type TimelineSubject = NonNullable<TimelineInput["subject"]>
 type FingerprintKey = TimelineInput["fingerprints"]
 type FamilyReads = TimelineInput["reads"]["family"]
 
-/** `source.recipients` is one ARS-023 N_B snapshot: `SharedReader.readRecipients` (`src/placement-reader.ts`), 1 to `DISPATCH_BATCH_SIZE` candidates. */
+/**
+ * One reported-recipient candidate as the shared reader takes it. It is derived from the reader's own operation (a type-only use of the reader): the private
+ * lookup that defines it is imported by the reader alone (ARS-023 D18), so this module cannot name it.
+ */
+type DispatchCandidate = Parameters<SharedReader["readRecipients"]>[1][number]
+
+/**
+ * The most candidates one N_B snapshot holds: the pure `SNAPSHOT_IDS`, which equals the private lookup's batch size (a test pins the two equal, and that 51
+ * candidates go as 50 and 1). This module imports no private lookup for it.
+ */
+const RECIPIENT_BATCH_LIMIT = SNAPSHOT_IDS
+
+/** `source.recipients` is one ARS-023 N_B snapshot: `SharedReader.readRecipients` (`src/placement-reader.ts`), 1 to `RECIPIENT_BATCH_LIMIT` candidates. */
 export type TimelineSource = Pick<RootsSource, "snapshot" | "decide"> & Readonly<{
   recipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult
 }>
@@ -221,10 +232,10 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     const candidates = base
     if (candidates.status !== "available") return { status: "failed" }
     const results: LookupResult[] = []
-    for (let at = 0; at < candidates.candidates.length; at += DISPATCH_BATCH_SIZE) {
+    for (let at = 0; at < candidates.candidates.length; at += RECIPIENT_BATCH_LIMIT) {
       // Each batch is one synchronous turn, and the owner yields between them.
       if (at > 0) { await Promise.resolve(); signal.throwIfAborted() }
-      const batch = candidates.candidates.slice(at, at + DISPATCH_BATCH_SIZE)
+      const batch = candidates.candidates.slice(at, at + RECIPIENT_BATCH_LIMIT)
       let read: RecipientsResult
       try { read = source.recipients(id, batch.map(identity => ({ messageID: identity.messageId, callID: identity.callId, status: identity.status }))) } catch { diagnose(); return { status: "failed" } }
       // A mandatory failure (the reader's own latch) and an optional dispatch failure are the same failed batch: nothing is released from it.

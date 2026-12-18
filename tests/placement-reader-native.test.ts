@@ -1222,10 +1222,15 @@ describe("static constraints on the module", () => {
     const importing = (module: string) => files.filter(file => new RegExp(`from\\s+"[^"]*${module}(\\.js)?"`).test(readFileSync(root + file, "utf8"))).sort()
     expect(importing("placement-qualification")).toEqual([])
     // The dashboard's placement module is the one production importer, and only of `bindPlacementReader` (its own static test pins that).
-    // The Session roots source bridge names the reader's TYPES only: it is handed a bound reader and has no way to bind one.
-    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/roots-source-bridge.ts"])
-    expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8")).toMatch(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/m)
-    expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
+    // The Session roots source bridge and the retained Timeline owner name the reader's TYPES only: each is handed a bound reader (or the result of one of its operations) and has no way to bind one.
+    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"])
+    const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
+    for (const file of ["src/roots-source-bridge.ts", "src/session-timeline-owner.ts"]) {
+      const body = withoutComments(readFileSync(root + file, "utf8"))
+      // Exactly one statement, a `import type { ... }`, and no other mention of the module: not a value import (also `import { type X }`, which still loads it), `export ... from`, side-effect, dynamic or `require` form.
+      expect(body.match(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/gm), file).toHaveLength(1)
+      expect(body.match(/placement-reader/g), file).toHaveLength(1)
+    }
     expect(files.filter(file => /bindPlacementReaderOnHost/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-qualification.ts", "src/placement-reader.ts"])
     expect(bindPlacementReader.length).toBe(1)
     expect(code).not.toMatch(/placement-qualification|injectPlacementFault|PlacementFault/)
