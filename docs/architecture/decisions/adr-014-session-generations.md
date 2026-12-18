@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-014 — Best-effort Session lifetime attribution with private keyed fingerprints per role and occurrence
-description: "Realizes BR-013, BR-010 (reported recipient, amended), BR-012 (attribution) and OC-003's private fingerprint exception at ed95113b, with the BR owner's X1–X3 resolutions and critic follow-up fb647e69. Where ADR-011's reader is bound, Loom keeps a keyed private fingerprint of slug and creation time per record role, read only for Sessions admitted independently inside the same native snapshot at the event, never by a later or arbitrary lookup. Records are never dropped. Normal selection and recording are preserved; only a comparable, different focus mark and author fingerprint for that particular selection block inheriting it, decided before ordinary validation; focus triggers remove stale marks from any writer; missing tracking preserves scoped citations and a valid reselection works. Readers classify attributions as matched, different or unestablished from a ledger-only direct history with the current fingerprint kept separate. Historical Action and Plan navigation stays qualified and is never a new tie. Live mismatches invalidate associations until restart. Session tokens are stateless, the same for one lifetime between detected changes, and sealed with the existing entry-handle construction (68–270 characters, no capacity cutoff); O2 and O3 keep only independently eligible historical items, with change points per evidence basis that are necessary but never proof; no total order is invented. Token strength classes are fixed per lifetime and instance. The F1 candidate dedc9ccf is reconciled with three named corrections. Family edges never depend on dispatch. The fingerprint read is advisory and keeps ADR-011's latches."
+description: "Realizes BR-013, BR-010 (reported recipient, amended), BR-012 (attribution) and OC-003's private fingerprint exception at ed95113b, with the BR owner's X1–X3 resolutions and critic follow-up fb647e69. Where ADR-011's reader is bound, Loom keeps a keyed private fingerprint of slug and creation time per record role, read only for Sessions admitted independently inside the same native snapshot at the event, never by a later or arbitrary lookup. Records are never dropped. Normal selection and recording are preserved; only a comparable, different focus mark and author fingerprint for that particular selection block inheriting it, decided before ordinary validation; focus triggers remove stale marks from any writer; missing tracking preserves scoped citations and a valid reselection works. Readers classify attributions as matched, different or unestablished from a ledger-only direct history with the current fingerprint kept separate. Historical Action and Plan navigation stays qualified and is never a new tie. Live mismatches invalidate associations until restart. Session handles and evidence are stateless and sealed with the existing entry-handle construction (66–226 and 67–110 characters, no capacity cutoff); O2 and O3 keep only independently eligible historical items, with change points per evidence basis that are necessary but never proof; no total order is invented. A Session handle carries only the live generation, the creation-time tag and the ID, so it is stable between detected live changes; optional strength travels as separate evidence, and an optional miss never weakens a handle. O2 and O3 apply per-item lower and upper bounds, from marks and live generations, so a matched item after an intervening lifetime is not transferred. F1 increments dedc9ccf and 6fb52eeb are reconciled with named corrections; F3a author, selection and key writes are isolated from handle resolution. Family edges never depend on dispatch. The fingerprint read is advisory and keeps ADR-011's latches."
 tags: [architecture, history, identity, sessions, store, dashboard, dispatch]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -18,6 +18,10 @@ citations and the O2 boundary (same session, against `d849614`) are applied
 in rule 3.3 and section 5. The critic's follow-up on `d849614` (QA
 `1cf29c30`, concerns `f42b854d` and `b1750ffb`) is folded in, and the F1
 pure candidate `dedc9ccf` is reconciled ("F1 candidate reconciliation").
+Critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`) is folded
+in, with the ruling on F1 increment `6fb52eeb` and ARS-023 `6269c6e`'s
+interfaces N1–N4 (findings in section 10, "Critic follow-up `b09ab709`";
+N1–N4 in section 7).
 Only the bounded F1 and F2 inputs in
 "Implementation slices" may proceed. Everything else is held
 until this amendment is reviewed. Not implemented, installed or activated.
@@ -62,6 +66,12 @@ whole interface between the two. This document does not edit that branch.
    Fingerprints never admit or widen anything. The fingerprint statement
    runs inside ADR-011's snapshot under ADR-011's latches, and its
    non-latching failures never change a placement result.
+6. **Stable handles, optional evidence, bounded tokens** (sections 4 and 6).
+   A Session handle holds only the live generation, the creation-time tag
+   and the ID, so an optional miss never changes or weakens it. Strength
+   travels as separate evidence. O2 and O3 serve an item under a token only
+   inside that lifetime's lower and upper bounds; a matched item after an
+   intervening lifetime is excluded, never transferred.
 
 ## Satisfies
 
@@ -98,7 +108,7 @@ capability, no fingerprint exists anywhere in that process.
 **Coverage.** Plugin `Session.Info` has no `slug` at either pinned build
 (`packages/schema/src/session.ts:32–47` at `d98c6c18` and `a16cfc23`). So
 only processes with a bound ADR-011 reader, which today means launch form P1,
-can write direct marks or carry slug tags in tokens (limit L2).
+can write direct marks or issue evidence with slug tags (limit L2).
 
 ## 1. Fingerprint, keys and lifecycle
 
@@ -181,8 +191,8 @@ construction, no AES-SIV, no new dependency.
   Lifetime tags and tokens use only the instance keys, so they are
   unaffected. This is an optional failure.
 - **Decided once.** Whether K is loaded is decided when the reader binding
-  settles, before the first token is issued, and never changes within the
-  instance. So tokens stay stable from the first read to restart.
+  settles, before the first handle is issued, and never changes within the
+  instance. Handles never depend on it (section 6).
 - **Readers** take K from that in-memory copy and **never create** it.
   Processes without the capability never read K.
 - **Loss or replacement.** If K is lost or replaced, older marks carry
@@ -214,6 +224,7 @@ and no `learning.*` store changes.
 | `fp`, `key_id` | The fingerprint and the key that made it |
 | `kind` | `direct` or `copied` |
 | `basis` | Ledger `author` marks only: `explicit` (the call named `action_id`), `implicit` (the saved selection was applied) or `none` (no Action). Written in the same savepoint as the author mark, so a record has both or neither. Null elsewhere (`30fb03e9`: a missing selection mark alone cannot tell explicit from implicit) |
+| `ledger_hw` | Plan author marks and focus marks only: the Store's highest ledger `seq` read in the same write transaction. Store writes are serialized and `seq` is `AUTOINCREMENT`, so it places the save exactly against ledger rows (section 4, "Bounds"). It is an ordering number, not fingerprint data |
 | Focus invalidation | No column. Triggers on `focus` delete the Session's focus mark on every insert, update or delete of its focus row, by any writer (rule 3.3) |
 
 The primary key is (`subject`, `subject_id`, `role`).
@@ -231,7 +242,7 @@ The primary key is (`subject`, `subject_id`, `role`).
 | Delivery, task report or other record referencing an earlier record | direct (the actor) | copied from that earlier record | — |
 | A Session ID supplied in tool input or metadata, with no earlier record | direct (the actor) | **none**: no arbitrary-ID read | — |
 | Explicit selection (`focus` write) | direct (the selecting Session) | — | — |
-| Plan revision (`plans.saved_by`) | direct (the saving Session) | — | — |
+| Plan revision (`plans.saved_by`) | direct (the saving Session), with `ledger_hw` | — | — |
 | System bindings and annotations | direct, only if the host supplies the actor Session; otherwise none | copied, or none | — |
 | `subagent` finish | as for any finish | — | — plus `reported-child`, section 7 |
 
@@ -315,7 +326,7 @@ the host's at the hook.
      Store already uses triggers this way
      (`src/semantic-reader.ts:29–31`). A current writer upserts the focus
      row (the trigger removes the old mark) and then inserts the new direct
-     mark in a nested savepoint, in the same transaction. Clearing the
+     mark, with `ledger_hw`, in a nested savepoint, in the same transaction. Clearing the
      selection leaves no mark. So the focus mark, when present, always
      describes the **current** selection write. No content digest and no
      ledger high-water is needed. F3 verifies that the older supported
@@ -333,7 +344,7 @@ the host's at the hook.
 
      **Nothing else blocks:** no M (including after an older writer's
      focus write); no author fingerprint; incomparable keys; a conflict or
-     recurrence; a live mismatch; and the stored history. Ledger order is
+     recurrence; a live generation; and the stored history. Ledger order is
      **not** used, because a focus write has no ledger `seq` and its order
      against direct history cannot be established without guessing
      (`b1750ffb`). In those cases the selection applies and its tie is
@@ -372,7 +383,7 @@ the host's at the hook.
 either:
 - a Session's current fingerprint, computed in the answer's snapshot for an
   admitted Session (section 6, coherence);
-- a token's lifetime: its O2 match tag (section 6).
+- a token's lifetime: the O2 match tag in its evidence (section 6).
 
 **Direct history of an ID** (`13a45bcb`, `f42b854d`). The input is the
 **direct author marks on ledger records** naming that ID. Focus, Plan,
@@ -414,73 +425,139 @@ history has an entry; an empty history is never a mismatch.
 | --- | --- |
 | Missing, incomparable, or T has no fingerprint | unestablished |
 | Comparable and unequal | **different** |
-| Comparable and equal, no conflict and no live mismatch for the ID | matched |
-| Comparable and equal, but the ID has a conflict or a live mismatch | unestablished: the evidence overrides the match |
+| Comparable and equal, no conflict, and no equal-tag live generations for the ID | matched |
+| Comparable and equal, but the ID has a conflict or equal-tag live generations | unestablished: the evidence overrides the match |
 
 Copied marks never enter the direct history, so a delayed copy cannot
 imitate a recurrence. A direct mark that commits late can create a false
 conflict. That only downgrades matches to unestablished, which errs toward
 qualification.
 
-**Live mismatch (BR owner, X1).** Mismatches seen only by readers are never
-persisted, because there is no fifth persistent role. Each owner instance
-keeps, **in memory only**, the Session IDs for which it has observed two
-**comparable** lifetimes that differ, with those lifetimes and the ledger
-high-water `seq` at detection (`detectedAtSeq`). Comparable means: the
-creation-time tags differ, or both slug tags exist and differ, or the
-current fingerprint differs from `last` under the same key. Sources:
-- a token resolved against a different current lifetime;
-- a witness binding that differs from the current lifetime;
-- an answer whose current fingerprint differs from `last`.
+**Live generations (BR owner, X1; `464d24ea`, `82f14f97`).** Nothing here
+is persisted, and there is no fifth persistent role. An owner instance
+starts a record for an ID only when it has observed, at two different
+times, two different **current** lifetimes of that ID:
+- a token, issued while its lifetime was current, resolved against a
+  different current lifetime;
+- a witness binding, captured as current at its event, that differs from
+  the current lifetime.
 
-The set grows only on detection, never per visit, and has no cutoff. Until
-restart, for an ID in the set:
-- every **match** is downgraded to unestablished;
-- tokens and witness bindings of a superseded lifetime stop resolving;
-- unestablished items after `detectedAtSeq` are withheld from O2 and O3
-  (section 5);
-- it never blocks a selection by itself (rule 3.3).
+"Different" means `tag_t` differs, or both have `tag_s` and they differ.
 
-A stale response can therefore never restore the association. **After
-restart** the set is empty, and evidence that existed only there is absent.
-Answers never claim that no replacement happened: matches stay qualified as
-best-effort (DS-004 `5922dc8a`).
+For such an ID the instance keeps an ordered list of **generations**
+g = 0, 1, 2, …, each with:
+- the lifetime's tags;
+- `seenHw`: the ledger high-water mark when this instance observed it
+  current, or unknown for the generation that opened the list;
+- `retiredHw`: the high-water mark at the observation that superseded it.
+  It is set **once**, at the first such observation, and never moved by a
+  later mismatch (`82f14f97`).
 
-**Change points, per evidence basis** (`f42b854d`). Each basis has its own
-order. No total order is assumed across Store tables, or between the Store
-and an observation held in memory.
-- **Ledger basis** (ledger ties and witness rows). The ledger's `seq` is
-  `AUTOINCREMENT` (`src/store.ts:141`), so it orders ledger rows exactly.
-  For a token of lifetime L carrying the issued count n (section 6), the
-  ledger change point is the `firstSeq` of the first entry, beyond the n
-  entries already counted at issuance, that is not L. This also covers a
-  token issued **before any mark**: n = 0, and the first direct entry of
-  another lifetime B is the change point.
-- **Live observation.** A live mismatch has no ledger position.
-  `detectedAtSeq` is only the high-water mark at detection: an upper bound
-  on what was written before the observation, **not** when the change
-  happened. Ledger items up to and including `detectedAtSeq` are kept
-  (the BR owner's ruling: the last supported tie at the high-water mark is
-  not lost); later ones are excluded. Unmarked ledger items written
-  between an unobserved replacement and its detection **cannot be
-  separated** from L's under the current grant. They stay unestablished
-  and qualified, never attributed (L7).
-- **Effective ledger change point:** the smaller of the ledger change
-  point and `detectedAtSeq + 1`. An item is before it when its `seq` is
-  lower.
-- **Plan basis.** Plan revisions have no ledger `seq`, and the Store
-  records no order between `plans` and `ledger`. Until a change point
-  exists for L on either basis above, unestablished Plan-revision ties are
-  shown qualified. Once one exists, only matched Plan-revision ties are
-  shown, because their side of the change cannot be established.
-- **Selection basis** (the current focus row). It is current state, with
-  no position. Once a change point exists, an unestablished current
-  selection is withheld and a matched one is shown.
+After that, each fresh read of the ID compares the current lifetime with
+the **last** generation and appends one when they differ. A return to tags
+equal to an earlier generation is a new generation: live A→B→A gives three
+generations, and the third is not the first. The list grows only on
+detection, never per visit, and has no cutoff. After a restart it is gone,
+the evidence it held is absent, and matches stay qualified.
 
-Being before a change point is a **necessary condition only**: it never
-makes an item eligible and never attributes it to L. Change points are
-computed at each request from the Store and the in-memory set, never
-carried in the token.
+**Effects until restart.**
+- Tokens carry their generation g (section 6). On fresh-admission routes a
+  token of a superseded generation never resolves, while a fresh token of
+  the current generation does.
+- Bounds per generation apply to O2 and O3 (below).
+- If two generations of an ID have equal tags (A→B→A), matches to those
+  tags are unestablished: marks alone cannot tell which generation wrote
+  them.
+
+**Bounds of a lifetime** (`82f14f97`, `b5deb003`). For a token of lifetime
+L in generation g, with evidence of strength class S2 or S1 and issued
+count n (section 6):
+- **Ledger lower bound lo**, the larger of:
+  - the `lastSeq` of the n-th entry that is not L, when n ≥ 1;
+  - `seenHw` of generation g − 1, when g ≥ 1 and that value is known.
+- **Ledger upper bound up**, the smaller of:
+  - the `firstSeq` of the first entry that is not L, after skipping the n
+    already counted (the **ledger change point**);
+  - `retiredHw` of generation g, plus one.
+
+Entries are the collapsed direct history: consecutive equal marks form one
+entry. A not-L entry is counted even when it equals an earlier not-L
+entry, because L's own entry lies between them (as `6fb52eeb` computes).
+Such a mark may be a late commit of the earlier lifetime; it then sets the
+upper bound early, which withholds rather than transfers (L10).
+
+**Occurrence position of an item:**
+- an item's own ledger `seq`;
+- for a copied mark, the origin's `seq`, so a delayed finish of L keeps the
+  position of its start;
+- for a witnessed finish, its start's `seq`;
+- for a Plan revision or a focus selection, its mark's `ledger_hw`.
+
+**Inside or outside:**
+- A ledger item is **inside** when lo < position < up.
+- A Plan or selection mark with high-water h:
+  - against mark bounds it is inside when lo ≤ h and h < up. Store writes
+    are serialized and `seq` is `AUTOINCREMENT`, so these comparisons are
+    exact;
+  - against live bounds it is inside only when h ≥ `seenHw(g − 1)` and
+    h < `retiredHw(g)`. The comparison with `retiredHw` is strict because
+    a save whose high-water equals it may have followed the observation.
+- A Plan, selection or legacy item **without a position** is inside only
+  while L has no upper bound on any basis.
+
+**Per item under a token,** in this order:
+1. **different** from L → excluded;
+2. **outside** → excluded, matched or not. Another lifetime's occupancy
+   lies between L and the item, so it is never transferred;
+3. **inside** and matched, with no conflict and no equal-tag generations
+   → attributed to L;
+4. **inside** otherwise → unestablished: shown qualified when
+   independently eligible, never attributed.
+
+**Unestablished bounds** (ruling on `6fb52eeb`). If the issued count n is
+larger than the comparable not-L history now holds, the token's baseline
+is not in the evidence. Examples: a restored older Store, or a lost key.
+The mark bounds are then **unestablished**, which is not "none". For that
+token, marks attribute nothing and every item is treated as under S0: only
+live bounds apply, and items are at most unestablished and qualified.
+
+**Interleaving examples.**
+- **E1 (`b5deb003`).** A token for A is issued after A's start at 5, so
+  history [A@5] and n = 0. A peer then writes B@6 and an A-like mark @7,
+  and A's delayed finish commits @8, copying its start's mark. Here up = 6.
+  - @7 is outside, so it is excluded and not transferred.
+  - @8 has position 5 and is shown attributed.
+  - B@6 is different, so it is excluded.
+- **E1′.** The same case, but with no prior mark: the token is issued at
+  empty history, then B@1 and A-like@2. Here up = 1 and @2 is excluded.
+  Test this separately from [A, B, A].
+- **E2 (`82f14f97`).** A@1, an unmarked eligible row u@2, then B@3.
+  - The old A token (n = 0) has up = 3: u is inside and shown qualified.
+  - B's token, issued after B@3 (n = 1, lo = 1), also has u inside: shown
+    qualified, never attributed and never newly established. A@1 is
+    outside for B.
+- **E3.** History [B@1]. A token for A is issued with n = 1 and lo = 1.
+  - A later C@4 gives up = 4.
+  - A's own mark @2 and then a B-like mark @4 also give up = 4: the B-like
+    mark is a second not-L entry, even if it is B's delayed commit (L10).
+- **E4 (`464d24ea`, live A→B→A, reader only, no marks).**
+  - A's token is issued as g0.
+  - At high-water 20, a read with that token sees B, giving [A(g0, retired
+    20), B(g1, seen 20)].
+  - At high-water 30, a read sees A again, giving [… B retired 30, A′(g2,
+    seen 30)].
+  - The old g0 token: fresh routes reject it; O2 and O3 keep items up to
+    20 and exclude later ones.
+  - The fresh g2 token: lo = 20, so items after 20 are inside.
+  - The g1 token: lo unknown, up = 31.
+  - The tags of g0 and g2 are equal, so their matches are unestablished.
+- **E5.** A Plan revision saved by A with `ledger_hw` 5, then B@6: inside
+  for A's token, and attributed when matched. A revision by an A-like
+  author with `ledger_hw` 7 is outside. A legacy revision without a mark
+  shows qualified only while A has no upper bound.
+
+Being inside is a **necessary condition only**: it never makes an item
+eligible, and it never attributes an item without a match.
 
 **Allowed comparisons (OC-003).**
 - An author mark against the target whose activity is shown.
@@ -504,8 +581,8 @@ No other join is allowed.
 | Journal and entries | Current, coherent fingerprint | General rule. Entry handles open only for rows that are shown |
 | References | The referenced Session's current fingerprint | A link needs **matched**; otherwise no link and no reason, with the activity kept |
 | **Action ties: three separate bases** | Current fingerprint, or the token's lifetime | **Explicit**: an author mark with `basis = explicit`. **Implicit**: an author mark with `basis = implicit` **and** the record's selection mark. **Plan revision**: the saving author mark. Each basis is classified separately; every mark it needs must be matched. **Matched**: an established tie. **Unestablished**, which includes every legacy record and every record without marks: the historical Action and Plan navigation is **preserved** with its recorded context (`action_id`, `node_id`, Plan revision), labelled "Provisional · Session attribution not established". It is never asserted to belong to today's occupant, and it is never authority for a **new** tie or link (BR owner, X3; DS-004 `5922dc8a`). **Different**, a conflict or a live mismatch: excluded as a tie |
-| **O2** (valid issued token, until restart) | The token's lifetime L: its O2 match tag and issued count (section 6) | No fresh placement and no native read. **Every tie shown must be independently eligible** under ADR-006's unchanged release rules ("Release block", "Independent exclusions"). Shown: eligible ties **matched** to L, on every basis and at any time; and eligible **unestablished** historical ties, qualified with their recorded context and never asserted to be L's, only where their basis allows (section 4, "Change points"): ledger ties before the effective ledger change point; Plan-revision ties and an unestablished current selection only while no change point exists. **Never** a different tie. **Missing marks alone never revoke O2**. The change point is a necessary condition, never proof. Unseparable unmarked items around an unobserved replacement are L7. A fresh reporter link needs current admission and a matched reference |
-| **O3** (witness fallback) | Each witnessed row's own binding (section 3.1) | The serving instance's witnessed rows only, without fresh admission. A row whose binding equals L is shown. A row bound to another lifetime is excluded. A row with **no binding** is shown with the qualification only if it is independently eligible under the unchanged witness rules (ADR-005 section B) **and** is before the effective ledger change point, and is never the basis of a link. **Missing marks alone never revoke O3**. There is no bare-ID continuity: only a token, which always binds a lifetime, reaches O3. No title and no retained substitute |
+| **O2** (valid issued token, until restart, including a superseded one) | The token's lifetime L, generation g and evidence (section 6) | No fresh placement and no native read. **Every tie shown must be independently eligible** under ADR-006's unchanged release rules ("Release block", "Independent exclusions"). Each tie on each basis (explicit, implicit, Plan revision, current selection) follows section 4, "Per item under a token": different or outside → excluded; inside and matched → attributed; inside otherwise → qualified. A superseded token still serves its own lifetime's items inside its bounds, and never anything after its retirement. **Missing marks alone never revoke O2**. Without evidence, marks attribute nothing and only live bounds apply (L9). A fresh reporter link needs current admission and a matched reference |
+| **O3** (witness fallback) | Each witnessed row's own occurrence binding (section 3.1) | The serving instance's witnessed rows only, without fresh admission. **The same per-item rule as O2**, using the row's binding and occurrence position: a binding to another lifetime → excluded; outside the token's bounds → excluded even when the binding equals L (`b5deb003`); inside and bound to L → shown; an unbound row inside → shown qualified when independently eligible under ADR-005 section B. **Missing marks alone never revoke O3**. There is no bare-ID continuity: only a token reaches O3. No title and no retained substitute |
 | Family membership (ADR-013) | — | **Native evidence only, decided once per answer**: the child row names X, is not a fork, and is admitted. Dispatch and reported-child marks are never family evidence |
 | Family notes | — | Every member of E(X) without a **usable** bound call gets a note, as ADR-013 rule 1 says. If X has a **known replacement**, notes stay, on their own native evidence, with the attribution qualification. They are never withheld because of dispatch |
 | Statistics (BR-012) | Each member's current fingerprint | Two partitions: **attributed** and **attribution not established**, kept separate from the U2 subtotal qualification. Different rows are excluded. If X, or a node reached in the walk, has a known replacement, the descendant join through that node is unsupported. The combined figures that depend on it become own-only with descendant coverage unknown, as for a Family A overflow, and no tally is claimed for it |
@@ -514,95 +591,121 @@ A **move** changes neither input: source at both pins writes `slug` only at
 creation (`core/src/session/projector.ts:192,997` at `d98c6c18`;
 `:193,1025` at `a16cfc23`).
 
-## 6. Session tokens (stateless and sealed; BR owner, X2)
+## 6. Session tokens: identity handle and optional evidence (BR owner, X2)
 
 The exact wire contract is ARS-022 section 8 (amendment A1).
 
-**Identity versus optional strength** (`f42b854d`). A token's identity is
-the Session ID and its creation-time tag. Two optional strengths ride with
-it: the slug tag and the O2 match tag. The design keeps the token stable by
-proving that, within one instance, **which strengths a lifetime has never
-changes**, rather than by hoping they do not.
+**Identity is separate from optional strength** (`f42b854d`, `464d24ea`).
+A Session is named by a **handle** whose content never depends on whether
+an optional read succeeded. What the advisory read adds travels
+separately, as **evidence**. An optional miss therefore never mints a
+weaker handle, never changes a handle, and never takes a Session out of an
+answer. In this document a **token** is a handle together with the
+evidence, if any, that the page holds for it.
 
-- **Lifetime tags**, from the admitted native row of the issuing request,
-  with the canonical encoding of section 1:
-  - `tag_t = HMAC(K_mac, "loom.tag.t.v1" ‖ id ‖ time_created)[0..16]`,
-    from the native record's `time.created`, which every native list and
-    get row carries. It needs neither the reader, the advisory read nor K.
-  - `tag_s = HMAC(K_mac, "loom.tag.s.v1" ‖ id ‖ slug ‖ time_created)[0..16]`,
-    only when the coherent advisory read returned a valid slug.
-- **O2 match tag.** When the instance has K and the lifetime has a
-  fingerprint, `m = HMAC(K_mac, "loom.o2.v1" ‖ key_id ‖ fp)[0..16]`. O2
-  computes the same value from a stored mark to compare.
-- **Strength class**, fixed per lifetime and instance:
-  - **S2**: `tag_s` and `m`;
-  - **S1**: no valid slug, so no fingerprint anywhere for this lifetime:
-    `tag_t` only;
-  - **S0**: K is off for this instance (section 1): `tag_t`, and `tag_s`
-    when the slug is valid, but no `m`.
-- **Why the class cannot flicker.**
-  - K is decided once per instance (section 1).
-  - A valid slug depends only on the column declarations and the row's
-    `slug`. The declarations are fixed while ADR-011's migration inventory
-    holds, and any change latches the reader. The host writes `slug` only
-    at creation at both pins (`projector.ts:192,997` at `d98c6c18`;
-    `:193,1025` at `a16cfc23`).
-  - A transient SQLite error in the snapshot is ADR-011 latch class, so the
-    whole answer is unavailable and no weaker token is ever issued.
-  - If a slug does change on some future build, the fingerprint changes.
-    That is treated as a different lifetime, which BR-013 requires for a
-    mismatch, and is a reconsider trigger.
-- **Issued count n.** The number of direct-history entries that are not L
-  at issuance. Under S2 an entry is L when its fingerprint maps to `m`.
-  Under S1, L has no fingerprint, so every entry counts. Under S0 entries
-  cannot be compared, so n is 0 and there is no mark-based change point
-  (L9). n changes only when another lifetime writes a direct mark, which is
-  a detected change. L's own new marks never change it.
-- **Coherence.** When both exist, the native `time.created` must equal the
-  snapshot's `time_created`. An incoherent row on a list route (catalog
-  page, family read) makes the whole answer unavailable, as ADR-011's
-  contradiction rule does. On a single-Session route that Session is
-  unavailable. ARS-022 title states come only from coherent rows.
-- **Token.** The **existing sealed-handle construction** of the entry handles
-  (`src/session-catalog.ts:166–198`): AES-256-GCM under a per-instance seal
-  key, a 12-byte nonce of `HMAC-SHA256(K_mac, "loom.token-nonce.v1" ‖
-  plaintext)`, its own AAD and version byte, and canonical unpadded
-  base64url. The keys are random per instance and zeroed on shutdown,
-  exactly as there. No new construction, no dependency, no AES-SIV
-  (`45ed49c7`).
-  - **Plaintext:** version (1 byte), strength flags (1), issued count n (4,
-    unsigned big-endian), `tag_t` (16), `tag_s` (16, if flagged), `m` (16,
-    if flagged), and the ID (1–120 bytes; the `uid` alphabet,
-    `src/model.ts:11–14`, is ASCII). That is 23 to 174 bytes.
-  - **Size:** 12 + plaintext + 16 = 51 to 202 bytes, which is **68 to 270
-    base64url characters**.
-- **Stable navigation identity.** The plaintext holds only the ID, the
-  tags of a fixed class, and n, all fixed for one lifetime between detected
-  changes. The nonce is derived from the plaintext. So the same Session
-  gets the same token on every route and page until restart or a detected
-  change. **No issuance watermark is carried**; it would change the token
-  at every ledger write.
-- **No table, no capacity cutoff.** Resolution decrypts the token. Nothing
-  is stored per Session or per visit. A restart invalidates every token.
-- **No bare-ID continuity, and no truncation.** Every admitted row carries
-  an ID and a `time.created`, so it always gets a token while the owner is
-  live. A row whose ID is outside `uid` or whose `time.created` is not a
-  safe non-negative integer is an **incomplete native record**: as for an
-  incomparable update time today (`src/dashboard-placement.ts:48–56`), the
-  whole answer is unavailable, never a shorter list. The catalog's
-  "no handle" path that ends a scan as `scan-incomplete`
-  (`src/session-catalog.ts:278–284`) can then occur only when the owner has
-  ended, which is already "unavailable".
-- **Resolution on fresh-admission routes.** Admit the ID natively, then
-  require `tag_t` equal, the same strength class, `tag_s` equal when
-  present, n equal to the current count, and no live mismatch superseding
-  L. Otherwise the answer is unavailable, or DS-004's "This view changed".
-- **Older responses.** A superseded token never resolves. Title states are
-  keyed by token, so they never cross lifetimes. The page applies only the
-  newest response for each view and drops an older one that arrives last
-  (ARS-022 P3).
-- **Exact return.** The occurrence identity is (relationship, occurrence,
-  destination token). Return rechecks both tokens.
+- **Handle plaintext:** version (1 byte), live generation g (4, unsigned
+  big-endian; 0 unless the ID has a live record, section 4), `tag_t` (16),
+  and the ID (1–120 bytes; the `uid` alphabet, `src/model.ts:11–14`, is
+  ASCII). That is 21 to 141 bytes.
+  - `tag_t = HMAC(K_mac, "loom.tag.t.v1" ‖ id ‖ time_created)[0..16]`, with
+    the canonical encoding of section 1. It comes from the native record's
+    `time.created`, which every native list and get row carries, so it
+    needs neither the reader, the advisory read, nor K.
+- **Evidence plaintext:** version (1), strength class (1), issued count n
+  (4), a binding `b = HMAC(K_mac, "loom.evidence-bind.v1" ‖ handle
+  plaintext)[0..16]` (16), `tag_s` (16, when present) and the O2 match tag
+  `m` (16, when present). That is 22 to 54 bytes.
+  - `tag_s = HMAC(K_mac, "loom.tag.s.v1" ‖ id ‖ slug ‖ time_created)[0..16]`.
+  - `m = HMAC(K_mac, "loom.o2.v1" ‖ key_id ‖ fp)[0..16]`.
+  - The binding means evidence is accepted only together with the handle it
+    was issued for.
+- **Sealing.** Both use the **existing sealed-handle construction** of the
+  entry handles (`src/session-catalog.ts:166–198`): AES-256-GCM under a
+  per-instance seal key, a 12-byte nonce of `HMAC-SHA256(K_mac, domain ‖
+  plaintext)` with the domains `loom.handle-nonce.v1` and
+  `loom.evidence-nonce.v1`, distinct AAD and version bytes, and canonical
+  unpadded base64url. The keys are random per instance and zeroed on
+  shutdown. No new construction, no dependency, no AES-SIV (`45ed49c7`).
+  - **Sizes:** a handle is 49–169 sealed bytes, which is **66–226
+    characters**. Evidence is 50–82 sealed bytes, which is **67–110
+    characters**.
+
+**Strength classes and the four failure classes** (`464d24ea`). ADR-011
+latches only lifecycle and engine-contract failures. Busy, schema,
+migration inventory and ordinary SQL errors make only that read
+unavailable (ADR-011 "Complete latch set"; `src/placement-reader.ts:333–338`,
+`:488–529`). So:
+
+| Case in the issuing answer | Handle | Evidence |
+| --- | --- | --- |
+| **Determined S2**: K on, coherent valid slug | Issued | Class S2 with `tag_s`, `m` and n |
+| **Permanent absence**: a missing column declaration, or the row's slug invalid (`slug` is written only at creation at both pins, `projector.ts:192,997` / `:193,1025`) | Issued | Class S1 (`tag_t` only), with n over every entry |
+| **K off for the instance** (decided once, section 1) | Issued | Class S0: `tag_s` when valid, no `m`, n = 0 |
+| **Optional failure**: the fingerprint statement fails with a non-latching error while placement succeeded | Issued, **unchanged** | `null` in this answer. The page keeps the evidence it already holds (ARS-022 section 8.6). No weaker class is ever issued |
+| **Positive incoherence**: the row exists, but its `time_created` differs from the native `time.created` | As ADR-011's contradiction rule: a list answer (catalog page, family read) is unavailable; on a single-Session route that Session is unavailable | — |
+| **Mandatory latch** (ADR-011 lifecycle or engine contract) | No answer | — |
+
+The coherent statement distinguishes positive incoherence from a missing
+row without projecting a slug for an incoherent row:
+
+```sql
+SELECT time_created = ?, CASE WHEN time_created = ? THEN slug END FROM session_v2 WHERE id = ?
+```
+
+**Issued count n.** The number of collapsed direct-history entries that are
+not L at issuance:
+- under S2, by comparing each entry's O2 tag with `m` (below);
+- under S1, every entry, because L has no fingerprint;
+- under S0, n = 0, with no mark bounds (L9).
+
+L's own new marks never change n.
+
+**How O2 compares `m` with history without reversing an HMAC.** The owner
+instance holds K_mac. For each stored direct-history entry (`fp`,
+`key_id`), it computes forward `m_e = HMAC(K_mac, "loom.o2.v1" ‖ key_id ‖
+fp)[0..16]` and compares `m_e` with the evidence's `m` using
+`timingSafeEqual`. An entry is L exactly when they are equal. Neither `fp`
+nor K leaves the Store or owner memory, and no HMAC is inverted.
+
+**Stable navigation identity.**
+- Within one instance, a Session lifetime has exactly one handle between
+  **detected live changes**: the plaintext is only g, `tag_t` and the ID,
+  and the nonce is derived from it.
+- The handle does not change with slug availability, K, n, an optional
+  miss, or another lifetime's direct mark. Those affect only the evidence.
+- It changes on restart or when a new live generation is observed.
+- No issuance watermark is carried.
+
+**No table, no capacity cutoff.** Resolution decrypts. Nothing is stored
+per Session or per visit. The live record of section 4 grows only on
+detection. A restart invalidates every handle and every evidence value.
+
+**No bare-ID continuity, and no truncation.** Every admitted row carries an
+ID and a `time.created`, so it always gets a handle while the owner is
+live. A row whose ID is outside `uid` or whose `time.created` is not a safe
+non-negative integer is an **incomplete native record**: as for an
+incomparable update time today (`src/dashboard-placement.ts:48–56`), the
+whole answer is unavailable, never a shorter list. The catalog's "no
+handle" path (`src/session-catalog.ts:278–284`) can then occur only when
+the owner has ended.
+
+**Resolution.**
+- **Fresh-admission routes:** admit the ID natively. Require `tag_t`
+  equal. If the ID has a live record, also require g to be its current
+  generation; otherwise g = 0. If `tag_t` differs, a live generation is
+  observed (section 4). Otherwise the answer is unavailable, or DS-004's
+  "This view changed".
+- **O2 and O3:** open the handle and, when supplied, the evidence (its
+  binding must match). Apply section 4's bounds for (L, g, evidence). A
+  superseded handle still serves its own items inside its bounds.
+
+**Older responses.** A superseded handle never resolves on a fresh route.
+Title and evidence states are keyed by handle, so they never cross
+lifetimes. The page applies only the newest response for each view and
+drops an older one that arrives last (ARS-022 P3).
+
+**Exact return.** The occurrence identity is (relationship, occurrence,
+destination handle). Return rechecks both handles.
 
 ## 7. Dispatch finish (interface with ADR-015 / ARS-023 `cfe81ad`)
 
@@ -658,14 +761,15 @@ recipientLifetime(finishSeq, c, coherentRow(c)) -> "matched" | "different" | "un
 
 It returns **matched** only if c's current fingerprint, from the snapshot
 that admitted c into E(X), is comparable to and equal with the
-`reported-child` mark, and c's ID has **neither a conflict nor a live
-mismatch**. A live mismatch takes precedence over any stored match
-(`b1750ffb`). The HMAC includes the ID, so a later after-hook rewrite that
+`reported-child` mark, and c's ID has **no conflict**, **no equal-tag live
+generations**, and c's admitted lifetime is the **current** generation of
+any live record for it. Live evidence takes precedence over any stored
+match (`b1750ffb`). The HMAC includes the ID, so a later after-hook rewrite that
 makes the persisted part name another child (ARS-023 H6) gives
 **different**.
 - **Consumer.** Exactly one: the owner instance's journal read, when it
   decides a binding under ADR-013 rule 1 and ARS-023 B6. That instance
-  holds the live mismatch set. No other route calls it.
+  holds the live generations. No other route calls it.
 - **No receipt expansion.** It returns only the class. ARS-023's receipts
   and wire gain no field.
 
@@ -676,9 +780,9 @@ makes the persisted part name another child (ARS-023 H6) gives
 - `recipientLifetime` returns matched;
 - the B2 revalidation passed. B2 recomputes the attribution classes of the
   start and finish and the `recipientLifetime` result, because a new direct
-  mark or a live mismatch can change them between batches (ARS-023 concern
+  mark or a new live generation can change them between batches (ARS-023 concern
   `b37e852e`; the ARS-023 owner applies this);
-- a **usable control** exists: a Session token **and** its ARS-022 title
+- a **usable control** exists: a Session handle **and** its ARS-022 title
   state (I5).
 
 **A note yields only to a usable bound link** (ARS-023 B7; ADR-013 rule 1).
@@ -690,10 +794,51 @@ A binding never admits, creates or withholds a family member.
 - **I3:** the references above are now H6 and B6. The dispatch decision is
   ADR-015, so there is no numbering collision.
 - **I4:** accepted as L2.
-- **I5:** a usable control needs both the token and the title state.
+- **I5:** a usable control needs both the handle and the title state.
 
-**What ARS-023 never receives:** a fingerprint, key, slug, creation time or
-tag.
+**What ARS-023 never receives:** a fingerprint, key, slug, creation time,
+tag or evidence value.
+
+### Interfaces N1–N4 for ARS-023 `6269c6e` (B9)
+
+ARS-023's V and Y tables are approved by QA `66064575`. Its integration
+still depends on these four answers.
+
+- **N1, the author class of a row inside L_f: confirmed.**
+  - **Context.** `authorContext(X, coherentRow(X), L_f)` is built once per
+    L_f snapshot. It holds X's current fingerprint from N_X, X's direct
+    history read in L_f's Store snapshot, and X's live generations.
+  - **Call.** `authorClass(context, row)` returns only matched, different
+    or unestablished, by section 4's table, with the row's own mark or its
+    copied origin.
+  - **Coverage and cost.** It may run over every row that B2 step 6.1
+    names. The history is read once per L_f, and each row costs one
+    comparison.
+  - **Scope.** Bounds (section 4) belong to tokens on O2 and O3. The fresh
+    journal of X classifies against X's current fingerprint without them.
+- **N2, pairing over J(b): confirmed.**
+  - J(b) is Fact(b) without different rows, which is exactly section 5's
+    "never combined".
+  - For a fixed context, a row's class changes within one answer only from
+    matched to unestablished: a new live generation or a late recurrence.
+    It never moves into or out of different, because a mark is written in
+    its own row's savepoint and never later. So J(b) is stable.
+  - ADR-007's condition 7 over J(b) is applied by ADR-007's owner at
+    integration.
+- **N3, handle identity: changed and confirmed.** The handle identity is
+  (g, `tag_t`, ID). Within one instance it is equal and comparable
+  between detected live changes. Since this amendment it no longer changes
+  with slug availability, an optional miss, n or another lifetime's mark,
+  all of which move to the evidence (section 6). C_bind compares handle
+  identity only, never evidence.
+- **N4, ADR-013 rules 5 and 6: accepted** in ADR-013 rule 5.
+  - Its stored sequence hash, C_seq, omits each call control's target,
+    which C_bind carries.
+  - The computability rule is ARS-023's (B8).
+  - Rule 4's occurrence identity keeps the target.
+- **F6 hold.** No journal binding through `recipientLifetime` until F2, F3,
+  F4 and F5 and ARS-023's consumer revalidation (B2) are proven
+  (QA `b09ab709`).
 
 ## 8. History before fingerprints
 
@@ -704,9 +849,10 @@ and no record is rewritten.
 ## 9. Limits (best-effort)
 
 - **L1:** a replacement with both inputs unchanged, or a slug collision
-  (899 values) in the same millisecond, matches. Where no slug tag exists,
-  a token binds the ID and creation time only, so a replacement created in
-  the same millisecond is detected only through marks. Matched answers carry the
+  (899 values) in the same millisecond, matches. A handle binds the ID and
+  creation time only, so a replacement created in the same millisecond
+  changes no handle and is detected only through evidence and marks.
+  Matched answers carry the
   qualification where readers could take them as certain; the wording is the
   designer's.
 - **L2:** direct marks and tokens exist only where the reader is bound (P1
@@ -717,20 +863,28 @@ and no record is rewritten.
 - **L4:** the child may be replaced between its selection and the finish
   hook.
 - **L5:** a replacement seen only by a reader, with no direct mark written,
-  is held only until restart (live mismatch). After restart it is absent
+  is held only until restart (live generations). After restart it is absent
   evidence, and matches stay qualified (X1).
 - **L6:** copies of the Store file carry K.
 - **L7:** unmarked items cannot be ordered against a replacement that
-  writes no direct mark. Before it is observed there is no change point;
-  after a live observation, items up to `detectedAtSeq` are kept. Either
-  way they are shown only as unestablished and qualified, never as L's.
-  This is the residual ambiguity under the current grant, not a guessed
-  order.
+  writes no direct mark. Before it is observed there is no bound. After a
+  live observation, items up to `retiredHw` are kept for the superseded
+  generation, and items after the previous generation's `seenHw` are kept
+  for the new one, so an item between can be shown under both (E2, E4).
+  Either way it is shown only as unestablished and qualified, never as
+  attributed. This is the residual ambiguity under the current grant, not
+  a guessed order.
 - **L8:** an older Loom writer's focus write removes the focus mark (rule
   3.3). The selection then applies and its tie is qualified. Whether every
   older supported version accepts the triggers is verified in F3.
-- **L9:** an instance with K off (S0) has no mark-based change points.
+- **L9:** an instance with K off (S0), a handle used without evidence, or
+  unestablished mark bounds has no mark-based bounds.
   Only live observations bound O2 and O3 there.
+- **L10:** a direct mark whose capture read preceded another lifetime's
+  occupancy but committed after it reads, by `seq`, as contrary evidence.
+  It then sets an upper bound early, and the earlier token withholds later
+  items on O2 and O3. This errs toward withholding; the items stay under
+  their Actions and on fresh routes.
 
 ## 10. Owner resolutions and what remains infeasible
 
@@ -738,7 +892,7 @@ The BR owner resolved X1–X3 (session `ses_d77b995adffeGs6zx0rkGMS02e`):
 
 | Item | Resolution | Realized by |
 | --- | --- | --- |
-| X1 | Live-context mismatch invalidation only; no fifth persistent role; after restart, qualify the absent evidence | Section 4, "Live mismatch"; L5 |
+| X1 | Live-context mismatch invalidation only; no fifth persistent role; after restart, qualify the absent evidence | Section 4, "Live generations"; L5 |
 | X2 | Change the opaque token wire if needed; no new visit cutoff; no bare-ID continuity | Section 6: stateless sealed tokens with the existing construction |
 | Selection and O2 boundary (later ruling against `d849614`) | Missing tracking preserves normal implicit selection and scoped citations. Only a genuine mismatch for that particular selection blocks inheritance, never an older mismatch; a valid reselection works. After a block, ordinary validation applies, including scoped citations; an explicit Action or reselection restores it. The O2 boundary is not proof by itself: only independently eligible historical ties are kept, and the last supported tie at the detection high-water mark is kept | Rule 3.3; section 4, "Change point"; section 5, O2 and O3 |
 | X3 | No blanket loss of selection outside P1, nor of eligible historical ties. Normal selection and recording are preserved without tracking. An established conflict blocks inheritance (narrowed by the later ruling above to a genuine mismatch for that selection). Independently evidenced historical Action and Plan navigation stays, qualified, with recorded context. Missing marks alone neither revoke O2 or O3 nor establish new ties | Sections 3.3 and 5 |
@@ -750,7 +904,7 @@ best-effort limits:
 
 **Compatible resolutions:**
 - tokens (section 6, from existing source);
-- live mismatch (in memory);
+- live generations (in memory);
 - selection preservation, blocked only by a genuine mismatch for that
   selection (section 3.3).
 
@@ -777,18 +931,35 @@ best-effort limits:
 | F1 summary loses membership; [A, B] versus [C, B] | Section 4: the summary keeps its entries and key; the F1 candidate already does |
 | F2 coherence before slug; strict fork guard; both parent and child admitted | Rule 3.1, section 7 and F2: `time_created` and `fork_session_id IS NULL` in the predicate |
 | Focus order with older writers; missing mark without a position; equal high-water marks | Rule 3.3: triggers on `focus`; the block uses only the current focus mark and the author fingerprint, no ledger order |
-| O2 token issued before any mark; Plans and selections without `seq`; detection is not an event order | Section 4, "Change points, per evidence basis"; issued count n in the token; L7 states the residual ambiguity |
-| Slug availability changing the token and the title cache | Section 6: strength class fixed per lifetime and instance, with the reasons |
+| O2 token issued before any mark; Plans and selections without `seq`; detection is not an event order | Section 4, "Bounds of a lifetime"; issued count n in the evidence; `ledger_hw` on Plan and focus marks; L7 states the residual ambiguity |
+| Slug availability changing the token and the title cache | Section 6: the handle never depends on strength; slug availability changes only the evidence |
 | Old verifier passing on empty tables | Section 1: explicit suppression by name; old verifiers must not be used |
 | Live-mismatch precedence and the dispatch consumer | Section 7: precedence, one consumer, no receipt field |
 | Outcome terms | ADR-013 rule 4 uses DS-004's terms |
 
+**Critic follow-up `b09ab709` (`82f14f97`, `b5deb003`, `464d24ea`), all
+folded in:**
+
+| Finding | Correction |
+| --- | --- |
+| O2 matched at any time transfers a replacement's tie (token A at n = 0, then B, then A-like) | Section 4, "Per item under a token": an item outside the bounds is excluded even when matched; copied marks keep their origin's position (E1, E1′) |
+| No lower bound for a later lifetime; an unmarked row between two lifetimes | Section 4: a lower bound from the last not-L run and from the previous generation; such a row is qualified under both, never attributed (E2) |
+| Superseded token versus valid O2 and O3 history | O2 and O3 serve a superseded handle inside its bounds only; fresh routes reject it |
+| The first high-water mark per superseded lifetime | `retiredHw` is set once (section 4) |
+| O3 bound to tags only | O3 uses the row's occurrence binding and the same bounds |
+| Optional failure treated as a latch; weaker reissue; family taken down | Section 6: the handle is independent of strength; four failure classes; an optional miss gives null evidence |
+| Live A→B→A: a fresh token equal to the retired one | A live generation g in the handle (E4) |
+| Plans and selections without `seq` | `ledger_hw` on Plan and focus marks; strict comparison against live bounds; items without a position follow the no-bound rule |
+| Page states for the rail plus a full chain plus returns | ADR-013 rule 8 and ARS-022 8.6: every mounted state is pinned, whatever its number |
+| Stale backup wording | "Technology impact" corrected |
+
 **Ambiguity that the current grant cannot resolve.** Unmarked records
-cannot be ordered against a replacement that writes no direct mark, and
-Plan revisions cannot be ordered against ledger records. The design does not
-invent an order: such items stay unestablished and qualified (L7), and
-unestablished Plan-revision and selection ties are withheld once any change
-is established.
+cannot be ordered against a replacement that writes no direct mark, and a
+live observation bounds only what was written before it was seen. The
+design does not invent an order. Such an item is shown only as
+unestablished and qualified, possibly under both neighbouring lifetimes
+(L7). Plans and selections are ordered by `ledger_hw` where they have a
+mark; legacy ones without a position are shown only while no bound exists.
 
 ## Options considered
 
@@ -799,8 +970,10 @@ is established.
 | HMAC token with a bounded owner map (amendment of `02ffa95`) | Rejected by the BR owner: a capacity cutoff (X2) |
 | Focus content digest with a ledger high-water mark (`d849614`) | Rejected: an older writer's change leaves no position, and equal high-water marks do not order a focus write against direct history (`b1750ffb`). Triggers remove the mark instead |
 | Per-request strength in the token without a fixed class | Rejected: the token, and with it ARS-022 identity and the title cache, could change for one Session (`f42b854d`) |
-| An issuance watermark inside the token (draft after the owner's resolutions) | Rejected: the token would change at every ledger write, so one Session would have many handles (ARS-022 P1). The change point bounds O2 instead |
+| An issuance watermark inside the token (draft after the owner's resolutions) | Rejected: the token would change at every ledger write, so one Session would have many handles (ARS-022 P1). Section 4's bounds limit O2 instead |
 | Omitting a row that gets no token | Rejected: a shorter list reads as complete (`30fb03e9`) |
+| Strength class and issued count inside the handle (`a136c15`) | Rejected: an optional miss would mint a weaker handle, or the answer would have to fail (`464d24ea`) |
+| Sealed `fp` in the evidence instead of `m` | Rejected: a persisted fingerprint would sit in browser state, even encrypted. `m` is keyed per instance and compared forward |
 | **Existing entry-handle AES-GCM construction for Session tokens (chosen)** | Fits a fixed maximum, stateless, the same for one lifetime between detected changes, and already in the source |
 | Tags derived from K | Rejected: a tag would change at the first write or after key loss (`3d046491`) |
 | Recurrence from all marks | Rejected: copied marks would imitate a conflict |
@@ -813,17 +986,26 @@ is established.
 - Unchanged from the second design: two tables, extra statements per
   admitting read, and a private key whose loss makes every older mark
   unestablished.
-- **Changed by this amendment:** a one-time ARS-022 wire change to sealed
-  tokens of up to 270 characters; in-memory live mismatch sets that grow
-  only on detection; 32 bytes of binding per witnessed row, within the
-  witness's existing 50,000-row bound. Selection and historical ties are
-  preserved (X3). Saved backup verifiers fail closed until replaced.
+- **Changed by this amendment:**
+  - a one-time ARS-022 wire change: sealed handles of 66–226 characters,
+    plus optional evidence of 67–110 characters;
+  - in-memory live generations, which grow only on detection;
+  - 32 bytes of binding per witnessed row, within the witness's existing
+    50,000-row bound;
+  - an 8-byte `ledger_hw` on Plan and focus marks.
+
+  Selection and historical ties are preserved (X3). A backup verifier saved
+  before this change must not be used on a Store with the private tables
+  (section 1).
 
 ## Implementation slices
 
-**Allowed now (QA `18e692cf`, `fb647e69`, `1cf29c30`): F1 and F2 only,
-isolated, with no Store tables, capture, routes, capability or activation,
-and no dependence on X1–X3.**
+**Allowed now (QA `18e692cf`, `fb647e69`, `1cf29c30`, `b09ab709`):**
+- F1 and F2, isolated;
+- **F3a** for isolated preparation (below);
+- no capability, activation, route or release use.
+
+Nothing here depends on X1–X3 or on resolving handles.
 
 **F1 Pure core.** Inputs: K, K_seal and K_mac supplied as 32-byte arrays;
 synthetic `(id, slug, time_created)` tuples; synthetic mark rows. It
@@ -831,18 +1013,21 @@ provides:
 - input validation (section 1, including the lone-surrogate rule);
 - `fingerprint` and `keyId` with the canonical encoding of section 1;
 - `history(sessionId, keyId, marks)`: only direct ledger author marks of
-  that ID; a malformed qualifying mark or a duplicate `seq` gives
-  unestablished; other keys skipped; entries collapsed, each with its
-  fingerprint and `firstSeq`; plus `epoch`, `last` and `recurrence`;
+  that ID; a malformed qualifying mark or a duplicate `seq` (checked
+  before other keys are skipped) gives unestablished; other keys skipped;
+  entries collapsed, each with its fingerprint, `firstSeq` and `lastSeq`; plus `epoch`, `last` and `recurrence`;
 - `context(history, current)`: the current fingerprint kept separate,
   counted only under the history's key and against a non-empty history,
   with membership deciding a recurrence;
-- `classify(target, mark, context, liveMismatch)`: a live mismatch, like a
+- `classify(target, mark, context, liveDowngrade)`: equal-tag generations, like a
   conflict, turns equal into unestablished;
-- `issuedCount(history, lifetime)` and `ledgerChangePoint(history,
-  lifetime, n)` for strength classes S2, S1 and S0 (section 6);
-- `tagT`, `tagS`, `o2Tag`, and `sealToken` and `openToken` with the
-  existing entry-handle construction and supplied keys.
+- `issuedCount(history, lifetime)`, `ledgerChangePoint(history,
+  lifetime, n)` and `ledgerLowerBound(history, lifetime, n)` for strength
+  classes S2, S1 and S0 (sections 4 and 6), with the S2 lifetime given
+  either as a fingerprint or as `(m, key_id)` with a supplied K_mac;
+- `tagT`, `tagS`, `o2Tag`, `sealHandle`/`openHandle` and
+  `sealEvidence`/`openEvidence` with the existing entry-handle
+  construction and supplied keys.
 
 No copied, selection, focus, Plan, reference or reported-child mark is ever
 history. Fixed test vectors are cross-checked by an independent HMAC
@@ -858,26 +1043,83 @@ and is a correct subset of F1:
 - **Validation:** `uid` IDs; slugs of 1–256 UTF-16 units without U+0000 or
   a lone surrogate; safe non-negative `time_created`. Adopted.
 - **History:** `seq` must be a safe integer of at least 1; a malformed
-  qualifying mark or a duplicate `seq` makes the history unestablished;
-  other keys are skipped; adjacent repeats collapse. Adopted. A malformed
-  qualifying mark under another key also gives unestablished, because the
-  check precedes the key filter; that errs toward qualification and is
-  accepted.
+  qualifying mark makes the history unestablished, and that check precedes
+  the key filter, so a malformed mark under another key also gives
+  unestablished (errs toward qualification; accepted). Other keys are
+  skipped and adjacent repeats collapse. Adopted, **except** the duplicate
+  `seq` check, which runs after the key filter (`dedc9ccf:120–123`) and so
+  misses a duplicate across two keys: correction 4 below.
 - **Current versus history:** current is counted only under the
   history's key and against a non-empty history; [A, B] with current A is
   a recurrence and [C, B] with current A is not. Comparable and unequal is
   different whatever the history. Matches this amendment.
 
 **Corrections the candidate needs** before it is the whole of F1:
-1. `classifyAttribution` must take a **live-mismatch** input that, like a
-   conflict, turns equal into unestablished (section 4).
-2. `DirectHistory` entries must keep **`firstSeq`**; without it the ledger
-   change point and the issued count n cannot be computed.
+1. `classifyAttribution` must take a **live-downgrade** input (equal-tag
+   generations), which, like a conflict, turns equal into unestablished
+   (section 4).
+2. `DirectHistory` entries must keep **`firstSeq`** and **`lastSeq`**: the
+   first gives the upper bound and n, the second the lower bound.
 3. Add the missing F1 functions: `issuedCount`, `ledgerChangePoint`,
-   `tagT`, `tagS`, `o2Tag`, `sealToken` and `openToken`, with V5–V7.
+   `ledgerLowerBound`, `tagT`, `tagS`, `o2Tag`, `sealHandle`/`openHandle`,
+   `sealEvidence`/`openEvidence`, with V5–V8.
+4. **Duplicate `seq` before the key filter** (QA `b09ab709`, reviewer
+   `4e6e548a`). `dedc9ccf:120–123` checks duplicates after skipping other
+   keys. Section 4 makes any two qualifying marks with one `seq`
+   unestablished, like a malformed mark, so the check must run before the
+   filter.
 
-Its header cites revision `02ffa95`; it should cite this amendment once
-committed. Nothing else in it conflicts with the pending corrections.
+**Ruling on `6fb52eeb`** (`issuedCount`, `ledgerChangePoint`):
+- **Unestablished for an unsupported n.** An n larger than the comparable
+  not-L history gives **unestablished**, not none. This is correct: the
+  token's baseline is not in the evidence. Section 4, "Unestablished
+  bounds", says how O2 and O3 then behave.
+- **Counting.** It counts collapsed not-L entries and skips n of them, not
+  n raw entries, as section 4 requires.
+- **Lifetime as fingerprint plus key ID.** Correct for the pure core and
+  for fresh routes, which hold the current fingerprint. O2 never holds
+  `fp`: it holds `m` from the evidence. So F1 must also accept the S2
+  lifetime as `(m, key_id)` with a supplied K_mac. It compares each entry
+  forward through `o2Tag(K_mac, key_id, entry.fp)`, as section 6 states,
+  and never inverts an HMAC.
+- **Lower bound.** `ledgerLowerBound` (the `lastSeq` of the n-th not-L
+  entry) is still to add.
+
+Its header should cite this amendment once committed. Nothing else in
+`dedc9ccf` or `6fb52eeb` conflicts with the pending corrections.
+
+**F3a: author and selection writes and private keys, isolated
+preparation.** It depends on F1 and F2 only, never on handles, evidence,
+classification, routes or `recipientLifetime`.
+- **Contents:**
+  - the key table and key creation (section 1);
+  - the mark table with `basis` and `ledger_hw`;
+  - the three `focus` triggers;
+  - direct author marks at capture (rule 3.1);
+  - copied marks for finishes, answers and references;
+  - the selection copy and the inheritance block (rule 3.3);
+  - Plan author marks;
+  - the failure classes (rule 3.2);
+  - the backup verifier and its documentation (section 1).
+- **Inputs:** F1's `fingerprint` and `keyId`; F2's admitted, coherent slug
+  rows; existing Store transactions; hook payloads.
+- **Outputs:** rows in the two private tables only. No route reads them
+  until F4.
+- **Gate:** the capability `session-fingerprint-read` stays unlisted, so no
+  production process writes a mark.
+- **Excluded:** the reported-child mark (F3b, with F2's child variant and
+  ARS-023), handles, evidence and any reader.
+- **Integration holds** (QA `b09ab709`; not design blockers for
+  preparation):
+  1. **Schema generation.** The new tables and triggers change the
+     schema generation. Open connections then revalidate semantic
+     classification, and bounded callers fail closed until they have
+     (`src/semantic-reader.ts:108–125`). Test an older writer that is open
+     across the change, and one reopened after it, and confirm that each
+     older supported version accepts the triggers.
+  2. **Optional writes.** Tests that every optional failure keeps its
+     record committed.
+  3. **Verifier tests** with empty and with non-empty private tables.
 
 **F2 Isolated P1 reader fixture.** A reader operation on synthetic
 fixtures only, with no capability and no production binding (`1cf29c30`:
@@ -915,10 +1157,11 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | Slice | Content | Status |
 | --- | --- | --- |
 | F1, F2 | As above | **Allowed** |
-| F3 | Key creation, mark table, focus triggers, capture (sections 2, 3 and 7), backup verifiers and their documentation | Held for review |
-| F4 | Routes (section 5) | Held |
-| F5 | Sealed tokens, coherence, live mismatch, witness bindings, return; ARS-022 amendment A1; ADR-013 family identity | Held |
-| F6 | `recipientLifetime` for ARS-023 | Held |
+| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
+| F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
+| F4 | Routes (section 5), with section 4's bounds | Held for review of this amendment |
+| F5 | Handles and evidence, coherence, live generations, witness bindings, return; ARS-022 amendment A1; ADR-013 family identity | Held for review of this amendment |
+| F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation; no journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 
 ## Confirmation
 
@@ -934,16 +1177,27 @@ creation time, and keeps the five-column fixture for R5 and R7.
   empty history or a current fingerprint under another key adds nothing.
   A `seq` of 0, a non-integer, an unsafe integer, a malformed `fp` or a
   duplicate `seq` gives unestablished.
-- **V5:** sealed tokens round-trip a 120-character ID; lengths are 68 to 270
-  characters; tampered, non-canonical, wrong-AAD and other-key tokens are
-  refused. The same inputs give the **same** token; a different n,
-  `tag_t`, strength class or `tag_s` gives a different one. The O2 match
-  tag is stable for one key and differs for another `key_id`.
-- **V6:** a live mismatch, like a conflict, turns equal into unestablished.
-- **V7:** issued count and change point: a token issued at n = 0 before any
-  mark, then a first direct entry B, has its change point at B's
-  `firstSeq`; L's own later entries change neither n nor the change point;
-  under S1 every entry counts; under S0 there is none.
+- **V5:** handles and evidence round-trip a 120-character ID; handle
+  lengths are 66 to 226 characters and evidence lengths 67 to 110;
+  tampered, non-canonical, wrong-AAD, other-key and mismatched-binding
+  values are refused. The same inputs give the **same** handle; a
+  different g, `tag_t` or ID gives a different one; strength class, n,
+  `tag_s` and `m` change only the evidence. The O2 match tag is stable for
+  one key and differs for another `key_id`.
+- **V6:** equal-tag generations, like a conflict, turn equal into
+  unestablished.
+- **V7:** issued count and bounds:
+  - a token issued at n = 0 before any mark, then a first direct entry B,
+    has its upper bound at B's `firstSeq`;
+  - L's own later entries change neither n nor the bounds;
+  - a not-L mark equal to an earlier not-L entry, after an entry of L,
+    sets the upper bound (E3);
+  - the lower bound is the `lastSeq` of the n-th not-L entry;
+  - under S1 every entry counts; under S0 there is none;
+  - an n larger than the comparable not-L history gives unestablished;
+  - the S2 lifetime given as `(m, key_id)` with K_mac gives the same
+    results as when given as a fingerprint.
+- **V8:** a duplicate `seq` across two keys gives unestablished.
 
 **F2 (fixture, both profiles):**
 - **R1:** placement output is byte-identical with the fingerprint statement
@@ -975,13 +1229,10 @@ creation time, and keeps the five-column fixture for R5 and R7.
   - a late finish after a replacement;
   - an older response arriving last;
   - each input removed, and tracking interrupted during explicit writes.
-- O2 per basis: eligible qualified ledger ties before the effective ledger
-  change point, never at or after it; a tie at exactly `detectedAtSeq` is
-  kept; the first other-lifetime entry and later are excluded; a token
-  issued before any mark is cut at the first other entry. Unestablished
-  Plan-revision ties and an unestablished current selection are shown only
-  while no change point exists. A tie that ADR-006 excludes stays withheld
-  whatever its position. An established replacement gains nothing.
+- O2 per basis: section 4's per-item rule, with ADR-006 eligibility first;
+  a tie at exactly `retiredHw` is kept and the next one excluded; a Plan or
+  selection mark whose `ledger_hw` equals `retiredHw` is excluded (strict);
+  a legacy Plan without a mark shows only while there is no bound.
 - A legacy record with `action_id`: navigation preserved and qualified, with
   its recorded context, in Session views and O2. Never a new tie.
 - Selection: a non-P1 start with no marks applies the saved selection, a
@@ -995,24 +1246,29 @@ creation time, and keeps the five-column fixture for R5 and R7.
   replacement, then B reselects: B's next records inherit normally. An
   older writer's focus insert, update, identical re-selection or clear
   removes the mark through the triggers, and the selection then applies.
-- Live mismatch: A, then B seen by a reader, then A again. A's matches are
-  downgraded until restart, and after restart are qualified.
-- Tokens: one token per Session between detected changes across all
-  routes and pages, for each strength class; a
-  120-character ID round-trips; previous-instance tokens are refused; there
-  is no capacity limit at 100,000 lifetimes; an incomplete native record
-  makes the catalog page unavailable, never shorter.
-- O3: rows bound to the lifetime shown; rows bound to another excluded;
-  unbound eligible rows only before the effective ledger change point; a
-  delayed finish after a replacement keeps its start's binding.
+- Handles: one handle per Session between detected live changes, across
+  all routes and pages, whatever the slug availability, an optional miss,
+  n or K; previous-instance handles are refused; there is no capacity
+  limit at 100,000 lifetimes; an incomplete native record makes the
+  catalog page unavailable, never shorter.
+- Failure classes: an optional miss between two S2 answers keeps the same
+  handle, gives null evidence, and leaves the Session and its family in
+  the answer. Permanent absence gives S1. Positive incoherence makes a list
+  unavailable. An ADR-011 latch gives no answer.
+- Bounds: E1, E1′ (a separate test from [A, B, A]), E2, E3, E4 and E5 of
+  section 4, on O2 and on O3, for explicit, implicit, Plan-revision and
+  current-selection ties.
+- Live A→B→A: three generations; the old handle is rejected on fresh
+  routes and keeps its items up to `retiredHw` on O2 and O3; the fresh
+  handle is accepted; `retiredHw` is not moved by a later mismatch.
 - O2 and O3 before and after restart.
 - Backups: the current verifier names the private tables, compares their
   rows and prints only their counts, with empty and non-empty tables; the
   documentation forbids a pre-change verifier on such a Store.
-- `recipientLifetime`: a live mismatch for c gives unestablished despite a
-  stored match; only the journal binding calls it; ARS-023 receipts are
-  unchanged.
-- A first read before K exists, then the first write: the token is unchanged.
+- `recipientLifetime`: equal-tag generations, or c not in its current
+  generation, give unestablished despite a stored match; only the journal
+  binding calls it; ARS-023 receipts are unchanged.
+- A first read before K exists, then the first write: the handle is unchanged.
 - Key creation racing across two processes, and key creation while another
   Store transaction is open, which must not nest.
 - A mark keyed by the `seq` of its own insert, under concurrent writers.

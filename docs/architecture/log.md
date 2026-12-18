@@ -8,6 +8,19 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 for critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`). Changes:
+  - the Session handle holds only the live generation, creation-time tag and ID; strength class, issued count, slug tag and O2 match tag move to separate optional evidence;
+  - four failure classes: permanent absence, optional failure (null evidence, handle and Session kept), positive incoherence, mandatory ADR-011 latch;
+  - live generations per ID with a once-set `retiredHw`, so live A→B→A rejects the old handle and accepts the fresh one;
+  - per-item lower and upper bounds for O2 and O3, with interleaving examples E1–E5, `ledger_hw` on Plan and focus marks, and unestablished bounds when the issued count exceeds the history;
+  - F1 rulings on `dedc9ccf` (duplicate `seq` before the key filter) and `6fb52eeb` (forward comparison of `m`, no HMAC inversion);
+  - answers N1–N4 for ARS-023 `6269c6e`; ADR-013 rule 5 accepts the C_seq/C_bind split;
+  - every mounted title and evidence state pinned, whatever the count;
+  - slice F3a (keys, marks, triggers, author, selection and Plan writes) isolated from handle resolution, with its integration holds;
+  - the obsolete backup wording removed.
+
+  Documentation only.
+
 - Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 in one change. It applies the BR owner's rulings on selection, citations and the O2 boundary (`ses_d77b995adffeGs6zx0rkGMS02e`) and critic follow-up `1cf29c30` (concerns `f42b854d`, `b1750ffb`), and reconciles the F1 candidate `dedc9ccf`. Changes:
   - canonical encoding;
   - coherent creation time before any slug, with a strict fork filter;

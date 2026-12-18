@@ -32,9 +32,12 @@ critic follow-up `fb647e69` with concern `30fb03e9`).
   depend on a descendant join through that parent become own-only.
 - **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
   proposals.
-- **Handles.** ADR-014's stateless sealed Session tokens (68–270
-  characters; BR owner X2; ARS-022 amendment A1): the same for one
-  lifetime between detected changes, no owner map and no capacity cutoff.
+- **Handles.** ADR-014's stateless sealed Session handles (66–226
+  characters) with optional evidence (67–110; BR owner X2; ARS-022
+  amendment A1): one handle per lifetime between detected live changes,
+  no owner map and no capacity cutoff.
+- **Dispatch split** (ARS-023 `6269c6e` N4) in rule 5, and every mounted
+  page state pinned in rule 8 (QA `b09ab709`).
 - **Occurrence identity** now includes a fact's outcome in DS-004's terms
   and its Action tie class, and a note's change epoch and conflict state
   (`30fb03e9`, `b1750ffb`).
@@ -259,6 +262,14 @@ product qualification):
    - if the page ended inside a tie group longer than a page, a hash of that
      whole group's ordered identities.
 
+   - **Dispatch split (ARS-023 `6269c6e` N4, accepted).** With Part B, the
+     stored sequence hash is ARS-023's C_seq: the same identities and tie
+     qualification **with every call control's target removed**. The
+     targets are compared separately as C_bind, and outcomes as C_out,
+     under ARS-023 B8's computability rule. Any target change is still a
+     changed read, through C_bind. Rule 4's occurrence identity keeps the
+     target.
+
    It never leaves the owner. The next page recomputes the sequence in its
    own snapshot. It continues only if the hash matches **and**:
    - when the page ended at the end of a group, no unconsumed occurrence has
@@ -357,20 +368,32 @@ product qualification):
 ### Handles and reachability
 
 8. **Owner-only, lifetime-bound handles (ADR-014 section 6).**
-   - **Server.** Session tokens are sealed with the existing entry-handle
-     construction and carry the ID, the lifetime tags of a fixed strength
-     class, the issued change count and the O2 match tag (ADR-014 section
-     6). They are 68–270 characters and the same for one lifetime between
-     detected changes on every route. Nothing is stored
+   - **Server.** Session handles are sealed with the existing entry-handle
+     construction and carry only the live generation, the creation-time
+     tag and the ID. Optional strength travels as separate evidence
+     (ADR-014 section 6). Handles are 66–226 characters, and the same for
+     one lifetime between detected live changes on every route, whatever
+     an optional read did. Nothing is stored
      per Session or per visit, so there is no capacity cutoff. Every
-     admitted child gets a token; a child with an incomplete native record
+     admitted child gets a handle; a child with an incomplete native record
      makes the family read unavailable, never shorter. Tokens expire at
      restart, so O2 lasts until restart.
-   - **Page title states.** Title states for controls that are currently
-     mounted are **pinned** and are never evicted while mounted. Only
-     unmounted states are evicted. The page bound is at least C + 2: a
-     parent, itself and a full note chain. So a full chain of 2,000 notes
-     keeps every visible name.
+   - **Page title and evidence states** (`464d24ea`, QA `b09ab709`). Every
+     state of a **mounted** name is pinned and never evicted, **however
+     many are mounted**. That covers the rail, the parent, the selected
+     Session, a full chain of 2,000 notes, statistics members and named
+     returns ("Back to …"), all at once. ARS-022's `HANDLE_BOUND` (2,000)
+     limits **unmounted** states only.
+     - Evicting an unmounted state raises the page-wide `floor` as
+       ARS-022 P3 states. A pinned state keeps its own request number, so
+       no older answer can bring back an earlier value for it, mounted or
+       not.
+     - A return target kept only in `history.state` is unmounted until it
+       is shown again. It then shows its pinned value if it was mounted
+       throughout, or **Title unavailable** until a newer answer, never an
+       older one.
+     - Memory grows with what is mounted, which the page itself bounds; S-W
+       measures it with the rail and a full chain together.
    - **Back and return.** The return target is the occurrence identity (rule
      4) at its chain position. On Back the chain is read again, and the
      lifetimes of both parent and child are rechecked through their tags. If
@@ -378,8 +401,8 @@ product qualification):
      DS-004's "This view changed" and nearest-control rule applies. A link is
      never replayed.
    - **ARS-022.** The Session-handle wire changes from 64 hexadecimal
-     characters to the sealed base64url token, 68–270 characters (ARS-022
-     amendment A1). The owner and the page ship together.
+     characters to the sealed base64url handle (66–226 characters), with
+     optional evidence (ARS-022 amendment A1). The owner and the page ship together.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
 
