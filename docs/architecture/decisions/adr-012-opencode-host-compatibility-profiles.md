@@ -290,6 +290,27 @@ Added: `ctx.app.version` and `ctx.app.channel`. Unchanged: `/proc/self/exe`
 Reason codes: `unsupported-host` is added; `artifact` now also covers a channel
 that disagrees with the matched build.
 
+### 6. Dispatch A amendment (ADR-014; proposed, not implemented)
+
+[ADR-014](adr-014-reported-dispatch-recipient-from-persisted-subagent-part.md)
+adds one profile field and one capability. Both are frozen constants under
+the rules of section 1.
+
+| Field | Meaning | 2.5.1 | 2.6.1 |
+| --- | --- | --- | --- |
+| `dispatchRecipient` | The ARS-023 R1–R3 expectations (the `session_part` columns and primary-key positions, the `session_part_session_message_idx` columns, the `session_v2` `parent_id` and `fork_session_id` columns) and the four JSON paths of R4, with the native tool name `subagent` | As ARS-023, read at `d98c6c18` | Same: the `session_part` definition, `partRow`, the success state and the subagent metadata are source-identical in the cited respects at `a16cfc23` (ARS-023 H1–H11) |
+| capability `dashboard-dispatch-recipient` | Gates `recipients` and every reported-recipient link | **Not listed** until ARS-023's fixture cases D1–D17 and stock S1–S6 and S-D pass for this build | **Not listed**, on the same condition |
+
+Without the capability, ARS-023 is in `unsupported` mode: no link, only
+family notes. Placement and family are not affected.
+
+**Section 4 addition.** When adding a version, the source comparison must
+also re-read ARS-023 H1–H11. A change to any of them goes back to the
+architect before the capability is listed.
+
+**Section 5 addition.** No new host input. The data read by the `recipients`
+statements is listed in ADR-011 section 8 (ADR-014 amendment).
+
 ## Open questions
 
 - **P-1 — anything without a reviewed entry (pending; no broadening assumed).**
