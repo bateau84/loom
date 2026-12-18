@@ -323,6 +323,9 @@ describe("one budget over all facts, before any attribution split", () => {
     expect(tracked.team.provisional.entries).toBe(0)
   })
 
+  // Almost all of the time is the fixture, which records 2,006 skill loads (6 at the root, 50 at each of 40 children); the bounded read
+  // itself takes about 10 ms. The fixture takes 15-19 s on a quiet host, against the runner's 5 s default. The deadline is a hang
+  // detector with room for a loaded runner (about three times the slowest run seen), not a performance bound; the fixture is not scaled down.
   test("the budget bounds what is read: no more than the budget plus the one entry that proves the next Session does not fit", async () => {
     const rows: NativeRow[] = [{ id: "ses_root" }, ...childRows("ses_root", 40)]
     const w = world({ rows, budget: 10 })
@@ -334,7 +337,7 @@ describe("one budget over all facts, before any attribution split", () => {
     const read = w.spy.rows.reduce((sum, call) => sum + call.rows, 0)
     expect(read).toBeLessThanOrEqual(10 + 1) // root's 6 + the first child's 5th row, which is the first one past the budget; no later Session is read at all
     expect(w.spy.rows.every(call => call.rows <= STATISTICS_PAGE)).toBe(true)
-  })
+  }, 60000)
 
   test("the selected Session alone beyond the budget is unavailable, not a prefix", async () => {
     const w = world({ rows: FAMILY, budget: 3 })
