@@ -8,6 +8,15 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Ruled in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 on the precedence of the release checks against ARS-023 B8 (`2b1d7dc`), for integrating `41f7a62`:
+  - caller loss at release first, even over a module `changed`;
+  - then a known difference (`changed`);
+  - then interruption;
+  - a release stop on an otherwise continuing answer is Interrupted on a later page, and on a first page the plain unavailable body, with no fallback and nothing stored;
+  - a stop is never a changed read by itself.
+
+  Vectors V36a–V36g; gate V1–V36. Documentation only.
+
 - Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for model `5242b5d` and the requirements owner's ruling on it (`ses_d77b995adffeGs6zx0rkGMS02e`):
   - F1: no contrary mark under a null fingerprint or another key.
   - F2: a qualified explicit tie below a non-separable lower bound.

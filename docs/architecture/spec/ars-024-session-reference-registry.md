@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-024 — Session reference registry: issuance, old and new references, and bounded windows"
-description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V35 that a pure model must pass before further prose revision."
+description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V36 that a pure model must pass before further prose revision."
 tags: [loom, history, identity, sessions, dashboard, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -47,6 +47,7 @@ grant).
 | F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded | 7.2 (O3) | V17b, V31 |
 | One observation pair (`startObs` with `hPre`) per native read; one observation per ID per answer | 2 (I3a, I3b), 3 | V32, V33 |
 | F2 fixture: U+FFFD gives absence; a parent time mismatch is absence | 8 | V34, V35 |
+| Release-check precedence against ARS-023 B8 (`2b1d7dc`, integration of `41f7a62`): caller loss first, then a known difference, then interruption; a stop on an otherwise continuing page is Interrupted on a later page and a plain unavailable answer, with no fallback, on a first page | 9 | V36a–V36g |
 | A withheld control still records the target's observation (T1–T4 run); the "This view changed" body carries no handle, and G1's handle appears in later answers | 6, 9 | model trace F5 |
 
 ## What this does and why
@@ -569,6 +570,51 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
   - On a later page it is ADR-013 rule 6's Interrupted (rows kept, Retry).
   - A retry issues c's current generation from fresh reads.
 
+**Precedence of the release checks against ARS-023 B8** (`2b1d7dc`;
+integration of `41f7a62`).
+
+*What the stop covers.* The **release stop** is "some generation that this
+answer's evaluation used is no longer its ID's last generation". It covers:
+- every bound recipient handle the answer computed, for consumed starts
+  (C_bind) and for this page's starts;
+- every family member's handle that the answer used.
+
+The caller X is checked separately.
+
+*Order.* The owner runs the checks in the **same synchronous release
+block**, directly after `readDispatchPage` returns and before anything is
+sent or stored. It maps the module's status to exactly one treatment,
+first match wins:
+
+| # | Condition | Later page | First page |
+| --- | --- | --- | --- |
+| 1 | The module returns `lost`, **or** X's generation `gX` is superseded at the release (any module status) | Established loss: the journal rule, the chain ends, and superseded content is cleared (B8 precedence 1) | The journal rule (B8 "First page") |
+| 2 | The module returns `changed`: a computable component differs, a known difference | Completed changed read: "This view changed", start fresh. The release stop is **not** consulted: this answer releases no page content, so nothing stale can be shown | — (no stored prefix, so the module never returns `changed` on a first page) |
+| 3 | The module returns `interrupted` (a component was not computable and every computable one is equal) or `unavailable` | Unchanged: Interrupted (rows kept, Retry in the same modes) | `unavailable` keeps its existing meaning (the journal rule) |
+| 4 | The module returns `page` **and** the release stop holds | **Interrupted**: no page served, rows kept, Retry in the same modes, nothing stored | **Unavailable, without fallback**: the plain unavailable body; no O3 fallback, no notes, no links; no continuation and no modes stored. A retry is a new first page, which decides the modes again |
+| 5 | The module returns `page` and no stop holds | Release the page | Release the page |
+
+**Why a stop never counts as a changed read by itself.**
+- The stored digests cannot show whether the superseded generation was in
+  the consumed prefix.
+- Calling the stop "changed" could therefore report a change that did not
+  happen. That is B8's "No false difference" rule.
+- The retry decides instead. With fresh reads, `issue` now gives the
+  current generation:
+  - if the old generation was in the consumed prefix, the recomputed
+    C_bind or C_seq differs, so the answer is a changed read (row 2);
+  - if it was not, the page continues with the current generation (row 5);
+  - if a read fails, the answer is Interrupted (row 3).
+- This cannot loop: each retry reads afresh, and a stop repeats only if
+  another live change happens inside that retry's own window.
+
+**An uncomputed component versus a known difference.**
+- A known difference (row 2) outranks the stop.
+- An uncomputed component (row 3) and the stop (row 4) give the same later
+  page result: Interrupted.
+- Neither ever reaches Continue.
+- Caller loss (row 1) outranks everything, including a module `changed`.
+
 **Cross-Session controls** (BR owner ruling on Q1,
 `ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`). The assumption of
 `e6a6cf9` was wrong: these positions **are** admitted in the same answer.
@@ -642,7 +688,7 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
 ## 10. Executable test vectors
 
 A pure model, with no I/O (`issue`, `resolve`, `window`, `classify`,
-`releaseCheck`), must pass V1–V35 before any further prose revision of
+`releaseCheck`), must pass V1–V36 before any further prose revision of
 ADR-014 sections 4–6. Notation:
 - `X@s` is a direct author mark with fingerprint X at `seq` s for ID i;
 - `iss(created, cur, hPre[, hPost])` is a call to `issue` for i. Each call
@@ -693,6 +739,13 @@ ADR-014 sections 4–6. Notation:
 | V33 one ID twice in one answer | One answer's two native reads return created 100 and created 200 for one ID | The answer is unavailable, and no `issue` runs for any of its observations (I3b). Two equal records: one `issue` |
 | V34 slug U+FFFD | Stored slug bytes ill-formed, so the driver returns `\ufffd\ufffd\ufffd`; also a well-formed slug containing U+FFFD | Absence (`cur` = null) for both. Placement unchanged |
 | V35 parent time mismatch in the child shape | Child coherent; the parent's stored time differs from its native time | Absence: no child mark, no `mismatch`, no parent slug projected (as `9e56b59`) |
+| V36a caller loss at release outranks a changed read | Later page: the module returns `changed`; X gets T4 from another answer before the release | Row 1: established loss, the chain ends |
+| V36b known difference outranks the stop | Later page: the module returns `changed` (C_out differs); a bound recipient's generation is also superseded | Row 2: "This view changed", start fresh |
+| V36c uncomputed component with the stop | Later page: the module returns `interrupted` (a batch failed); a noted child's generation is superseded | Row 3: Interrupted, Retry in the same modes |
+| V36d stop on an otherwise continuing later page | Later page: the module returns `page`; the recipient c bound for a consumed start has `gc` superseded | Row 4: Interrupted. Retry: `issue` gives c's new generation, C_bind differs, so a changed read |
+| V36e stop for a generation outside the consumed prefix | As V36d, but c is bound only on this page's new start | Row 4: Interrupted. Retry: C_bind over the consumed starts is equal, so the page is released with c's current generation (row 5) |
+| V36f stop on a first page | First page: the module returns `page` in `family-links` + `recipients`; a family member's generation is superseded | Row 4: the plain unavailable body, no O3 fallback, nothing stored. The retry is a new first page, and its modes are decided again |
+| V36g first-page caller loss with the stop | First page: `gX` superseded and a recipient's generation superseded | Row 1: the journal rule |
 
 **F2 conformance** (fixture, both profiles):
 - the eight rules of section 8;
@@ -792,7 +845,7 @@ ADR-014 sections 4–6. Notation:
 ## Confirmation
 
 **Ready for downstream work** when this spec is accepted by critic review
-and the pure model passes V1–V35. F2 may build section 8 now, in its
+and the pure model passes V1–V36. F2 may build section 8 now, in its
 isolated fixture.
 
 **Implemented conformance** additionally needs:
