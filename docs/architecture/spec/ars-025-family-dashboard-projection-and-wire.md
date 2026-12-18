@@ -73,6 +73,16 @@ configuration.
 | With tracking off, the V17b rule excluded every witness row | The user's Option A, as ARS-024 at `7bb8e39` realizes it. Unbound rows inside the live window are sent with `attribution: null`. On a refused replacement no row is left, and the answer is unavailable. Links go only to targets admitted fresh, issued in the same answer and with a row shown, so moved targets stay unlinked | 4.2, 12.5 |
 | (with the above) | Guard and `send` in one synchronous block; O3 tokens bound exactly to their handle; no fallback substitution between modes, generations or tables | 4.2, 12.4, 12.5, 12.9 |
 
+**O3 handoff reconciled with the owner at `d91a6e59`** (reviewer
+assessment `91db4f59`, concern `0babde63`, static). The implementation
+already conformed; the text named an obsolete interface. No rule,
+permission, access, retention or configuration changes.
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| The text had the route run the family preflight and call `WitnessAccess.page` | `WitnessAccess.answer(request, send)` runs the preflight inside the owner and calls `send` once. The route makes no family read. The three entries and `refused` are unchanged, as are the single synchronous guarded handover and the 50-read ceiling | 12.4, 12.5, 12.9, 12.10 |
+| The shared witness and the recipient capability were not recorded | `SessionWitness` is added to the shared instances. The Timeline owner's `recipientCapability()` is an explicit decision, independent of tracking, and disabled by default | 12.1, 12.3, 12.10 |
+
 **ADR-016 status reconciled with reviewer handoff `20360b83`** (on
 `782a073`). Only the evidence statement changes: no rule, permission,
 access, retention or configuration.
@@ -1676,6 +1686,7 @@ every route that needs it:
 | Entry codec (`EntryHandles`) | Timeline, entry, plan |
 | `EngineeringHistory` | Timeline, statistics (12.7), actions, plan |
 | `SessionMarkOwner`, or none when the mark gate is off | the tracking decision (12.3), F5 capture |
+| `SessionWitness` | O3 witness access, F5 capture (ARS-024 section 14). The first owner lifetime that builds a witness access over it claims it, and a witness access for another registry is refused (`createWitnessAccess`, `src/session-witness-access.ts:176–178` at `d91a6e59`) |
 
 - When F4 is wired, the placement `bound` callback is always passed. It
   fills the reader slot, and it forwards to `bindMarkOwner` only when the
@@ -1738,6 +1749,24 @@ every route that needs it:
   on, so this gate must land with 12.1's reader supply. Capture is
   unchanged: it calls the bridge only while the owner is on (ARS-024
   section 14.6).
+- **The reported-recipient capability is a separate decision.** The
+  Timeline owner takes it as its own optional dependency,
+  `recipientCapability(): boolean` (`src/session-timeline-owner.ts:198`
+  at `d91a6e59`), for the capability `dashboard-dispatch-recipient`
+  (ADR-012; ARS-023 B8). That capability is not yet a `HostCapability`
+  (`src/host-version.ts:22`).
+  - Tracking does not imply it and does not replace it. The owner reads
+    it once per request and keeps nothing.
+  - **Disabled by default:** only `true` enables it. When it is absent or
+    returns anything else, the answer selects no candidates and asks the
+    host nothing, so a first page stores `outcomes-only` for the whole
+    chain.
+  - The composition must therefore pass it explicitly, from the host
+    profile's capability. Leaving it out is a supported state, the
+    disabled one, not an error.
+  - It does not change X's refusal evidence. `journal-rule` carries
+    `refused` whether the capability is enabled, disabled or absent
+    (`d91a6e59`).
 - **Two states that must not be confused:**
 
   | Placement reader (ADR-011) | Mark owner | Bridge snapshot | Routes |
@@ -1762,8 +1791,10 @@ every route that needs it:
   the O3 position table and is stored for that handle.
 - The Timeline route asks it first, and sets `instanceContinuation: true`
   on the Timeline request only when it is true (section 4.1 step 3).
-- When the Timeline owner answers `journal-rule`, the route calls
-  `WitnessAccess.page` with:
+- When the Timeline owner hands over `journal-rule` with its `refused`
+  record (12.5), the route calls `WitnessAccess.answer(request, send)`
+  once, with its own `send`. The request carries the handle, `refused`
+  and one entry:
   - `entry: "first"` when the request had no continuation;
   - `entry: "continuation"` when `holds` was true;
   - `entry: "retained-fallback"` otherwise. That is a retained
@@ -1793,20 +1824,31 @@ fallback for the other.
   X's end and the last row of the lifetime-evidence table for the
   target's end. This section restates it and does not change it.
 
+**Who reads the family: the O3 owner, never the route.**
+`WitnessAccess.answer(request, send)` (`src/session-witness-access.ts:104–121,412–420`
+at `d91a6e59`) runs the whole O3 answer, family preflight included.
+- It makes every candidate read through its own dependencies: `get` and
+  `isLocal` (the route's native admission read and path check, supplied
+  once), and the shared bridge `source`.
+- The route supplies no family input, makes no family read and calls no
+  page function. It passes the request and its `send`.
+- So the family reads are made once, by one party, and the 50-read
+  ceiling below holds.
+
 **X's refusal evidence, on every O3 entry.** Rows (section 4.2) and links
 both depend on the record that refused X, so that record never travels
-inside the optional family input.
+with the family reads.
 - Beside **every** `journal-rule`, the Timeline owner hands the route
   `refused: { created, parentID, fork } | null`. It is taken from the
   record its own completed admission read of X returned in this request,
   when that record has `id = X` and a valid `time.created`. It is `null`
   for a positive absence, a transient failure or an incomplete read. It
   is route-only and never serialized.
-- The route passes `refused` to `WitnessAccess.page` on **every** entry:
-  `"first"`, `"continuation"` and `"retained-fallback"`. That holds
-  whatever `family` is: `null` (not a `dashboard-family` host, no rows,
-  no candidates, a failed read), present, or absent because the entry
-  reads no family.
+- The route copies `refused` from that handover into the
+  `WitnessRequest` on **every** entry: `"first"`, `"continuation"` and
+  `"retained-fallback"`. That holds whatever happens to the family: the
+  owner may read it, find no candidate, have a read fail, or read none
+  because the entry or X's end does not qualify.
 - `WitnessAccess` applies the refused-replacement row rule (section 4.2)
   on every entry from `refused.created`: a value different from
   `G.created` excludes every unbound row. It uses `parentID` and `fork`
@@ -1815,10 +1857,14 @@ inside the optional family input.
   makes X's own admission read (section 4.1 steps 1–5b).
 
 **When links are considered (both modes).** All of these must hold.
-Otherwise the route passes `family: null`, and the body has `parent: null`
-and `children: []`. Rows are still served by section 4.2:
-1. The entry is `"first"` (an ordinary first O3 page; section 4.2). The
-   host is a `dashboard-family` host (12.8), and `witness.hasRows(X)`.
+Otherwise the owner reads no family, and the body has `parent: null` and
+`children: []`. Rows are still served by section 4.2. The owner decides
+conditions 1–3 in the synchronous start of `answer`, before any await.
+It decides 4 and 5 in the final owned read:
+1. The entry is `"first"` (an ordinary first O3 page; section 4.2), and
+   `witness.hasRows(X)`. The host is a `dashboard-family` host. Every
+   profile that wires F4 lists that capability (12.8), so the owner
+   makes no runtime check.
 2. H is current (`registry.current(H)`). **A superseded reference gets no
    links.** This is a guard on links only: the rows of a superseded H are
    still served under section 4.2 (ARS-024 section 6, column "O3").
@@ -1848,16 +1894,17 @@ count, and it could differ from the record that decided the answer.
 named by `refused.parentID` comes first when it is among them, then the
 witness's order. Each candidate gets one native `get`. A candidate whose
 `get` fails is left out.
-- **The 50 ceiling.** One O3 answer makes at most `FAMILY_READ_BOUND`
-  native Session reads, counting X's own admission read. So at most
-  `FAMILY_READ_BOUND` − 1 candidates are read, and a link beyond the bound
-  is omitted with no signal. A continuation or a retained fallback makes
-  X's read only.
+- **The 50 ceiling.** One O3 answer makes at most 50 native Session
+  reads, counting X's own admission read by the Timeline owner. The owner's
+  bound is `WITNESS_FAMILY_BOUND` = 50 (`src/session-witness-access.ts:78`),
+  equal to the journal's `FAMILY_READ_BOUND`. So it reads at most 49
+  candidates (`:283`), and a link beyond the bound is omitted with no
+  signal. A continuation or a retained fallback makes X's read only.
 - The tracking-off placement snapshot holds only genuine family targets
   (below), so it stays within `SNAPSHOT_IDS` (section 8).
 
 **Target handles are pinned before any await (tracking on).** Before the
-first candidate `get`, `WitnessAccess` pins, for each candidate T that has
+first candidate `get`, in the synchronous start of `answer`, the owner pins, for each candidate T that has
 a witness row bound to a generation that is current at that moment,
 `{ T, gT, HT }` with `HT = registry.handleOf({ id: T, g: gT })`. The pin is
 synchronous and read-only. After the `get`s, the link rule uses only that
@@ -1891,23 +1938,27 @@ section 7.4, "What this does not use").
 | Contrary evidence at T's end (ARS-024 section 7.4) | W(GT) for the pinned `HT` has no `upM`. Otherwise no link to T, and T's own rows are unaffected | the same check on the issued generation; with every `fp` null it finds nothing |
 | Link sent | `{ handle: HT, title: null }` | `{ handle: <the handle this answer issued for T>, title: null }` |
 
-**Order and release.**
-- The pins (tracking on), the native `get`s, and with tracking off the
-  observations and, for genuine family targets, the path checks and the
-  placement snapshot, run first. They are the preflight, and nothing in
-  them is sent.
+**Order and release, all inside `answer`.**
+- The preflight runs first, inside the owner, and nothing in it is sent:
+  - the pins (tracking on), in the synchronous start;
+  - the native `get`s;
+  - with tracking off, the observations and, for genuine family targets,
+    the path checks and the placement snapshot.
+
+  With no candidate, a continuation or a retained fallback, there is
+  nothing to await, and `send` is called before `answer` returns.
 - Then, in **one synchronous block** with no `await`, callback, timer or
   Promise resolution from its first statement to `send`:
   - **one final owned read, always with a confirmed end** (ADR-016):
-    - `WitnessAccess.page`'s own `Store.ownerRead`: with tracking on, and
-      with tracking off when no genuine family target was admitted. That
-      includes zero candidates, `family: null`, a continuation and a
+    - the owner's own `Store.ownerRead`: with tracking on, and with
+      tracking off when no genuine family target was admitted. That
+      includes zero candidates, no family read, a continuation and a
       retained fallback;
     - one `bridge.source.decide` with tracking off and at least one
       admitted genuine family target. It holds first the one
-      `issueAnswer` over exactly those targets' reads, then the page's
-      classification and link selection, through an in-snapshot form of
-      the page. The targets exclude X, so this issuance cannot change H.
+      `issueAnswer` over exactly those targets' reads, then the owner's
+      classification and link selection in the same snapshot. The
+      targets exclude X, so this issuance cannot change H.
 
     A refused read, or an end that cannot be confirmed, gives the
     unavailable body and stores nothing;
@@ -1922,7 +1973,10 @@ section 7.4, "What this does not use").
     and the rows are still sent. Every link's handle (the pinned `HT`, or
     the handle this answer issued) must still be current, or that link
     is dropped. A dropped link is never replaced by the new generation;
-  - serialization and `send(bytes)`.
+  - the owner calls the route's `send` with the answer, **exactly once**.
+    The route serializes and writes in that call and never awaits. An
+    error thrown by `send` is the route's, and the owner does not answer
+    again.
 - The O3 position is stored only after the owned read has ended and been
   confirmed (ADR-016).
 
@@ -2032,11 +2086,13 @@ defined in one place.
     gap. Their final release takes the route's `send` and calls it inside
     the guarded block. The route does not write a body that crossed an
     `await` or a Promise resolution after its guard.
-  - **O3:** after the journal rule, the route runs the family preflight
-    of 12.5, then one synchronous block: the final owned read,
-    `WitnessAccess.page`'s classification and link selection, the final
-    `registry.current` guards on H and on every link handle, serialization
-    and `send` (12.5).
+  - **O3:** after the journal rule, the route calls
+    `WitnessAccess.answer(request, send)`. The owner runs its own family
+    preflight (12.5). Then, in one synchronous block, it runs the final
+    owned read, classification and link selection, and the final
+    `registry.current` guards on H and on every link handle. It calls
+    `send` once, and the route serializes and writes inside that call
+    (12.5).
 - An owner that has ended before the block leaves the request to the
   route's existing abort handling (section 4.1).
 - Continuations and Action handles are written to their owner tables only
@@ -2050,10 +2106,11 @@ defined in one place.
 | `SessionMarkOwner.lend()` and the exported `keyId` derivation | 12.3 |
 | The Timeline owner hands X's refused admission record beside `journal-rule` (route-only) | 12.5 |
 | Every `WitnessRequest` (first, continuation, retained fallback) carries `refused: { created, parentID, fork } \| null`, handed by the Timeline owner beside every `journal-rule`, independent of `family` | 4.2, 12.5 |
-| `WitnessFamilyReads` carries the candidates' plain native records (`id`, `parentID`, fork, `time.created`). With tracking off it also carries the admitted reads of genuine family targets only; with tracking on, no admitted read | 12.5 |
+| `WitnessAccess.answer(request, send)`: the owner runs the O3 family preflight itself, through its `get`, `isLocal` and `source` dependencies, and calls `send` exactly once. There is no family input from the route. With tracking off it admits genuine family targets only | 12.4, 12.5, 12.9 |
 | A synchronous, read-only `WitnessAccess` pin of `{T, gT, HT}` per candidate, taken before the first native await and used unchanged after it (tracking on) | 12.5 |
 | `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `66a0eb2`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
-| An in-snapshot form of `WitnessAccess.page`, run inside one `bridge.source.decide` after the tracking-off family issuance | 12.5 |
+| The owner's classification and link selection run inside its own `Store.ownerRead`, or inside one `bridge.source.decide` after the tracking-off family issuance | 12.5 |
+| `createRetainedTimelineOwner`'s optional `recipientCapability()`: explicit, independent of tracking; absent or not `true` is disabled | 12.3 |
 | `EngineeringHistory`'s read-only journal accessor | 12.7 |
 | `tiesOf`, `sessionPlan` and the control decision callable inside the Plan answer's one final owned read (`bridge.source.decide`) | 11.3 |
 | `ReporterControls` split into one issuance over every admitted read, and a per-candidate decision that takes the issued answer | 11.3 |
@@ -2175,13 +2232,19 @@ activates O3.
   - an O3 continuation is served as O3, a retained one as a fresh
     fallback, and a request without a continuation as a first page
     (12.4);
+  - the route makes no O3 family read and calls `WitnessAccess.answer`
+    once per request; the owner calls `send` exactly once, also when
+    `send` throws;
+  - with `recipientCapability` absent, or not `true`, the Timeline owner
+    selects no candidate and asks the host nothing, and its
+    `journal-rule` still carries `refused`;
   - the O3 first page reads at most `FAMILY_READ_BOUND` − 1 candidates
     and never reads X again;
   - a superseded reference, a refused replacement, a positive absence or
     a transient failure of X gives no family links in either mode. A
     superseded H still gets its rows;
-  - the refused-replacement row rule applies on a first page with
-    `family: null`, on an O3 continuation and on a retained fallback.
+  - the refused-replacement row rule applies on a first page with no
+    family read, on an O3 continuation and on a retained fallback.
     No second read of X is made on any of them;
   - no O3 answer makes more than `FAMILY_READ_BOUND` native Session
     reads, counting X's;
