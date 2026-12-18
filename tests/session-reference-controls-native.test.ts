@@ -16,14 +16,14 @@ const report = (f: World, session: string, who: ReturnType<typeof lifetime>) => 
 const noise = (f: World, session: string, who: ReturnType<typeof lifetime>) => f.store.record(actor(session), undefined, claim, { author: authorOf(who), provenance: "explicit" })
 const candidate = (f: World, session: string, created: number, cur: ReturnType<typeof lifetime> | null, record: { id: string }, extra: Partial<ReporterCandidate> = {}): ReporterCandidate =>
   ({ read: f.read(session, created, cur), seq: f.seqOf(record.id), eligible: true, ...extra })
-const decide = (f: World, candidates: ReporterCandidate[]) => createReporterControls({ db: f.connection, registry: f.registry }).decide({ candidates, hPost: f.boundary() })
+const decide = (f: World, candidates: ReporterCandidate[]) => createReporterControls({ db: f.connection, store: f.store, registry: f.registry }).decide({ candidates, hPost: f.boundary() })
 
 test("a reporter whose own direct author mark equals its fresh fingerprint is released with ITS OWN generation handle, with no earlier handle needed", () => {
   const f = openWorld()
   try {
     const A = lifetime(T, "slug-a", 100)
     const r = report(f, T, A)
-    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const controls = createReporterControls({ db: f.connection, store: f.store, registry: f.registry })
     const [decision] = controls.decide({ candidates: [candidate(f, T, 100, A, r)], hPost: f.boundary() })
     expect(decision).toMatchObject({ kind: "decided", id: T, g: 0 })
     expect(controls.release(decision!)).toBe("released")
@@ -41,7 +41,7 @@ test("a reporter never inherits the viewer's reference, and its admission never 
     const viewerOld = f.handleOf(f.issue(V, 100, VA))
     f.issue(V, 200, VB) // The viewer's lifetime was replaced: its old handle is superseded and serves only its own window.
     const r = report(f, T, A)
-    const ties = createSessionReferenceTies({ db: f.connection, registry: f.registry, history: f.store.engineeringHistory })
+    const ties = createSessionReferenceTies({ db: f.connection, store: f.store, registry: f.registry, history: f.store.engineeringHistory })
     const before = JSON.stringify(ties.list({ handle: viewerOld }))
     const sizeBefore = f.registry.size()
     const [decision] = decide(f, [candidate(f, T, 100, A, r)])
@@ -105,7 +105,7 @@ test("the final supersession guard: a control decided for a generation that is n
   try {
     const A = lifetime(T, "slug-a", 100), B = lifetime(T, "slug-b", 200)
     const r = report(f, T, A)
-    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const controls = createReporterControls({ db: f.connection, store: f.store, registry: f.registry })
     const [decision] = controls.decide({ candidates: [candidate(f, T, 100, A, r)], hPost: f.boundary() })
     expect(decision!.kind).toBe("decided")
     expect(controls.release(decision!)).toBe("released")
@@ -202,7 +202,7 @@ test("every Store read of a control decision runs inside one owner snapshot, and
     const A = lifetime(T, "slug-a", 100)
     const r = report(f, T, A), r2 = report(f, T, A)
     const read = f.read(T, 100, A)
-    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const controls = createReporterControls({ db: f.connection, store: f.store, registry: f.registry })
     const candidates = [{ read, seq: f.seqOf(r.id), eligible: true }, { read, seq: f.seqOf(r2.id), eligible: true }], hPost = f.boundary()
     const { value, statements } = f.watch(() => controls.decide({ candidates, hPost }))
     expect(value.map(d => d.kind)).toEqual(["decided", "decided"])

@@ -32,7 +32,8 @@ export const finishData = (call: string) => ({ phase: "finished", tool: "bash", 
 /** One prepared read as the owner's connection saw it: its text and whether the connection held a transaction (an owner snapshot) at that moment. */
 export type ObservedStatement = Readonly<{ sql: string; inTransaction: boolean }>
 
-export function openWorld(options: { schema?: boolean } = {}) {
+/** `adapter` wraps the tapped connection the Store runs on (ADR-016 fault injection): the Store, the registry's probes and every owner then share the wrapper. */
+export function openWorld(options: { schema?: boolean; adapter?: (tapped: RetirableSQL) => RetirableSQL } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "loom-reference-"))
   const file = join(dir, "ledger.sqlite")
   const db = new Database(file)
@@ -47,13 +48,14 @@ export function openWorld(options: { schema?: boolean } = {}) {
     for (const trigger of triggers) if (!trigger.done && trigger.after(count, sql)) { trigger.done = true; trigger.run() }
     return result
   }
-  const connection: RetirableSQL = {
+  const tappedConnection: RetirableSQL = {
     get inTransaction() { return raw.inTransaction },
     exec: sql => raw.exec(sql),
     prepare: sql => { const prepared = raw.prepare(sql); return {
       get: (...params) => tapped(sql, prepared.get(...params)), all: (...params) => tapped(sql, prepared.all(...params)), run: (...params) => tapped(sql, prepared.run(...params)) } },
     retire: () => raw.retire(),
   }
+  const connection: RetirableSQL = options.adapter ? options.adapter(tappedConnection) : tappedConnection
   const store = new Store(connection)
   if (options.schema !== false) {
     if (installSessionMarkSchema(connection) !== "intact") throw new Error("fixture: mark schema")

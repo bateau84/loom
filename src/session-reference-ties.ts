@@ -28,9 +28,11 @@
  * reporter on its own (ARS-024 section 9, rules 2 and 5).
  *
  * One snapshot. The reference's direct author marks (which fix the window), the Session's tie evidence and ADR-006's own Action list are read
- * in ONE owner snapshot, in one synchronous block (`withOwnerSnapshots`; nothing here is `async` and nothing awaits, so no snapshot is held
+ * in ONE owner snapshot, in one synchronous block (`Store.ownerRead`; nothing here is `async` and nothing awaits, so no snapshot is held
  * across a yield). A peer lifetime that commits between two of those reads can therefore never put a tie inside a window that its own mark
- * would have closed (ARS-024 V1): every part sees the same commit state.
+ * would have closed (ARS-024 V1): every part sees the same commit state. The snapshot is ADR-016's: it is refused with no statement when the
+ * connection is in another transaction or cannot say, and an answer is released only after its exact-name end is confirmed. A refusal or a
+ * failed end is `read-error`, never a partial answer.
  *
  * Classification loss. When the ledger classification is not admitted, an ACTIVITY tie cannot be told from a restricted one (ADR-006
  * "Independent exclusions"): the Action list is unavailable (`classified`), as `EngineeringHistory.sessionActions` is. A Plan's own ties are
@@ -43,8 +45,7 @@ import { compareFingerprints } from "./session-fingerprint.js"
 import { directAuthorMarks, tieEvidence, type ActivityRow, type StoredMarkRow, type TieEvidence } from "./session-reference-marks.js"
 import type { SessionRegistry } from "./session-registry.js"
 import { classifyUnderReference, prepareSession, type Item, type MatchedStart, type SessionSnapshot, type Verdict } from "./session-window.js"
-import { withOwnerSnapshots } from "./semantic-reader.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 export type TieAttribution = "attributed" | "qualified"
 export type ClassifiedTie = Readonly<{ tie: SessionActionTie; attribution: TieAttribution }>
@@ -127,7 +128,8 @@ export interface SessionReferenceTies {
   tiesOf(input: { handle: unknown; actionId: string }): ReferenceTieAnswer
 }
 
-export function createSessionReferenceTies(deps: { db: SQL; registry: SessionRegistry; history: Pick<EngineeringHistory, "sessionActions"> }): SessionReferenceTies {
+/** `store` is the Store whose connection is `db` (and `history`'s): its `ownerRead` is the answer's one outermost read (ADR-016). */
+export function createSessionReferenceTies(deps: { db: SQL; store: Pick<Store, "ownerRead">; registry: SessionRegistry; history: Pick<EngineeringHistory, "sessionActions"> }): SessionReferenceTies {
   /** The reference's snapshot and this Session's evidence, or why neither can be had. */
   const prepare = (handle: unknown): { id: string; state: "current" | "superseded"; snapshot: SessionSnapshot; evidence: TieEvidence; byId: Map<string, ActivityRow> } | ReferenceTiesUnavailable => {
     if (!deps.registry.live()) return "unknown-handle"
@@ -149,7 +151,7 @@ export function createSessionReferenceTies(deps: { db: SQL; registry: SessionReg
       const limit = input.limit ?? SESSION_ACTIONS_LIMITS.page
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > SESSION_ACTIONS_LIMITS.page) throw new RangeError("Action limit")
       try {
-        return withOwnerSnapshots([deps.db], (): ReferenceActionList => {
+        return deps.store.ownerRead((): ReferenceActionList => {
           const ready = prepare(input.handle)
           if (typeof ready === "string") return { status: "unavailable", reason: ready }
           // Without an admitted classification the list is unavailable (`classified`): ADR-006's own `sessionActions` answers it below.
@@ -177,7 +179,7 @@ export function createSessionReferenceTies(deps: { db: SQL; registry: SessionReg
 
     tiesOf(input) {
       try {
-        return withOwnerSnapshots([deps.db], (): ReferenceTieAnswer => {
+        return deps.store.ownerRead((): ReferenceTieAnswer => {
           const ready = prepare(input.handle)
           if (typeof ready === "string") return { status: "unavailable", reason: ready }
           if (!deps.db.prepare("SELECT 1 FROM actions WHERE id=?").get(input.actionId)) return { status: "unavailable", reason: "untied" }

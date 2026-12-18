@@ -432,7 +432,7 @@ export class EngineeringHistory {
   private readonly retainedTimeline: RetainedTimeline
   constructor(private store: Store, private db: SQL) {
     this.retained = new RetainedJournal(store, db, { rows: ENGINEERING_HISTORY_LIMITS.records, page: SESSION_TIMELINE_LIMITS.page })
-    this.retainedTimeline = new RetainedTimeline(this.retained, db, { page: SESSION_TIMELINE_LIMITS.page })
+    this.retainedTimeline = new RetainedTimeline(this.retained, db, store, { page: SESSION_TIMELINE_LIMITS.page })
   }
 
   /**

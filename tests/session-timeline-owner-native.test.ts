@@ -1,14 +1,17 @@
+import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import type { TimelinePage, TimelineSource } from "../src/session-timeline-owner.js"
+import type { TimelineAnswer, TimelinePage, TimelineSource } from "../src/session-timeline-owner.js"
 import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "../src/dispatch-recipient-lookup.js"
 import { SNAPSHOT_IDS } from "../src/placement-admission.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
 import { HOST_PROFILES } from "../src/host-version.js"
 import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
 import type { RetirableSQL } from "../src/store.js"
-import { KEY_ID, X, World, ms, pad } from "./helpers/timeline-owner-world.js"
+import { atReadPoint, committedActions, hookedAdapter, injected, readPoints, SECRET, spyContainment, type Hooked } from "./helpers/owner-read-faults.js"
+import { actor } from "./helpers/retained-owner.js"
+import { KEY_ID, X, World, at, ms, pad } from "./helpers/timeline-owner-world.js"
 
 // The retained parent Timeline OWNER (`src/session-timeline-owner.ts`) over the real Store with its real marks, the real registry, the real roots-source
 // bridge (a real Store read snapshot for `decide`), the real native family inventory, the real entry codec and the real retained projection. Only the host is
@@ -185,7 +188,7 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
   test("step 5a: a completed read that refuses X is the journal rule, on a first and a later page; nothing is released and nothing here builds an O3 body", async () => {
     const w = open(), hx = paged(w)
     const first = await w.page(hx)
-    const releases = w.calls.releases
+    const releases = w.calls.releases, unread = w.unread.length
     w.hidden.add(X)
     expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
     expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
@@ -194,8 +197,9 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
     w.unplaced.delete(X)
     expect((await w.ask(hx)).status).toBe("page")
-    // A refused X is no family read: the projection was asked only to decide the outcome, never for a page.
-    expect(w.seen.slice(releases).filter(input => input.reads.owner.status === "lost")).toHaveLength(3)
+    // A refused X is no family read and reads no Store fact (ADR-016): the release block alone decides each refusal through `unread`, and the projection is never asked for a page of it.
+    expect(w.unread.slice(unread).filter(input => input.reads.owner.status === "lost")).toHaveLength(3)
+    expect(w.seen.slice(releases).filter(input => input.reads.owner.status !== "admitted")).toEqual([])
     expect(w.reported).toEqual([])
   })
 
@@ -308,13 +312,15 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       w.hostVersion = cell.host
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
-      const releases = w.calls.releases
+      const releases = w.calls.releases, unread = w.unread.length
       // First page, and an O3 continuation: the journal rule either way.
       expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
       expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
       // A retained continuation with the request's handle current: a refusal ends the chain, a transient failure is Interrupted and keeps the rows.
       expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: cell.absent ? "journal-rule" : "interrupted" })
-      expect(w.seen.slice(releases).every(input => input.reads.owner.status === (cell.absent ? "lost" : "failed"))).toBe(true)
+      // The first page and the retained page are decided by `unread` from the admission's own verdict (the O3 continuation reads nothing); no page is asked of the projection.
+      expect(w.unread.slice(unread).map(input => input.reads.owner.status)).toEqual(cell.absent ? ["lost", "lost"] : ["failed", "failed"])
+      expect(w.seen.slice(releases)).toEqual([])
       expect(w.reported.every(message => message === TIMELINE_FAILED_MESSAGE)).toBe(true)
       expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
       // Supersession outranks interruption: once the request's handle is no longer current, neither class is Interrupted.
@@ -624,7 +630,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
   })
 
-  test("a tracked answer's first transaction is L0's (the scan nested inside it), then the issuance's: two transactions; an O3 continuation takes only the issuance's", async () => {
+  test("a tracked answer runs three exact-name transactions, one after the other: L0 (the scan nested inside it), the issuance, then the final read L_f; an O3 continuation takes only the issuance's", async () => {
     const w = open(), hx = paged(w)
     const statements: string[] = []
     const exec = w.raw.exec.bind(w.raw)
@@ -637,19 +643,26 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
       expect(statements[1]).toBe(statements[0]!.replace("SAVEPOINT", "RELEASE"))
       statements.length = 0
       await w.page(hx)
-      // L0: the owned read's savepoint, the scan's own (nested) savepoints, all released, then RELEASE of the owned name; only then the issuance's own owned read.
       const opens = statements.flatMap((sql, i) => OPEN.test(sql) ? [i] : [])
-      expect(opens).toHaveLength(2)
+      expect(opens, "L0, the issuance and L_f").toHaveLength(3)
+      const names = opens.map(i => statements[i]!.slice("SAVEPOINT ".length))
+      expect(new Set(names).size, "each owned read has a name of its own").toBe(3)
+      const ends = names.map(name => statements.indexOf(`RELEASE ${name}`))
+      for (const [i, end] of ends.entries()) expect(end, `${names[i]} is released by its exact name`).toBeGreaterThan(opens[i]!)
+      // One after the other, never nested: each is released before the next one opens.
       expect(opens[0]).toBe(0)
-      const firstEnd = statements.indexOf(statements[0]!.replace("SAVEPOINT", "RELEASE"))
-      const inside = statements.slice(1, firstEnd)
+      expect(ends[0]).toBeLessThan(opens[1]!)
+      expect(ends[1]).toBeLessThan(opens[2]!)
+      // L0: the scan's own savepoints (loom_owner_read) nest inside it, balanced and all released before L0's own RELEASE.
+      const inside = statements.slice(opens[0]! + 1, ends[0])
       expect(inside.length).toBeGreaterThan(0)
       expect(inside.every(sql => sql === "SAVEPOINT loom_owner_read" || sql === "RELEASE loom_owner_read")).toBe(true)
       expect(inside.filter(sql => sql.startsWith("SAVEPOINT")).length).toBe(inside.filter(sql => sql.startsWith("RELEASE")).length)
-      expect(opens[1]).toBeGreaterThan(firstEnd)
-      expect(statements[opens[1]!]).not.toBe(statements[0]) // each owned read has a name of its own
-      expect(statements).toContain(statements[opens[1]!]!.replace("SAVEPOINT", "RELEASE"))
-      expect(statements.some(sql => sql === "BEGIN" || sql === "COMMIT")).toBe(false)
+      // The issuance and L_f contain no other owned transaction.
+      for (const i of [1, 2]) expect(statements.slice(opens[i]! + 1, ends[i]).some(sql => OPEN.test(sql)), `${names[i]} nests no owned read`).toBe(false)
+      // No BEGIN, COMMIT or ROLLBACK anywhere, and the last statement is L_f's own release.
+      expect(statements.some(sql => sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.startsWith("ROLLBACK TO"))).toBe(false)
+      expect(statements.at(-1)).toBe(`RELEASE ${names[2]}`)
     } finally { (w.raw as { exec: (sql: string) => void }).exec = exec }
   })
 })
@@ -1013,4 +1026,184 @@ describe("no second eligibility, classification or fallback implementation", () 
     for (const entry of ["plugin.ts", "dashboard-listener.ts", "session-journal.ts"]) expect(readFileSync(join(root, "src", entry), "utf8")).not.toContain("session-timeline-owner")
     expect(readFileSync(join(root, "server.ts"), "utf8")).not.toContain("session-timeline-owner")
   })
+})
+
+// ---- ADR-016 at the owner: the Timeline's three owned reads on the real Store, with a second connection as the independent writer ---------
+
+describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refused by a connection that is not free", () => {
+  const BOUNDARY = "SELECT seq FROM sqlite_sequence WHERE name = 'ledger'"
+  /** A world on the fault-injecting adapter, with the Store's containment counted. */
+  function hooked() {
+    let h!: Hooked
+    const w = new World({ adapter: raw => { h = hookedAdapter(raw); return h.shared } }); worlds.push(w)
+    return { w, h, containment: spyContainment(w.store), file: join(w.dir, "ledger.sqlite") }
+  }
+  /** Every owner path that can meet a connection that is not free: the first page, a retained continuation, an O3 continuation, a superseded and an unknown handle and continuation. */
+  async function everyPath(w: World, hx: string, continuation: string) {
+    return [
+      await w.ask(hx), await w.ask(hx, continuation), await w.owner.page({ handle: hx, instanceContinuation: true }),
+      await w.ask("0".repeat(64)), await w.ask(hx, "not-a-continuation"),
+    ]
+  }
+  const REFUSED: TimelineAnswer[] = [{ status: "journal-rule" }, { status: "interrupted" }, { status: "journal-rule" }, { status: "unavailable" }, { status: "unavailable" }]
+
+  const conditions: Array<[string, (f: ReturnType<typeof hooked>) => void, undo?: (f: ReturnType<typeof hooked>) => void]> = [
+    ["BEGIN IMMEDIATE with an uncommitted INSERT", f => { f.h.real.exec("BEGIN IMMEDIATE"); f.h.real.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}") }, f => f.h.real.exec("ROLLBACK")],
+    ["inTransaction undefined", f => { f.h.hooks.state = () => undefined }, f => { f.h.hooks.state = undefined }],
+    ["a throwing inTransaction getter", f => { f.h.hooks.state = () => { throw injected() } }, f => { f.h.hooks.state = undefined }],
+    ["a retired adapter", f => f.h.shared.retire()],
+  ]
+  for (const [kind, apply, undo] of conditions) {
+    test(`${kind}: every path is the owner's refusal with no Store statement at all (hPre included), no containment, and nothing of the other transaction is in an answer`, async () => {
+      const f = hooked(), hx = paged(f.w)
+      const first = await f.w.page(hx)
+      expect(first.continuation).not.toBeNull()
+      const committed = committedActions(f.file)
+      apply(f)
+      f.h.trace.length = 0
+      const retired = f.h.retires()
+      expect(await everyPath(f.w, hx, first.continuation!)).toEqual(REFUSED)
+      expect(f.h.trace, "no Store statement of any kind").toEqual([])
+      expect(f.containment.calls).toBe(0)
+      expect(f.h.retires()).toBe(retired) // the owner never retires: the refusal is not a fault of the connection
+      expect(f.w.bridge.retired()).toBe(false)
+      expect(JSON.stringify(f.w.reported)).not.toMatch(/CANARY|ses_|uncommitted/)
+      expect(committedActions(f.file)).toBe(committed) // an uncommitted row is still uncommitted for everyone else
+      if (undo === undefined) return // a retired connection stays retired
+      if (kind.startsWith("BEGIN")) expect(f.h.shared.inTransaction).toBe(true) // the other transaction is still open, and ended only by its owner
+      undo(f)
+      expect(committedActions(f.file)).toBe(committed) // and its row was never committed by anybody
+      expect((await f.w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0) // the connection was not damaged: the same chain pages on
+      expect(f.h.retires()).toBe(retired)
+    })
+  }
+
+  test("a free adapter that cannot be retired: no SAVEPOINT, RELEASE, ROLLBACK or BEGIN, only the bridge's hPre read, no containment; every answer is the refusal", async () => {
+    const f = hooked(), hx = paged(f.w)
+    const first = await f.w.page(hx)
+    delete (f.h.shared as { retire?: unknown }).retire
+    f.h.trace.length = 0
+    expect(await everyPath(f.w, hx, first.continuation!)).toEqual(REFUSED)
+    expect(f.h.trace.length, "the answers that reach the registry do read hPre").toBeGreaterThan(0)
+    expect(f.h.trace.filter(sql => sql !== BOUNDARY), "nothing but the boundary read").toEqual([])
+    expect(f.containment.calls).toBe(0)
+    expect(f.h.shared.inTransaction).toBe(false)
+    expect(JSON.stringify(f.w.reported)).not.toMatch(/CANARY|ses_/)
+  })
+
+  test("the issuance's own end fails after the registry was written: the effects survive, no handle or body of the dropped answer is published, and the next answer finds the same generations", async () => {
+    const f = hooked(), hx = normal(f.w)
+    expect(f.w.registry.size()).toEqual({ ids: 1, generations: 1 }) // only X: the children are issued by the answer
+    const issued = f.w.calls.issued.length, unread = f.w.unread.length, releases = f.w.calls.releases
+    f.h.hooks.exec = sql => { if (/^RELEASE loom_owner_txn_\d+$/.test(sql) && f.w.calls.issued.length > issued) throw injected() }
+    const dropped = await f.w.ask(hx)
+    f.h.hooks.exec = undefined
+    expect(f.w.calls.issued.length).toBe(issued + 1) // the issuance ran, inside the owned read whose end then failed
+    expect(dropped).toEqual({ status: "journal-rule" }) // the failed decision is a stopped answer, decided with no projection read
+    expect(JSON.stringify(dropped)).not.toMatch(/[0-9a-f]{20,}|ses_/)
+    expect(f.w.calls.releases).toBe(releases) // the projection never saw the dropped issuance's references
+    expect(f.w.unread.length).toBe(unread + 1)
+    expect(f.w.registry.size(), "the issuance stays: the registry is the owner's and is not reverted").toEqual({ ids: 4, generations: 4 })
+    expect(f.containment.calls).toBe(0) // the fallback ROLLBACK confirmed the end
+    expect(f.h.retires()).toBe(0)
+    expect(JSON.stringify(f.w.reported)).not.toContain(SECRET)
+    // The next answer re-issues nothing new and shows the handles that issuance created.
+    const again = await f.w.page(hx)
+    expect(f.w.registry.size()).toEqual({ ids: 4, generations: 4 })
+    const handles = notes(again).map(n => n.child.handle).concat(starts(again).map(o => dispatchOf({ ...again, occurrences: [o] }).reported_recipient!.handle))
+    expect(handles.length).toBeGreaterThan(0)
+    for (const handle of handles) expect(f.w.registry.resolve(handle)).toBeDefined()
+  })
+})
+
+describe("ADR-016: a second writer at EVERY read point of the Timeline's final read L_f changes nothing of this answer", () => {
+  /** X with a call whose finish has no reported-child mark and a few claims; the writer's mark makes that finish a reported one. */
+  const scene = (w: World) => {
+    w.session("ses_a", X, ms(10.5), "Run tests")
+    const { finished } = w.call(10, "one", "ses_a", null)
+    for (let i = 0; i < 4; i++) w.claim(100 + i, `Claim ${i}`)
+    // A row of X with no author mark yet: its attribution is whatever the marks say when the final read reads them.
+    const unmarked = at(104, () => w.store.record(actor(X), undefined, { kind: "claim", statement: "Unmarked row" }, { provenance: "explicit" }))
+    return { finished, unmarked, hx: w.issue(X) }
+  }
+  /** What the answer says, without the random tokens it mints (entry handles and continuations differ between two answers to one question). */
+  const said = (answer: unknown) => JSON.stringify(answer).replace(/[0-9A-Za-z_-]{40,}/g, "H")
+  type Made = ReturnType<typeof scene>
+  /**
+   * One second-writer commit, with a way to look for exactly the row it inserts through a connection of its own (not the world's two): how many rows of exactly that
+   * description are committed. Every one of them changes the answer when it is committed BEFORE the answer starts (that is B). `inLf`: whether it still can once L0 has
+   * frozen the boundary and the candidates, i.e. whether L_f reads it: a mark of a row at or below the boundary can, a mark of a finish (the candidate set is frozen) and a
+   * later row (above the boundary) cannot.
+   */
+  type Peer = { name: string; inLf: boolean; write: (w: World, made: Made) => void; rows: (db: Database, w: World, made: Made) => number }
+  const peers: Peer[] = [
+    {
+      name: "X's author mark of a row that had none", inLf: true,
+      write: (w, { unmarked }) => {
+        const { db } = w.writer()
+        const seq = (db.query("SELECT seq FROM ledger WHERE id=?").get(unmarked.id) as { seq: number }).seq
+        db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'author',?,?,?,'direct','none',NULL)").run(seq, X, w.ev(X).fp, KEY_ID)
+      },
+      rows: (db, w, { unmarked }) => (db.query("SELECT count(*) AS n FROM session_lifetime_mark WHERE subject='ledger' AND role='author' AND kind='direct' AND session_id=?1 AND fp=?2 AND key_id=?3 AND subject_id=(SELECT seq FROM ledger WHERE id=?4)")
+        .get(X, w.ev(X).fp, KEY_ID, unmarked.id) as { n: number }).n,
+    },
+    {
+      name: "a reported-child mark of the finish", inLf: false,
+      write: (w, { finished }) => w.markElsewhere(finished.id, "ses_a"),
+      rows: (db, w, { finished }) => (db.query("SELECT count(*) AS n FROM session_lifetime_mark WHERE subject='ledger' AND role='reported-child' AND kind='direct' AND fp=?1 AND key_id=?2 AND subject_id=(SELECT seq FROM ledger WHERE id=?3)")
+        .get(w.ev("ses_a").fp, KEY_ID, finished.id) as { n: number }).n,
+    },
+    {
+      name: "a late claim of X", inLf: false,
+      write: w => { w.writeClaimElsewhere(50, "Late row that sorts early") },
+      rows: db => (db.query("SELECT count(*) AS n FROM ledger WHERE session_id=?1 AND data LIKE ?2").get(X, "%Late row that sorts early%") as { n: number }).n,
+    },
+  ]
+  /**
+   * One answer in a world of its own. The writer commits `before` the answer starts, or before the `point`-th statement of the final read, or never. `rows` is what an
+   * independent connection finds of the writer's row before the answer starts and after it ends.
+   */
+  async function run(peer: Peer | undefined, when: { before: true } | { point: number } | undefined) {
+    let h!: Hooked
+    const w = new World({ adapter: raw => { h = hookedAdapter(raw); return h.shared } }); worlds.push(w)
+    const made = scene(w), hx = made.hx
+    const independent = <T>(look: (db: Database) => T): T => { const db = new Database(join(w.dir, "ledger.sqlite")); try { return look(db) } finally { db.close(true) } }
+    const rows = () => (peer === undefined ? 0 : independent(db => peer.rows(db, w, made)))
+    const before = rows()
+    if (peer !== undefined && when !== undefined && "before" in when) peer.write(w, made)
+    const written = rows()
+    h.trace.length = 0
+    const armed = peer !== undefined && when !== undefined && "point" in when ? atReadPoint(h, 3, when.point, () => peer.write(w, made)) : undefined
+    const answer = await w.page(hx)
+    return { answer: said(answer), page: answer.occurrences.length > 0, points: readPoints(h.trace), fired: armed?.fired() ?? false, rows: { before, written, after: rows() } }
+  }
+  for (const peer of peers) {
+    test(`${peer.name}: the pre-commit answer A and the post-commit answer B are established apart; at every point the answer is exactly A or exactly B, a page every time, and the write is the one row that was inserted`, async () => {
+      const A = await run(undefined, undefined)
+      expect(A.page).toBe(true)
+      expect(A.points.length, "L0, the issuance and L_f").toBe(3)
+      // B: the writer has committed before the answer begins. The independent connection finds no such row before the write and exactly one after it.
+      const B = await run(peer, { before: true })
+      expect(B.rows, "the row is absent before the write and is exactly one row after it").toEqual({ before: 0, written: 1, after: 1 })
+      expect(B.page).toBe(true)
+      expect(B.answer, "committed before the answer starts, the write changes what is said: the control that A is not a fixture blind to it").not.toBe(A.answer)
+      const total = A.points[2]!
+      expect(total).toBeGreaterThan(1)
+      const kinds: string[] = []
+      for (let point = 1; point <= total; point++) {
+        const result = await run(peer, { point })
+        expect(result.fired, `point ${point} of ${total} is reached`).toBe(true)
+        expect(result.page, `point ${point}: a page, not an unavailable or empty answer`).toBe(true)
+        // The row was inserted by this commit and by nothing else: absent before the answer started, exactly one when it ended.
+        expect(result.rows, `point ${point}`).toEqual({ before: 0, written: 0, after: 1 })
+        expect([A.answer, B.answer], `point ${point}: exactly the pre-commit or the post-commit answer, never a third`).toContain(result.answer)
+        kinds.push(result.answer === A.answer ? "A" : "B")
+      }
+      // Once the snapshot is fixed the write can only be A: B..B A..A.
+      expect(kinds.join("")).toMatch(/^B*A*$/)
+      expect(kinds.at(-1), "the last read point is after the snapshot was fixed").toBe("A")
+      // The control: a write that can change the answer does change it when it lands before the snapshot, so "always A" is not a fixture that cannot see the write.
+      if (peer.inLf) expect(kinds[0], "before the first read the write is in the snapshot").toBe("B"); else expect(new Set(kinds), "L0 and the issuance are past: L_f never reads this write").toEqual(new Set(["A"]))
+    })
+  }
 })
