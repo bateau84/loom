@@ -8,7 +8,7 @@ export type ContextSelection = Focus & {
   handoff_id?: string
 }
 type ContextInput = { action_id?: unknown; node_id?: unknown; mode?: unknown; handoff_id?: unknown }
-type Options = { selectForSession?: string; envelopeChars?: number }
+type Options = { selectForSession?: string; selectMarks?: () => Parameters<Store["select"]>[2]; envelopeChars?: number }
 
 /** Selection preferences are navigation, never permissions or task completion. */
 export function contextSelection(value: Focus): ContextSelection {
@@ -69,7 +69,7 @@ export function workContext(store: Store, requested: Focus, maxChars = 16000, ag
   if (!Number.isSafeInteger(maxChars) || maxChars < 2000 || maxChars > 64000) throw new Error("Context budget must be 2000-64000 characters")
   const budget = maxChars - (options.envelopeChars ?? 0)
   const focus = contextSelection(requested)
-  if (focus.context_mode === "independent") return independentContext(store, focus, budget, options.selectForSession)
+  if (focus.context_mode === "independent") return independentContext(store, focus, budget, options.selectForSession, options.selectMarks)
 
   // A handoff can come from an earlier/dependency task, but never another Action.
   // Read it by exact immutable identity, not the newest sampled result.
@@ -89,7 +89,7 @@ export function workContext(store: Store, requested: Focus, maxChars = 16000, ag
   return output
 }
 
-function independentContext(store: Store, focus: ContextSelection, budget: number, selectForSession?: string) {
+function independentContext(store: Store, focus: ContextSelection, budget: number, selectForSession?: string, selectMarks?: () => Parameters<Store["select"]>[2]) {
   // No contextRecords/collaboration call: opinions cannot leak through results,
   // progress, answers, missing-task recovery, or their truncated previews.
   const read = store.contextSnapshot(focus.action_id, (action, plan) => {
@@ -141,7 +141,7 @@ function independentContext(store: Store, focus: ContextSelection, budget: numbe
   }
   let selection: Record<string, unknown> | undefined
   if (selectForSession !== undefined) {
-    try { store.select(selectForSession, focus) }
+    try { store.select(selectForSession, focus, selectMarks?.()) }
     catch (error) {
       let persisted: ContextSelection | null | "unknown" = "unknown", readError: string | undefined
       try { const saved = store.selected(selectForSession); persisted = saved === undefined ? null : contextSelection(saved) }

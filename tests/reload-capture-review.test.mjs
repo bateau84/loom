@@ -93,6 +93,62 @@ for (const failure of ['disabled', 'failed']) test(`${failure} capture survives 
   } finally { db.close() }
 })
 
+// ADR-014 F3a/F3b under REAL Node (`node:sqlite`, no Bun): the Observer's capture arguments, the Store's opt-in install, and the same again through a freshly evaluated
+// module graph over the reopened file. The plugin itself needs Bun (`bun:sqlite`); this is the Observer/Store/marks closure that `tsconfig.core.json` builds.
+// `node:sqlite` binds every JS number as REAL, so the mark tables' `typeof(subject_id) = 'integer'` CHECK refuses a plain number there; `bun:sqlite` (the plugin's engine)
+// binds safe integers as INTEGER. The adapter makes the same mapping, so this test exercises the marks' own constraints and not an engine difference.
+const integral = values => values.map(value => (typeof value === 'number' && Number.isSafeInteger(value) ? BigInt(value) : value))
+function retirable(db) {
+  let retired = false
+  const live = () => { if (retired) throw new Error('adapter retired') }
+  return {
+    get inTransaction() { live(); return db.isTransaction },
+    exec: sql => { live(); return db.exec(sql) },
+    prepare: sql => { live(); const stmt = db.prepare(sql); return { get: (...p) => stmt.get(...integral(p)), all: (...p) => stmt.all(...integral(p)), run: (...p) => stmt.run(...integral(p)) } },
+    retire() { retired = true; try { db.close() } catch { /* retired either way */ } },
+  }
+}
+const fingerprint = n => ({ fp: new Uint8Array(32).fill(n), keyId: new Uint8Array(8).fill(n) })
+const marksOf = (db, id) => db.prepare("SELECT role, kind, session_id, hex(fp) AS fp FROM session_lifetime_mark WHERE subject = 'ledger' AND subject_id = (SELECT seq FROM ledger WHERE id = ?) ORDER BY role").all(id)
+  .map(m => `${m.role}:${m.kind}:${m.session_id ?? '-'}:${m.fp.slice(0, 2)}`)
+
+test('Observer capture arguments write author, copied and reported-child marks under real Node, and again through a reloaded module graph over the reopened file', async t => {
+  const { dir, path } = disk(t); let db = new DatabaseSync(path)
+  const store = new Store(retirable(db), '', false, { sessionMarks: 'install' })
+  assert.equal(store.sessionMarkInstall().status, 'installed')
+  const observer = new Observer(store), e = event({ tool: 'subagent', id: 'sub1' })
+  const start = observer.before(e, { author: fingerprint(0x11) })
+  const done = observer.after({ ...e, status: 'completed', result: { metadata: { sessionID: 'child' } } }, true, { copy: true, reportedChild: fingerprint(0x22) })
+  assert.equal(done.data.start_id, start.id)
+  assert.deepEqual(marksOf(db, start.id), ['author:direct:s:11'])
+  assert.deepEqual(marksOf(db, done.id), ['author:copied:s:11', 'reported-child:direct:-:22'])
+  // Omitted captures write exactly what they wrote before: no mark, same row.
+  const bare = event({ id: 'bare' }); const bareStart = observer.before(bare); const bareDone = observer.after(finish(bare))
+  assert.deepEqual([marksOf(db, bareStart.id), marksOf(db, bareDone.id)], [[], []])
+  // An error finish never carries a reported child: the Store refuses it even when a caller supplies one (the plugin supplies none).
+  const failed = event({ tool: 'subagent', id: 'sub2' }); observer.before(failed, { author: fingerprint(0x11) })
+  const failedDone = observer.after({ ...failed, status: 'error', error: { message: 'boom' } }, true, { copy: true, reportedChild: fingerprint(0x22) })
+  assert.deepEqual(marksOf(db, failedDone.id), ['author:copied:s:11'])
+  db.close()
+
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  for (const name of ['context', 'store', 'model', 'collaboration', 'history', 'engineering-history', 'session-witness', 'engineering-trajectories', 'review-requests', 'review-issues', 'semantic-reader', 'semantic-github-pin', 'semantic-record', 'semantic-meaning', 'record-labels', 'retained-journal', 'session-catalog', 'native-inventory', 'session-mark-capture', 'session-lifetime-marks', 'reported-child-mark']) copyFileSync(new URL(`../.test-build/${name}.js`, import.meta.url), join(dir, name + '.js'))
+  const { Observer: ReloadedObserver } = await import(pathToFileURL(join(dir, 'context.js')).href)
+  const { Store: ReloadedStore } = await import(pathToFileURL(join(dir, 'store.js')).href)
+  assert.notEqual(ReloadedStore, Store)
+  db = new DatabaseSync(path)
+  try {
+    const reloaded = new ReloadedStore(retirable(db), '', false, { sessionMarks: 'install' })
+    assert.equal(reloaded.sessionMarkInstall().status, 'installed') // an intact Store: no DDL, no repair
+    const again = new ReloadedObserver(reloaded), e2 = event({ tool: 'subagent', id: 'sub3' })
+    const start2 = again.before(e2, { author: fingerprint(0x33) })
+    const done2 = again.after({ ...e2, status: 'completed', result: { metadata: { sessionID: 'child' } } }, true, { copy: true, reportedChild: fingerprint(0x44) })
+    assert.deepEqual(marksOf(db, start2.id), ['author:direct:s:33'])
+    assert.deepEqual(marksOf(db, done2.id), ['author:copied:s:33', 'reported-child:direct:-:44'])
+    assert.deepEqual(marksOf(db, done.id), ['author:copied:s:11', 'reported-child:direct:-:22']) // the earlier graph's rows are untouched
+  } finally { db.close() }
+})
+
 test('two connections and a symlink alias share gap state for the same file', t => {
   const { dir, path } = disk(t), db1 = new DatabaseSync(path)
   const s1 = new Store(db1); new Observer(s1).skip(event())

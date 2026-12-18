@@ -10,7 +10,9 @@ const qualification = "Admission is not processing or completion. Location check
 
 /** Consume only the immediate post-COMMIT handoff. No persisted queue or recovery path. */
 export async function resumeAnswer(store: Store, committed: AnswerCommit,
-  local: (session: string) => Promise<boolean>, synthetic: (notice: Notice) => Promise<unknown>, signal: AbortSignal, lifetime?: AbortSignal) {
+  local: (session: string) => Promise<boolean>, synthetic: (notice: Notice) => Promise<unknown>, signal: AbortSignal, lifetime?: AbortSignal,
+  /** ADR-014 rule 3.5: the capture of the system annotation (origins only), asked for at the annotation itself, after any wait. Omitted: as before. */
+  marks?: () => Parameters<Store["collaboration"]["annotateAnswerHandoff"]>[2]) {
   const eligible = committed.resume
   if (!eligible) return committed.continuation
     ? { ...committed.record, continuation: committed.continuation } : committed.record
@@ -59,7 +61,7 @@ export async function resumeAnswer(store: Store, committed: AnswerCommit,
     // Caller cancellation may still be recorded, but a stopped plugin must not
     // append through a database whose shutdown is already in progress.
     lifetime?.throwIfAborted()
-    const saved = store.collaboration.annotateAnswerHandoff(committed,{format:"loom-answer-resume/v1",...outcome,qualification})
+    const saved = store.collaboration.annotateAnswerHandoff(committed,{format:"loom-answer-resume/v1",...outcome,qualification},marks?.())
     annotation = { status: "stored", id: saved.id }
   } catch (error) {
     if(error instanceof SemanticReaderUnavailable)throw error

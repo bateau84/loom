@@ -37,8 +37,18 @@ export const PIN = Object.freeze({
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
   readerSha256: "a8b6697ddd3fc0ad833e11a6cde08171fb668dded678106ece0f2e5cfb0bed51",
-  hostVersionSha256: "0b865ba03feb20a6f61fd6bb2dd195d81df829a42580311b8e8e8be2f3138b5c",
-  consumerSha256: "a60d58dc1a6df1fa2492a53cae2f1588a35eb72902eafae688561031e41c7c50",
+  /**
+   * DELIBERATE REBASELINE (Action e3d57090, qualification of the plugin capture over `a9a03f28`, `51fc203b` and `2a4dde8`). Two pins moved, and nothing else here:
+   *  - `hostVersionSha256` was `0b865ba0…`: `src/host-version.ts` gained ONE member of the `HostCapability` TYPE (`"session-fingerprint-read"`, ADR-012 section 6) and its
+   *    comment. No profile lists it, `HOST_PROFILES` and every digest, channel, SQLite version and migration inventory are byte-identical, and a test
+   *    (`session-marks-plugin-native.test.ts`) pins that no profile lists it. The reader (`placement-reader.ts`, `readerSha256` above) is untouched.
+   *  - `consumerSha256` was `a60d58dc…`: `src/dashboard-placement.ts` gained the owner's optional `bound` callback in the settle continuation and the
+   *    `placementAdmissionOver` seam that `startPlacementAdmission` now calls with the real binder (architect handoff 491a878b; `dashboard-placement-native.test.ts`
+   *    pins both). `createPlacementCheck`, the predicate and the unbound behavior are unchanged.
+   * A reviewer who wants the old pins must reject those two diffs; they are not a weakening of the guard, which still compares the exact bytes under test.
+   */
+  hostVersionSha256: "fcf9a849f139ea760ac7117efaf87139f9ff3e809a76c8475b343cdfddc3000a",
+  consumerSha256: "5bf70c67390dff63d0415675f6dd3f000968eb235c7c9326d66215ab36dcf07f",
 })
 
 /**

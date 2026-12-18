@@ -1223,7 +1223,11 @@ describe("static constraints on the module", () => {
     expect(importing("placement-qualification")).toEqual([])
     // The dashboard's placement module is the one production importer, and only of `bindPlacementReader` (its own static test pins that).
     // The Session roots source bridge names the reader's TYPES only: it is handed a bound reader and has no way to bind one.
-    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/roots-source-bridge.ts"])
+    // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the plugin names the reader's TYPE only (`SharedReader`, the parameter of the owner callback the placement
+    // source calls once). It has no way to bind one, and no value import (checked below, and in session-marks-plugin-native.test.ts).
+    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/plugin.ts", "src/roots-source-bridge.ts"])
+    expect(readFileSync(root + "src/plugin.ts", "utf8")).toMatch(/^import type \{ SharedReader \} from "\.\/placement-reader\.js"$/m)
+    expect(readFileSync(root + "src/plugin.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
     expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8")).toMatch(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/m)
     expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
     expect(files.filter(file => /bindPlacementReaderOnHost/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-qualification.ts", "src/placement-reader.ts"])

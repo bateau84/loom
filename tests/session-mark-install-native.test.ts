@@ -704,10 +704,12 @@ test("the opt-in is passed by no production source, and no source file other tha
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const code = (file: string) => readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "") // comments describe the option; only code can read or build it
   const naming = (pattern: RegExp) => sources.filter(file => pattern.test(code(file))).map(file => file.slice(root.length + 1)).sort()
-  // The option is read in the Store constructor and nowhere else: no other source reads or builds it.
-  expect(naming(/sessionMarks/)).toEqual([join("src", "store.ts")])
+  // The option is read in the Store constructor and built in one other place: the plugin's one construction, behind its composition's gate.
+  // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture). `sessionMarksGate` and `marksGate` are the gate's own names, so the plugin names the word too.
+  expect(naming(/sessionMarks/)).toEqual([join("src", "plugin.ts"), join("src", "store.ts")])
   expect(naming(/installSessionMarksForStore|installSessionMarkSchema/)).toEqual([join("src", "session-lifetime-marks.ts"), join("src", "session-mark-capture.ts"), join("src", "store.ts")])
-  // The one production construction passes no fourth argument, so every installed build runs the constructor exactly as before.
-  expect(readFileSync(join(root, "src", "plugin.ts"), "utf8")).toMatch(/new Store\(actionSQL, projectScope, !semanticOwner\)/)
+  // The one production construction passes the opt-in only when the composition's gate is on, and the gate is the release gate (the unlisted capability) for every installed
+  // build, so an installed build passes no fourth argument and runs the constructor exactly as before (tests/session-marks-plugin-native.test.ts pins the gate).
+  expect(readFileSync(join(root, "src", "plugin.ts"), "utf8")).toMatch(/new Store\(actionSQL, projectScope, !semanticOwner, marksGate \? \{ sessionMarks: "install" \} : undefined\)/)
   expect(naming(/new Store\(/).filter(file => file !== join("src", "plugin.ts"))).toEqual([])
 })

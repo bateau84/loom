@@ -685,7 +685,12 @@ describe("W7 and the boundary: no progress subscription, one caller, no activati
   })
 
   test("only the Store imports the writer, it imports only the ID validator, the F1 type, the mark module, the capture error and the SQL type, and the Store calls it once with three arguments", () => {
-    expect(importers("reported-child-mark")).toEqual(["src/store.ts"])
+    // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the plugin imports the WRITE-FREE lookup-key helper only (`reportedChildLookupKey`), for the one completed-subagent
+    // finish it admits; it never calls the writer, which only the Store does (pinned below).
+    expect(importers("reported-child-mark")).toEqual(["src/plugin.ts", "src/store.ts"])
+    expect(code("src/plugin.ts").match(/reported-child-mark/g)).toHaveLength(1)
+    expect(code("src/plugin.ts").match(/reportedChildLookupKey/g)).toHaveLength(2) // the import and the one call
+    expect(code("src/plugin.ts")).not.toMatch(/writeReportedChild|ReportedChildCapture|ReportedChildSeam/)
     expect([...code("src/reported-child-mark.ts").matchAll(/^import .*?from "([^"]+)"/gm)].map(match => match[1]).sort())
       .toEqual(["./model.js", "./session-fingerprint.js", "./session-lifetime-marks.js", "./session-mark-capture.js", "./store.js"])
     const calls = [...code("src/store.ts").matchAll(/writeReportedChildMark\(([^)]*)\)/g)].map(match => match[1])
@@ -703,12 +708,15 @@ describe("W7 and the boundary: no progress subscription, one caller, no activati
   })
 
   test("nothing that starts the plugin, activates a capability, lists one, reads a dashboard or reaches the reader names the mark", () => {
-    const untouched = ["server.ts", "src/plugin.ts", "src/context.ts", "src/dashboard-listener.ts", "src/dashboard-page.ts", "src/dashboard-placement.ts", "src/placement-reader.ts", "src/placement-lookup.ts", "src/placement-admission.ts", "src/session-catalog.ts", "src/session-journal.ts"]
+    const untouched = ["server.ts", "src/context.ts", "src/dashboard-listener.ts", "src/dashboard-page.ts", "src/dashboard-placement.ts", "src/placement-reader.ts", "src/placement-lookup.ts", "src/placement-admission.ts", "src/session-catalog.ts", "src/session-journal.ts"]
     for (const file of untouched) expect(code(file), file).not.toMatch(/reportedChild|reported-child-mark|writeReportedChild|reportedChildLookupKey/)
     // The capability is not listed and no host-visible permission or tool descriptor mentions the mark.
     // Deliberate pin update at the F3a/F3b union: the F3a owner binding (src/session-mark-owner.ts) declares the qualification shape for the
     // unlisted capability, so it is the one source that names it. No other source may, and no profile lists it.
-    for (const file of sources.filter(file => file !== "src/session-mark-owner.ts")) expect(code(file), file).not.toMatch(/session-fingerprint-read/)
+    // `src/host-version.ts` carries the type member; the plugin names it as the release gate's argument (`hostCapability(version, "session-fingerprint-read")`) and as the qualification's capability, and nowhere else.
+    for (const file of sources.filter(file => !["src/session-mark-owner.ts", "src/plugin.ts", "src/host-version.ts"].includes(file))) expect(code(file), file).not.toMatch(/session-fingerprint-read/)
+    expect(code("src/host-version.ts").match(/session-fingerprint-read/g)).toHaveLength(1) // the `HostCapability` type member; no profile lists it
+    expect(code("src/plugin.ts").match(/session-fingerprint-read/g)).toHaveLength(2)
     expect(importers("session-lifetime-marks")).toEqual(["src/reported-child-mark.ts", "src/session-mark-capture.ts"])
     expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/session-mark-owner.ts", "src/store.ts"])
   })

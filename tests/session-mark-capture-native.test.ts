@@ -1160,7 +1160,9 @@ test("the Store constructor creates no private object by default and no producti
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   // F3b adds exactly one more reader of the capture and lifetime modules: the reported-child writer, which only the Store reaches (tests/reported-child-mark-native.test.ts pins that).
   expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "reported-child-mark.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
-  expect(importers("session-mark-owner")).toEqual([])
+  // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the plugin is the one importer of the owner binding, which it binds once behind its composition gate
+  // (pinned in tests/session-marks-plugin-native.test.ts). The callers below still name no capture shape: they pass what the owner returned.
+  expect(importers("session-mark-owner")).toEqual([join("src", "plugin.ts")])
   expect(importers("session-lifetime-marks")).toEqual([join("src", "reported-child-mark.ts"), join("src", "session-mark-capture.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {

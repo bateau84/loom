@@ -532,16 +532,20 @@ for (const version of HOST_VERSIONS) {
 
 // ---- always runs: nothing reaches the owner from a production source -------------------------------------------------------------------
 
-test("the owner binding is qualification only: no source file imports it, nothing names it, no capability lists it, and it builds no Store of its own", () => {
+test("the owner binding is gated: only the plugin imports it, binds it once behind the composition's gate, nothing lists the capability, and it builds no Store of its own", () => {
   const root = join(import.meta.dir, "..")
   const files = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const naming = (pattern: RegExp) => files.filter(file => pattern.test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-  expect(naming(/from\s+"[^"]*session-mark-owner(\.js)?"|import\(\s*"[^"]*session-mark-owner/)).toEqual([])
+  // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture qualification): the plugin is now the one importer and the one caller, behind `sessionMarksGate`
+  // (`tests/session-marks-plugin-native.test.ts` pins the gate, the single call and the single `bound` callback). Before: no importer and no caller.
+  expect(naming(/from\s+"[^"]*session-mark-owner(\.js)?"|import\(\s*"[^"]*session-mark-owner/)).toEqual([join("src", "plugin.ts")])
   expect(naming(/export function bindSessionMarkOwner/)).toEqual([join("src", "session-mark-owner.ts")])
-  expect(naming(/bindSessionMarkOwner\(/).filter(file => file !== join("src", "session-mark-owner.ts"))).toEqual([]) // Nothing calls it.
+  expect(naming(/bindSessionMarkOwner\(/).filter(file => file !== join("src", "session-mark-owner.ts"))).toEqual([join("src", "plugin.ts")])
   for (const entry of ["server.ts", "package.json"]) expect(readFileSync(join(root, entry), "utf8"), entry).not.toMatch(/session-mark-owner|bindSessionMarkOwner/)
-  // The ADR-012 capability is unlisted on every profile and is not even a name the table could list.
-  expect(readFileSync(join(root, "src", "host-version.ts"), "utf8")).not.toMatch(/fingerprint/)
+  // The ADR-012 capability is a NAME in the `HostCapability` type only and is listed by no profile (the type member is the one deliberate change to this file).
+  const hostVersion = readFileSync(join(root, "src", "host-version.ts"), "utf8")
+  expect(hostVersion.match(/fingerprint/g)).toHaveLength(2) // the type member and its comment
+  expect(hostVersion).toMatch(/"request-local-routing" \| "session-fingerprint-read"\n/)
   expect(JSON.stringify(HOST_PROFILES)).not.toMatch(/fingerprint/)
   const owner = readFileSync(join(root, "src", "session-mark-owner.ts"), "utf8")
   expect(owner).not.toMatch(/new Store\(|process\.env|console\.|writeFile|appendFile|\bfetch\(|createHmac|randomBytes/) // It builds no Store, reads no environment, logs nothing and invents no cryptography.
