@@ -1,20 +1,21 @@
 ---
 type: Scenario
-title: "SC-012 — Check totals after repeated dispatch"
+title: "SC-012 — Check recorded subtotals after repeated dispatch"
 description: "Compare a whole family and a reused branch, then recover from an incomplete read."
 tags: [loom, engineering-history, sessions, statistics]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-# SC-012 — Check totals after repeated dispatch
+# SC-012 — Check recorded subtotals after repeated dispatch
 
 **Context and goal:** A reviewer checks skill loads and team participation
 before reading a long journal. In this example the root has three recorded
 loads, a child used twice has two, and its child has two more.
 
-**Journey and outcome:** With complete unchanged evidence the reviewer sees
-seven before paging, still seven after switching Plans, and four when they
-follow the second call into the child. Each skill, agent and work breakdown
+**Journey and outcome:** With unchanged evidence read one parent at a time,
+the reviewer sees a subtotal of seven before paging, still seven after
+switching Plans, and four when they follow the second call into the child.
+Even without a known omission these remain subtotals. Each skill, agent and work breakdown
 accounts for its own scope's loads, keeping two same-title Actions distinct.
 Two root entries and three below by Reviewer give five at the root; an agent
 seen only below is present too. Return restores the second call.
@@ -25,6 +26,16 @@ five is a subtotal, not a total. A later interrupted read with no supported
 tally leaves no five behind. The reviewer can still visit eligible journals,
 distinguish finished tools with no loads from no counted facts, and return
 without a delayed response changing the new view.
+
+**Family limits:** Compare a reachable nested parent with 2,000 then
+2,001 raw children. Only in the latter case does this limit remove every
+child control there, including reported links. Parent events remain;
+the combined answers there and above it are unavailable. Compare 20,000
+then 20,001 raw rows across a traversal with smaller individual families.
+Only the latter combined read is lost; navigation still works. Repeat with
+a hidden row crossing each limit. Neither case presents a prefix subtotal,
+explains the cause or hints at hidden work. Independently available own
+figures are clearly distinguished from the missing combined answer.
 
 ## Derived from
 

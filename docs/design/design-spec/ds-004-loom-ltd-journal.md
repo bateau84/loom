@@ -22,16 +22,15 @@ eligible information below. No editing, dispatch, scoring, Evaluator run,
 semantic discovery or authority over work follows from browsing.
 
 **Parent Timeline and recorded activity (18 December).** Open the top-level
-investigation. Its recorded figures include eligible work below it. Follow
-the second dispatch to the same child, read that branch's own account and
+investigation. Its subtotal includes counted work below it. Follow
+the second call's **Reported recipient**, read that branch's account and
 return to the second call. If only the family relationship is established,
 open the child from a family note instead, without attributing it to a call.
-Even if the figures fail, the reader can still do this.
+Statistics failure alone never disables independently eligible links.
 
 This target replaces the earlier navigation, loaded-entry team and separate
-counts in the historical slices below. It does not replace their source
-restrictions. In particular, ADR-008 still bars identifying dispatches and
-ARS-020 cannot answer for the whole family. See **Design decisions and
+counts in the historical slices below. The approved reported-recipient
+check does not release assignment text. See **Design decisions and
 evidence limits** before interpreting the examples as available data.
 
 ## Reading the reference
@@ -65,9 +64,9 @@ The browser tab is not an identity and holds no credential. The local site
 serves only what its eligibility rules allow, to whoever can reach the local
 host; other local programs, including agents, may read the same representation
 (`a47d738d`). The site gives the reader no agent's permissions. The catalog and
-each dependent view still need separate positive eligibility for live
-participating location and contributing sources. All eligible ordinary history
-is available automatically, including newly eligible work on the next read.
+each dependent view need their own eligibility. Use current placement
+except for the issued-reference and witness cases below. Eligible ordinary
+history needs no publication; a particular browse can still be incomplete.
 Expansion changes reading depth, not permissions. There is no manual publish
 step.
 
@@ -76,7 +75,28 @@ contributor withholds its dependent view, not just one row. Do not leak its
 existence through counts, portraits, chart gaps, labels, disabled links, page
 titles or errors. An independently available parent can remain usable.
 Exclude the primary chat transcript, raw native originals, protected and
-enriched material. This design does not authorize new capture or retention.
+enriched material. BR-010 and BR-013 bound the only additional permissions.
+
+### When a Session moves or is replaced
+
+Treat one lifetime from creation to deletion as one Session. Keep new work
+separate across restart, even with identical identifiers, titles, parents
+and creation times. None of these proves continuity. Apply this to title
+updates, delayed replies, journal and entry evidence, family and reported
+links, figures, Action ties, Plans and witnessed work. Never redirect an old
+reference to a replacement. Offer the replacement only on its own merits.
+Preserve supported historical reads without requiring a new witness.
+Withhold uncertain associations or affected answers without identifying
+the cause; new metadata cannot prove past identity.
+
+A move alone is not replacement. Until restart, a valid issued reference
+can still show separately eligible Actions and Plans without a fresh
+placement check or Session title (O2). Fresh reporter links still need
+current admission. The serving instance can still show its original
+witnessed occurrences and eligible witness family links without fresh
+placement (O3), never a title, retained substitute or retained statistics
+on that basis. Neither exception transfers to a replacement or survives
+restart as an issued right. Recheck each return under the applicable rule.
 
 ## Project and Session navigation
 
@@ -116,6 +136,27 @@ previous view.
    separately supported intent above both views. Without an eligible intent,
    leave it unknown; a current objective is not the original request.
    Browsing never changes the active work in OpenCode.
+
+### Root order and refresh
+
+Prefer newest creation first with stable supplied tie order. Renaming or
+resuming old work is not a new creation. Recent-update paging missed a root
+during renames (W5, `955b4a80`); retaining a list to freeze that order is
+not authorized. Preserve supplied order on bounded fallback. Keep the
+same rail copy in both cases: “This list may be incomplete. Refresh to
+check for changes.” No mode badge, threshold signal, universal sort claim
+or promise that the last page found every root. Reserve the empty
+message for a confirmed empty source read, not filtered or sparse results.
+
+**Refresh Sessions** starts at the first page of this project, not a
+browser reload. Keep focus on the button; announce reading then completion
+or failure politely without titles. Replace the rail pages together,
+never splice reads or silently reorder while reading. On failure offer
+Retry in the rail. Preserve the independently eligible reading pane,
+position and return context. Mark current only if that root is visible.
+On return reopen the rail and restore the originating page and control if
+still available. Otherwise announce “This view changed” and focus **Refresh
+Sessions**, not another row. A rename alone is not a lost destination.
 
 ### Session titles and lookalikes
 
@@ -158,7 +199,7 @@ dates or imply a stable distinction between identical records.
 
 **Current means at the last applicable read, not live.**
 
-For each Session handle separately, consider only completed requests that
+For each handle within its established Session lifetime, consider only completed requests that
 gave an accepted title observation for it. Of those, use the request
 **sent last**, not the answer that arrived last (ARS-022 §6 P3).
 This applies across routes even after the reader leaves a view. A pending
@@ -171,7 +212,7 @@ current observation, use **Title unavailable** for a permitted name.
 | Opening or re-reading | An already displayed title may remain for that same Session in this page while the request is pending. Announce “Opening Session…” or “Opening linked entry…” without repeating a title. Never prefill a different destination with it or replay a view before its access check. |
 | Catalog, selection, retained journal, entry or statistics supplies a newer name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
 | Accepted missing title, or an accepted “unavailable” answer for the subject of a selection, journal, entry or statistics read | When this observation wins, discard that Session’s previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal explicitly supplies missing titles for itself and its included family links. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
-| Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Keep the current page’s eligible name if known, otherwise **Title unavailable** where a Session name is needed. Keep existing entry and report link text. No extra lookup. |
+| Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Use only an independently eligible current name. On a title-neutral fallback show **Title unavailable** where a Session name is needed; never revive a cached title. Keep existing entry and report link text. No extra lookup. |
 | Unavailable catalog page, Session absent from a catalog or family list, aborted request, network failure, non-200 status or malformed answer | No title observation. Leave names unchanged. Keep error notices title-free. |
 | The reader leaves before a request completes | Still apply any winning title observation to all mounted names, including named returns. Do not reopen the abandoned view, move focus, alter history or change where a return leads. |
 
@@ -200,8 +241,8 @@ list of renamed links or move focus on a title update.
 Resolve selection, history and return by handle and originating control,
 never text or position. On return recheck the destination, reopen the narrow
 rail when returning to it and reveal the exact invoking link. If gone, use
-the Timeline recovery below for a child, otherwise the existing changed-view
-recovery, never a namesake. Ordinary Forward follows the reading-position rules.
+the Timeline recovery below for a child or the rail recovery above for a
+root, never a namesake. Ordinary Forward follows the reading-position rules.
 
 **Checks (WCAG 2.2 AA, 1.3.1, 1.4.4, 1.4.10, 2.4.2–4, 2.4.11, 2.5.3,
 4.1.2–3).** Repeat the example with missing names and with the same child
@@ -231,7 +272,7 @@ reads remain separate; they are not a new family browsing path.
 | Evidence permitted for this read | What appears in the immediate parent’s Timeline |
 | --- | --- |
 | Dispatch established | One **Tool call · Dispatch** per call, including failed attempts and reuse. Use proven call time among other tools. Show outcome when established. Preserve later finishes, receipts or reports at their own places as such, not additional calls; enrich a matching tool entry instead of adding a duplicate. A finish alone says **Finished** at that time, never **Called** then. Use the order rules below for ties and missing times. |
-| Exact target also established and eligible | Put the child control directly under that call's account, outside evidence disclosures. Each proven call gets its own control, even to the same child. Reuse cannot change creation parentage. Otherwise keep the call unlinked, without target hints. |
+| Historical or new persisted subagent report unambiguously matches this exact eligible retained call and eligible immediate creation child | Put **Reported recipient** directly before the child control under the call, outside disclosures. Include that label in its accessible name along with the title and link cue. Each match stands alone, even on reuse. Missing, ambiguous, conflicting or ineligible evidence leaves the call unlinked without a recipient hint or reason. |
 | Eligible immediate child with no linked call anywhere in this read | One quiet **Child Session created** note with the control at proven creation time, labelled “Family relationship only.” Without a comparable creation time use **Child Session · placement unknown** under **Time unknown** outside the dated sequence. No tool styling, sender, portrait or artificial timestamp. Family notes do not count as entries. |
 
 Apply the same rule live and after restart. Require the established native
@@ -241,13 +282,22 @@ activity or update time. Never skip an inaccessible step or reveal a gap.
 An eligible empty journal can still have family notes and a return.
 The journal ceiling still applies; the statistics budget does not gate links.
 
+**Immediate family boundary (not interface copy).** Up to 2,000 raw
+immediate child rows in the project before filtering, a successful family
+read offers all eligible children across pages. Above that, remove all
+child controls and family notes for that parent, including reported links.
+Keep independently readable calls and other events. An entire branch can
+be unreachable; no alternate route. Use the same generic unavailability
+treatment as other unavailable family reads. Do not identify the limit
+in text, announcements, continuation state or recovery choices.
+
 Use the existing Timeline continuation for both kinds of row, including
 undated rows. Keep any permitted continuation reachable even with no events.
 Decide family-only placement across pages, not from calls loaded so far.
-Don't insert a speculative link and retract it on page two. At a bound or
-unsupported read show **Child Session coverage limited** or **Child Session
-navigation unavailable** beside Timeline when safe, otherwise the common
-coverage qualification. No inference of absence, omitted count, protected
+Don't insert a speculative link and retract it on page two. Use **Child
+Session navigation unavailable** beside Timeline for unavailable family
+reads, regardless of cause, or the common coverage qualification if needed
+for disclosure. No inference of absence, omitted count, protected
 continuation hint or claim of exhaustion at 50. An interrupted continuation
 keeps still-admitted rows and offers Retry there; a changed read starts fresh.
 
@@ -255,10 +305,12 @@ keeps still-admitted rows and offers Retry there; a changed read starts fresh.
 Keep **Back to Session** with the parent title slot through view switches.
 Named return retraces to the originating Timeline without creating a bounce
 back to the child. Browser Back across that same step does likewise. Recheck
-admission, restore pages, disclosures and reading position, then focus the
-exact invoking control in view, one level at a time. Distinguish repeated
-calls and family notes by occurrence, never by child alone. Don't wait for
-statistics. While restoring, keep visible focus on the nearest restored
+applicable access and both lifetimes, restore eligible pages, disclosures
+and reading position, then focus the exact invoking control in view,
+one level at a time. Distinguish repeated
+calls and family notes by occurrence, relationship and destination, never
+by child alone. A new family note cannot replace a lost reported link or
+vice versa. Don't wait for statistics. While restoring, keep visible focus on the nearest restored
 entry or heading; cancel delayed focus and scroll if the reader interacts
 or leaves. If the control vanished, announce “This view changed” and focus
 the nearest surviving control in that entry, otherwise the Timeline view
@@ -291,8 +343,11 @@ visible focus. Never replay stale links or follow a substitute.
   not proof of the effective instructions received. A child ID, agent name,
   nearby time or matching text alone cannot attach an output to an assignment.
   Keep repeated assignments distinct even when they reuse one child. On the
-  local site these disclosures are not offered; see "Assignment evidence on
-  the local site (ADR-008)" below.
+  local site these disclosures are not offered. Use common coverage text:
+  “Dispatch prompt unavailable. Return unavailable. A reported recipient
+  is the child named in a call’s report. This does not prove delivery,
+  execution or completion.” This replaces the historical ADR-008 denial of call
+  links in the amended experience. Reuse never changes creation parentage.
 - **Evidence.** A named disclosure opens the selected record, observation,
   skill load, tool execution or permitted ordinary original. Include actor,
   source kind, scope, time and revision when known. Render source text as
@@ -348,10 +403,20 @@ identities. No dispatch totals, run counts, duration or file inference.
 
 | Read state, separately for team and tool/load coverage | Visible answer |
 | --- | --- |
-| Eligible membership and tally established | Recorded total, never a claim about all work performed. |
-| Combined tally supported but completeness uncertain | **Subtotal · counted Sessions only** next to affected figures and breakdowns. If only selected facts are supported, **This Session only · descendant coverage unknown** when safe. Never call that a family total. |
-| No finished tools or load receipts counted | **Not counted** instead of tool/load figures. With finished calls and no successful receipt show **0 recorded loads** in the counted scope. Judge team by eligible entries independently; no counted entries gives **Not counted**, not zero people. |
+| Combined tally supported across successive parent reads | **Subtotal · counted Sessions only** next to every affected figure and breakdown, even when no limit is reached. A consistent tally does not establish simultaneous membership. Never present this as a family total or assert an omission from that qualification. |
+| Combined answer unavailable but own answer independently supported and safe | State **Combined figures unavailable**. Follow with **This Session only · descendant coverage unknown** in place of the inclusive scope on own figures, team and details. Do not show any descendant prefix or imply that an own figure answers the combined question. |
+| Supported read counts neither finished tools nor load receipts | **Not counted** instead of tool/load figures. With finished calls and no successful receipt show **0 recorded loads** in the counted scope. Judge team by eligible entries independently; no counted entries gives **Not counted**, not zero people. |
 | No supported tally, including witness-only history | **Recorded activity unavailable** or **Team counts unavailable** as applicable. Never substitute loaded entries. No counted descendant establishes neither zero work nor absence. |
+
+**Family A (not interface copy).** Above 2,000 raw immediate rows at any
+parent reached, the combined answer there and for every traversal reaching
+it is unavailable. Above 20,000 raw child rows across one traversal, only
+that combined answer is unavailable; this second limit changes no links.
+Both count before filtering. At equality neither limit fires. Hidden rows
+may affect availability at those boundaries; never disclose why or how many.
+Use ordinary unavailable wording and recovery for both, never a partial sum.
+By contrast, a separate eligible-fact budget can support a subtotal over
+counted contributors; exact use of the budget alone proves no omission.
 
 Finishing a list proves neither membership nor completeness. A limit alone
 does not establish an omission. State an omission only if established and
@@ -428,7 +493,8 @@ than limiting it to the selected Action.
 | Page or revision changes | “This view changed. Reload the current version.” Start a fresh read rather than splicing pages from different revisions. Do not jump the reader to newly arriving entries. |
 
 On Back, restore the prior eligible selection, page, expanded groups, scroll
-position and initiating control. On a changed destination, focus the nearest
+position and initiating control. Unless a more specific return rule applies,
+on a changed destination focus the nearest
 remaining heading and announce the change. A return link goes to the originating
 item, not merely the top of the list. If opened without that context, offer a
 safe route to Sessions. Recheck eligibility before redisplaying material.
@@ -481,14 +547,16 @@ that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
 
-The target depends on safe root classification, family placement and return
-across pages, separate permission for dispatch identity, timing and binding,
-and consistent family counts with coverage and group identity. ADR-007's
-bounded family read cannot establish full discovery. Preserve ADR-008’s
-fixed words and restrictions until explicitly reconciled; neither a generic
-tool row nor a family note proves dispatch. The ARS-020 direct-child answer
-cannot be summed in the browser to meet BR-012. This design grants no source
-access, capture, retention or wider disclosure.
+The target depends on safe root classification, generation separation,
+family placement and return across pages, evidenced call timing and
+consistent family tallies. ADR-007’s bounded read cannot establish full
+discovery; summing ARS-020’s direct-child answers cannot meet BR-012.
+Dispatch A permits only the read-only in-engine check of a persisted
+`session_part` report and parent/fork evidence for the exact match. No
+prompt or result text passes to Loom through it. Identity B permits only
+additional persistent metadata for forward separation. Neither grants
+native writes, receipt capture, new content retention or wider admission.
+Approval is not proof that the host can support these distinctions.
 
 **Historical slices follow.** These describe earlier delivery boundaries,
 not alternate targets. In particular the duplicate links, loaded-only team,
@@ -1049,6 +1117,9 @@ slice above changes what opening a Session shows. The first slice delivered:
 
 ## Derived from
 
+- [Session lifetimes and historical uncertainty (BR-013)](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md).
+  Operator acceptance of Family A, Dispatch A and Identity B: `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`. Root order decision: `2e97ff52`.
+
 - [Consolidated Session statistics (BR-012)](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md) and the 18 December 2026 operator correction after `168b104d` to BR-010.
 
 - [Layered engineering history (BR-010)](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) and [local website startup (BR-011)](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md)
@@ -1062,7 +1133,7 @@ slice above changes what opening a Session shows. The first slice delivered:
 
 ## References
 
-- [Understand family activity (US-011)](../user-stories/us-011-understand-family-activity.md) · [Check totals after repeated dispatch (SC-012)](../scenarios/sc-012-check-family-activity.md)
+- [Understand family activity (US-011)](../user-stories/us-011-understand-family-activity.md) · [Check subtotals after repeated dispatch (SC-012)](../scenarios/sc-012-check-family-activity.md)
 
 - Approved visual language: `DESIGN.md` at the repository root (outside the indexed documentation)
 - [Find a Session (US-008)](../user-stories/us-008-find-session.md) · [Unplanned work and sparse pages (SC-008)](../scenarios/sc-008-find-unplanned-session.md)

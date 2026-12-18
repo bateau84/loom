@@ -8,6 +8,14 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Reconciled [DS-004](design-spec/ds-004-loom-ltd-journal.md) with Family A,
+  Dispatch A and Identity B (`9d6784a9`) and the root-order decision.
+  Updated the [specification](design-spec/index.md) and [scenario](scenarios/index.md)
+  indexes, [refresh](scenarios/sc-008-find-unplanned-session.md),
+  [reported recipients](scenarios/sc-009-inspect-parallel-assignments.md),
+  [Session replacement](scenarios/sc-011-recover-journal-access.md) and
+  [subtotals versus unavailable figures](scenarios/sc-012-check-family-activity.md).
+
 - After operator feedback on `168b104d`, [DS-004](design-spec/ds-004-loom-ltd-journal.md)
   replaces duplicate child lists with immediate-parent Timeline navigation
   and separate counts with inclusive recorded activity, including team.

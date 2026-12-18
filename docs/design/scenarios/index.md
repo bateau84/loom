@@ -18,4 +18,4 @@ These journeys describe intended outcomes, not executed acceptance tests.
 - [SC-009 — Inspect overlapping assignments and a correction](sc-009-inspect-parallel-assignments.md)
 - [SC-010 — Compare two Plans in one Session](sc-010-switch-action-plans.md)
 - [SC-011 — Recover access without exposing history](sc-011-recover-journal-access.md)
-- [SC-012 — Check totals after repeated dispatch](sc-012-check-family-activity.md)
+- [SC-012 — Check recorded subtotals after repeated dispatch](sc-012-check-family-activity.md)
