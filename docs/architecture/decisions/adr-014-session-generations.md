@@ -842,22 +842,33 @@ destination handle). Return rechecks both handles.
 
 **Capture authority (this ADR).** At Loom's `tool.execute.after` for a
 `subagent` call of X with key (`message_id`, `call_id`):
-1. **Lookup key r.**
-   - a **success** finish: the after-hook event's `result.metadata.sessionID`
-     (ARS-023 H6: `tool.ts:288–303` at `d98c6c18`, `:289–304` at
-     `a16cfc23`). It is not `output.metadata`, and not the evaluator
-     observer's `event.result.output.sessionID`, which is another field
-     (`30fb03e9`);
-   - an `error` finish: `error.metadata.sessionID` (ARS-023 H8);
-   - in both cases only if it is a string, as Loom's hook sees it. Hooks
-     that run later may rewrite the persisted value (H6), and content may be
-     rewritten afterwards (H12). Nothing proves equality beyond the hook:
-     a later rewrite to another child gives **different**, because the
-     fingerprint includes the ID.
+1. **Lookup key r: completed finishes only** (ARS-023 I8, amendment 5 at
+   `ee077e9`).
+   - A **completed** finish: the after-hook event's
+     `result.metadata.sessionID` (ARS-023 H6: `tool.ts:288–303` at
+     `d98c6c18`, `:289–304` at `a16cfc23`), only if it is a string, as
+     Loom's hook sees it. It is not `output.metadata`, and not the
+     evaluator observer's `event.result.output.sessionID`, which is another
+     field (`30fb03e9`). Hooks that run later may rewrite the persisted
+     value (H6), and content may be rewritten afterwards (H12). Nothing
+     proves equality beyond the hook: a later rewrite to another child
+     gives **different**, because the fingerprint includes the ID.
+   - An **`error`** finish has **no lookup key and no mark**. Loom reads no
+     failure metadata: on both pinned stock builds no failure carries
+     `error.metadata` (ARS-023 H15), and ARS-023 never consumes an
+     error-finish mark (B1 condition 2), so such a mark would keep a
+     fingerprint that nothing may use (OC-003). The finish itself is still
+     written. Its start keeps outcome `error` (ARS-023 A1), and the child
+     keeps its independent family navigation (ADR-013 rule 1).
+   - **Revisit trigger:** a newly pinned build whose stock subagent tool
+     sets a string `metadata.sessionID` on a failure after the child is
+     selected, proven at Loom's shipped hook by a positive S-C1e. This rule
+     and ARS-023 B1 condition 2 are then amended together.
 
-   **C1 is covered.** Both are the value visible at that finish, which
-   BR-010 authorizes ("At dispatch finish, retain the reported child's
-   private fingerprint").
+   **C1 is covered** for completed calls: the success field is the value
+   visible at that finish, which BR-010 authorizes ("At dispatch finish,
+   retain the reported child's private fingerprint for that call when
+   supported").
 2. **Guard.** r is only a lookup key, never authority. In the admitting
    snapshot, one allowlisted statement runs:
 
@@ -880,9 +891,8 @@ destination handle). Return rechecks both handles.
    this ADR. Whether that digest itself is acceptable is outside this
    decision; it stays as accepted before.
 3. **C2 is rejected.** There is no buffer of progress-event IDs. That would
-   be retention outside finish-time authority. A failure after progress whose
-   `error.metadata.sessionID` is not a string gets no mark, and its start
-   stays unlinked.
+   be retention outside finish-time authority. A failure, including one
+   after progress, gets no mark (rule 1), and its start stays unlinked.
 
 **Read interface.**
 
@@ -1468,14 +1478,25 @@ creation time, and keeps the five-column fixture for R5 and R7.
   K.
 - A family with a known-replacement parent: notes qualified, combined
   figures own-only.
-- Dispatch: C1 success and error finishes; a failure after progress with no
-  mark; a guard refusal for an arbitrary ID; a rewritten metadata ID; a
-  usable control required.
+- Dispatch: a C1 completed finish with a mark; an `error` finish, before
+  or after progress, with no failure-metadata read, no mark, the finish
+  still written, outcome `error` and family navigation kept; a guard
+  refusal for an arbitrary ID; a rewritten metadata ID; a usable control
+  required.
 - Privacy: OC-003's channels.
-- **S-C1 (stock, both builds):** at Loom's after-hook, the hook Session,
-  message and call keys equal the persisted part key (ARS-023 H10), and
-  `result.metadata.sessionID` and `error.metadata.sessionID` are the fields
-  read. It proves nothing about values after the hook (H6, H12).
+- **S-C1 (stock, both builds):** at Loom's after-hook of a **completed**
+  call, the hook Session, message and call keys equal the persisted part
+  key (ARS-023 H10), and `result.metadata.sessionID` is the one field read.
+  It proves nothing about values after the hook (H6, H12).
+- **S-C1e (stock, both builds; ARS-023 Part B stock proof at `ee077e9`):**
+  for each genuine stock failure, the proof's flag at Loom's shipped hook,
+  "is `error.metadata.sessionID` a string", is false. The flag is review
+  instrumentation, not a production read, and the value is never kept;
+  the disposable database has one `finished` row with status `error` and
+  the hook's key and 0 reported-child marks on it, and the answer shows
+  the start unbound with outcome `error` and the child's family note kept.
+  A true flag is a host-fact defect and the revisit trigger of section 7
+  rule 1; the call still never binds.
 
 **F3a writes (rule 3.5):**
 - each permitted `ref:` role is written from its source record's author

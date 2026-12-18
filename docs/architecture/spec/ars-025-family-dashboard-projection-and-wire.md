@@ -282,6 +282,7 @@ dispatch: null | { outcome: "completed" | "error" | null,
   | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` ≤ `openHw` | unestablished | `null` |
   | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` > `openHw` | unestablished | `null` |
   | any | comparable and unequal | different | `null` |
+  | any | an `error` finish: no lookup and no mark (ADR-014 section 7 rule 1; ARS-023 B1 condition 2, H15) | never a candidate | `null`; `dispatch.outcome` stays `"error"` |
   | any | none; c's `cur` unknown; c admitted under a generation that is not its last; or c's `cur` and generation not from this answer's own issuance of c (a cached reference with the same ID, generation or handle) | unestablished | `null` |
 
   An unbound call keeps its `dispatch.outcome`, its start and finish facts
