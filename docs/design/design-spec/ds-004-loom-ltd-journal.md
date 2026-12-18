@@ -264,6 +264,51 @@ sequence does not absorb their entries.
 
 ### Dispatch and family navigation
 
+#### Isolated Part A · calls without recipients
+
+For the occurrence-only slice (ADR-015, ARS-023 A1–A7 at `baae9ad`),
+the reader can distinguish two attempts and their host outcomes, not
+which child received either. Apply these changes only to the retained
+Timeline. Leave entry details, other tools and witness-only rows unchanged.
+
+- **Start:** Use **Tool call · Dispatch started** in place of **Tool started**
+  on each eligible `subagent` start. Keep **Tool: subagent**, attribution
+  and the start's recorded time. Add one visible line in that same row:
+  **Host outcome: completed**, **Host outcome: error** or **Host outcome:
+  unknown**. Use the paired finish's status only when established in this
+  read; unknown covers absent, unpaired and ambiguous evidence. Never infer
+  “running”, refusal or assignment success. Keep repeated starts distinct.
+- **Finish:** Keep **Tool finished** with **Tool: subagent · Host status:
+  completed** or **Tool: subagent · Host status: error** at its own recorded
+  time. A finish is not a second dispatch. With no eligible start show only
+  the finish, never a reconstructed start or a guessed pairing.
+- **Association:** No recipient label, link, placeholder, reason or hidden
+  announcement on any call. Do not associate a nearby family link with it.
+  Keep the existing typography and reading order. Wrap the outcome at
+  doubled text and 320 CSS px; it adds no tab stop. If a previously shown
+  outcome changes while paging, use “This view changed. Reload the current
+  version.” Start fresh rather than appending or replaying a stale control.
+- **Coverage and limitations:** Keep the existing introduction. End it
+  with this fixed passage for every Session, including empty and witness
+  views: “Dispatch prompt unavailable. Return unavailable. Dispatch calls
+  aren’t linked to child Sessions. Host outcomes describe tool calls, not
+  whether the assigned work succeeded.”
+
+Keep existing Session list, family and skill-record navigation and exact
+returns until the replacement Timeline family path is usable. Do not
+remove access early or add a second set of destinations. When that path
+replaces the old one, each eligible child initially has one family note
+if no call links to it. Part A alone neither implements those notes nor
+satisfies the reported-recipient journey.
+
+#### Family path and reported recipients
+
+The call presentation above continues. Only Part B can add **Reported
+recipient**, on the start with an established match and usable control.
+An error can have a reported recipient; a refusal before progress cannot.
+Use the **Assignments** coverage passage below only in the recipient-capable
+presentation, consistently across Sessions, never based on an individual match.
+
 Use the existing journal thread, time gutter, attribution and tool typography.
 No grid before the journal, child directory inside it, or duplicate destinations
 in statistics, Team, Plan or the rail. Independently admitted entry and task
@@ -271,7 +316,7 @@ reads remain separate; they are not a new family browsing path.
 
 | Evidence permitted for this read | What appears in the immediate parent’s Timeline |
 | --- | --- |
-| Dispatch established | One **Tool call · Dispatch** per call, including failed attempts and reuse. Use proven call time among other tools. Show outcome when established. Preserve later finishes, receipts or reports at their own places as such, not additional calls; enrich a matching tool entry instead of adding a duplicate. A finish alone says **Finished** at that time, never **Called** then. Use the order rules below for ties and missing times. |
+| Dispatch established | Keep the start and finish treatment above, including failed attempts and reuse. Preserve separately eligible later reports at their own places, not as additional calls. Use the order rules below for ties and missing times. |
 | Historical or new persisted subagent report unambiguously matches this exact eligible retained call and eligible immediate creation child | Put **Reported recipient** directly before the child control under the call, outside disclosures. Include that label in its accessible name along with the title and link cue. Each match stands alone, even on reuse. Missing, ambiguous, conflicting or ineligible evidence leaves the call unlinked without a recipient hint or reason. |
 | Eligible immediate child with no linked call anywhere in this read | One quiet **Child Session created** note with the control at proven creation time, labelled “Family relationship only.” Without a comparable creation time use **Child Session · placement unknown** under **Time unknown** outside the dated sequence. No tool styling, sender, portrait or artificial timestamp. Family notes do not count as entries. |
 

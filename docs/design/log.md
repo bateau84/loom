@@ -8,6 +8,11 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Separated [Part A call and coverage wording](design-spec/ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients)
+  from the later recipient presentation in DS-004 and its
+  [index](design-spec/index.md). Existing child navigation stays until the
+  replacement path is usable.
+
 - Reconciled [DS-004](design-spec/ds-004-loom-ltd-journal.md) with Family A,
   Dispatch A and Identity B (`9d6784a9`) and the root-order decision.
   Updated the [specification](design-spec/index.md) and [scenario](scenarios/index.md)
