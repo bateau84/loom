@@ -19,10 +19,24 @@
 //       latch condition (finalize, rollback or close throws; changed lock row; close-residue; release-unverifiable; an engine-contract failure) is reported as
 //       `available: false` with `latched: true`; any other post-close finding is `available: false`.
 //   J4. A `finalize` that throws on a statement the reader prepared is a latch condition (`lifecycle-failure`).
-// What the integration still has to do (not done here, because `placement-reader.ts` is the F2 owner's file): give the lookup its own reader operation, so
-// that (a) the snapshot of a `recipients` batch need not also read the step 6 placement rows of the selected Session, (b) the lookup statements are prepared
-// through the reader's own `exec` (its allowlist, its tracked-statement list for the close recovery) instead of through this wrapper, and (c) the reader,
-// not a wrapper, performs the release. The seams (J1-J4) stay the same; only who calls the component changes.
+// What the integration still has to do (not done here, because `placement-reader.ts` is shared with the F2 owner, whose adapter `src/placement-lookup.ts` at
+// 5669489f has the same in-snapshot / settle-after-close shape): ONE seam in the reader, used by both modules, replacing this wrapper and the F2 adapter's
+// `LookupExec` rather than adding a second lifecycle beside either.
+//   - Statements. The reader's `connect()` hands a participant `prepare(sql): { values(...bindings): rows; finalize(): void }`, checked against ONE allowlist (its
+//     own, F2's two statements, R1-R4), recorded in its `prepared` list for the close recovery, and with a finalize that throws setting the connection `faulted` AND
+//     rethrowing. That removes this file's J4 workaround (reporting a lookup finalize failure through the next reader finalize). The component keeps its own
+//     `finalize` containment and `lifecycle-failure`; F2's `exec` becomes prepare + values + finalize over the same `prepare`.
+//   - Bindings. `string | number | null`, numbers only if `Number.isSafeInteger`. Today `PlacementStatement.values` types strings only, which is why this file casts to
+//     `DispatchStatement` and why F2 binds numbers outside the reader's seam; widening the type is part of connecting either module.
+//   - Position. A participant runs once per snapshot, inside the open read transaction, after the step 6 rows and before `journal_mode`, with `{ ids, rows, columns }`
+//     (F2's `SnapshotView`) and returns a pending result.
+//   - Release. After the reader's finalization, close and post-close checks, it calls `settle(placementResult)` on every pending result with its OWN result;
+//     `available: false` for any reason releases nothing (this file's `release`, and F2's `settle`). No consumer sees a pending result earlier, and the pending result is
+//     never kept past that call.
+//   - Authority. N_X/N_F admission (with F2's lookup) and N_B are separate snapshots with separate requests: a `recipients` operation must not need step 6 rows of the
+//     selected Session, as this composition does (its snapshot also reads that row, so it is a qualification of the lifecycle, not of N_B's own authority). Admission
+//     is `createPlacementCheck`'s pure predicate, called before any projection, and must be importable by the reader without a cycle.
+// The J1-J4 facts above are what the single seam keeps true; `ars023-dispatch-lifecycle-native.test.ts` is the regression suite for them.
 //
 // What is NOT here: B1 per-key exclusion, ADR-013 E(X), ADR-014 marks and handles, B6 binding, B8 chain modes, wire shapes, logging. A dispatch-input refusal
 // still costs one shared snapshot, because the component is the single owner of the exact-text rule and is only reachable inside a snapshot.

@@ -175,8 +175,12 @@ type Context = Readonly<{
   opened: PlacementDatabase[]
 }>
 afterEach(() => {
-  for (const context of live.splice(0)) for (const db of context.opened) { try { db.close(true) } catch { /* already closed, or the leaked connection of a case that closes it itself */ } }
+  const contexts = live.splice(0)
+  // D18, over every case of the matrix: whatever reached SQLite on a placement connection was on the exact allowlist, and no statement outside it was ever prepared.
+  const unlisted = contexts.flatMap(context => context.rec.statements.filter(sql => !isCompositionSql(sql)))
+  for (const context of contexts) for (const db of context.opened) { try { db.close(true) } catch { /* already closed, or the leaked connection of a case that closes it itself */ } }
   disposeAllFixtures()
+  expect(unlisted).toEqual([])
 })
 
 function dispatchFixture(version: HostVersion): Fixture {
