@@ -51,6 +51,9 @@ test("small independent actual Store inventory excludes a refused domain without
     expect(budget.accounting().permissionCalls).toBe(6)
   } finally {f.db.close()}
 })
+// The 300-Session case takes 4-7 s on a CPU of a busy host and up to about 15 s on a CPU shared with one more busy process, against the
+// runner's 5 s default. The deadline grows with the inventory (200 ms per Session, never below that default); it is a hang detector with
+// room for a loaded runner, not a performance bound.
 for (const n of [25,300]) test("complete "+n+" Session inventory uses exact same-stage group assertions",async()=>{
   const ids=Array.from({length:n},(_,i)=>"s"+String(i).padStart(3,"0"))
   const f=fixture(ids)
@@ -65,7 +68,7 @@ for (const n of [25,300]) test("complete "+n+" Session inventory uses exact same
     expect(result.budget.accounting().permissionCalls).toBe(4)
     expect(result.budget.accounting().permissionResources).toBe(4+6*n)
   }finally{f.db.close()}
-})
+},Math.max(5000,n*200))
 test("large refused group supplies no independent decision and is never split",async()=>{
   const ids=Array.from({length:25},(_,i)=>"s"+String(i).padStart(3,"0"))
   const f=fixture(ids)

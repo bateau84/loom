@@ -375,6 +375,9 @@ test("review history omits an entire cross-scope manifest and never projects out
   } finally { f.close() }
 })
 
+// This takes 3-5 s on a CPU of a busy host and up to about 9 s on a CPU shared with one more busy process, against the runner's 5 s default.
+// Nearly all of it is the history reads after the 1,001 freezes, not the freezes. The deadline is a hang detector with room for a loaded
+// runner, not a performance bound.
 test("unrelated caller-owned manifests do not consume a selected scope's registry budget or append fences", () => {
   const f = fixture()
   try {
@@ -390,7 +393,7 @@ test("unrelated caller-owned manifests do not consume a selected scope's registr
       request_through: before.request_through, relationship_through: before.relationship_through })
     expect(narrow.requests).toEqual([])
   } finally { f.close() }
-})
+}, 60000)
 
 test("review history freezes separate request and relationship append fences while preserving the ledger scope", () => {
   const f = fixture()

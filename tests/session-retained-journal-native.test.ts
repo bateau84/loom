@@ -694,6 +694,8 @@ test("A1 outcome adds no statement per start and no host statement: a page costs
   expect(ordinary.prepared).toBe(large.prepared)
 })
 
+// The 100,000-row insert and the reads after it take 6-9 s on a CPU of a busy host and up to about 18 s on a CPU shared with one more busy
+// process, against a 10 s deadline. The deadline is a hang detector with room for a loaded runner, not a performance bound.
 test("20 family eligibility: a real child links both ways; a fork, a child elsewhere, a child over the row bound and a failed read each omit only their own link; an unqualified host reads nothing", async () => {
   const rows: NativeRow[] = [{ id: "ses_p" }, { id: "ses_child", parentID: "ses_p" }, { id: "ses_fork", parentID: "ses_p", fork: true },
     { id: "ses_away", parentID: "ses_p", local: false }, { id: "ses_big", parentID: "ses_p" }]
@@ -729,7 +731,7 @@ test("20 family eligibility: a real child links both ways; a fork, a child elsew
     const [p, c] = [await o.parse("ses_p"), await o.parse("ses_child")]
     expect([p.children, c.parent, p.facts.length, o.inventory.reads, o.inventory.listed]).toEqual([[], null, 1, ["ses_p", "ses_child"], []]) // Only each Session's own admission.
   }, { familyQualified: false })
-}, 10000)
+}, 60000)
 
 /** One Session with every kind of step ADR-007 lists, and a Plan task whose deciding report is one of them. */
 async function everyKind(o: RetainedOwner) {
