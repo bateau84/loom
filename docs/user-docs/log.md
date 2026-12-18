@@ -12,6 +12,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 - Corrected the same verifier's failure path: private tables are now compared by SQLite storage type and exact bytes, never decoded to text, so malformed (non-UTF-8) private text can no longer surface a stored value in an error or traceback, and cannot compare equal after a lossy decode.
 
+- Added the real-DDL backup and verifier proof to the [testing guide](/docs/user-docs/testing.md) and [manual backup guide](/docs/user-docs/manual-backup-restore.md#repeatable-isolated-proof). Recorded that the raw-row verifier refuses a Store created by the current build (it requires the historical `primary_deliveries` table) and qualified the version statement accordingly; no verifier or backup-tool change.
+
 ## 2026-12-15
 
 - Added an [expandable Session timeline](/docs/user-docs/retrospective-trace.md#read-usage-on-one-page) and examples of how to distinguish reported zero usage from missing measurements.

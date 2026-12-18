@@ -51,8 +51,9 @@ old-runtime rollback. No enriched-store deployment is authorized.
   needed. Do not use this procedure against untrusted files or concurrent actors.
 - Record the installed Loom commit/package version, Bun version, native host
   version, project identity/canonical path and source path alongside the backup.
-  This procedure accepts historical `PRAGMA user_version=1` and current
-  `user_version=2` Stores. Version 2 adds immutable review requests, source-store
+  The verifier below accepts historical `PRAGMA user_version=1` and
+  `user_version=2` Stores that carry the historical `primary_deliveries` table
+  (see **Stores created by the current build**). Version 2 adds immutable review requests, source-store
   identity, qualified relationships and consumed issue claims in the same Store.
   The version number
   alone is not complete version provenance: use the same Loom revision for
@@ -170,6 +171,15 @@ either table, whatever it prints.** The earlier block prints every row of every
 table and shows nothing private only by accident, when those tables are empty.
 Preserve the stopped copies and use the current block. Check counts, not
 contents, for private tables; keep the backup and every audit file private.
+
+**Stores created by the current build.** The verifier still requires the
+historical `primary_deliveries` table. A Store written before the sender was
+retired and then upgraded keeps that table. A Store that the current build
+created from scratch has none and is refused with `Missing Store tables`, with or
+without the private tables. For such a Store use the
+[paired tool](#complete-action-and-learning-backup-set), which treats the table
+as optional. This is the current behaviour, recorded by a test, not a decision to
+keep it; do not add an empty table to make a Store pass.
 
 <!-- backup-verify: executed verbatim by the native regression -->
 ```python
@@ -311,6 +321,12 @@ values, upper-case names, and several mismatches) and checks that the audit and 
 counts only. The production Store does not create those tables. The test is not
 evidence from a production Store, an online-backup claim, native-host continuity
 proof or overall alpha acceptance.
+
+`tests/session-lifetime-marks-backup-native.test.ts` repeats the private-table
+checks with the actual, still unconnected mark DDL, key and writer, and also runs
+the paired tool's backup, manifest and restore with and without those objects.
+It uses disposable stopped Stores and synthetic marks only, so it carries the same
+limits.
 
 Observed qualification from base `a5e27a13f93947891ceeba15dd75e58c7ab2ee7c`
 (`loom-plugin` `2.0.0-alpha.1`): Bun 1.4.3 / SQLite 3.53.4 and Python 3.12.3 /

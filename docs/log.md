@@ -9,6 +9,8 @@ type: Log
 - Protected the legacy [manual backup verifier](/docs/user-docs/manual-backup-restore.md) ahead of any private Session-attribution tables: it still compares every row, schema and integrity result, but prints only counts for `session_fingerprint_key` and `session_lifetime_mark`. No such table, runtime change or backup tool change is introduced.
 - Corrected that verifier's failure path ([confirmed regression `dc241de5`](/docs/user-docs/manual-backup-restore.md)): malformed non-UTF-8 text in a private table made Python quote the stored value in its error. Private tables are now compared by storage type and exact bytes without decoding.
 
+- Proved the paired backup manifest, restore and legacy raw-row verifier against the actual (still unconnected) private Session-mark DDL, key and writer on disposable stopped Stores, with and without the tables and key. Tests and documentation only: no table, runtime, verifier check, manifest rule or backup tool changed. Recorded the pre-existing refusal of a Store created by the current build by the raw-row verifier (`primary_deliveries`) in the [manual guide](/docs/user-docs/manual-backup-restore.md) without stubbing around it.
+
 ## 2026-12-13
 
 - Documented [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md), the explicit native-permission boundary for Loom-created directories/worktrees, and the [workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work). Updated current discovery to sixteen packaged tools while preserving historical counts and qualification limits. No automatic deletion or installed-host qualification is claimed.
