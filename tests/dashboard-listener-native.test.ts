@@ -2,10 +2,12 @@ import { test, expect } from "bun:test"
 import { createServer } from "node:net"
 import { request } from "node:http"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
-import type { SessionCatalog } from "../src/session-catalog.js"
-import type { SessionJournal } from "../src/session-journal.js"
+import type { DashboardRoutes } from "../src/dashboard-routes.js"
 import { hostile, nativeInventory } from "./helpers/fake-native-inventory.js"
-import { witnessedJournal } from "./helpers/witnessed-journal.js"
+import { routeSite } from "./helpers/route-site.js"
+
+// The listener's own contract (ARS-025 section 12.9): the gate, the exact request shapes and the verbatim hand-over of what a route sends. Protocol tests give it a
+// spy route table, which is a protocol spy for the owner's side only; the tests that need real answers serve the production composition (`routeSite`).
 
 async function freePort() {
   const probe = createServer()
@@ -15,10 +17,28 @@ async function freePort() {
   return port
 }
 
-async function withListener<T>(catalog: SessionCatalog | undefined, body: (origin: string, port: number) => Promise<T>, journal?: SessionJournal) {
+const UNAVAILABLE = '{"status":"unavailable"}'
+async function withListener<T>(routes: DashboardRoutes | undefined, body: (origin: string, port: number) => Promise<T>) {
   const port = await freePort()
-  const listener = await startDashboardListener(port, { catalog, journal })
+  const listener = await startDashboardListener(port, routes)
   try { return await body(`http://127.0.0.1:${port}`, port) } finally { await listener?.close() }
+}
+
+/** The spy route table: every route records that it was asked and answers `bytes` through `send` (default: the unavailable body), or what `override` does. */
+function spyRoutes(override: Partial<DashboardRoutes> = {}, bytes = UNAVAILABLE) {
+  const asked: string[] = []
+  const answer = (name: string) => async (...args: unknown[]) => { asked.push(name); (args.at(-1) as (json: string) => void)(bytes) }
+  const routes: DashboardRoutes = {
+    live: () => true, rail: answer("rail"), select: answer("select"), timeline: answer("timeline"), entry: answer("entry"), statistics: answer("statistics"), plan: answer("plan"),
+    actions: () => { asked.push("actions"); return bytes }, ...override,
+  }
+  return { routes, asked }
+}
+
+/** The production route table over a real Store and witness for this inventory (ARS-025 section 12); both are closed with the listener. */
+async function withRealRoutes<T>(inventory: ReturnType<typeof nativeInventory>, body: (origin: string, port: number, site: ReturnType<typeof routeSite>) => Promise<T>) {
+  const site = routeSite(inventory)
+  try { return await withListener(site.routes, (origin, port) => body(origin, port, site)) } finally { site.close(); inventory.dispose() }
 }
 
 const same = (origin: string, extra: Record<string, string> = {}) => ({
@@ -75,15 +95,15 @@ test("invalid ports fail instead of selecting an alternate port", async () => {
 
 test("the catalog is served to the local host with no pairing step and the old pairing routes are gone", async () => {
   const inventory = nativeInventory([{ id: "ses_a", title: "First" }, { id: "ses_b", title: "Second", archived: true }])
-  await withListener(inventory.catalog, async origin => {
+  await withRealRoutes(inventory, async origin => {
     const first = await post(origin, "/catalog/sessions", {})
     expect(first.status).toBe(200)
     expect(first.headers.get("cache-control")).toBe("no-store")
     expect(first.headers.get("referrer-policy")).toBe("no-referrer")
     expect([...first.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([])
-    const page = await first.json() as { status: string; rows: Array<{ handle: string; title: string | null }>; coverage: string; continuation: string | null }
-    expect(Object.keys(page).sort()).toEqual(["continuation", "coverage", "rows", "status"])
-    expect(page).toMatchObject({ status: "ok", coverage: "end-reached", continuation: null })
+    const page = await first.json() as { status: string; rows: Array<{ handle: string; title: string | null }>; coverage: string; continuation: string | null; empty: boolean }
+    expect(Object.keys(page)).toEqual(["status", "rows", "continuation", "coverage", "empty"]) // The ARS-025 section 2 body, in its own key order.
+    expect(page).toMatchObject({ status: "ok", coverage: "end-reached", continuation: null, empty: false })
     expect(page.rows.map(row => row.title)).toEqual(["First", "Second"])
     const selected = await post(origin, "/catalog/session", { handle: page.rows[1]!.handle })
     expect(await selected.json()).toEqual({ status: "ok", title: "Second" })
@@ -93,17 +113,11 @@ test("the catalog is served to the local host with no pairing step and the old p
       expect(await response.text()).toBe("")
     }
   })
-  inventory.dispose()
 })
 
 test("only the page's own same-origin request is accepted; everything else is an empty 404 and never reaches the owner", async () => {
-  let calls = 0
-  const spy: SessionCatalog = {
-    live: () => true,
-    page: async () => { calls++; return { rows: [], continuation: null, coverage: "end-reached" } },
-    select: async () => { calls++; return "unavailable" },
-  }
-  await withListener(spy, async (origin, port) => {
+  const spy = spyRoutes()
+  await withListener(spy.routes, async (origin, port) => {
     const rejected = async (label: string, response: Promise<{ status: number; text: string | (() => Promise<string>); headers: unknown }> | Promise<Response>) => {
       const result = await response as Response & { text: unknown }
       expect({ label, status: result.status }).toEqual({ label, status: 404 })
@@ -132,26 +146,27 @@ test("only the page's own same-origin request is accepted; everything else is an
     await rejected("duplicate Origin", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], "{}"))
     await rejected("duplicate custom header", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", CATALOG_HEADER, "1"], "{}"))
     await rejected("declared oversize", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", "Content-Length", "99999"], "{}"))
-    expect(calls).toBe(0)
+    expect(spy.asked).toEqual([])
     // Malformed bodies from the page itself are a client error, never data.
     for (const body of ["not json", "[]", "7", "null"]) expect((await post(origin, "/catalog/sessions", body)).status).toBe(400)
     expect((await post(origin, "/catalog/sessions", { continuation: 7 })).status).toBe(400)
     expect((await post(origin, "/catalog/session", {})).status).toBe(400)
     expect((await post(origin, "/catalog/session", { handle: 7 })).status).toBe(400)
-    expect(calls).toBe(0)
+    expect(spy.asked).toEqual([])
     expect((await post(origin, "/catalog/sessions", {})).status).toBe(200)
-    expect(calls).toBe(1)
+    expect(spy.asked).toEqual(["rail"])
   })
 })
 
 const timeline = "/catalog/session/timeline"
-const idle: SessionCatalog = { live: () => true, page: async () => "unavailable", select: async () => "unavailable" }
+// The routes of an owner that has nothing to say: every route answers the unavailable body.
+const idle = () => spyRoutes().routes
 
 test("the timeline route obeys the same gate as the catalog routes and reaches the journal only with the exact, well-formed request", async () => {
   const calls: Array<[string, string | undefined]> = []
-  const journal: SessionJournal = { respond: async (handle, continuation, send) => { calls.push([handle, continuation]); send('{"spaced":  "bytes" }') }, entry: async (_handle, _entry, send) => send("{}"), statistics: async (_handle, send) => send("{}") }
+  const routes = spyRoutes({ timeline: async (handle, continuation, send) => { calls.push([handle, continuation]); send('{"spaced":  "bytes" }') } }).routes
   const handle = "a".repeat(64), continuation = "b".repeat(64)
-  await withListener(idle, async (origin, port) => {
+  await withListener(routes, async (origin, port) => {
     const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
       const result = await response
       const text = typeof result.text === "function" ? await (result as Response).text() : result.text
@@ -192,16 +207,15 @@ test("the timeline route obeys the same gate as the catalog routes and reaches t
     expect(await (await post(origin, timeline, { handle, continuation })).text()).toBe('{"spaced":  "bytes" }')
     expect(await (await post(origin, timeline, { handle, extra: "ignored" })).text()).toBe('{"spaced":  "bytes" }')
     expect(calls).toEqual([[handle, undefined], [handle, continuation], [handle, undefined]])
-  }, journal)
+  })
 })
 
 test("the entry route obeys the same gate, takes exactly a Session handle and an entry handle in at most 1 KiB, and hands the owner's bytes over verbatim (ADR-007)", async () => {
   const entry = "/catalog/session/entry"
   const calls: Array<[string, string]> = []
-  const journal: SessionJournal = { respond: async (_handle, _continuation, send) => send("{}"), statistics: async (_handle, send) => send("{}"),
-    entry: async (handle, requested, send) => { calls.push([handle, requested]); send('{"spaced":  "bytes" }') } }
+  const routes = spyRoutes({ entry: async (handle, requested, send) => { calls.push([handle, requested]); send('{"spaced":  "bytes" }') } }).routes
   const handle = "a".repeat(64), opaque = "E".repeat(256)
-  await withListener(idle, async (origin, port) => {
+  await withListener(routes, async (origin, port) => {
     const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
       const result = await response
       const text = typeof result.text === "function" ? await (result as Response).text() : result.text
@@ -226,12 +240,12 @@ test("the entry route obeys the same gate, takes exactly a Session handle and an
     expect([answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control")]).toEqual([200, "application/json", "no-store"])
     expect(await answer.text()).toBe('{"spaced":  "bytes" }')
     expect(calls).toEqual([[handle, opaque]])
-  }, journal)
-  // Without a journal, with a catalog whose owner ended, or with no catalog: the one unavailable answer, never an error.
+  })
+  // With a route that has nothing to say, with routes whose owner ended, or with no routes: the one unavailable answer, never an error, and the entry owner is not asked.
   const answers: string[] = []
-  await withListener(idle, async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) })
-  await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) }, journal)
-  await withListener(undefined, async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) }, journal)
+  await withListener(idle(), async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) })
+  await withListener({ ...routes, live: () => false }, async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) })
+  await withListener(undefined, async origin => { answers.push(await (await post(origin, entry, { handle, entry: opaque })).text()) })
   expect([...new Set(answers)]).toEqual(['{"status":"unavailable"}'])
   expect(calls).toHaveLength(1)
 })
@@ -239,10 +253,9 @@ test("the entry route obeys the same gate, takes exactly a Session handle and an
 test("S10 the statistics route obeys the same gate, takes exactly a Session handle in at most 1 KiB, and hands the owner's bytes over verbatim (ARS-020)", async () => {
   const statistics = "/catalog/session/statistics"
   const calls: string[] = []
-  const journal: SessionJournal = { respond: async (_handle, _continuation, send) => send("{}"), entry: async (_handle, _entry, send) => send("{}"),
-    statistics: async (handle, send) => { calls.push(handle); send('{"spaced":  "bytes" }') } }
+  const routes = spyRoutes({ statistics: async (handle, send) => { calls.push(handle); send('{"spaced":  "bytes" }') } }).routes
   const handle = "a".repeat(64)
-  await withListener(idle, async (origin, port) => {
+  await withListener(routes, async (origin, port) => {
     const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
       const result = await response
       const text = typeof result.text === "function" ? await (result as Response).text() : result.text
@@ -271,44 +284,39 @@ test("S10 the statistics route obeys the same gate, takes exactly a Session hand
     expect(await answer.text()).toBe('{"spaced":  "bytes" }')
     expect(await (await post(origin, statistics, { handle, extra: "ignored" })).text()).toBe('{"spaced":  "bytes" }')
     expect(calls).toEqual([handle, handle])
-  }, journal)
-  // Without a journal, with a catalog whose owner ended, or with no catalog: the one unavailable answer, and the journal is not asked.
+  })
+  // With a route that has nothing to say, with routes whose owner ended, or with no routes: the one unavailable answer, and the statistics owner is not asked.
   const answers: string[] = []
-  await withListener(idle, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) })
-  await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) }, journal)
-  await withListener(undefined, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) }, journal)
+  await withListener(idle(), async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) })
+  await withListener({ ...routes, live: () => false }, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) })
+  await withListener(undefined, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) })
   expect([...new Set(answers)]).toEqual(['{"status":"unavailable"}'])
   expect(calls).toHaveLength(2)
 })
 
-test("the timeline route answers the one unavailable answer without a journal, with a failed or disposed owner and for a journal that cannot answer", async () => {
+test("the timeline route answers the one unavailable answer without routes, with a disposed owner and for a handle no lifetime issued", async () => {
   const unavailable = '{"status":"unavailable"}'
   const handle = "c".repeat(64)
   const answers: string[] = []
-  // No journal at all (for example an owner built without one).
-  await withListener(idle, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
-  // No catalog (a setup that failed): even a journal is never asked.
-  let asked = 0
-  const counting: SessionJournal = { respond: async (_handle, _continuation, send) => { asked++; send("{}") }, entry: async (_handle, _entry, send) => { asked++; send("{}") },
-    statistics: async (_handle, send) => { asked++; send("{}") } }
-  await withListener(undefined, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)
-  // A catalog whose owner ended.
-  await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)
-  expect(asked).toBe(0)
-  // A real journal over a real owner: stale, forged and disposed handles are the same bytes as the catalog's.
+  // Routes with nothing to say.
+  await withListener(idle(), async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
+  // No routes (a setup that failed) and routes whose owner ended: even an owner that could answer is never asked.
+  const counting = spyRoutes({}, "{}")
+  await withListener(undefined, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
+  await withListener({ ...counting.routes, live: () => false }, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
+  expect(counting.asked).toEqual([])
+  // The real route table over a real owner: stale, forged and disposed handles are the same bytes as the catalog's.
   const inventory = nativeInventory([{ id: "ses_a" }])
-  const j = witnessedJournal(inventory)
-  await withListener(inventory.catalog, async origin => {
+  await withRealRoutes(inventory, async (origin, _port, site) => {
     const page = await (await post(origin, "/catalog/sessions", {})).json() as { rows: Array<{ handle: string }> }
-    j.record("ses_a")
+    site.record("ses_a")
     const opened = await post(origin, timeline, { handle: page.rows[0]!.handle })
-    expect(Object.keys(await opened.json() as object)).toEqual(["session", "scope", "parent", "children", "facts", "continuation"])
+    expect(Object.keys(await opened.json() as object)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
     for (const forged of [handle, "", "ses_a", page.rows[0]!.handle.toUpperCase()]) answers.push(await (await post(origin, timeline, { handle: forged })).text())
     answers.push(await (await post(origin, timeline, { handle: page.rows[0]!.handle, continuation: "f".repeat(64) })).text())
     inventory.dispose()
     answers.push(await (await post(origin, timeline, { handle: page.rows[0]!.handle })).text())
-  }, j.journal)
-  j.close()
+  })
   expect(answers.length).toBe(9)
   expect([...new Set(answers)]).toEqual([unavailable])
 })
@@ -323,7 +331,7 @@ test("a missing, failed, disposed or stale owner is one unavailable answer, neve
     }
   })
   const inventory = nativeInventory([{ id: "ses_a" }])
-  await withListener(inventory.catalog, async origin => {
+  await withRealRoutes(inventory, async origin => {
     const page = await (await post(origin, "/catalog/sessions", {})).json() as { rows: Array<{ handle: string }>; continuation: string | null }
     const stale = await (await post(origin, "/catalog/session", { handle: "f".repeat(64) })).text()
     const forgedContinuation = await (await post(origin, "/catalog/sessions", { continuation: "f".repeat(64) })).text()
@@ -344,7 +352,7 @@ test("an owner disposed while a native read is in flight is never answered with 
   const inventory = nativeInventory([{ id: "ses_a" }])
   let release: () => void = () => {}
   inventory.state.gate = new Promise<void>(resolve => { release = resolve })
-  await withListener(inventory.catalog, async origin => {
+  await withRealRoutes(inventory, async origin => {
     const pending = post(origin, "/catalog/sessions", {})
     for (let i = 0; i < 100 && inventory.requests.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5))
     expect(inventory.requests).toHaveLength(1)
@@ -360,31 +368,33 @@ test("a hostile native title is released only as the exact value of a title, and
     { id: "ses_child", title: "<script>alert(1)</script>", parentID: hostile.id },
     { id: "ses_foreign", title: "foreign", local: false },
   ]
-  const inventory = nativeInventory(rows)
-  await withListener(inventory.catalog, async (origin, port) => {
+  await withRealRoutes(nativeInventory(rows), async origin => {
     const response = await post(origin, "/catalog/sessions", {})
     const text = await response.text()
     const page = JSON.parse(text) as { rows: Array<{ handle: string; title: string }> }
     const selected = await (await post(origin, "/catalog/session", { handle: page.rows[0]!.handle })).text()
+    // The rail lists roots only (ARS-025 section 2): the child is a family note of its parent's Timeline, which releases its title the same way.
+    const timelineText = await (await post(origin, timeline, { handle: page.rows[0]!.handle })).text()
+    const note = (JSON.parse(timelineText) as { occurrences: Array<{ occurrence: string; child: { title: string } }> }).occurrences.find(item => item.occurrence === "note")
     // The exact title text is the title value and nowhere else; a title is a string, so nothing in it can become a field.
-    expect(page.rows.map(row => row.title)).toEqual([hostile.title, "<script>alert(1)</script>"])
+    expect(page.rows.map(row => row.title)).toEqual([hostile.title])
+    expect(note!.child.title).toBe("<script>alert(1)</script>")
     expect(JSON.parse(selected)).toEqual({ status: "ok", title: hostile.title })
     const withoutTitles = (bytes: string) => JSON.stringify(JSON.parse(bytes), (key, value) => key === "title" ? undefined : value)
-    for (const bytes of [withoutTitles(text), withoutTitles(selected)])
+    for (const bytes of [withoutTitles(text), withoutTitles(selected), withoutTitles(timelineText)])
       for (const leaked of [hostile.id, "onerror", "passwd", "ses_leak", "ses_child", "ses_foreign", "<script>alert", "archived", "parentID", "foreign"]) expect(bytes).not.toContain(leaked)
     // The served page carries no title (they only ever arrive as data), and the unrelated Session's text is in no response.
-    for (const bytes of [text, selected, await (await fetch(`${origin}/`)).text()]) for (const leaked of [hostile.id, "ses_child", "ses_foreign", "archived", "parentID", "foreign"]) expect(bytes).not.toContain(leaked)
+    for (const bytes of [text, selected, timelineText, await (await fetch(`${origin}/`)).text()]) for (const leaked of [hostile.id, "ses_child", "ses_foreign", "archived", "parentID", "foreign"]) expect(bytes).not.toContain(leaked)
     expect(await (await fetch(`${origin}/`)).text()).not.toContain("onerror=alert")
-    expect(JSON.parse(text).rows).toHaveLength(2)
-    expect(port).toBeGreaterThan(0)
+    expect(JSON.parse(text).rows).toHaveLength(1)
   })
-  inventory.dispose()
 })
 
 test("closing the listener releases the port and stops answering", async () => {
   const inventory = nativeInventory([{ id: "ses_a" }])
+  const site = routeSite(inventory)
   const port = await freePort()
-  const listener = await startDashboardListener(port, { catalog: inventory.catalog })
+  const listener = await startDashboardListener(port, site.routes)
   const origin = `http://127.0.0.1:${port}`
   expect((await post(origin, "/catalog/sessions", {})).status).toBe(200)
   await Promise.all([listener!.close(), listener!.close()])
@@ -394,5 +404,6 @@ test("closing the listener releases the port and stops answering", async () => {
     probe.once("error", reject)
     probe.listen({ port, host: "127.0.0.1", exclusive: true }, () => probe.close(error => error ? reject(error) : resolve()))
   })
+  site.close()
   inventory.dispose()
 })

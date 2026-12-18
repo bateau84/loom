@@ -6,6 +6,7 @@ import { createPlacementCheck } from "../src/dashboard-placement.js"
 import { createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../src/session-catalog.js"
 import type { PlacementReader } from "../src/placement-reader.js"
 import type { NativeRow } from "./helpers/fake-native-inventory.js"
+import { routeSite } from "./helpers/route-site.js"
 import { actor, at, iso, ledgerFile, openOwner, UNAVAILABLE_BODY, type RetainedOwner } from "./helpers/retained-owner.js"
 
 // ADR-011 section 7 and W6, route by route, through the REAL catalog, journal, Plan route, listener, Store, witness and handle tables.
@@ -42,13 +43,14 @@ async function freePort() {
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
   return port
 }
-/** The real listener over this owner's routes; `post` returns the exact response bytes. */
+/** The real listener over the PRODUCTION route table (ARS-025 section 12) for this owner's inventory and placement fake; `post` returns the exact response bytes. */
 async function serve<T>(o: RetainedOwner, body: (post: (path: string, request: object) => Promise<string>) => Promise<T>) {
+  const site = routeSite(o.inventory)
   const port = await freePort(), origin = `http://127.0.0.1:${port}`
-  const listener = await startDashboardListener(port, { catalog: o.inventory.catalog, journal: o.journal, actions: o.actions })
+  const listener = await startDashboardListener(port, site.routes)
   try {
     return await body(async (path, request) => (await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(request) })).text())
-  } finally { await listener?.close() }
+  } finally { await listener?.close(); site.close() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -67,15 +69,16 @@ test("catalog page: a refused Session is omitted, an unavailable source is unava
       const shorter = JSON.parse(await post("/catalog/sessions", {}))
       expect(shorter.rows.map((row: { handle: string }) => row.handle)).toEqual([ok.rows[0].handle, ok.rows[2].handle])
       expect(placement(o).calls).toEqual([["ses_a", "ses_b", "ses_c"]])
-      // Every Session refused: an ok, complete, EMPTY page. This is the one wording the page keeps for "no Sessions here".
+      // Every Session refused: an ok, complete page with no rows. ARS-025 section 2: a page whose rows were all refused is never `empty`, because `empty` is true only when
+      // the first native read returned no row at all; so the page does not claim that there are no top-level Sessions.
       placement(o).refused.add("ses_a"); placement(o).refused.add("ses_c")
-      const empty = await post("/catalog/sessions", {})
-      expect(empty).toBe(JSON.stringify({ status: "ok", rows: [], continuation: null, coverage: "end-reached" }))
+      const none = await post("/catalog/sessions", {})
+      expect(none).toBe(JSON.stringify({ status: "ok", rows: [], continuation: null, coverage: "end-reached", empty: false }))
       // The source cannot answer: the byte-for-byte unavailable answer, never an empty or a shorter page.
       placement(o).refused.clear(); placement(o).unavailable = true
       const unavailable = await post("/catalog/sessions", {})
       expect(unavailable).toBe(UNAVAILABLE_BODY)
-      expect(unavailable).not.toBe(empty)
+      expect(unavailable).not.toBe(none)
       // The source recovering is seen by the next read: nothing was remembered.
       placement(o).unavailable = false
       expect(JSON.parse(await post("/catalog/sessions", {})).rows).toHaveLength(3)

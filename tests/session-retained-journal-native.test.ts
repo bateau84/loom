@@ -1,8 +1,6 @@
 import { test, expect } from "bun:test"
 import { createHash } from "node:crypto"
-import { createServer } from "node:net"
 import { workReference } from "../src/collaboration.js"
-import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import { ENGINEERING_HISTORY_LIMITS } from "../src/engineering-history.js"
 import { releasedEntry, releasedRetainedFact, type JournalTarget } from "../src/retained-journal.js"
 import { ENTRY_HANDLE_CHARS, createEntryHandles } from "../src/session-catalog.js"
@@ -809,19 +807,10 @@ test("23 wire: the key set of every kind in the list and in the detail is exactl
       const link = (t: JournalTarget) => ({ session: t.session_id === "ses_a" ? null : o.inventory.handles.issue(t.session_id)!.handle, entry: seal(t, t.session_id), kind: t.kind, recorded_at: t.recorded_at })
       expect(JSON.parse(target).entry).toEqual(JSON.parse(JSON.stringify(releasedEntry(direct.entry, link))))
     }
-    // The same bytes through the real listener.
-    const probe = createServer()
-    await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-    const port = (probe.address() as { port: number }).port
-    await new Promise<void>(resolve => probe.close(() => resolve()))
-    const listener = await startDashboardListener(port, { catalog: o.inventory.catalog, journal: o.journal, actions: o.actions })
-    try {
-      const origin = `http://127.0.0.1:${port}`
-      const post = async (path: string, request: object) => (await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(request) })).text()
-      expect(await post("/catalog/session/timeline", { handle: o.handle("ses_a").handle })).toBe(text)
-      expect(await post("/catalog/session/entry", { handle: o.handle("ses_a").handle, entry: body.facts[8].entry })).toBe(await o.entry("ses_a", body.facts[8].entry))
-      expect(await post("/catalog/session/entry", { handle: o.handle("ses_b").handle, entry: body.facts[8].entry })).toBe(UNAVAILABLE_BODY)
-    } finally { await listener?.close() }
+    // Reading again changes nothing (the same bytes), and an entry handle is bound to its Session's handle. (The listener's byte-for-byte hand-over is the listener's own
+    // contract, `dashboard-listener-native.test.ts`; the listener now serves the production route table, not this owner.)
+    expect(await o.answer("ses_a")).toBe(text)
+    expect(await o.entry("ses_b", body.facts[8].entry)).toBe(UNAVAILABLE_BODY)
   })
 })
 

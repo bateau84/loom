@@ -34,6 +34,8 @@ export function routeSite(inventory: ReturnType<typeof nativeInventory>) {
   const witness = SessionWitness.start(store)
   const placementOf = (ids: readonly string[]): PlacementResult => {
     const { state } = inventory.placement
+    // The placement fake's record of what each snapshot was asked, as `fakePlacement` keeps it, so a test can say what the route did and did not ask.
+    if (ids.length > 0) { state.calls.push([...ids]); state.onCheck?.([...ids]) }
     if (state.unavailable || ids.some(id => state.unavailableFor.has(id))) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => inventory.state.rows.some(row => row.id === id)).map(id => {
       const row = inventory.state.rows.find(candidate => candidate.id === id)!

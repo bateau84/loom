@@ -15,6 +15,7 @@ import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store } from "../src/store.js"
 import type { Action, Actor, PlanNode } from "../src/model.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
+import { routeSite } from "./helpers/route-site.js"
 import { witnessedJournal } from "./helpers/witnessed-journal.js"
 
 // ADR-006 (as corrected at a992c99) through the REAL Store, ledger file, owner
@@ -463,82 +464,90 @@ async function freePort() {
   return port
 }
 
+// The two route tests below serve the PRODUCTION route table (ARS-025 section 12: the one set of owners the plugin composes) over a real Store and witness, and
+// the listener in front of it. The legacy `createSessionActions` owner above keeps its own tests; it is not what the listener serves any more.
+const ses = "ses_s"
+const openRoutes = () => { const inventory = nativeInventory([{ id: ses, title: `TITLE-OF-${ses}` }]); return { inventory, site: routeSite(inventory) } }
+const planBytes = async (site: ReturnType<typeof routeSite>, handle: string, action: string): Promise<string> => {
+  const sent: string[] = []
+  await site.routes.plan(handle, action, json => sent.push(json))
+  if (sent.length !== 1) throw new Error(`plan sent ${sent.length} answers`)
+  return sent[0]!
+}
+
 test("the gated routes serve exactly the owner's bytes, which are exactly the projection's: one projection, three readers", async () => {
-  await withSite(["ses_s"], async s => {
-    const a = at("2026-12-10T10:00:00.000Z", () => s.store.create("Browser and program", "g", actor("ses_s")))
-    s.store.savePlan(a.id, 0, [node("w", "Task", { outcome: "o" })], actor("ses_s"))
-    s.store.collaboration.complete(actor("ses_s", "coder"), { work_ref: workReference(a, s.store.plan(a.id), "w"), statement: "done" })
-    const b = at("2026-12-10T11:00:00.000Z", () => s.store.create("Second", "g2", actor("ses_s"))); claim(s, "ses_s", b.id)
-    const port = await freePort()
-    const listener = await startDashboardListener(port, { catalog: s.inventory.catalog, actions: s.actions })
-    const origin = `http://127.0.0.1:${port}`
-    const post = (path: string, body: unknown, headers: Record<string, string> = { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }) =>
-      fetch(origin + path, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
-    try {
-      const handle = s.handle("ses_s")
-      const route = await post("/catalog/session/actions", { handle })
-      expect(route.status).toBe(200)
-      expect(route.headers.get("content-type")).toBe("application/json")
-      const routeText = await route.text()
-      expect(routeText).toBe(s.actions.list(handle)) // browser route = programmatic read, byte for byte
-      const projected = s.store.engineeringHistory.sessionActions({ session_id: "ses_s" })
-      if (projected.status !== "available") throw new Error("unavailable")
-      const wire = JSON.parse(routeText)
-      expect(wire.actions.map(({ handle: _h, ...rest }: { handle: string }) => rest)).toEqual(projected.actions.map(x => ({ title: x.title, goal: x.goal, state: x.state, ties: x.ties, plan: x.plan })))
-      const planRoute = await post("/catalog/session/plan", { handle, action: wire.actions[0].handle })
-      const planText = await planRoute.text()
-      expect(planText).toBe((await s.planBody(handle, wire.actions[0].handle)))
-      const history = s.store.engineeringHistory
-      const read = history.sessionPlan({ session_id: "ses_s", action_id: a.id, probed: { roster: history.planRoster({ session_id: "ses_s", action_id: a.id })!.key, boundaries: new Map([["ses_s", history.ledgerBoundary()]]) } })
-      if (read.status !== "available") throw new Error("unavailable")
-      // The programmatic read and the route are one projection through one released shape.
-      const issue = (target: JournalTarget) => {
-        const reporter = s.inventory.handles.issue(target.session_id)
-        const entry = s.inventory.entries.seal({ session: target.session_id, seq: target.seq, record_id: target.record_id, sha256: target.sha256 })
-        return reporter && entry !== undefined ? { session: reporter.handle, entry } : undefined
-      }
-      expect(JSON.parse(planText).plan).toEqual(JSON.parse(JSON.stringify(releasedPlan(read.plan, read.task_links, issue))))
-      expect(JSON.parse(planText).action.title).toBe(read.action.title)
-      // The gate is the existing one: missing header, wrong Origin, GET and a bad body.
-      expect((await post("/catalog/session/actions", { handle }, { Origin: origin, "Content-Type": "application/json" })).status).toBe(404)
-      expect((await post("/catalog/session/plan", { handle, action: "x" }, { Origin: "http://evil.example", "Content-Type": "application/json", [CATALOG_HEADER]: "1" })).status).toBe(404)
-      expect((await fetch(origin + "/catalog/session/plan")).status).toBe(404)
-      expect((await post("/catalog/session/actions", { handle, continuation: 5 })).status).toBe(400)
-      expect((await post("/catalog/session/plan", { handle })).status).toBe(400)
-      expect((await post("/catalog/session/plan", { handle, action: 5 })).status).toBe(400)
-      expect((await post("/catalog/session/actions", {})).status).toBe(400)
-      expect((await post("/catalog/session/actions", "[]")).status).toBe(400)
-      // Every kind of unavailability is the same bytes.
-      for (const body of [{ handle: "f".repeat(64) }, { handle: "f".repeat(64), continuation: "a".repeat(64) }])
-        expect(await (await post("/catalog/session/actions", body)).text()).toBe(UNAVAILABLE_BODY)
-      expect(await (await post("/catalog/session/plan", { handle, action: "f".repeat(64) })).text()).toBe(UNAVAILABLE_BODY)
-    } finally { await listener?.close() }
-    // A listener with no owner module for these routes answers the same unavailable bytes.
-    const bare = await startDashboardListener(await freePort(), { catalog: s.inventory.catalog })
-    await bare?.close()
-  })
+  const { inventory, site } = openRoutes()
+  const port = await freePort()
+  const listener = await startDashboardListener(port, site.routes)
+  const origin = `http://127.0.0.1:${port}`
+  const post = (path: string, body: unknown, headers: Record<string, string> = { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }) =>
+    fetch(origin + path, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
+  try {
+    const a = at("2026-12-10T10:00:00.000Z", () => site.store.create("Browser and program", "g", actor(ses)))
+    site.store.savePlan(a.id, 0, [node("w", "Task", { outcome: "o" })], actor(ses))
+    site.store.collaboration.complete(actor(ses, "coder"), { work_ref: workReference(a, site.store.plan(a.id), "w"), statement: "done" })
+    const b = at("2026-12-10T11:00:00.000Z", () => site.store.create("Second", "g2", actor(ses)))
+    site.store.record(actor(ses, "reviewer"), { action_id: b.id }, { kind: "claim", statement: "REPORT-TEXT-SECRET" })
+    const handle = (await (await post("/catalog/sessions", {})).json() as { rows: Array<{ handle: string }> }).rows[0]!.handle
+    const route = await post("/catalog/session/actions", { handle })
+    expect(route.status).toBe(200)
+    expect(route.headers.get("content-type")).toBe("application/json")
+    const routeText = await route.text()
+    expect(routeText).toBe(site.routes.actions(handle, undefined)) // browser route = programmatic read, byte for byte
+    const projected = site.store.engineeringHistory.sessionActions({ session_id: ses })
+    if (projected.status !== "available") throw new Error("unavailable")
+    const wire = JSON.parse(routeText)
+    // ARS-025 section 11: the list names its Session by handle alone, says whether Loom tracks identity, and releases each tie with its attribution (null while tracking is off).
+    expect(Object.keys(wire)).toEqual(["session", "tracking", "actions", "continuation"])
+    expect(wire).toMatchObject({ session: { handle }, tracking: false, continuation: null })
+    expect(wire.actions.map(({ handle: _h, ...rest }: { handle: string }) => rest)).toEqual(projected.actions.map(x => ({ title: x.title, goal: x.goal, state: x.state,
+      ties: x.ties.map(tie => ({ tie, attribution: null })), plan: x.plan })))
+    const planRoute = await post("/catalog/session/plan", { handle, action: wire.actions[0].handle })
+    const planText = await planRoute.text()
+    expect(planText).toBe(await planBytes(site, handle, wire.actions[0].handle))
+    const history = site.store.engineeringHistory
+    const read = history.sessionPlan({ session_id: ses, action_id: a.id, probed: { roster: history.planRoster({ session_id: ses, action_id: a.id })!.key, boundaries: new Map([[ses, history.ledgerBoundary()]]) } })
+    if (read.status !== "available") throw new Error("unavailable")
+    // The programmatic read and the route are one projection through one released shape; with tracking off there is no task link (ARS-024 rule 2).
+    const plan = JSON.parse(planText)
+    expect(Object.keys(plan)).toEqual(["session", "tracking", "action", "plan"])
+    expect(plan.plan).toEqual(JSON.parse(JSON.stringify(releasedPlan(read.plan, new Map(), () => undefined))))
+    expect(plan.action).toEqual({ handle: wire.actions[0].handle, title: read.action.title, attribution: null })
+    // The gate is the existing one: missing header, wrong Origin, GET and a bad body.
+    expect((await post("/catalog/session/actions", { handle }, { Origin: origin, "Content-Type": "application/json" })).status).toBe(404)
+    expect((await post("/catalog/session/plan", { handle, action: "x" }, { Origin: "http://evil.example", "Content-Type": "application/json", [CATALOG_HEADER]: "1" })).status).toBe(404)
+    expect((await fetch(origin + "/catalog/session/plan")).status).toBe(404)
+    expect((await post("/catalog/session/actions", { handle, continuation: 5 })).status).toBe(400)
+    expect((await post("/catalog/session/plan", { handle })).status).toBe(400)
+    expect((await post("/catalog/session/plan", { handle, action: 5 })).status).toBe(400)
+    expect((await post("/catalog/session/actions", {})).status).toBe(400)
+    expect((await post("/catalog/session/actions", "[]")).status).toBe(400)
+    // Every kind of unavailability is the same bytes.
+    for (const body of [{ handle: "f".repeat(64) }, { handle: "f".repeat(64), continuation: "a".repeat(64) }])
+      expect(await (await post("/catalog/session/actions", body)).text()).toBe(UNAVAILABLE_BODY)
+    expect(await (await post("/catalog/session/plan", { handle, action: "f".repeat(64) })).text()).toBe(UNAVAILABLE_BODY)
+  } finally { await listener?.close(); site.close(); inventory.dispose() }
 })
 
-test("a listener without the Actions owner, or whose owner ended, answers only the one unavailable body", async () => {
-  await withSite(["ses_s"], async s => {
-    const a = s.store.create("Ends", "g", actor("ses_s"))
-    s.store.savePlan(a.id, 0, [node("w", "Task")], actor("ses_s"))
-    const port = await freePort(), bare = await freePort()
-    const listener = await startDashboardListener(port, { catalog: s.inventory.catalog, actions: s.actions })
-    const noActions = await startDashboardListener(bare, { catalog: s.inventory.catalog })
-    const send = (p: number, path: string, body: object) => fetch(`http://127.0.0.1:${p}${path}`, { method: "POST",
-      headers: { Origin: `http://127.0.0.1:${p}`, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) }).then(r => r.text())
-    try {
-      const handle = s.handle("ses_s")
-      const actionHandle = s.list("ses_s").actions[0].handle
-      expect(await send(bare, "/catalog/session/actions", { handle })).toBe(UNAVAILABLE_BODY)
-      expect(await send(bare, "/catalog/session/plan", { handle, action: actionHandle })).toBe(UNAVAILABLE_BODY)
-      expect(JSON.parse(await send(port, "/catalog/session/plan", { handle, action: actionHandle })).plan.state).toBe("saved")
-      s.inventory.dispose()
-      expect(await send(port, "/catalog/session/actions", { handle })).toBe(UNAVAILABLE_BODY)
-      expect(await send(port, "/catalog/session/plan", { handle, action: actionHandle })).toBe(UNAVAILABLE_BODY)
-    } finally { await listener?.close(); await noActions?.close() }
-  })
+test("a listener without routes, or whose owner ended, answers only the one unavailable body", async () => {
+  const { inventory, site } = openRoutes()
+  const port = await freePort(), bare = await freePort()
+  const listener = await startDashboardListener(port, site.routes)
+  const noRoutes = await startDashboardListener(bare, undefined)
+  const send = (p: number, path: string, body: object) => fetch(`http://127.0.0.1:${p}${path}`, { method: "POST",
+    headers: { Origin: `http://127.0.0.1:${p}`, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) }).then(r => r.text())
+  try {
+    const a = site.store.create("Ends", "g", actor(ses))
+    site.store.savePlan(a.id, 0, [node("w", "Task")], actor(ses))
+    const handle = (JSON.parse(await send(port, "/catalog/sessions", {})) as { rows: Array<{ handle: string }> }).rows[0]!.handle
+    const actionHandle = (JSON.parse(await send(port, "/catalog/session/actions", { handle })) as { actions: Array<{ handle: string }> }).actions[0]!.handle
+    expect(await send(bare, "/catalog/session/actions", { handle })).toBe(UNAVAILABLE_BODY)
+    expect(await send(bare, "/catalog/session/plan", { handle, action: actionHandle })).toBe(UNAVAILABLE_BODY)
+    expect(JSON.parse(await send(port, "/catalog/session/plan", { handle, action: actionHandle })).plan.state).toBe("saved")
+    inventory.dispose()
+    expect(await send(port, "/catalog/session/actions", { handle })).toBe(UNAVAILABLE_BODY)
+    expect(await send(port, "/catalog/session/plan", { handle, action: actionHandle })).toBe(UNAVAILABLE_BODY)
+  } finally { await listener?.close(); await noRoutes?.close(); site.close(); inventory.dispose() }
 })
 
 test("nothing in a read yields between the Store read and the hand-over, and an unexpected failure is one fixed report", async () => {

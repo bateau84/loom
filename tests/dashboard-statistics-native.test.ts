@@ -2,7 +2,9 @@ import { test, expect } from "bun:test"
 import { createServer } from "node:net"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import { createSessionJournal } from "../src/session-journal.js"
-import type { NativeRow } from "./helpers/fake-native-inventory.js"
+import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
+import { routeSite } from "./helpers/route-site.js"
+import { Observer } from "../src/context.js"
 import { actor, at, iso, ledgerFile, openOwner, rawRow, UNAVAILABLE_BODY, type RetainedOwner } from "./helpers/retained-owner.js"
 
 // ARS-020 (recorded skill-load statistics) through the REAL Store, ledger file, witness, journal owner, handle table and listener.
@@ -17,7 +19,7 @@ async function withOwner<T>(rows: NativeRow[], body: (o: RetainedOwner) => Promi
   try { await o.listed(); return await body(o) } finally { o.close(); f.done() }
 }
 /** One tool call through the real observer, started at `time` and finished a second later. */
-function call(o: RetainedOwner, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
+function call(o: Pick<RetainedOwner, "observer">, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
   const event = { sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } }
   const started = at(iso(time), () => o.observer.before(event as never))
   const finished = at(iso(time + 1), () => o.observer.after({ ...event, status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
@@ -25,7 +27,7 @@ function call(o: RetainedOwner, session: string, agent: string, id: string, tool
 }
 type Scope = { action_id: string; node_id?: string } | undefined
 /** A skill-load receipt row, as the plugin writes it: a skill-load-result observation under the Session's selected work. */
-const load = (o: RetainedOwner, session: string, agent: string, skill: string, time: number, scope?: Scope, present?: boolean) =>
+const load = (o: Pick<RetainedOwner, "store">, session: string, agent: string, skill: string, time: number, scope?: Scope, present?: boolean) =>
   at(iso(time), () => o.store.observe(actor(session, agent), scope, { phase: "skill-load-result", skill_id: skill, ...(present === undefined ? {} : { registered_content_present: present }) }))
 const action = (o: RetainedOwner, session: string, title: string, tasks: string[]) => {
   const created = o.store.create(title, "goal", actor(session))
@@ -390,19 +392,27 @@ async function freePort() {
   return port
 }
 
-test("the route hands over the owner's exact bytes, for the handle the catalog issued and for nothing else", async () => {
-  await withOwner([{ id: "ses_p" }, { id: "ses_c", parentID: "ses_p" }], async o => {
-    call(o, "ses_p", "coder", "p1"); load(o, "ses_p", "coder", "tdd", 10); load(o, "ses_c", "coder", "tdd", 20)
-    const port = await freePort(), origin = `http://127.0.0.1:${port}`
-    const listener = await startDashboardListener(port, { catalog: o.inventory.catalog, journal: o.journal, actions: o.actions })
-    try {
-      const post = async (request: object | string) => fetch(origin + "/catalog/session/statistics", { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" },
-        body: typeof request === "string" ? request : JSON.stringify(request) })
-      const over = await post({ handle: o.handle("ses_p").handle })
-      expect([over.status, over.headers.get("content-type"), over.headers.get("cache-control")]).toEqual([200, "application/json", "no-store"])
-      expect(await over.text()).toBe(await o.statistics("ses_p"))
-      expect(await (await post({ handle: "z".repeat(64) })).text()).toBe(UNAVAILABLE_BODY)
-      expect((await post({ handle: 7 })).status).toBe(400)
-    } finally { await listener?.close() }
-  })
+test("the route hands over the owner's exact bytes, for the handle the rail issued and for nothing else", async () => {
+  // The production route table over a real Store (ARS-025 section 12): the listener hands over what the statistics owner sends, byte for byte.
+  const inventory = nativeInventory([{ id: "ses_p" }, { id: "ses_c", parentID: "ses_p" }])
+  const site = routeSite(inventory)
+  const port = await freePort(), origin = `http://127.0.0.1:${port}`
+  const listener = await startDashboardListener(port, site.routes)
+  try {
+    const writer = { observer: new Observer(site.store), store: site.store }
+    call(writer, "ses_p", "coder", "p1"); load(writer, "ses_p", "coder", "tdd", 10); load(writer, "ses_c", "coder", "tdd", 20)
+    const post = async (request: object | string, path = "/catalog/session/statistics") => fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" },
+      body: typeof request === "string" ? request : JSON.stringify(request) })
+    const handle = (await (await post({}, "/catalog/sessions")).json() as { rows: Array<{ handle: string }> }).rows[0]!.handle
+    const over = await post({ handle })
+    expect([over.status, over.headers.get("content-type"), over.headers.get("cache-control")]).toEqual([200, "application/json", "no-store"])
+    const overText = await over.text()
+    const sent: string[] = []
+    await site.routes.statistics(handle, json => sent.push(json))
+    expect(sent).toHaveLength(1)
+    expect(overText).toBe(sent[0]!)
+    expect(Object.keys(JSON.parse(overText))).toEqual(["session", "scope", "tracking", "tools", "team"])
+    expect(await (await post({ handle: "z".repeat(64) })).text()).toBe(UNAVAILABLE_BODY)
+    expect((await post({ handle: 7 })).status).toBe(400)
+  } finally { await listener?.close(); site.close(); inventory.dispose() }
 })
