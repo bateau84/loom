@@ -12,7 +12,7 @@ import { stoppedAnswer, type TimelineAnswer, type TimelineInput, type TimelinePa
 import { installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { createSessionRegistry, type Evidence, type IssueOutcome, type MarksSince } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
-import { Store, type SQL } from "../src/store.js"
+import { Store, type RetirableSQL } from "../src/store.js"
 import { rawRow } from "./helpers/retained-owner.js"
 
 // ARS-025 sections 3, 4.1 (from step 5a) and 5, over a REAL Store: real mark capture, real ledger rows, the real retained-journal fact rule, the
@@ -49,8 +49,10 @@ class World {
   failRun: ((sql: string, params: unknown[]) => boolean) | undefined
   /** A statement matching this fails as a whole: the snapshot's own SAVEPOINT, for instance. */
   failExec: RegExp | undefined
-  readonly connection: SQL = {
+  readonly connection: RetirableSQL = {
     get inTransaction() { return world.raw.inTransaction },
+    // Mark capture stands only on a retirable adapter (ADR-014 F3a): the injected failures wrap the real adapter and never replace its retirement.
+    retire: () => this.raw.retire(),
     exec: sql => { if (this.failExec?.test(sql)) throw ioFailure(); return this.raw.exec(sql) },
     prepare: sql => {
       if (this.fail?.test(sql)) throw ioFailure()
@@ -354,10 +356,10 @@ describe("exact call control, repeated calls and the lifetime of the reported ch
       const body = page(ask(w))
       expect(startOf(body).map((_, i) => dispatchOf(body, i).reported_recipient?.handle)).toEqual([w.children.get("ses_c")!.handle, w.children.get("ses_d")!.handle])
       expect(notes(body).map(n => n.child.handle)).toEqual([w.children.get("ses_e")!.handle])
-      // A result that names a candidate by anything but its full identity binds nothing: here the second call's status is not the finish's.
+      // A result that names a candidate by anything but its full identity binds nothing: here the second call's finish is not the paired finish (a failed call is never a candidate identity, so its status cannot be the mismatch).
       const b = w.boundary()
       const wrong = page(ask(w, { reads: { owner: { status: "admitted", lifetime: w.x.handle }, family: { status: "ok", members: w.members },
-        lookups: w.lookups(b, identity => identity.callId === "call-b" ? { ...identity, status: "error" } : identity) } }))
+        lookups: w.lookups(b, identity => identity.callId === "call-b" ? { ...identity, finishId: `${identity.finishId}-other` } : identity) } }))
       expect(startOf(wrong).map((_, i) => dispatchOf(wrong, i).reported_recipient?.handle ?? null)).toEqual([w.children.get("ses_c")!.handle, null])
       // The unbound call's child is back in the sequence, in its own place by creation time.
       expect(notes(wrong).map(n => n.child.handle)).toEqual([w.children.get("ses_d")!.handle, w.children.get("ses_e")!.handle])
