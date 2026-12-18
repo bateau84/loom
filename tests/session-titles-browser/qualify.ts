@@ -312,13 +312,22 @@ try {
   // The rail is sticky and scrolls on its own, but at the top of the page it starts below the header, so a box as tall as the window ends below the window.
   // What the reader sees of it is its intersection with the window: the focused row, its row cue and its painted focus ring must be inside that.
   type RailRow = { id: string; title: string; parentID?: string }
-  const runRail = async (setup: { rows: RailRow[]; facts: string[]; select: number; renamed: number; focusRow: number; scrolled?: boolean; enlarge?: "before" | "after"; grow?: "before" | "after"}, width: number, height: number, rename: string | null) => {
+  const runRail = async (setup: { rows: RailRow[]; facts: string[]; select: number; renamed: number; focusRow: number; scrolled?: boolean; enlarge?: "before" | "after"; grow?: "before" | "after"; holdObserver?: boolean }, width: number, height: number, rename: string | null) => {
     // The rail lists every row of the setup; a row that names a parent is also one of that parent's children, seen in the parent's Timeline.
     const kidsOf = (id: string) => setup.rows.filter(row => row.parentID === id).map(row => row.id)
     const inv = new Owner(setup.rows.map(row => ({ name: row.id, title: row.title, entries: setup.facts.includes(row.id) ? (row.id === "ses_h" ? 60 : 3) : 1, kids: kidsOf(row.id) })))
     const context = await browser.newContext({ viewport: { width, height } })
     try {
       const page = await context.newPage()
+      // A controlled, delayed size observer: the page's ResizeObserver callbacks (which size the rail to the room the masthead leaves it) are queued, not run, until the case releases
+      // them, so the rail's geometry is genuinely out of date for as long as the case holds them. The sizes the observer would have reported are not used by the page.
+      if (setup.holdObserver) await page.addInitScript(() => {
+        const Native = window.ResizeObserver, w = window as any
+        w.__held = []; w.__holding = true
+        w.ResizeObserver = class { native: ResizeObserver; constructor(callback: ResizeObserverCallback) { this.native = new Native((entries, observer) => { if (w.__holding) w.__held.push(() => callback(entries, observer)); else callback(entries, observer) }) }
+          observe(target: Element, options?: ResizeObserverOptions) { this.native.observe(target, options) } unobserve(target: Element) { this.native.unobserve(target) } disconnect() { this.native.disconnect() } }
+        w.__releaseObserver = () => { w.__holding = false; for (const run of w.__held.splice(0)) run() }
+      })
       const { gate, open } = gateOf()
       await serve(page, inv, [{ path: "/catalog/session/statistics", gate }])
       await page.goto(origin + "/")
@@ -342,11 +351,31 @@ try {
       const grow = () => page.evaluate(() => { (document.querySelector("header") as HTMLElement).style.padding = "60px 3%" })
       if (setup.enlarge === "before") await enlarge()
       if (setup.grow === "before") await grow()
+      // The rail's room (--rail-room) is set by the page when the masthead, the window or the scroll position changes, and the masthead's change reaches it only through the size
+      // observer, after the layout that caused it. Positioning the row against the rail as it stood before then puts it in a box that is about to shrink. So: wait until the
+      // room the page has set equals the room the geometry now gives it (the window's height less the part of the masthead on screen), and the page, the masthead and the rail
+      // have not moved for one more frame. The wait is on that state, not on a time.
+      const railSettled = () => page.waitForFunction(() => {
+        const w = window as any, rail = document.getElementById("rail")!, rr = rail.getBoundingClientRect()
+        const room = parseFloat(document.documentElement.style.getPropertyValue("--rail-room")), expected = Math.max(0, innerHeight - Math.max(0, rail.parentElement!.getBoundingClientRect().top))
+        const key = [room, expected, rr.top, rr.bottom, rail.scrollTop, scrollY, document.querySelector("header")!.getBoundingClientRect().height].join()
+        const still = w.__railKey === key; w.__railKey = key
+        return still && Math.abs(room - expected) < 0.5
+      }, undefined, { polling: "raf" })
       const entryLink = `#sessions li:nth-child(${setup.focusRow + 1}) a`
       if (setup.scrolled) await page.evaluate(() => { window.scrollTo(0, 2200) })
       await page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement).focus({ preventScroll: true }), entryLink)
       // The rail's own copy above the rows is long once the text is enlarged, so the row may start below what the rail shows: scroll the RAIL (never the window, which stays
       // where the case put it) until the row, with room for its focus ring, is inside what the reader sees of the rail. A row already there is left exactly where it is.
+      let held: { room: number; expectedRoom: number; railBottom: number; stale: boolean } | undefined
+      if (setup.holdObserver) {
+        // The page has been changed and its observer's callback is held: the geometry is out of date (the wait below cannot finish), until the case lets the callback run.
+        const waiting = railSettled()
+        const stale = await page.evaluate(() => { const rail = document.getElementById("rail")!, room = parseFloat(document.documentElement.style.getPropertyValue("--rail-room")), expectedRoom = Math.max(0, innerHeight - Math.max(0, rail.parentElement!.getBoundingClientRect().top)); return { room, expectedRoom, railBottom: rail.getBoundingClientRect().bottom, stale: Math.abs(room - expectedRoom) >= 0.5 } })
+        held = stale
+        await page.evaluate(() => (window as any).__releaseObserver())
+        await waiting
+      } else await railSettled()
       await page.evaluate((sel: string) => {
         const row = document.querySelector(sel) as HTMLElement, rail = document.getElementById("rail")!, box = row.getBoundingClientRect(), room = rail.getBoundingClientRect()
         const lo = Math.max(0, room.top) + 8, hi = Math.min(window.innerHeight, room.bottom) - 8
@@ -358,17 +387,17 @@ try {
         const items = [...document.querySelectorAll("#journal .events > li")] as HTMLElement[]
         const first = items.findIndex(item => item.getBoundingClientRect().bottom > 1)
         return { tag: a.tagName + "#" + (a.id || a.textContent!.slice(0, 20)), top: r.top, bottom: r.bottom, cueBottom: cue ? cue.bottom : r.bottom, ring: (parseFloat(cs.outlineOffset) || 0) + (parseFloat(cs.outlineWidth) || 0),
-          lo: Math.max(0, rr.top), hi: Math.min(window.innerHeight, rr.bottom), railTop: rr.top, railBottom: rr.bottom, header: document.querySelector("header")!.getBoundingClientRect().height, scrollY: window.scrollY, railScroll: rail.scrollTop, railMax: rail.scrollHeight - rail.clientHeight, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
+          lo: Math.max(0, rr.top), hi: Math.min(window.innerHeight, rr.bottom), railTop: rr.top, railBottom: rr.bottom, room: parseFloat(document.documentElement.style.getPropertyValue("--rail-room")), expectedRoom: Math.max(0, innerHeight - Math.max(0, rail.parentElement!.getBoundingClientRect().top)), header: document.querySelector("header")!.getBoundingClientRect().height, scrollY: window.scrollY, railScroll: rail.scrollTop, railMax: rail.scrollHeight - rail.clientHeight, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
       })
-      if (setup.enlarge === "after") { await enlarge(); await page.waitForTimeout(250) }   // the masthead grows while the row has focus
-      if (setup.grow === "after") { await grow(); await page.waitForTimeout(250) }
+      if (setup.enlarge === "after") { await enlarge(); await railSettled() }   // the masthead grows while the row has focus
+      if (setup.grow === "after") { await grow(); await railSettled() }
       const before = await mark()
       if (rename !== null) inv.rename(setup.rows[setup.renamed]!.id, rename)
       open()
       if (rename !== null) await page.waitForFunction((long: string) => [...document.querySelectorAll("#sessions .name")].some(el => el.textContent === "OpenCode title: " + long), rename)
       await page.waitForFunction(readDone)
       await page.waitForTimeout(250)
-      return { before, after: await mark() }
+      return { before, held, after: await mark() }
     } finally { await context.close() }
   }
   const fullyShown = (m: { top: number; bottom: number; cueBottom: number; ring: number; lo: number; hi: number }) => m.top - m.ring >= m.lo - 0.5 && Math.max(m.bottom, m.cueBottom) + m.ring <= m.hi + 0.5
@@ -390,6 +419,10 @@ try {
     ["two rows, the masthead grows 120 px while the row has focus", { ...twoRows, grow: "after" }, 761, 1600],
     ["five rows, a masthead 120 px taller before the page is read", { ...railCases[1]![1], grow: "before" }, 1280, 850],
     ["two rows with the Timeline scrolled, a masthead 120 px taller", { ...railCases[2]![1], grow: "before" }, 1280, 850],
+    // The page's size observer is held (a controlled delay) while the masthead has grown: the rail's geometry is out of date until the case releases it.
+    ["two rows, a masthead 120 px taller, the page's size observer held until the row is positioned", { ...twoRows, grow: "before", holdObserver: true }, 1280, 700],
+    ["two rows, a masthead 120 px taller, the page's size observer held until the row is positioned", { ...twoRows, grow: "before", holdObserver: true }, 1280, 850],
+    ["two rows, text doubled and spacing adjusted, the page's size observer held until the row is positioned", { ...twoRows, enlarge: "before", holdObserver: true }, 761, 1600],
   ]
   const sizes: Array<[number, number, string, Parameters<typeof runRail>[0]]> = [
     ...([[1280, 850], [1280, 700], [1280, 1000], [900, 850]] as const).flatMap(([w, h]) => railCases.map(([name, setup]) => [w, h, name, setup] as [number, number, string, Parameters<typeof runRail>[0]])),
@@ -397,6 +430,15 @@ try {
   ]
   for (const [width, height, name, setup] of sizes) {
     const control = await runRail(setup, width, height, null), changed = await runRail(setup, width, height, W512)
+    // Before the reply: the row, its cue and its focus ring are fully inside the rail and the window, the page is where the case left it (at its top unless the case scrolled it),
+    // and the rail's room is what the geometry gives it. The diagnostic gives the bounds, the room, the rail's range and the scroll that decided it.
+    const pre = (m: typeof control.before) => ({ row: [m.top, m.bottom, m.cueBottom, m.ring], bounds: [m.lo, m.hi], room: [m.room, m.expectedRoom], range: [m.railScroll, m.railMax], scroll: m.scrollY, header: m.header })
+    for (const [which, run] of [["without the title", control], ["with the title", changed]] as const) {
+      const m = run.before
+      check(`[${width}x${height}] rail, ${name} (${which}): before the reply the focused row, its cue and its focus ring are fully inside the rail and the window, the rail's room is current, and the page is ${setup.scrolled ? "where the case scrolled it" : "at its top"}`,
+        fullyShown(m) && Math.abs(m.room - m.expectedRoom) < 0.5 && (setup.scrolled ? m.scrollY > 0 : m.scrollY === 0), JSON.stringify(pre(m)))
+      if (setup.holdObserver) check(`[${width}x${height}] rail, ${name} (${which}): the case held the observer, so the rail's geometry was out of date until it was released`, run.held?.stale === true, JSON.stringify(run.held))
+    }
     const detail = JSON.stringify({ header: [control.after.header, changed.after.header], control: [control.after.top, control.after.bottom, control.after.hi, control.after.railScroll], changed: [changed.after.top, changed.after.bottom, changed.after.cueBottom, changed.after.ring, changed.after.lo, changed.after.hi, changed.after.railScroll, changed.after.scrollY] })
     check(`[${width}x${height}] rail, ${name}: the focused row, its cue and its focus ring are fully inside the rail and the window, same control, and a page at its top does not scroll`,
       changed.after.tag === control.after.tag && fullyShown(control.after) && fullyShown(changed.after) && (setup.scrolled || changed.after.scrollY === control.after.scrollY), detail)
