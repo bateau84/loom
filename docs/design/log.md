@@ -3,8 +3,44 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
+
+## 2026-12-18
+
+- Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its
+  [index](design-spec/index.md) for best-effort tracking (`b5ac80ef`),
+  fixed coverage and separate A0, A1 and B presentations. Keep update
+  order throughout rather than expose a hidden threshold by switching.
+  Revised [paging](scenarios/sc-008-find-unplanned-session.md),
+  [unlinked older calls](scenarios/sc-009-inspect-parallel-assignments.md),
+  [detected replacements](scenarios/sc-011-recover-journal-access.md)
+  and [provisional figures](scenarios/sc-012-check-family-activity.md).
+
+- Separated [Part A call and coverage wording](design-spec/ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients)
+  from the later recipient presentation in DS-004 and its
+  [index](design-spec/index.md). Existing child navigation stays until the
+  replacement path is usable.
+
+- Reconciled [DS-004](design-spec/ds-004-loom-ltd-journal.md) with Family A,
+  Dispatch A and Identity B (`9d6784a9`) and the root-order decision.
+  Updated the [specification](design-spec/index.md) and [scenario](scenarios/index.md)
+  indexes, [refresh](scenarios/sc-008-find-unplanned-session.md),
+  [reported recipients](scenarios/sc-009-inspect-parallel-assignments.md),
+  [Session replacement](scenarios/sc-011-recover-journal-access.md) and
+  [subtotals versus unavailable figures](scenarios/sc-012-check-family-activity.md).
+
+- After operator feedback on `168b104d`, [DS-004](design-spec/ds-004-loom-ltd-journal.md)
+  replaces duplicate child lists with immediate-parent Timeline navigation
+  and separate counts with inclusive recorded activity, including team.
+  Historical slices are not evidence for the amendment. Updated the
+  [design](index.md) and [specification](design-spec/index.md) indexes.
+- Revised [finding work](user-stories/us-008-find-session.md),
+  [unplanned work](scenarios/sc-008-find-unplanned-session.md) and
+  [repeated assignments](scenarios/sc-009-inspect-parallel-assignments.md).
+  Added [family activity](user-stories/us-011-understand-family-activity.md)
+  and [checking totals](scenarios/sc-012-check-family-activity.md) to the
+  [story](user-stories/index.md) and [scenario](scenarios/index.md) indexes.
 
 ## 2026-12-17
 

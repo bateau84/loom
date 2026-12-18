@@ -3,7 +3,7 @@ type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
 description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
@@ -20,6 +20,18 @@ visual direction, not a claim that the browser can retrieve these records.
 The example describes the fictional study. Real journeys depend on the
 eligible information below. No editing, dispatch, scoring, Evaluator run,
 semantic discovery or authority over work follows from browsing.
+
+**Parent Timeline and recorded activity (18 December).** Open the top-level
+investigation. Its subtotal includes counted work below it. Follow
+the second call's **Reported recipient**, read that branch's account and
+return to the second call. If only the family relationship is established,
+open the child from a family note instead, without attributing it to a call.
+Statistics failure alone never disables independently eligible links.
+
+This target replaces the earlier navigation, loaded-entry team and separate
+counts in the historical slices below. The approved reported-recipient
+check does not release assignment text. See **Design decisions and
+evidence limits** before interpreting the examples as available data.
 
 ## Reading the reference
 
@@ -52,9 +64,9 @@ The browser tab is not an identity and holds no credential. The local site
 serves only what its eligibility rules allow, to whoever can reach the local
 host; other local programs, including agents, may read the same representation
 (`a47d738d`). The site gives the reader no agent's permissions. The catalog and
-each dependent view still need separate positive eligibility for live
-participating location and contributing sources. All eligible ordinary history
-is available automatically, including newly eligible work on the next read.
+each dependent view need their own eligibility. Use current placement
+except for the issued-reference and witness cases below. Eligible ordinary
+history needs no publication; a particular browse can still be incomplete.
 Expansion changes reading depth, not permissions. There is no manual publish
 step.
 
@@ -63,7 +75,44 @@ contributor withholds its dependent view, not just one row. Do not leak its
 existence through counts, portraits, chart gaps, labels, disabled links, page
 titles or errors. An independently available parent can remain usable.
 Exclude the primary chat transcript, raw native originals, protected and
-enriched material. This design does not authorize new capture or retention.
+enriched material. BR-010 and BR-013 bound the only additional permissions.
+
+### When a Session moves or is replaced
+
+Treat one lifetime from creation to deletion as one Session. Separate
+detected replacements even after restart. Tracking is best effort: even
+both private inputs can repeat. A match supports continuity within an
+otherwise eligible read, never an event or relationship by itself.
+Conflicting evidence wins. Apply this to title
+updates, delayed replies, journal and entry evidence, family and reported
+links, figures, Action ties, Plans and witnessed work. Never redirect an
+old reference to a detected replacement. An older reply cannot reverse
+known change, loss of access or conflict, even under the title rules.
+
+In the tracking presentation, show **Session attribution: best effort** beside a supported match and
+**Provisional · Session attribution not established** beside independently
+readable facts without comparable evidence. Use visible text in reading
+order, including on opened details and relevant Plan context, not colour
+or a tooltip. One shared label can qualify an unambiguous group. Provisional
+does not mean the work belongs to today's Session, or that it was replaced.
+Keep the record, including older activity, without guessing a link or
+reconstructing an earlier identity from today's data. Withhold the
+dependent association or answer without a reason. Do not annotate hidden
+rows or explain which private check failed.
+
+Distinguish the author from the origin of a referenced record, the owner
+of the work selected at the time and the child reported at finish. Show
+only supported original context, never a later selection or current holder
+by identifier. A qualified record is not itself authority for a new tie.
+
+A move alone is not replacement. Until restart, a valid issued reference
+can still show separately eligible Actions and Plans without a fresh
+placement check or Session title (O2). Fresh reporter links still need
+current admission. The serving instance can still show its original
+witnessed occurrences and eligible witness family links without fresh
+placement (O3), never a title, retained substitute or retained statistics
+on that basis. Neither exception transfers to a replacement or survives
+restart as an issued right. Recheck each return under the applicable rule.
 
 ## Project and Session navigation
 
@@ -78,9 +127,12 @@ previous view.
 1. Choose **Project** with an explicit selection, never focus alone. Replace
    the Session list and clear the old reading pane and team. Prompt “Choose
    a Session.” Do not open the first Session by default.
-2. List every admitted Session in participating project scope, even archived,
-   inactive, child, unplanned or without records. Do not filter on timeline
-   eligibility. Use the Session title or **Title unavailable** as below.
+2. Label the rail **Sessions** with “Top-level only. Find child Sessions
+   in the parent’s Timeline.” On every page, including **Browse Sessions**,
+   list only independently admitted, established roots. Include archived,
+   inactive, unplanned and recordless roots and independently qualifying
+   forks. Missing parent data is not root evidence. No child rows, nested
+   menu or family counts. Use the Session title or **Title unavailable**.
    Archive and parent badges in the study are illustrative, not assumed
    catalog metadata.
 3. Group by the Session's own authorized working directory, using distinguishable
@@ -91,13 +143,35 @@ previous view.
 4. Directory headings expand in place. Provide Previous and Next for bounded
    lists, repeat group headings and label a continuation when known. A sparse
    page with more results is not an empty project. Preserve every distinct
-   admitted Session; never merge lookalikes from different owners. Indicate
+   admitted root; never merge lookalikes from different owners. Indicate
    partial coverage rather than promising an exhaustive snapshot of live work.
-5. Opening a Session marks its link current and focuses the main heading.
+5. Opening a root marks its link current and focuses the main heading.
+   In a child, no rail row is current. Keep the named return above the
+   heading, not a duplicate parent link or a list of children.
    Keep project, Session identity, available date, scope limitations and
    separately supported intent above both views. Without an eligible intent,
    leave it unknown; a current objective is not the original request.
    Browsing never changes the active work in OpenCode.
+
+### Root order and refresh
+
+Keep the current supplied recent-update order throughout. Creation order
+would reduce movement, but switching orders at a bound could reveal hidden
+membership. Do not switch, retain a frozen list or sort pages locally.
+Renames can move a root past the reader (W5, `955b4a80`). Keep the rail
+copy “This list may be incomplete. Refresh to check for changes.” No
+threshold signal or promise that the last page found every root. Reserve the empty
+message for a confirmed empty source read, not filtered or sparse results.
+
+**Refresh Sessions** starts at the first page of this project, not a
+browser reload. Keep focus on the button; announce reading then completion
+or failure politely without titles. Replace the rail pages together,
+never splice reads or silently reorder while reading. On failure offer
+Retry in the rail. Preserve the independently eligible reading pane,
+position and return context. Mark current only if that root is visible.
+On return reopen the rail and restore the originating page and control if
+still available. Otherwise announce “This view changed” and focus **Refresh
+Sessions**, not another row. A rename alone is not a lost destination.
 
 ### Session titles and lookalikes
 
@@ -109,7 +183,7 @@ earlier review results describe the old names, not proof of title handling.
 
 **Example.** Two child links say “Run tests”. The reader opens the second by
 keyboard, checks its journal and finds the wrong run. The return link naming
-the parent **Fix cache expiry** returns to that child link in the original list,
+the parent **Fix cache expiry** returns to that link in the Timeline,
 even if it moved or was renamed. They can now try the other run. If neither
 journal offers distinguishing evidence, the reader can tell which link they
 used, not which run did the work.
@@ -120,7 +194,7 @@ default, generated or unknown-origin title. Otherwise show **Title unavailable**
 alone in the title slot, without a reason. The prefix is separate interface
 text, so even a literal title “Title unavailable” differs in sight and speech.
 Use this convention wherever a Session is named, including the rail, heading,
-family, Skill-load records and returns. No placeholder for an omitted Session.
+family notes, calls and returns. No placeholder for an omitted Session.
 Do not invent names or fetch context to fill gaps. A title can itself contain
 chat, dispatch, path or identifier text readable by other local programs;
 this grants no separate access to those fields, and overrides no independent
@@ -128,9 +202,10 @@ restriction. It is not proof of intent, authorship or assignment.
 
 **Choosing between links.** Keep the supplied order. In each Session list,
 give every link a secondary visible cue outside the title, also part of its
-accessible name: for example “Sessions · row 2 on this page”, “Child Sessions
-· row 2” or “Skill-load records · child row 2”. Count only displayed choices
-in that group, starting at one. Use “Parent Session” for the single parent.
+accessible name: for example “Sessions · row 2 on this page”. In the Timeline
+use “Open child Session · link 2” with the title slot. Number only displayed
+child controls from one in reading order across loaded pages. Associate
+each with its visible call or family context.
 These cues describe where to act, never name a Session, travel with it or
 stand for a native rank. Using them consistently also covers visually similar
 but unequal strings without comparing titles. Mark only the selected rail
@@ -139,7 +214,7 @@ dates or imply a stable distinction between identical records.
 
 **Current means at the last applicable read, not live.**
 
-For each Session handle separately, consider only completed requests that
+For each handle within its established Session lifetime, consider only completed requests that
 gave an accepted title observation for it. Of those, use the request
 **sent last**, not the answer that arrived last (ARS-022 §6 P3).
 This applies across routes even after the reader leaves a view. A pending
@@ -152,7 +227,7 @@ current observation, use **Title unavailable** for a permitted name.
 | Opening or re-reading | An already displayed title may remain for that same Session in this page while the request is pending. Announce “Opening Session…” or “Opening linked entry…” without repeating a title. Never prefill a different destination with it or replay a view before its access check. |
 | Catalog, selection, retained journal, entry or statistics supplies a newer name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
 | Accepted missing title, or an accepted “unavailable” answer for the subject of a selection, journal, entry or statistics read | When this observation wins, discard that Session’s previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal explicitly supplies missing titles for itself and its included family links. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
-| Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Keep the current page’s eligible name if known, otherwise **Title unavailable** where a Session name is needed. Keep existing entry and report link text. No extra lookup. |
+| Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Use only an independently eligible current name. On a title-neutral fallback show **Title unavailable** where a Session name is needed; never revive a cached title. Keep existing entry and report link text. No extra lookup. |
 | Unavailable catalog page, Session absent from a catalog or family list, aborted request, network failure, non-200 status or malformed answer | No title observation. Leave names unchanged. Keep error notices title-free. |
 | The reader leaves before a request completes | Still apply any winning title observation to all mounted names, including named returns. Do not reopen the abandoned view, move focus, alter history or change where a return leads. |
 
@@ -181,13 +256,12 @@ list of renamed links or move focus on a title update.
 Resolve selection, history and return by handle and originating control,
 never text or position. On return recheck the destination, reopen the narrow
 rail when returning to it and reveal the exact invoking link. If gone, use
-the existing changed-view or nearest-heading recovery, not its namesake.
-For Skill-load records keep the summary fallback and stop waiting if the
-reader moves on. Ordinary Forward still follows the reading-position rules.
+the Timeline recovery below for a child or the rail recovery above for a
+root, never a namesake. Ordinary Forward follows the reading-position rules.
 
 **Checks (WCAG 2.2 AA, 1.3.1, 1.4.4, 1.4.10, 2.4.2–4, 2.4.11, 2.5.3,
 4.1.2–3).** Repeat the example with missing names and with the same child
-in both lists. Check visible and spoken link names, current state and focus
+at two calls. Check visible and spoken link names, current state and focus
 after Back and Forward. Show native text inert, selectable, isolated in
 direction from surrounding labels, with spacing and case intact. Test markup,
 mixed directions and an unbroken maximum-length title at 320 CSS px with
@@ -199,10 +273,155 @@ while waiting above the first entry or task for **Recorded activity**.
 ## Timeline · what happened
 
 Default to **Timeline**. One ordered journal covers the Session across all
-Actions, including work without any Action. Show evidenced child contributions
-in context, retaining their Session identity. A child link opens that child's
-own journal, with a named return to the originating assignment. Independent
-child activity is not automatically the result of a particular dispatch.
+Actions, including work without any Action. Keep each child's events in its
+own journal. Parent statistics include eligible descendants; the parent's
+sequence does not absorb their entries.
+
+### Dispatch and family navigation
+
+#### Isolated Part A · calls without recipients
+
+For the occurrence-only slice (ADR-015, ARS-023 at `cfe81ad`), the
+reader can distinguish attempts, not which child received them. Apply
+the dispatch treatment only to the retained
+Timeline. Leave entry details, other tools and witness-only rows unchanged.
+
+- **A0 · Start only:** Use **Tool call · Dispatch started** in place of
+  **Tool started** only on eligible retained starts with the exact,
+  case-sensitive tool name `subagent`. Keep **Tool: subagent**, attribution
+  and the start's recorded time, even for provisional history. Keep existing
+  detail links. No outcome line on the start, not even “unknown”.
+- **A1 · Optional paired outcome:** Add one visible line in that same row:
+  **Host outcome: completed**, **Host outcome: error** or **Host outcome:
+  unknown**. Use the paired finish's status only when established in this
+  read; unknown covers absent, unpaired and ambiguous evidence. Never infer
+  “running”, refusal or assignment success. Keep repeated starts distinct.
+- **Finish:** Keep **Tool finished** with **Tool: subagent · Host status:
+  completed** or **Tool: subagent · Host status: error** at its own recorded
+  time. A finish is not a second dispatch. With no eligible start show only
+  the finish, never a reconstructed start or a guessed pairing.
+- **Association:** No recipient label, link, placeholder, reason or hidden
+  announcement on any call. Do not associate a nearby family link with it.
+  Keep the existing typography and reading order. Wrap the outcome at
+  doubled text and 320 CSS px; it adds no tab stop. If a previously shown
+  outcome changes while paging, use “This view changed. Reload the current
+  version.” Start fresh rather than appending or replaying a stale control.
+- **Coverage and limitations:** Use the fixed text below, not a per-call
+  notice. Neither A0 nor A1 implies that tracking or Part B is available.
+
+Keep existing Session list, family and skill-record navigation and exact
+returns until the replacement Timeline family path is usable. Do not
+remove access early or add a second set of destinations. Introduce the
+child-free rail, removal of the header grid and duplicate skill links,
+and usable immediate-parent Timeline navigation as one outcome. A family
+note needs no dispatch, tracking or Part B. Part A alone neither implements those notes nor
+satisfies the reported-recipient journey.
+
+#### Fixed coverage wording
+
+Keep the existing general introduction. With tracking, replace its opening
+“Shows what Loom recorded for this Session in this project:” with “Shows
+available Loom records in this project:” so it does not claim
+provisional activity as the current Session’s. Append the following in order in
+**Coverage and limitations**. Choose once for the supported presentation,
+not by Session, launch of a particular call, evidence, error or link count.
+Use the same passage in empty and witness views. Keep the separate witness
+scope notice. These sentences add no interactive controls.
+
+1. Always: “Dispatch prompt unavailable. Return unavailable.”
+2. With tracking support: “Loom tracks Session identity only in supported
+   standalone runs. Matches are best effort: a replacement Session can
+   have the same identifying details.
+   Provisional records may belong to an earlier Session.”
+3. Without Part B: “Dispatch calls aren't linked to child Sessions.”
+   With Part B instead: “Only calls finished in supported standalone runs
+   can show a reported recipient. The match is best effort. Plugins can
+   change the report. It does not prove delivery, execution or completion.”
+4. Always: “Host outcomes describe tool calls, not whether the assigned
+   work succeeded.”
+
+Join sentences with one space. Do not introduce tracking copy in an
+occurrence-only build without tracking, or vary the recipient-capable
+passage when an optional lookup cannot be used.
+
+#### Family path and reported recipients
+
+The call presentation above continues. Only Part B can add **Reported
+recipient**, on the start with an established match and usable control.
+Require the unique eligible paired call, both author matches, the exact
+persisted native report, compatible reported-child evidence from that
+finish and independent current admission of the immediate non-fork child.
+An error can qualify only with the same support; refusal before progress
+cannot. A receipt, report or present identifier alone never suffices.
+Calls predating tracking and provisional starts stay visible and unlinked.
+Never backfill a finish observation. No receipt display or substitute link.
+
+Beside **every** recipient control, visibly and as its accessible
+description: “Best-effort match to the child reported at finish. Not proof
+of delivery or completion.” Keep this outside the title. A replacement can
+occur before finish or go undetected. A link establishes neither a new run
+nor who actually received instructions.
+
+Use the existing journal thread, time gutter, attribution and tool typography.
+No grid before the journal, child directory inside it, or duplicate destinations
+in statistics, Team, Plan or the rail. Independently admitted entry and task
+reads remain separate; they are not a new family browsing path.
+
+| Evidence permitted for this read | What appears in the immediate parent’s Timeline |
+| --- | --- |
+| Dispatch established | Keep the start and finish treatment above, including failed attempts and reuse. Preserve separately eligible later reports at their own places, not as additional calls. Use the order rules below for ties and missing times. |
+| Part B match as above | Put **Reported recipient** directly before the child control under the call, outside disclosures. Include that label in its accessible name along with the title and link cue. Each match stands alone, even on reuse. Missing, ambiguous, conflicting or ineligible evidence leaves the call unlinked without a recipient hint or reason. |
+| Eligible immediate child with no linked call anywhere in this read | One quiet **Child Session created** note with the control at proven creation time, labelled “Family relationship only.” Without a comparable creation time use **Child Session · placement unknown** under **Time unknown** outside the dated sequence. No tool styling, sender, portrait or artificial timestamp. Family notes do not count as entries. |
+
+Apply the same rule live and after restart. A recipient never establishes
+family membership. Suppress a redundant note only for an actually usable
+link to that same child in this read. Even after a detected replacement,
+judge the relationship independently: preserve supported historical
+navigation, never bridge an unsupported relationship. Require the established native
+creation relationship and independent eligibility of both journals (B1) at
+each step. Never infer from fork, Action, title, agent, proximity, first
+activity or update time. Never skip an inaccessible step or reveal a gap.
+An eligible empty journal can still have family notes and a return.
+The journal ceiling still applies; the statistics budget does not gate links.
+
+**Immediate family boundary (not interface copy).** Up to 2,000 raw
+immediate child rows in the project before filtering, a successful family
+read offers all eligible children across pages. Above that, remove all
+child controls and family notes for that parent, including reported links.
+Keep independently readable calls and other events. An entire branch can
+be unreachable; no alternate route. Use the same generic unavailability
+treatment as other unavailable family reads. Do not identify the limit
+in text, announcements, continuation state or recovery choices.
+
+Use the existing Timeline continuation for both kinds of row, including
+undated rows. Keep any permitted continuation reachable even with no events.
+Decide family-only placement across pages, not from calls loaded so far.
+Don't insert a speculative link and retract it on page two. Use **Child
+Session navigation unavailable** beside Timeline for unavailable family
+reads, regardless of cause, or the common coverage qualification if needed
+for disclosure. No inference of absence, omitted count, protected
+continuation hint or claim of exhaustion at 50. An interrupted continuation
+keeps still-admitted rows and offers Retry there; a completed read that
+changes prior outcomes, targets, attribution or access clears superseded
+material and starts fresh. Never append a different account to an old one.
+
+**Open and return.** Enter or tap opens the child's Timeline at its heading.
+Keep **Back to Session** with the parent title slot through view switches.
+Named return retraces to the originating Timeline without creating a bounce
+back to the child. Browser Back across that same step does likewise. Recheck
+applicable access and available evidence for both lifetimes, restore eligible pages, disclosures
+and reading position, then focus the exact invoking control in view,
+one level at a time. Distinguish repeated
+calls and family notes by occurrence at the restored position, relationship and destination, never
+by child alone. A new family note cannot replace a lost reported link or
+vice versa. Don't wait for statistics. While restoring, keep visible focus on the nearest restored
+entry or heading; cancel delayed focus and scroll if the reader interacts
+or leaves. If the control vanished, announce “This view changed” and focus
+the nearest surviving control in that entry, otherwise the Timeline view
+control. If the parent is unavailable, offer **Back to Sessions** with
+visible focus. Never replay stale links or follow a substitute.
+
+### Reading the journal
 
 - **Order.** Use comparable event times oldest first, grouped by date with
   a visible time zone. Label recording time as such when it is not execution
@@ -228,8 +447,8 @@ child activity is not automatically the result of a particular dispatch.
   not proof of the effective instructions received. A child ID, agent name,
   nearby time or matching text alone cannot attach an output to an assignment.
   Keep repeated assignments distinct even when they reuse one child. On the
-  local site these disclosures are not offered; see "Assignment evidence on
-  the local site (ADR-008)" below.
+  local site these disclosures are not offered. Use the fixed coverage
+  wording above. Reuse never changes creation parentage.
 - **Evidence.** A named disclosure opens the selected record, observation,
   skill load, tool execution or permitted ordinary original. Include actor,
   source kind, scope, time and revision when known. Render source text as
@@ -237,15 +456,113 @@ child activity is not automatically the result of a particular dispatch.
   explicitly. Never promote them to originals. Where permitted, say “Return
   unavailable” rather than inventing text. A copied tool request is not
   browser inspection.
-- **Team.** List evidenced participants, not all configured agents. Selecting
-  one marks it selected and reveals its Session-scoped contribution, **Skills
-  loaded**, **Tools used** and a link to the first relevant entry. Selection
-  does not filter the journal. Use actual role labels where available; keep
-  different Sessions distinguishable. No fabricated employee stats. Group
+- **Team.** Use the recorded entry counts below. The study's agent selection
+  and first-entry shortcuts are not part of this amendment. Group
   consecutive routine calls only where their context is clear. Let the reader
   inspect individual activity without burying a failure or intervening agent.
   A load is not proof of applying a skill; a successful tool call is not a
   successful assignment.
+
+## Recorded activity across the family
+
+**At the top, in Timeline and Plan.** Keep the compact **Recorded activity**
+under the heading and scope. Lead with **This Session and eligible descendants**
+and the read time, then **Skill loads recorded**, **Finished tool calls**
+(all tools), **Skill calls completed**, **Skill calls ended in error**.
+Use the existing paper, dark type and aligned figures, not extra cards.
+Show one combined answer, not adjacent figures the reader has to add.
+Each child visit starts a new read rooted there, excluding ancestors and
+siblings. A different Plan or more journal pages never redefine the scope.
+
+**Supporting column.** Keep Session team, Related Actions and Skill-load
+records in that order. Repeat the counting scope and any qualification at
+each affected group, including closed summaries. Related Actions remain
+the selected Session’s associations, not a family statistic.
+
+- **Session team · Recorded entries by agent.** Use permitted acting-agent
+  labels and the existing decorative portraits or neutral monograms. Count
+  eligible entries across all pages and depths, including descendant-only
+  agents. Say “Entries, not people.” Unattributed entries do not identify
+  one agent. Never substitute targets, tools, loads or configured staff.
+- **Skill-load records.** The summary repeats the combined load figure or
+  its state. Show loads **by skill**, **by acting agent** and **by recorded
+  work**. Order skill, agent and team rows by descending count, retaining
+  supplied order for ties. Keep work groups in supplied order with recorded
+  Action/task context at call start, skill, agent, loads and the skill-content
+  check: **Included**, **Not included**, **Not checked**. Explain “No work
+  shown” does not mean no work selected. Preserve distinct lookalike groups.
+  Each breakdown reconciles to recorded successful native load receipts;
+  each content split reconciles to its group. A finished skill call need
+  not yield a load; a load doesn't prove use.
+
+**Counting boundary.** Use one consistent permitted account of eligible
+retained facts through eligible family links at any depth. Count each
+Session once and each fact once per applicable measure, not nested totals
+or separate visits. Two finished dispatch calls count twice as tools but
+their shared child's work counts once. Merge only established group
+identities. No dispatch totals, run counts, duration or file inference.
+
+**Scope and attribution answer different questions.** Keep **Subtotal ·
+counted Sessions only** beside combined results. Within that scope show
+**Attributed · best effort** and **Provisional · Session attribution not
+established** separately for each supported measure, team count and
+skill, agent, work and content breakdown. For example, “Skill loads
+recorded — Attributed · best effort: 2; Provisional · Session attribution
+not established: 1”, never “3 loads by this Session”. Keep both labels
+with their figures in closed summaries, speech and narrow layouts. Reconcile
+each breakdown within its own partition. Apply the same distinction to
+own-only results. Use the supported zero, not-counted and unavailable
+rules below, never fill an unknown split with zero.
+
+Do not transfer known mismatches, include a branch through an unsupported
+relationship or let a stale answer restore it. If a necessary association
+cannot be established, withhold the dependent tally. Tracking and recipient
+links contribute no entries, membership or loads.
+
+| Read state, separately for team and tool/load coverage | Visible answer |
+| --- | --- |
+| Combined tally supported across successive parent reads | **Subtotal · counted Sessions only** next to every affected figure and breakdown, even when no limit is reached. A consistent tally does not establish simultaneous membership. Never present this as a family total or assert an omission from that qualification. |
+| Combined answer unavailable but own answer independently supported and safe | State **Combined figures unavailable**. Follow with **This Session only · descendant coverage unknown** in place of the inclusive scope on own figures, team and details. Do not show any descendant prefix or imply that an own figure answers the combined question. |
+| Supported read counts neither finished tools nor load receipts | **Not counted** instead of tool/load figures. With finished calls and no successful receipt show **0 recorded loads** in the counted scope. Judge team by eligible entries independently; no counted entries gives **Not counted**, not zero people. |
+| No supported tally, including witness-only history | **Recorded activity unavailable** or **Team counts unavailable** as applicable. Never substitute loaded entries. No counted descendant establishes neither zero work nor absence. |
+
+**Family A (not interface copy).** Above 2,000 raw immediate rows at any
+parent reached, the combined answer there and for every traversal reaching
+it is unavailable. Above 20,000 raw child rows across one traversal, only
+that combined answer is unavailable; this second limit changes no links.
+Both count before filtering. At equality neither limit fires. Hidden rows
+may affect availability at those boundaries; never disclose why or how many.
+Use ordinary unavailable wording and recovery for both, never a partial sum.
+By contrast, a separate eligible-fact budget can support a subtotal over
+counted contributors; exact use of the budget alone proves no omission.
+
+Finishing a list proves neither membership nor completeness. A limit alone
+does not establish an omission. State an omission only if established and
+safe. When details could expose protected membership use a common neutral
+unavailable state; withhold revealing numbers, differences, labels, reasons
+and navigation clues. Never salvage a denied combined read by subtraction.
+
+**Changes in place.** On entry or reread clear old numbers and say
+**Reading recorded activity…**. Show the time read, not a live promise.
+On interruption show **Couldn't read recorded activity**; reject inconsistent
+answers without numbers (**Unexpected answer**). Retry a failed read in place
+with focus on its control, then on the summary if that control disappears.
+Keep independently eligible Timeline, Plan and navigation usable throughout.
+One polite, title-free status outside disclosures reports reading and outcome,
+including limited coverage. Clear it and affected data on exit or lost
+access; late replies cannot restore them. Title observation rules still apply.
+Preserve a visible entry, family note or Plan task in place as content above
+changes, without scrolling someone still reading the summary past it.
+
+**Small screens and keyboard.** Keep the existing wide supporting column.
+When it moves before the journal, collapse Team and Skill-load records to
+native disclosures by default; keep coverage visible in their summaries.
+Preserve expansion per history entry. At 320 CSS px with doubled text, stack
+label, figure and qualification together; wrap long work groups and title
+slots fully. Keep single-column call controls at least 44 CSS px high.
+Apply the WCAG checks below to the second-call and family-only returns,
+including visible focus with late counts, readable scope in spoken order
+and no horizontal scroll.
 
 ## Plan · what was intended
 
@@ -287,14 +604,15 @@ than limiting it to the selected Action.
 | Condition | Response and way back |
 | --- | --- |
 | Loading or switching scope | Acknowledge the request immediately, announce the pending destination, prevent duplicates and allow leaving. Do not show the old team's data under a new heading. Abandoned requests cannot change the view, focus or return state. Apply title observations independently as in “Session titles and lookalikes”. |
-| Confirmed empty | “No Sessions in this project” or “No recorded activity in this range.” Offer another project, Session or available range. Use only when coverage supports absence. |
+| Confirmed empty | “No top-level Sessions to show” or “No recorded entries in this range.” Offer another project, Session or available range. Use only when coverage supports absence. |
 | Partial / uncertain | Name the visible range and permitted gaps next to the relevant material. Offer continuation where available. Keep unknown distinct from failed, withheld and not yet expanded. |
 | Read fails or target disappears | “Couldn’t open this entry.” Offer Retry and Back to the last permitted context. A missing original leaves an independently eligible excerpt labelled as such. Never imply an unavailable result failed. |
 | Access changes | Withhold the affected view and safely return to eligible context. “History unavailable” is sufficient if no reason may be disclosed. Do not reveal hidden contributors, even indirectly. |
 | Page or revision changes | “This view changed. Reload the current version.” Start a fresh read rather than splicing pages from different revisions. Do not jump the reader to newly arriving entries. |
 
 On Back, restore the prior eligible selection, page, expanded groups, scroll
-position and initiating control. On a changed destination, focus the nearest
+position and initiating control. Unless a more specific return rule applies,
+on a changed destination focus the nearest
 remaining heading and announce the change. A return link goes to the originating
 item, not merely the top of the list. If opened without that context, offer a
 safe route to Sessions. Recheck eligibility before redisplaying material.
@@ -319,7 +637,7 @@ Target **WCAG 2.2 AA**. Check the rendered product, not just the study:
   visual guide. Confirm failures, overlap and selection remain understandable
   without colour.
 - **Reflow (1.4.4, 1.4.10, 1.4.12):** At roughly 1100 px move the team into
-  a compact row above the journal with matching reading order. At roughly
+  a compact disclosure above the journal with matching reading order. At roughly
   760 px put the Session rail behind **Browse Sessions**, above the title.
   At 320 CSS px, 200% text size and adjusted spacing, retain full names,
   working links and usable evidence. Wrap paths and reduce axis labels before
@@ -346,6 +664,24 @@ it shows Session names only and says history is unavailable. If only metadata is
 that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
+
+The target depends on safe root classification, best-effort attribution,
+family placement and return across pages, evidenced call timing and
+consistent family tallies. ADR-007’s bounded read cannot establish full
+discovery; summing ARS-020’s direct-child answers cannot meet BR-012.
+Dispatch A permits only the read-only in-engine check of a persisted
+`session_part` report and parent/fork evidence for the exact match. No
+prompt or result text passes to Loom through it. OC-003 permits private
+keyed fingerprints from slug and creation time for the stated roles only.
+The exact call's reported-child fingerprint at finish is the sole receipt
+exception. Never expose raw tracking inputs, key or fingerprint in the
+interface, responses, browser state, logs or reports. No new raw retention,
+native writes, report copy, prompt or result retention or wider admission.
+Approval is not proof that the host can support these distinctions.
+
+**Historical slices follow.** These describe earlier delivery boundaries,
+not alternate targets. In particular the duplicate links, loaded-only team,
+own-only summary and separate child records below are superseded as design.
 
 ## Second slice: Session journal (M1; installed review passed; integrated locally, not activated)
 
@@ -902,6 +1238,15 @@ slice above changes what opening a Session shows. The first slice delivered:
 
 ## Derived from
 
+- [Session lifetimes and historical uncertainty (BR-013)](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md).
+  Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` supersedes
+  absolute Identity B and narrowly amends Dispatch A under the
+  [private fingerprint exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception).
+  Family A remains as accepted in `9d6784a9`. The earlier order preference
+  (`2e97ff52`) yields to the disclosure limit (ADR-013 §9 at `4a51f9e`).
+
+- [Consolidated Session statistics (BR-012)](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md) and the 18 December 2026 operator correction after `168b104d` to BR-010.
+
 - [Layered engineering history (BR-010)](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) and [local website startup (BR-011)](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md)
 - [Dispatch provenance (OC-001)](../../requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) and [source access (OC-003)](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md)
 - Operator direction, 15 December 2026: all participating Sessions grouped by
@@ -912,6 +1257,8 @@ slice above changes what opening a Session shows. The first slice delivered:
   withdrew pairing as a requirement (`a47d738d`).
 
 ## References
+
+- [Understand family activity (US-011)](../user-stories/us-011-understand-family-activity.md) · [Check subtotals after repeated dispatch (SC-012)](../scenarios/sc-012-check-family-activity.md)
 
 - Approved visual language: `DESIGN.md` at the repository root (outside the indexed documentation)
 - [Find a Session (US-008)](../user-stories/us-008-find-session.md) · [Unplanned work and sparse pages (SC-008)](../scenarios/sc-008-find-unplanned-session.md)
