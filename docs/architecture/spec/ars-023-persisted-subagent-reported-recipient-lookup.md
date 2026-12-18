@@ -9,6 +9,11 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Family composition (Action `e3d57090`): read together with ADR-014 at
+  `e6be130`, which settles I8. ADR-014 section 7 rule 1 now reads only a
+  completed finish's `result.metadata.sessionID`, and its confirmation
+  carries S-C1 for that field plus S-C1e. "Depends on" links the generation
+  documents in this tree. No rule of this specification changes.
 - Qualification closure (critic approval of `ee077e9`): H15 is scoped to
   the inspected stock package sources and makes no claim about binary
   bytes. D12 and the fixture handoff now follow amendment 2's recipient
@@ -194,24 +199,30 @@ Out of scope, owned elsewhere:
 - [ADR-007](../decisions/adr-007-retained-session-journal-and-entry-evidence.md):
   facts, the pairing predicate (same observer epoch: `src/store.ts:481–517`,
   `src/retained-journal.ts:193` at `168b104d`), one Loom snapshot per answer.
-- ADR-013 seventh revision (`arch/adr-013-family-enumeration-e3d57090`,
-  `02ffa95`, proposed): E(X) on native evidence, the Family A limit, the
-  merged sequence and occurrence identity (rule 4), the continuation (rule
-  5), and the chain modes and their interruption, loss and change rules
-  (rule 6).
+- [ADR-013](../decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+  seventh revision (proposed, not implemented; first read at `02ffa95`):
+  E(X) on native evidence, the Family A limit, the merged sequence and
+  occurrence identity (rule 4), the continuation (rule 5), and the chain
+  modes and their interruption, loss and change rules (rule 6).
 - [ADR-011](../decisions/adr-011-database-workspace-admission.md) and
   [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md),
   amended by ADR-015.
 - [ARS-022](ars-022-session-title-identity.md).
-- **ADR-014** (generation architect, session
-  `ses_d77b96160ffemJ8mQpqeDIRwWg`; `02ffa95`, amended after QA `18e692cf`,
-  not yet reviewed; only F1 and F2 may proceed):
+- [ADR-014](../decisions/adr-014-session-generations.md) at `e6be130`
+  (generation architect; proposed, not implemented; first read at
+  `02ffa95`):
   - section 4 classification of author marks (matched, different,
-    unestablished);
+    unestablished), realized by ARS-024 section 7;
   - section 5 route rules;
-  - section 6 Session handles, the shared handle contract (B10);
-  - section 7 reported-child capture and `recipientLifetime`;
+  - Session handles (B10), realized by ARS-024's registry; section 6's
+    sealed handles are withdrawn;
+  - section 7 reported-child capture, completed finishes only (I8), and
+    `recipientLifetime`;
   - capability `session-fingerprint-read`.
+- [ARS-024](ars-024-session-reference-registry.md): classification at a
+  position, `sep(G)`, issuance and the release checks of section 9.
+- [ARS-025](ars-025-family-dashboard-projection-and-wire.md): the family
+  page body that carries B10's `dispatch` field.
 
   Section B9 lists exactly what is consumed and what is still open.
 
@@ -1338,16 +1349,15 @@ I5 and accepts I4 as its L2. One stale citation remains, I6: ADR-014 section
 7 cites "ARS-023 H8" for a fork having `parent_id` null. That fact is H11
 here. It is routed to the generation architect and is not a blocker.
 
-**Routed I8 (generation architect, ADR-014 section 7 rule 1 and
-Confirmation).** Rule 1's error branch (`error.metadata.sessionID`) and
-the "C1 success and error finishes" confirmation item have no source in
-the inspected stock package sources of either pinned version (H15). ARS-023 consumes no error-finish mark (amendment 5),
-so a mark written on an error finish would keep a fingerprint that nothing
-may use (OC-003). Proposed alignment: rule 1 reads only a completed
-finish's `result.metadata.sessionID`, and S-C1 covers that field plus
-S-C1e. ARS-023's guarantee does not depend on I8: B1 condition 2 refuses
-an error finish whatever is stored. I8 blocks only F3b's writer
-acceptance for the error branch.
+**I8, settled by ADR-014 at `e6be130`.** Rule 1's former error branch
+(`error.metadata.sessionID`) had no source in the inspected stock package
+sources of either pinned version (H15), and ARS-023 consumes no
+error-finish mark (amendment 5), so such a mark would keep a fingerprint
+that nothing may use (OC-003). ADR-014 section 7 rule 1 now reads only a
+completed finish's `result.metadata.sessionID`; an `error` finish has no
+lookup key and no mark. Its confirmation carries S-C1 for that field and
+S-C1e. ARS-023's guarantee still does not depend on the writer: B1
+condition 2 refuses an error finish whatever is stored.
 
 **Proceeds now without ADR-014.**
 - A0 and A1.
@@ -1729,10 +1739,9 @@ These are obligations; none has run.
       `HMAC-SHA256(K, "loom.session-fp.v1" ‖ c ‖ slug ‖ time_created)`, and
       its `subject_id` is the finish insert's own row ID.
     - W2: an `error` finish gives no mark and is still written (amendment
-      5). For stock sources this matches ADR-014 at `d6bf809`, because the
-      inspected stock sources set no `error.metadata` (H15). If ADR-014 keeps its error
-      branch (I8), W2 for a non-stock value is ADR-014's test, and R11
-      still holds.
+      5). This is ADR-014 section 7 rule 1 at `e6be130` (I8): an error
+      finish has no lookup key, whatever its metadata. R11 still holds for
+      any mark stored by another writer.
     - W3: no mark, and the finish still written, for each of: a non-string
       value; an ID outside `uid`; not X's child; a fork; a parent time
       mismatch; a child time mismatch; the child not admitted; a lookup
@@ -2014,7 +2023,7 @@ its held slices exist.
 - Requirements `ed95113b`.
 - ADR-014 and ADR-013 at `02ffa95` (branch
   `arch/adr-013-family-enumeration-e3d57090`; amended after QA `18e692cf`,
-  not yet reviewed).
+  not yet reviewed), read again at `e6be130` for this composition.
 - QA `0b7c1d9a` and concerns `b37e852e`, `421747c9` on `cfe81ad`, applied
   in revision 4.
 - DS-004 at `5922dc8a`, "Isolated Part A · calls without recipients"

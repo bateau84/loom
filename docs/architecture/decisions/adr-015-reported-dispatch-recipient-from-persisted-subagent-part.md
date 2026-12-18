@@ -7,6 +7,9 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
+- Family composition (Action `e3d57090`): read with ADR-014 at `e6be130`,
+  which settles ARS-023 I8 (section 7 rule 1 reads completed finishes
+  only). No decision here changes.
 - Amendment 5: failed calls never link. In the inspected stock package
   sources of both pinned versions, no failure carries `error.metadata`
   (ARS-023 H15, which makes no binary claim), so an error finish is
@@ -107,8 +110,8 @@ at `5922dc8a`, and family membership is ADR-013
    the hook reported. ADR-015 adds no second capture and stores nothing.
    - As available, it reads only finish-time metadata: success
      `result.metadata.sessionID`, only if a string. ARS-023 consumes no
-     mark on an error finish (amendment 5; ADR-014 rule 1's error branch is
-     routed as ARS-023 I8).
+     mark on an error finish (amendment 5), and ADR-014 section 7 rule 1
+     reads none since `e6be130` (ARS-023 I8).
    - Progress is never captured (C2 rejected; not granted).
 2. **At answer time, an in-engine check.** A provisional candidate is a
    start/finish pair of journal facts in the frozen population P(b), the
@@ -255,19 +258,22 @@ At `ed95113b`:
 
 - [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md):
   facts, pairing, snapshot.
-- ADR-013 seventh revision at `02ffa95`, proposed: E(X) on native
-  evidence, notes, sequence, occurrence identity, continuation, chain
-  modes (rule 6).
+- [ADR-013](adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+  seventh revision (proposed, not implemented; first read at `02ffa95`):
+  E(X) on native evidence, notes, sequence, occurrence identity,
+  continuation, chain modes (rule 6).
 - [ADR-011](adr-011-database-workspace-admission.md) and
   [ADR-012](adr-012-opencode-host-compatibility-profiles.md), amended below
   (Part B only).
-- ADR-014 at `02ffa95` (generation architect,
-  `ses_d77b96160ffemJ8mQpqeDIRwWg`), amended after QA `18e692cf`, not yet
-  reviewed:
+- [ADR-014](adr-014-session-generations.md) at `e6be130` (generation
+  architect; proposed, not implemented; first read at `02ffa95`):
   - sections 4 and 5, author-mark classification and route rules (Parts A
-    and B);
-  - section 6, the shared handle contract;
-  - section 7, the reported-child mark and `recipientLifetime` (Part B);
+    and B), with classification realized by
+    [ARS-024](../spec/ars-024-session-reference-registry.md);
+  - Session handles, realized by ARS-024's registry (section 6's sealed
+    handles are withdrawn);
+  - section 7, the reported-child mark for completed finishes only and
+    `recipientLifetime` (Part B);
   - capability `session-fingerprint-read`.
 
 ## Problem

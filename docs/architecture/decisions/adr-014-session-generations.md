@@ -854,8 +854,9 @@ destination handle). Return rechecks both handles.
      proves equality beyond the hook: a later rewrite to another child
      gives **different**, because the fingerprint includes the ID.
    - An **`error`** finish has **no lookup key and no mark**. Loom reads no
-     failure metadata: on both pinned stock builds no failure carries
-     `error.metadata` (ARS-023 H15), and ARS-023 never consumes an
+     failure metadata: in the inspected stock package sources of both
+     pinned versions, no failure carries `error.metadata` (ARS-023 H15,
+     which makes no claim about binary bytes), and ARS-023 never consumes an
      error-finish mark (B1 condition 2), so such a mark would keep a
      fingerprint that nothing may use (OC-003). The finish itself is still
      written. Its start keeps outcome `error` (ARS-023 A1), and the child
@@ -1488,7 +1489,9 @@ creation time, and keeps the five-column fixture for R5 and R7.
   call, the hook Session, message and call keys equal the persisted part
   key (ARS-023 H10), and `result.metadata.sessionID` is the one field read.
   It proves nothing about values after the hook (H6, H12).
-- **S-C1e (stock, both builds; ARS-023 Part B stock proof at `ee077e9`):**
+- **S-C1e (stock, both builds; ARS-023 Part B stock proof at `e23a403`,
+  which governs, including its static check of each binary recorded as
+  found; qualification evidence only):**
   for each genuine stock failure, the proof's flag at Loom's shipped hook,
   "is `error.metadata.sessionID` a string", is false. The flag is review
   instrumentation, not a production read, and the value is never kept;
