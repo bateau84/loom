@@ -131,6 +131,59 @@ export function containUnclosedTransaction(db: SQL, invalidateWitness: (reason: 
   return "retired"
 }
 
+/** What `ownedReadTransaction` throws when it refuses or cannot release a value (ADR-016, OC-003): fixed message, no cause, no SQLite text, ID or value. */
+export class OwnerReadUnavailable extends Error {
+  constructor() {
+    super("The Loom Store cannot isolate this read")
+    this.name = "OwnerReadUnavailable"
+  }
+}
+/** Names the savepoint of every `ownedReadTransaction` call in the process; never reset or reused. */
+let ownedReadSequence = 0
+
+/**
+ * ADR-016, the one neutral owned-read core: the outermost read transaction of an isolated owner answer on the shared Store connection. Two bindings
+ * only: `Store.ownerRead` and the Session roots source bridge's `decide`. `contain` is the owner's `Store.containUnclosedTransaction()` (bound to the
+ * same Store as `db`); it is called at most once, only for a transaction this call began and could not confirm ended.
+ *
+ *  - Refused with no statement, as `OwnerReadUnavailable`, when `db` cannot be retired (an unclosed transaction there could not be contained) or
+ *    `db.inTransaction` is not exactly `false`: true is another transaction (foreign, busy or leaked); `undefined` or a throwing getter, a retired
+ *    adapter included, is a connection that cannot say. So the core is outermost-only and never joins, ends or contains a transaction it did not begin.
+ *  - Opens `SAVEPOINT loom_owner_txn_<n>`. The connection had no transaction, so this begins it, and the first read inside fixes the snapshot.
+ *  - Runs `read` synchronously (a thenable result is a failure and is never returned), then `RELEASE`s that exact name. The exact name ends the
+ *    transaction and every savepoint nested in it, including one a nested `withOwnerSnapshots` left behind when its own cleanup failed; and it fails
+ *    when the transaction was lost inside `read`, even if a nested savepoint opened a new one afterwards, because the name is gone.
+ *  - Returns the value only if that `RELEASE` succeeded and the connection then reports no transaction.
+ *  - Any other end rolls back, once more if the state is still not `false`, and only if it still is not `false` calls `contain()` once. A throw or an
+ *    unexpected answer of `contain` is no confirmation and changes nothing here: the owner's own containment has already decided what to retire.
+ *    When `read` threw, that error is rethrown after the end (a `RangeError` contract error stays visible); every other failure is `OwnerReadUnavailable`.
+ *    Nothing reopens or retries.
+ */
+export function ownedReadTransaction<T>(db: SQL, contain: () => TransactionContainment, read: () => T): T {
+  let state: unknown
+  try { state = db.inTransaction } catch { /* A connection that cannot say is not free. */ }
+  if (!markCaptureAvailable(db) || state !== false) throw new OwnerReadUnavailable()
+  const name = `loom_owner_txn_${++ownedReadSequence}`
+  let thrown: { error: unknown } | undefined
+  try {
+    db.exec(`SAVEPOINT ${name}`)
+    let value: T
+    try { value = read() } catch (error) { thrown = { error }; throw error }
+    if (typeof (value as { then?: unknown } | null | undefined)?.then === "function") throw new OwnerReadUnavailable()
+    db.exec(`RELEASE ${name}`)
+    if (db.inTransaction === false) return value
+  } catch { /* Every failure takes the one end below. */ }
+  const closed = (): boolean => { try { return db.inTransaction === false } catch { return false } }
+  let confirmed = false
+  for (let attempt = 0; attempt < 2 && !confirmed; attempt++) {
+    try { db.exec("ROLLBACK") } catch { /* The state is read next. */ }
+    confirmed = closed()
+  }
+  if (!confirmed) try { contain() } catch { /* No confirmation either way; the owner's containment has run or failed closed. */ }
+  if (thrown) throw thrown.error
+  throw new OwnerReadUnavailable()
+}
+
 /**
  * Whether a Store carries the private mark objects, as a fixed code and nothing else (ADR-014 integration hold 1, "Installation failure"):
  *  - `not-requested`: the Store was constructed without the opt-in, which is every production Store. It created nothing.

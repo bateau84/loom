@@ -8,6 +8,26 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Reconciled the status of [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) (concern `d85d90f8`: the ADR said "not implemented" next to a documented primitive). The ADR now separates what exists on the local, unpublished branch `impl/store-owner-read-adr016-e3d57090` from what is still to be wired:
+  - Implemented, not reviewed, not activated: the neutral core `ownedReadTransaction`, `Store.ownerRead`, and the roots source bridge's `decide`, with `marksSince` scoped to its call.
+  - Not implemented: the Timeline final read, O2 ties and controls, O3 (with the `remember` move) and statistics, so the owner-level parts of Confirmation cases 2, 9 and 10 and the owner-level mutants of case 11 stay open.
+  - The decision text and ARS-025 section 1 are unchanged: they describe the accepted target.
+- Revised [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) for critic concern `c05bf3ac` and QA `de01e8a7` at `79d6c05`. On the entry path, a transaction lost in a swallowed direct-mark read and reopened by a nested cited-finish read passed the bridge's `inTransaction` check and was committed by its `COMMIT`. The changes:
+  - The bridge's `decide` now runs on the same exact-name owned-read core as `Store.ownerRead`, and `BEGIN`/`COMMIT` leave the bridge.
+  - `marksSince` works only during its call.
+  - The zero-statement guarantee covers every connection the owner cannot isolate. A free, non-retirable adapter may still answer the bridge's autocommit hPre read, but no transaction is opened on it.
+  - A dropped answer keeps its registry issuance and writes no continuation. O3's `remember` moves after the owned read.
+
+  [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 1 is updated to match. No wire body changes. Documentation only.
+
+- Added [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) for findings `9bd623d4`, `ecb52c39` and `377f1ee8`, extending ruling `6deb66de`. Every isolated owner answer takes its outermost Loom Store read through one Store method:
+  - it refuses, with no statement, a connection that is in a transaction or cannot say, and an adapter that cannot be contained;
+  - it opens a savepoint named uniquely for the call;
+  - it returns a value only after `RELEASE` of that exact name succeeds and the connection reports no transaction;
+  - otherwise it rolls back, confirms, and hands an unconfirmed end to `Store.containUnclosedTransaction`.
+
+  A Timeline answer for a Session that is not admitted reads nothing from the Store. Nested `withOwnerSnapshots`, the roots source bridge and the mark path are unchanged. [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 1 points to it, and no wire body changes. Documentation only.
+
 - Added [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 4.4, the entry detail route, for owner method `c1c64e0` on `1eb9001`. A superseded or just-superseded X handle gives `{"status":"changed"}`. The requested entry is released only if it is matched or unestablished, with a new `attribution` key; a different entry gives the unavailable body, because entry handles open only for rows that are shown (ADR-014 section 5). ARS-024 rule 1 applies to `start`, `finish`, same-Session citations and same-Session questions, and rule 2 to cross-Session questions. Cross-Session citations stay unlinked. No new permission. Documentation only.
 - Owner coordination for `ba59f57` in [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 7. Statistics gains the `{"status":"changed"}` body of ARS-024 section 6 for a superseded or just-superseded handle. The page shows "This view changed" in the panel with no figures and no Retry, and offers the named return or Back to Sessions. N_max and B stay an inclusive subtotal. They give own-only only when a read member is lost in the final snapshot; F overflow, R_max, a second arrival and a known replacement give own-only. [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) rule 7's "issues no handles" now reads "sends no handle other than the selected Session's". The owner's private registry generations are one per lifetime and do not grow with visits. Documentation only.
 - Narrowed [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 4.1 with a new section 4.3, on stock observation `04b34a51`. A positive absence is a completed refusal (step 5a): X's `get` rejects with this profile's exact `_tag` (`Session.NotFoundError` on 2.5.1, `SessionNotFoundError` on 2.6.1), a matching `name` if present, and a `sessionID` equal to X's ID. So is a record that was read but not admitted, such as X moved out of scope. Every other rejection is a transient failure (step 5b). A retained continuation on a positive absence follows the journal rule and is never `interrupted`. Admission itself is unchanged. Added two outcome fixtures. Documentation only.

@@ -7,7 +7,7 @@ import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
 import { writeReportedChildMark, type ReportedChildSeam } from "./reported-child-mark.js"
-import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, installSessionMarksForStore, loadSessionKey, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionKeyResult, type SessionMarkCapture, type SessionMarkInstall, type TransactionContainment } from "./session-mark-capture.js"
+import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, installSessionMarksForStore, loadSessionKey, markCaptureAvailable, ownedReadTransaction, OwnerReadUnavailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionKeyResult, type SessionMarkCapture, type SessionMarkInstall, type TransactionContainment } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
@@ -129,6 +129,8 @@ const nonempty = (s: unknown, label: string, max = 16000): string => {
  * a test pins that. Omitted, the constructor runs exactly the statements it ran before.
  */
 export type StoreOptions = Readonly<{ sessionMarks?: "install" }>
+/** What `Store.ownerRead` throws when it refuses or cannot release a value (ADR-016): fixed message, no cause. Defined with the core. */
+export { OwnerReadUnavailable }
 export class Store {
   readonly collaboration: Collaboration
   readonly history: FullHistory
@@ -250,6 +252,14 @@ export class Store {
   containUnclosedTransaction(): TransactionContainment {
     return containUnclosedTransaction(this.db, reason => this.ledgerObserver?.invalidate(reason))
   }
+  /**
+   * ADR-016: the Store's binding of the neutral owned-read core (`ownedReadTransaction` of `session-mark-capture.ts`, where the contract is):
+   * the one outermost read transaction of an isolated owner answer over this connection. Owner-only; the owner receives it bound to this same
+   * Store (`read => store.ownerRead(read)`), as the roots source bridge receives `containUnclosedTransaction`. A connection that is busy, foreign,
+   * cannot say or cannot be retired is refused with no statement; a value is returned only after `RELEASE` of the call's own savepoint name and a
+   * connection that then reports no transaction; an end that cannot be confirmed goes to `containUnclosedTransaction()` once.
+   */
+  ownerRead<T>(read: () => T): T { return ownedReadTransaction(this.db, () => this.containUnclosedTransaction(), read) }
   /**
    * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,
    * on any other they are ignored and the write runs exactly as it did without them. A collaborator never decides this itself.

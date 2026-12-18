@@ -722,7 +722,8 @@ describe("W7 and the boundary: no progress subscription, one caller, no activati
     // Deliberate pin update at the F4 union: the isolated read-only reference reader (src/session-reference-marks.ts, ARS-024 section 7 inputs) is
     // the third reader; tests/session-mark-capture-native.test.ts pins its import shape and that only the three isolated O2/O3 owners import it.
     expect(importers("session-lifetime-marks")).toEqual(["src/family-statistics.ts", "src/reported-child-mark.ts", "src/retained-timeline.ts", "src/session-mark-capture.ts", "src/session-reference-marks.ts"])
-    expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/session-mark-owner.ts", "src/store.ts"])
+    // Deliberate pin update at ADR-016: the roots source bridge is the one more importer, a value import of the neutral owned-read core (`ownedReadTransaction`) for its `decide`.
+    expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/roots-source-bridge.ts", "src/session-mark-owner.ts", "src/store.ts"])
   })
 })
 
