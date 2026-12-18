@@ -15,9 +15,41 @@ for critic QA `a4779e9c` findings 4 and 5 and its follow-up `303718c0`,
 and amended for findings 1–3 (O3) under ARS-024 section 7.4 and the
 user's Option A. O3 is approved by critic QA `dde20735` (static) for an
 isolated, dormant owner implementation only, read together with ARS-024
-at `66a0eb2`; the rest of sections 11 and 12 is still under review. Not
-implemented. It adds no route, gate or scope. Integration stays under
+at `66a0eb2`; the rest of sections 11 and 12 is still under review. The route
+assembly of section 12 is implemented locally (below); the rest is as it
+was. It adds no route, gate or scope. Integration stays under
 ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
+
+**Implementation status of the route assembly** (Action `e3d57090`, local
+branch `bc-session-handle-routes-assembly-e3d57090` over `0ae762c` and the
+reviewed browser `14572ff`; unpublished, default off, not reviewed
+independently). Sections 12.1, 12.2, 12.4 and 12.9 are implemented in
+`src/dashboard-routes.ts` and `src/plugin.ts`:
+- the plugin composes ONE set of owners per lifetime, when the placement
+  reader binds, over its one registry, roots bridge, reader slot, witness,
+  entry codec and `EngineeringHistory` (`composeDashboardOwners`); until
+  then, and for good when the reader never binds, every route answers the
+  one unavailable body;
+- every Session-handle route (rail, select, Timeline, entry, statistics,
+  Actions, Plan) and the page switch together; the legacy handle table,
+  catalog, journal and Actions owners are no longer built or served;
+- the Timeline route asks `WitnessAccess.holds` first, hands X's refused
+  record to the one O3 `answer(request, send)` on every entry, and each
+  owner serializes in its own synchronous `send` (12.9);
+- both production capabilities are DISABLED: the mark gate is the unchanged
+  release gate (no profile lists `session-fingerprint-read`), so no
+  fingerprint SQL or private schema is used, and the reported-recipient
+  capability is passed as `() => false`, so no recipient candidate is
+  selected and no host batch is asked;
+- the fixed coverage passage ends with the Part B-off sentence "Dispatch
+  calls aren't linked to child Sessions." in every view (DS-004).
+
+Not done here: independent review; ADR-017 integration; any activation or
+unqualified grant; migration of the legacy-owner tests that still compile
+against the retired `startDashboardListener(port, { catalog, journal,
+actions })` shape (listed in the Action's handback). Proof:
+`tests/dashboard-routes-assembly-native.test.ts` (the real plugin, listener
+and page), `tests/dashboard-page-native.test.ts` (50 pass on this wire).
 
 **Revision for `5f192d30` and `df7d70e8`.**
 

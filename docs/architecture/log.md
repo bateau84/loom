@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
+## 2026-12-19
+
+- Recorded the local implementation status of the ARS-025 route assembly (Action `e3d57090`) in [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md): every Session-handle route and the page are served by one set of owners composed over one registry, bridge, reader slot, witness, entry codec and history; the legacy table, catalog, journal and Actions owners leave the listener; both production capabilities stay disabled. Status wording only; no rule changed. Review, ADR-017 integration, activation and the remaining legacy-owner test migration are still open.
+
 ## 2026-12-18
 
 - Reconciled the O3 handoff in [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) with the isolated owner at `d91a6e59`, for reviewer assessment `91db4f59` (concern `0babde63`). Documentation only; the code already conformed, and no rule changed.
