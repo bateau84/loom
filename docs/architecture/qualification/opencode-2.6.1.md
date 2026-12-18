@@ -1,7 +1,7 @@
 ---
 type: Qualification Report
 title: OpenCode 2.6.1 compatibility profile
-description: The source settlement (A1–A10; G1–G3 closed by source; G2 component obligations C1–C7 passed in a sandboxed synthetic run), the reviewed-build evidence and the bounded installed proof for the OpenCode 2.6.1 dashboard profile under ADR-012. Dashboard capabilities only. A candidate profile exists in the local unpublished runtime; the installed proof is incomplete and no release qualification is recorded.
+description: The source settlement (A1–A10; G1–G3 closed by source; G2 component obligations C1–C7 passed in a sandboxed synthetic run), the reviewed-build evidence and the bounded installed proof for the OpenCode 2.6.1 dashboard profile under ADR-012. Dashboard capabilities only. A candidate profile exists in the local unpublished runtime; installed, fixture, static and component results are recorded for stated scopes, and no release qualification is recorded.
 tags: [opencode, upgrade, compatibility, qualification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -23,8 +23,8 @@ the local runtime.** Two baselines are kept apart throughout this record:
 
 This record supports
 [per-version profiles of reviewed builds (ADR-012)](../decisions/adr-012-opencode-host-compatibility-profiles.md).
-What the installed proof has and has not shown is in "Known results and what
-remains". The 2.6.1 profile is for the **dashboard only** (`dashboard-placement`,
+What the installed, fixture, static and component results show, and what they do not,
+is in "Known results and what remains". The 2.6.1 profile is for the **dashboard only** (`dashboard-placement`,
 `dashboard-family`); semantic native read and request-local routing are not
 qualified for 2.6.1 and keep refusing it. The plugin SDK stays at 2.4.2. Loom
 Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`.
@@ -115,7 +115,9 @@ required for the dashboard profile".
 - **Carried from ADR-011, both versions:** native `time.updated` and column
   `time_updated` are assumed to share a unit (ADR-011 implementation choice 5);
   at 2.6.1 the projector writes `time_updated: event.created` on move
-  (`projector.ts:1051`). W5 on 2.6.1 must show it.
+  (`projector.ts:1051`). W5 on 2.6.1 had to show it. The controlled snapshots of
+  "Known results" row 8 observed producer, native and SQLite update times equal in
+  integer milliseconds, for the cases stated there.
 
 ## G2: producer-to-event map and component obligations
 
@@ -225,32 +227,52 @@ proof below is replaced by these tests.
 
 Each row is a reviewer or qualifier assessment recorded in Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, marked there as agent-reported and not
-independently validated by Loom. Rows 2–9 were observed on the exact runtime
-commit `1d8421ee9e542fa6c1470d36ea6360047fe04bb7` (tree
+independently validated by Loom. Unless a row says otherwise, installed rows
+were observed on the exact runtime commit
+`1d8421ee9e542fa6c1470d36ea6360047fe04bb7` (tree
 `92428f9d3f150682cb2f516cec9f7066e66d34e4`) with the stock official builds
-whose digests are in "Reviewed build" (2.5.1 `68a16c6e…`, 2.6.1 `25c545e4…`).
-A result holds only for its stated case; none of them is a release,
-installation or activation approval.
+whose digests are in "Reviewed build" (2.5.1 `68a16c6e…`, 2.6.1 `25c545e4…`),
+on Linux x86_64. The only admitted launch form they exercise is P1
+(`serve --stdio`, default data path); the H2 rows exercise refusals of other
+forms. They ran in isolated sandboxes with synthetic profiles, pidfd-signalling
+drivers and no live data. A result holds only for its stated case.
+None is a release, packaging, publication, installation or activation approval.
+
+**Installed results**
 
 | # | Item | Result | Scope and limits | Record |
 | --- | --- | --- | --- | --- |
 | 1 | H0 build observation | Observed | The reviewed 2.6.1 build's engine, labels and database locks, as in "Reviewed build" | `b6fc144e` |
-| 2 | H1 launch independence | **Pass**, 8 of 8 | Four isolated `--standalone` cases on each stock build (npm layout symlink, renamed copy in a path with a space, symlinked third name, `exec` wrapper), the other version first on `PATH`, default data path; the plugin in a real browser shows the exact title once and a visible empty journal. No concurrency, upgrade, injected records or populated journal | `7601ad09` |
-| 3 | H3 exact database name | **Pass**, positive components only | Exact R under an absolute `XDG_DATA_HOME`; all 12 channel names against the stock embedded Bun through the pure file-name function. The K12 symlink and replacement refusals are separate from this record (the K8–K12 file and lock refusals have fixture cases in the pinned WAL suite, component scope) | `7601ad09` |
-| 4 | H2 refusals | **Pass**, native refusal decisions only | 2.6.0 → `unsupported-host`; 2.6.1 service → `unsupported-launch`; relative `XDG_DATA_HOME` → `unsupported-config`; every case bound nothing and opened nothing. The "catalog unavailable" display, the component refusals and H4 were not run | `28b07d3d` |
-| 5 | H5 W3.0–W3.8, including the G3 stop order | **Pass** | One controlled launch only (P1, `serve --stdio`, Driver S) on stock 2.6.1, with a native writer: 1,000 accepted checks and 12,000 writer updates inside the quiet-window gates, the three fault cases of W3.8, and the stopping read after the placement dispose marker. Direct observation of the order plus pinned source, not a continuous trace, and not a qualification of the default dashboard wiring. No launch mode other than P1; no W4, W5, browser or W8 | `e17c74f0` |
-| 6 | H5 W4 and W5 | **Unproven** (inconclusive) | Nine controlled reader snapshots were valid, but the required two-channel zero-through-close producer receipt failed (the producer finalizer emitted a legacy scalar). The run stopped without rerun; no product defect was shown. A separate in-memory producer run is not a file-backed substitute | `52d4c505`, concern `cdf9542d` |
-| 7 | H5 browser route smoke | **Not run** | Did not start after row 6 | `52d4c505` |
-| 8 | H4 upgrade and rollback | **Unproven**, not started | The provenance prerequisite is pending: the ambient executable paths hash to `ad17f724…`, not to the reviewed 2.5.1 digest | `072d8303` |
-| 9 | H5 W8 reader cost | **Not run** | | `52d4c505` |
-| 10 | H6 static checks, G1 component | **No result recorded** here | Static profile checks and the `SessionNotFoundError` admission test have no assessment in this record | |
-| 11 | G2 components C1–C7 | **Pass** (component scope) | See "G2: producer-to-event map and component obligations" | `6df0dc38` and the gate logs |
+| 2 | H1 launch independence | **Pass**, 8 of 8 | Four isolated `--standalone` cases on each stock build (npm layout symlink, renamed copy in a path with a space, symlinked third name, `exec` wrapper), the other version first on `PATH`; the plugin in a real browser shows the exact title once and a visible empty journal. No concurrency, upgrade, injected records or populated journal | `7601ad09` |
+| 3 | H3 exact database name | **Pass**, positive components | Exact R under an absolute `XDG_DATA_HOME`; all 12 channel names against the stock embedded Bun through the pure file-name function. The K10 and K12 refusals are a fixture receipt, row 14 | `7601ad09` |
+| 4 | H2 refusals, native decisions | **Pass** | 2.6.0 → `unsupported-host`; 2.6.1 service → `unsupported-launch`; relative `XDG_DATA_HOME` → `unsupported-config`; every case bound nothing and opened nothing | `28b07d3d` |
+| 5 | H2 refusals, installed UI | **Pass** | The same three stock cases in a real headless Chrome 158 at 1280×900 against the product's own page and `/catalog/sessions` reads: each renders "Catalog unavailable" with the sentence "That does not mean there are no Sessions." and an enabled, visible Retry, no list and no empty-list text; a real click raises the resource count from 1 to 2 with the same result. A P1 control with no Sessions shows the empty list text and no unavailable state. The service case's reason is established by row 4, not by service stderr. Not one browser per invalid label, not a visual or accessibility audit, not H5 | `47275885` |
+| 6 | H4 upgrade and rollback | **Pass**, native only | One launch, seed then upgrade then rollback, over one synthetic database (same file identity throughout): stock 2.5.1 creates two Sessions; stock 2.6.1 `get` returns the first ID, and the reader snapshot (78 migration rows) is available with the admission oracle true; stock 2.5.1 restarts on the migrated profile, binds and is ready, and the reader refuses the same ID as unavailable with reason `migration-inventory`, no rows and no latch. That is a placement refusal, not a startup refusal. Passive file, lock and descriptor gates held. Not the fixture cases, not a dashboard route, not approval of the profile | `d887b025` (earlier prerequisite concern `072d8303`, resolved) |
+| 7 | H5 W3.0–W3.8, including the G3 stop order | **Pass** | One controlled launch with a native writer: 1,000 accepted checks and 12,000 writer updates inside the quiet-window gates, the three fault cases of W3.8, and the stopping read after the placement dispose marker. Direct observation of the order plus pinned source, not a continuous trace, and not a qualification of the default dashboard wiring | `e17c74f0` |
+| 8 | H5 W4 and W5, controlled snapshots | **Pass** | A test-only reader and oracle hold the real 78-row migration read inside a transaction on a stock-held database: a genuine unplaced and a placed Session in the same project and directory, with producer, native and SQLite update times equal in integer milliseconds. Nine snapshots, four ordered transitions (snapshot, then next fresh read): place-before refused, refused; place-after admitted, refused; unplace-before admitted, admitted; unplace-after refused, admitted. Not the full W5 matrix of unrelated transitions, and the oracle is test-only, not dashboard handling. This supersedes the earlier inconclusive run `52d4c505` only for its missing two-channel close receipt (a harness fault, concern `cdf9542d`), which a corrected receipt now supplies; that earlier record stays as history | `4ce1026b` |
+| 9 | H5 W4 production admission and browser route **smoke** | **Pass**, smoke only | The ordinary file-installed package and listener with no placement seam; a separate offline model plugin only supplies inputs to a genuine native parent and child dispatch. In Chrome 158 at 780×437: the catalog lists the exact admitted titles and omits the Sessions the product does not admit (the same-directory default and placed Sessions both existed natively); Tab and Enter open the populated parent journal; the child opens and shows the reciprocal parent link; real entries disclose; statistics count the child's skill. Nine real Chrome responses (catalog 1, actions 2, journal 2, entry 2, statistics 2). Sealed child completion details and select were read over the product's same-origin gated wire, not in Chrome. After a native remove, the earlier handle is unavailable and the fresh catalog omits it. **Not** every route, not a full browser suite, Plan view, cross-Session answer, source-loss case, accessibility check or exhaustive ARS-022 check | `4ce1026b` |
+| 10 | H5 W8 reader cost | **Pass**, reader cost only | Ordered native list of exactly 1k, 10k and 50k Sessions; 100 synchronous 50-ID reads per tier, all ready, none busy; 1,200 writer updates per tier with WAL modification in every bracket. Reader median, p95 and max in ms: 1k 1.271, 1.843, 3.050; 10k 1.347, 1.961, 2.054; 50k 1.207, 1.676, 1.851. One experiment: no cross-version speedup, no service level, no route latency, no integrated retention | `4ce1026b` |
 
-**What remains before a 2.6.1 profile is relied on.** Rows 6–10, the H2
-"catalog unavailable" display, independent review of the implementation as a
-whole, and the open owner decisions of ADR-012 (P-1 and the runtime-named
-executable question). Source closure of G1–G3 and the passes above do not
-replace any of them.
+**Fixture, static and component results** (no installed host involved)
+
+| # | Item | Result | Scope and limits | Record |
+| --- | --- | --- | --- | --- |
+| 11 | H6 static checks | **Pass**, independent prequalification | `1d8421ee` against `449df227`: profile table, `argv[0]` handling, executable digest and channel, per-build inventories, unchanged SQL and the family and non-dashboard gates match; the read-only mock placement suite (244 of 244) and the Python host pins passed in an isolated sandbox. No native or database tests, no merge approval | `a25bf8ba` |
+| 12 | G1 component: a Session the host reports missing is not admitted | **Pass** | `tests/session-journal-plugin-native.test.ts`, "on 2.5.1" and "on 2.6.1 a Session the host reports missing, in any rejection shape, is not admitted by the catalog or the journal": passed in the completed full native lane at `f68b623` and in a focused run on the final sources (9 pass, 0 fail). A mocked host rejects with the 2.6.1 `SessionNotFoundError` shape; this is not a 2.6.1 host run | gate logs |
+| 13 | G2 components C1–C7 | **Pass** (component scope) | See "G2: producer-to-event map and component obligations" | `6df0dc38` and the gate logs |
+| 14 | H3 K10 and K12, H4 K1–K7 inventories: fixture receipt | **Pass** | Pinned Bun 1.4.4, SQLite 3.53.4, at `a89cb166`: 83 pass, 0 fail, none skipped. K10 (replacement while a holder keeps the old inode) and K12 (intact sidecars, symlink to the held database refused by file identity, hard link accepted) use real files, once on the shared 2.5.1 fixture because that proof is profile-independent; K1–K7 run for both profiles with the 75 and 78 migration inventories, the missing, newer and overflow inventories refused as `migration-inventory` without a latch, and repairs. Not exhaustive over every single omitted migration, not native upgrade and rollback (row 6) | `e8b30f40` |
+
+**What remains before a 2.6.1 profile is relied on.** The installed proof above
+covers the items the dashboard profile grants, each for its stated scope, so the
+two items it does not cover are named: the browser result is a smoke check, not
+every route (ADR-011's route-coverage evidence is separate), and every installed
+row is the one admitted launch form on one Linux build. Still open: independent review of
+the assembled documentation and of the implementation as a whole; the separate
+full repository gate of the final composition; the open owner decisions of
+ADR-012 (P-1 and the runtime-named executable question); and any release,
+packaging, publication or activation decision, none of which this record makes.
+The G1–G3 source closure, the component passes and the installed passes do not
+replace one another.
 
 ## Installed proof required for the dashboard profile
 
@@ -281,8 +303,8 @@ waive it.
 
 ## Required before a 2.6.1 profile is relied on
 
-The remaining installed proof listed under "Known results and what remains"
-(ADR-012 Q-H1 for this build) and independent review of the implementation.
+The open items listed under "Known results and what remains" (independent
+review of the assembled documentation and of the implementation).
 ADR-012's second revision was approved for design and bounded implementation by
 Critic QA `585f5557`; the source closure addendum has not yet been critiqued.
 A separate full repository gate of the final composition is recorded by its own

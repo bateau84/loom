@@ -445,9 +445,9 @@ requalification of the three source points above and a reviewed addition to
 the profile table. The agent label and the timeline do not depend on this.
 The three source points are re-read at `v2.6.1` (unchanged; see the OpenCode
 2.6.1 compatibility profile, A9). Profiles exist in code for 2.5.1 and 2.6.1,
-both listing `dashboard-family`; the 2.6.1 entry is a candidate whose
-installed proof is incomplete (see the 2.6.1 record, "Known results and what
-remains").
+both listing `dashboard-family`; the 2.6.1 entry is a candidate: its
+results are recorded for stated scopes only (see the 2.6.1 record, "Known
+results and what remains"), including one browser smoke check, not every route.
 
 *History of this gate.* Until the profile mechanism of
 [ADR-012](adr-012-opencode-host-compatibility-profiles.md) (runtime commit

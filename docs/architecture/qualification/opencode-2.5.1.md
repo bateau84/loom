@@ -37,7 +37,7 @@ marked where they no longer describe the code.
   of reviewed builds, each listing the capabilities qualified for it, so that
   2.5.1 (all capabilities) and 2.6.1 (dashboard only) are admitted together in the
   implemented local candidate (the published baseline `449df227` still admits
-  only 2.5.1; the 2.6.1 qualification is incomplete).
+  only 2.5.1; the 2.6.1 results are recorded for stated scopes in its record and are not a release qualification).
   The fail-closed rule for any version without a profile listing the capability
   is unchanged.*
 - The plugin SDK stays at `@opencode/plugin@2.4.2`; no incompatibility has been

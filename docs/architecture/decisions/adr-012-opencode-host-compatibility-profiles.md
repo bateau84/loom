@@ -16,7 +16,7 @@ not be confused. The **published baseline**
 `449df227c69a4c8339f4a37c5e373c4f173386af` checks one 2.5.1 digest and refuses
 2.6.1; the words "today" and "currently" in the sections below describe that
 baseline. The **implemented candidate** admits the two reviewed builds, is not
-pushed, installed or activated, and its 2.6.1 qualification is incomplete (see
+pushed, installed or activated, and no release qualification of 2.6.1 is recorded (see
 "Remaining hard stops" and the [2.6.1 record](../qualification/opencode-2.6.1.md),
 "Known results and what remains"). The first revision (`1133f87d`)
 failed Critic QA `a9590c22` (concern `c123d556`): it found the database among
@@ -473,18 +473,22 @@ skipped.
 **Remaining hard stops** (each stops the dashboard on 2.6.1, or the
 qualification, until resolved; none is waived):
 
-1. Part of the 2.6.1 installed proof is unproven. Observed, each for its stated
-   case only (details, records and limits in the 2.6.1 record): H1 and the
-   positive part of H3 passed; H2 passed for the native refusal decisions only;
-   H5 W3.0–W3.8, including the G3 stop order, passed on one controlled launch
-   (P1, Driver S). Not proven: H4 (upgrade and rollback, not started); H5 W4 and
-   W5 (inconclusive after a harness stop, no product defect shown); the browser
-   route smoke; W8 (not run); the H2 "catalog unavailable" display. Any
-   failure, or a stop showing the host's database closing before the placement
-   dispose, returns to the architect. G2 component obligations C1–C7 passed in a
-   sandboxed run against temporary synthetic Loom stores and their fixtures were
-   statically reviewed; that is component evidence, not a 2.6.1 host run.
-2. The W5 timestamp-unit assumption is unverified on both versions.
+1. The 2.6.1 proof is recorded, each result for its stated case only (details,
+   records and limits in the 2.6.1 record). Installed, on the one admitted launch
+   form (P1; the H2 cases exercise refusals of others): H1, H2 (native decisions and the "catalog unavailable" display),
+   H3 (positive components), H4 (native upgrade and rollback), H5 W3.0–W3.8
+   including the G3 stop order, W4 and W5 (controlled snapshots), a browser
+   route **smoke** (not every route) and bounded W8 reader cost. Fixture,
+   static and component: the pinned WAL fixture receipt (H3 K10 and K12, K1–K7
+   for both inventories), H6 static, the G1 component test and G2 components
+   C1–C7. None is a release qualification; the G2 and G1 component results
+   are not 2.6.1 host runs. Open: independent review of the assembled
+   documentation and of the implementation, the separate full gate of the
+   final composition, and any failure or a stop showing the host's database
+   closing before the placement dispose, which would return to the architect.
+2. The W5 timestamp-unit assumption: observed equal in integer milliseconds on
+   2.6.1 for the controlled cases of the 2.6.1 record, row 8; it remains
+   evidence for those cases, not a general proof.
 3. P-1 (anything without a reviewed entry) stays pending; until decided there
    is no fallback.
 4. The requirements owner has not confirmed that runtime-named executables and
