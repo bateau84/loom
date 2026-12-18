@@ -428,18 +428,38 @@ describe("B8 chain: modes, digests, decision table V1-V4 and interleavings F1-F8
     expect(page(two).next).toBeNull()
   })
 
-  test("F5 a consumed outcome changed while the binding is unknown: a changed read through C_out alone, whatever C_bind would have been", () => {
-    const asked: string[] = []
-    // Two doubles: one whose binding would equal the stored C_bind, one whose binding would differ. Neither may be consulted.
-    const wouldEqual = trapped<Extract<DispatchReads["family"], { status: "ok" }>>({ status: "ok", members: [C] }, "family", ["members"])
-    const wouldDiffer = trapped<Extract<DispatchReads["family"], { status: "ok" }>>({ status: "ok", members: [{ ...C, handle: null }] }, "family", ["members"])
-    const results = [wouldEqual, wouldDiffer].map(family => run({ b: 130, limit: 3, after: position(), reads: reads(later, { family, lookups: failedLookups }),
-      recipientClass: (_f, child) => { asked.push(child); return "different" } }))
-    expect(results.map(r => r.status)).toEqual(["changed", "changed"])
-    expect(bytes(results[0])).toBe(bytes(results[1]))
-    expect(asked).toEqual([])
+  test("F5 a consumed outcome changed while the binding is unknown: a changed read through C_out alone, whether C_bind would have stayed equal or not", () => {
+    const stored = position()
+    // The successful lookup of the later read names C for s40 and nothing for s70 (s70 stays unbound, as on page 1).
+    const lookups: LookupRead = { status: "ok", results: selected(later, 130).map(identity => ({ identity, recipient: identity.startSeq === 40 ? "ses_C" : null })) }
+    expect(lookups.results.map(result => [result.identity.startSeq, result.recipient])).toEqual([[40, "ses_C"], [70, null]])
+    const members = trapped<Extract<DispatchReads["family"], { status: "ok" }>>({ status: "ok", members: [C] }, "family", ["members"])
+    const worlds: { name: string; recipientClass: Classification; stillBound: boolean }[] = [
+      { name: "s40 still matched: C_bind would be equal", recipientClass: "matched", stillBound: true },
+      { name: "s40 revoked by a conflict on C: C_bind would differ", recipientClass: "unestablished", stillBound: false },
+    ]
+    const failedBytes: string[] = []
+    for (const world of worlds) {
+      const class_ = () => world.recipientClass
+      // Successful controls first. A fresh read of the same prefix (limit 4 reaches the stored boundary when C's note returns) is compared with page 1.
+      const fresh = page(run({ b: 130, limit: world.stillBound ? 3 : 4, reads: reads(later, { lookups }), recipientClass: class_ }))
+      expect({ world: world.name, handles: fresh.items.flatMap(item => (item.dispatch ? [item.dispatch.handle] : [])) })
+        .toEqual({ world: world.name, handles: world.stillBound ? ["hC", null] : [null, null] })
+      expect(fresh.next?.sequence.boundary).toEqual(stored.sequence.boundary)
+      expect(fresh.next?.out).not.toBe(stored.out) // s70's outcome changed in both worlds
+      expect({ world: world.name, bindEqual: fresh.next?.bind === stored.bind }).toEqual({ world: world.name, bindEqual: world.stillBound })
+      // With every read successful the answer is a changed read in both worlds.
+      expect(run({ b: 130, limit: 3, after: stored, reads: reads(later, { lookups }), recipientClass: class_ })).toEqual({ status: "changed" })
+      // Now both batches fail. Nothing about the binding is consulted or classified, and the response does not depend on the world.
+      const asked: string[] = []
+      const failed = run({ b: 130, limit: 3, after: stored, reads: reads(later, { family: members, lookups: failedLookups }),
+        recipientClass: (_f, child) => { asked.push(child); return world.recipientClass } })
+      expect({ world: world.name, status: failed.status, asked }).toEqual({ world: world.name, status: "changed", asked: [] })
+      failedBytes.push(bytes(failed))
+    }
+    expect(failedBytes[0]).toBe(failedBytes[1])
     // The nearby case: with no outcome change the same failure is interrupted, so the verdict really rests on C_out.
-    expect(run({ b: 130, limit: 3, after: position(), reads: reads(trace, { family: wouldEqual, lookups: failedLookups }) }).status).toBe("interrupted")
+    expect(run({ b: 130, limit: 3, after: stored, reads: reads(trace, { family: members, lookups: failedLookups }) }).status).toBe("interrupted")
   })
 
   test("F6 an unknown binding only: interrupted, not a changed read; C's suppressed note is never recomputed into the range", () => {
