@@ -1549,6 +1549,11 @@ async function loadEntry(handle, quiet) {
 // longer the Session's current one. The Timeline's own first-page "changed" state replaces the journal in place: its heading, its text and the Session view's
 // named return (or Back to Sessions) stay where they are, and nothing is read again for this handle, so there is no Retry. The recorded activity of the same
 // handle says the same in its own words. The answer names no Session, so no name changes; nothing of the Timeline stays for a script or a screen reader.
+function supersededStatistics(on) {
+  on.superseded = true
+  on.stats = { phase: "down", words: DOWN.changed, detail: "" }
+  paintStatistics(on)
+}
 function entryChanged(owner) {
   if (reading !== owner || !screen) return
   // A late reply that reaches the Plan view is not the Timeline's view to replace: the page can no longer be trusted, as for any other late loss.
@@ -1566,9 +1571,7 @@ function entryChanged(owner) {
   el.openStatus.hidden = true
   // The history entry no longer remembers entries of a journal that cannot be shown: Back and Forward do not ask for them again.
   if (validState(current) && current.view === "session") { current = { ...current, open: [], reached: 0 }; history.replaceState(current, "") }
-  on.superseded = true
-  on.stats = { phase: "down", words: DOWN.changed, detail: "" }
-  paintStatistics(on)
+  supersededStatistics(on)
   el.sessionHeading.focus()
   say("This view changed.")
 }
@@ -2229,12 +2232,13 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
   } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(extra.lost ? "This view changed. Session." : "Session. " + (extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
+  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
     : page.superseded ? "This view changed."
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
     : (reading.facts.length === 1 ? "1 entry" : reading.facts.length + " entries") + " shown." + (reading.continuation ? " More activity is available." : "")))
-  void loadStatistics(screen)
+  if (extra.superseded) supersededStatistics(screen)  // The handle is known to be a superseded lifetime: nothing is asked about it again.
+  else void loadStatistics(screen)
   if (reading) pump(reading)
 }
 
@@ -2615,7 +2619,10 @@ function lostReturn(rk) {
 // the view is shown: the one holding the invoking link ("focusKey" names it), then the ones nearest the reading place ("near", an
 // index into the facts), at most EAGER in all, POOL at a time. The rest are shown opened and read afterwards the same way (pump).
 // Every one is a single request, and none is dropped: a handle the journal read does not hold is the changed view. Returns
-// { opened: a Map of handle to detail, null where it is still to be read } or one of { gone }, { changed }, { network }, { down }.
+// { opened: a Map of handle to detail, null where it is still to be read } or one of { gone }, { changed }, { superseded }, { network }, { down }.
+// "superseded" is the entry route's own {"status":"changed"} (ARS-025 section 4.4): the Session's lifetime was replaced, so the Session is shown as
+// the Timeline's changed view with its named return and Back to Sessions. "changed" is every other loss, the page-level state. A network or
+// unexpected answer outranks both, and an unavailable one outranks "superseded".
 async function readOpened(target, page, wanted, near, focusKey, mine) {
   const place = new Map(page.unavailable || page.superseded ? [] : page.occurrences.flatMap((occurrence, index) => occurrence.type === "fact" && occurrence.fact.entry !== undefined ? [[occurrence.fact.entry, index]] : []))
   if (wanted.some(entry => !place.has(entry))) return { changed: true }
@@ -2627,8 +2634,11 @@ async function readOpened(target, page, wanted, near, focusKey, mine) {
   const worker = async () => { while (next < eager.length) { const entry = eager[next++]; read.set(entry, await fetchEntry(target, entry, page.occurrences[place.get(entry)].fact)) } }
   await Promise.all(Array.from({ length: Math.min(POOL, eager.length) }, worker))
   if (mine !== nav) return { gone: true }
-  const missing = [...read.values()].find(outcome => !outcome.detail)
-  if (missing) return missing.failure === "network" ? { network: missing.result } : missing.failure === "bad" ? { down: "Loom gave an unexpected answer (status " + missing.result.status + ")." } : { changed: true }
+  const missing = [...read.values()].filter(outcome => !outcome.detail)
+  const first = failure => missing.find(outcome => outcome.failure === failure)
+  if (first("network")) return { network: first("network").result }
+  if (first("bad")) return { down: "Loom gave an unexpected answer (status " + first("bad").result.status + ")." }
+  if (missing.length) return missing.every(outcome => outcome.failure === "changed") ? { superseded: true } : { changed: true }
   return { opened: new Map(wanted.map(entry => [entry, read.has(entry) ? read.get(entry).detail : null])) }
 }
 
@@ -2659,13 +2669,17 @@ async function switchPane(pane, key, only) {
     if (opened.changed) { changed(); return }
     if (opened.down) { problem("down", opened.down); return }
     if (opened.network) { refuse("Couldn't open the Timeline. " + noAnswer(opened.network), key); return }
+    // The entry route said this Session's handle names a superseded lifetime: the Timeline view is the changed view, in the same place a first page that
+    // said so is shown, and no entry is asked for again.
+    const replaced = !!opened.superseded
     savePosition()
     history.replaceState({ ...current, focus: key }, "")
     screen.related = read.related
     current = viewEntry("timeline", [])
+    if (replaced) current = { ...current, open: [], reached: 0 }
     history.pushState(current, "")
     el.openStatus.hidden = true
-    enterSession(target, current.via || null, read.page, "", saved, { pane: "timeline", related: read.related, opened: opened.opened, heading: "timeline" })
+    enterSession(target, current.via || null, replaced ? { superseded: true } : read.page, "", replaced ? undefined : saved, { pane: "timeline", related: read.related, opened: replaced ? new Map() : opened.opened, heading: "timeline", superseded: replaced })
     return
   }
   say("Opening Plans…")
@@ -2969,6 +2983,14 @@ async function restore(state) {
   if (opened.changed) { changed(); return }
   if (opened.network) { problem("down", noAnswer(opened.network)); return }
   if (opened.down) { problem("down", opened.down); return }
+  if (opened.superseded) {
+    // The entry route said this Session's handle names a superseded lifetime. The Session is shown as the Timeline's changed view, with the history
+    // entry's own named return and Back to Sessions; no Plan and no entry of it comes back, and the history entry stops remembering them.
+    current = { ...state, pane: "timeline", seen: [], open: [], reached: 0, arrived: "" }
+    history.replaceState(current, "")
+    enterSession(target, state.via || null, { superseded: true }, "", undefined, { pane: "timeline", related, opened: new Map(), superseded: true })
+    return
+  }
   // The Plan view is a different place from the Timeline it was reached from. Where the reader was reading that Timeline stays with
   // the history entry it was left as (the one this view was switched from), so it comes back when Timeline is chosen again.
   const saved = state.pane === "plan" ? positions.get(state.switchedFrom) : undefined

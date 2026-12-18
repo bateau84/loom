@@ -29,7 +29,11 @@ const BEST = "Session attribution: best effort", PROVISIONAL = "Provisional · S
 type Answer = { status: number; body: string }
 /** What the fixture "server" answers right now for the entry route; a check changes it between steps. */
 const state = { entry: (_request: { handle: string; entry: string }): Answer => ({ status: 200, body: entryText("valid/claim-best-effort.json") }), asked: [] as Array<{ handle: string; entry: string }>,
-  fixture: "valid/claim-best-effort.json", family: false }
+  fixture: "valid/claim-best-effort.json", family: false, plans: false }
+const ACTION = "a".repeat(64)
+/** The fixture's entry for whichever Session was asked: only its identity (handle and title) is set. */
+const entryFor = (request: { handle: string }): Answer => ({ status: 200, body: JSON.stringify({ ...entryFixture("valid/claim-best-effort.json"), session: { handle: request.handle, title: "Run tests" } }) })
+const CHANGED: Answer = { status: 200, body: familyText("timeline/valid/status-changed.json") }
 
 const probe = createServer(); await new Promise<void>(r => probe.listen(0, "127.0.0.1", r)); const port = (probe.address() as { port: number }).port; await new Promise<void>(r => probe.close(() => r()))
 const listener = await startDashboardListener(port, {})
@@ -70,6 +74,9 @@ async function openPage(width: number, options: { double?: boolean; height?: num
       return reply(timelineWith(request.handle, request.handle === X ? TITLE : "Run tests", entryFixture(state.fixture).entry))
     }
     if (url.pathname === ENTRY_ROUTE) { state.asked.push(request); const answer = state.entry(request); return reply(answer.body, answer.status) }
+    // One Action with a saved Plan, when a check needs the Plan view (the Plan routes are not this proof's subject; they only have to be a valid answer).
+    if (state.plans && url.pathname === "/catalog/session/actions") return reply({ session: { handle: request.handle }, actions: [{ handle: ACTION, title: TITLE, goal: "Fix it", state: "active", ties: ["plan-save"], plan: { state: "saved", revision: 1 } }], continuation: null })
+    if (state.plans && url.pathname === "/catalog/session/plan") return reply({ session: { handle: request.handle }, action: { handle: ACTION, title: TITLE }, plan: { state: "saved", revision: 1, progress: "withheld", nodes: [{ id: "t1", kind: "task", title: "Repro" }] } })
     // Recorded activity is not this proof's subject: a read that failed, which says nothing about any title.
     if (url.pathname === "/catalog/session/statistics") return reply({ status: "unavailable-host" }, 503)
     return reply({ status: "unavailable" })
@@ -229,6 +236,98 @@ try {
       await openEntryByKeyboard(page)
       await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
       check(tag + "an unavailable entry answer is the page's existing state, with Start again reachable by keyboard", (await tabTo(page, "restart")) && /Start again/.test(await text(page, "changed-text")))
+      await context.close()
+    }
+    // 6. Back to a child whose open entry now answers changed: the browser's own Back and Forward, then the Timeline's changed view, with the named return and Back
+    // to Sessions, not the page-level state with Start again alone.
+    {
+      state.fixture = "valid/claim-best-effort.json"; state.family = true; state.plans = false; state.asked = []
+      state.entry = entryFor
+      const { context, page, problems } = await openPage(width, { double, height: 480 })
+      await page.click("#sessions a:first-of-type .name")
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && /Reported recipient/.test(document.getElementById("journal")!.textContent ?? ""))
+      await page.evaluate(() => { const control = [...document.querySelectorAll("#journal a")].find(a => /Open child Session/.test(a.textContent ?? "")) as HTMLElement; control.focus() })
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => document.getElementById("return") && !document.getElementById("return")!.hidden && document.querySelectorAll("#journal .events > li").length === 1)
+      const child = await page.evaluate(() => document.getElementById("h-session")!.textContent)
+      await openEntryByKeyboard(page)
+      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.goBack()
+      await page.waitForFunction(() => /Reported recipient/.test(document.getElementById("journal")!.textContent ?? "") && document.querySelectorAll("#journal .events > li").length > 1)
+      state.entry = () => CHANGED
+      const asked = state.asked.length
+      await page.goForward()
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      const seen = await page.evaluate(() => ({ announce: document.getElementById("announce")!.textContent, heading: document.getElementById("h-session")!.textContent,
+        journal: document.getElementById("journal")!.children.length, pageLevel: !document.getElementById("view-changed")!.hidden, state: document.getElementById("activity-state")!.textContent }))
+      check(tag + "Forward to a child whose open entry answers changed shows the Timeline's changed view in the Session view, not the page-level state", !seen.pageLevel && seen.journal === 0 && /This view changed/.test(seen.announce ?? ""), JSON.stringify(seen))
+      check(tag + "the changed view is title-neutral (the child keeps its name) and recorded activity says it too", seen.heading === child && /^This view changed\./.test(seen.state ?? ""), JSON.stringify({ child, ...seen }))
+      check(tag + "the changed view keeps the named return and Back to Sessions", (await shown(page, "return")) && (await shown(page, "back")) && !(await shown(page, "restart")) && /^Back to Session/.test(await text(page, "return")), await text(page, "return"))
+      const focus = await focusSeen(page, "h-session")
+      check(tag + "focus is on the Session heading, in the window, showing focus", focus.ok, focus.why)
+      await page.waitForTimeout(300)
+      check(tag + "the entry was asked once more on Forward and not again", state.asked.length === asked + 1, String(state.asked.length - asked))
+      const layout = await layoutOf(page)
+      check(tag + "the redisplayed changed view keeps the layout: no sideways scroll, nothing clipped, every target at least 24 CSS px", layoutOk(layout) && !problems.length, JSON.stringify(layout) + problems.join("; "))
+      if (out) await page.screenshot({ path: `${out}/entry-changed-on-forward-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
+      check(tag + "Tab reaches the named return and Enter leads to the parent read again", (await tabTo(page, "return")) && (await (async () => { await page.keyboard.press("Enter"); await page.waitForFunction(() => document.getElementById("journal-changed")!.hidden && /Reported recipient/.test(document.getElementById("journal")!.textContent ?? "")); return true })()))
+      // The history entry no longer remembers the open entry: Forward reads the child again and does not ask for it.
+      const again = state.asked.length
+      state.entry = entryFor
+      await page.goForward()
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 1 && !document.getElementById("journal-view")!.hidden)
+      await page.waitForTimeout(200)
+      check(tag + "Forward to the same child again asks for no entry and shows it closed", state.asked.length === again && (await page.evaluate(() => document.getElementById("eb-0")!.getAttribute("aria-expanded"))) === "false", String(state.asked.length - again))
+      await context.close()
+    }
+    // 6b. An unavailable answer in the same redisplay is not the changed view: the page-level state, with Start again reachable.
+    {
+      state.fixture = "valid/claim-best-effort.json"; state.family = true; state.plans = false; state.asked = []
+      state.entry = entryFor
+      const { context, page } = await openPage(width, { double, height: 480 })
+      await page.click("#sessions a:first-of-type .name")
+      await page.waitForFunction(() => /Reported recipient/.test(document.getElementById("journal")!.textContent ?? ""))
+      await page.evaluate(() => { const control = [...document.querySelectorAll("#journal a")].find(a => /Open child Session/.test(a.textContent ?? "")) as HTMLElement; control.focus() })
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => document.getElementById("return") && !document.getElementById("return")!.hidden && document.querySelectorAll("#journal .events > li").length === 1)
+      await openEntryByKeyboard(page)
+      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 1)
+      state.entry = () => ({ status: 200, body: familyText("timeline/valid/status-unavailable.json") })
+      await page.goForward()
+      await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
+      check(tag + "an unavailable entry answer on Forward is the page-level state, with Start again reachable by keyboard and the Session's changed view not shown", (await tabTo(page, "restart")) && !(await shown(page, "journal-changed")))
+      await context.close()
+    }
+    // 6c. Plan to Timeline with the open entry now changed: the Timeline's changed view in the Timeline pane, Back to Sessions by keyboard, no entry asked again.
+    {
+      state.fixture = "valid/claim-best-effort.json"; state.family = false; state.plans = true; state.asked = []
+      state.entry = (request) => entryFor(request)
+      const { context, page, problems } = await openPage(width, { double, height: 480 })
+      await openSelf(page)
+      await openEntryByKeyboard(page)
+      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      check(tag + "Tab reaches Plan and Enter opens the Plan view", (await tabTo(page, "go-plan")) && await (async () => { await page.keyboard.press("Enter"); await page.waitForFunction(() => !document.getElementById("plan-view")!.hidden); return true })())
+      state.entry = () => CHANGED
+      const asked = state.asked.length
+      check(tag + "Tab reaches Timeline and Enter chooses it", await tabTo(page, "go-timeline"))
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
+      const seen = await page.evaluate(() => ({ heading: document.getElementById("h-session")!.textContent, pageLevel: !document.getElementById("view-changed")!.hidden, journal: document.getElementById("journal")!.children.length,
+        plan: !document.getElementById("plan-view")!.hidden, state: document.getElementById("activity-state")!.textContent, announce: document.getElementById("announce")!.textContent }))
+      check(tag + "Plan to Timeline with a changed entry shows the Timeline's changed view in place of the Plan, not the page-level state", !seen.pageLevel && !seen.plan && seen.journal === 0 && /This view changed/.test(seen.announce ?? ""), JSON.stringify(seen))
+      check(tag + "the changed view is title-neutral and recorded activity says it too", seen.heading === "OpenCode title: " + TITLE && /^This view changed\./.test(seen.state ?? ""), JSON.stringify(seen))
+      const focus = await focusSeen(page, "h-timeline")
+      check(tag + "focus is on the Timeline heading, in the window, showing focus", focus.ok, focus.why)
+      await page.waitForTimeout(300)
+      check(tag + "the entry was asked once more on the switch and not again", state.asked.length === asked + 1, String(state.asked.length - asked))
+      const layout = await layoutOf(page)
+      check(tag + "the changed view after a Plan switch keeps the layout", layoutOk(layout) && !problems.length, JSON.stringify(layout) + problems.join("; "))
+      if (out) await page.screenshot({ path: `${out}/entry-changed-after-plan-${label.replace(/[^0-9a-z]/g, "")}.png`, fullPage: true })
+      check(tag + "Back to Sessions is reachable by keyboard and returns to the list", await tabTo(page, "back"))
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
       await context.close()
     }
     // 7. The page's text really is doubled in the doubled view.

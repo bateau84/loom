@@ -368,7 +368,10 @@ still shows what it recorded, without a control and without a reason. An entry
 answer that says the link names a superseded lifetime ("changed", the Timeline's
 own body) turns the Session view into "This view changed" in place, with the Session's
 name unchanged, no Retry, and the Session view's named return and Back to
-Sessions as the way back; the handle is not asked about again. **Current limit:**
+Sessions as the way back; the handle is not asked about again. The same view
+is shown when the entry answers "changed" while the Session is redisplayed with
+Back, Forward or a switch from Plan to Timeline; an "unavailable" answer there is
+still the page-level "This view changed" with Start again. **Current limit:**
 the page reads this shape (ARS-025 section 4.4) but the entry route does not send
 it yet, so it is not activated. Parent and Child Sessions
 appear as links with a named return, only on an OpenCode version whose profile
