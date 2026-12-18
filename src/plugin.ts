@@ -3,7 +3,7 @@ import { nativeInventoryPage } from "./native-inventory.js"
 import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
 import type { SharedReader } from "./placement-reader.js"
 import { bindSessionMarkOwner, type NativeSessionRecord, type SessionMarkOwner } from "./session-mark-owner.js"
-import { createRootsSourceBridge } from "./roots-source-bridge.js"
+import { createRootsSourceBridge, latchMessage } from "./roots-source-bridge.js"
 import { createSessionRegistry } from "./session-registry.js"
 import { createSessionCapture } from "./session-capture.js"
 import { reportedChildLookupKey } from "./reported-child-mark.js"
@@ -543,10 +543,15 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // lent per snapshot and never kept, and it is null whenever there is no owner, the owner is off or its binding failed, which is what keeps the
     // bridge on the placement-only read (section 12.3).
     let placementReader: SharedReader | undefined
+    // The placement source's latch is said once for this lifetime (ADR-011 section 4, "Complete latch set"), whoever finds it first: the binding of a reader that was
+    // already latched at birth (its own `engine.failure`, e.g. a probe connection that could not be closed), or the bridge, when a read of a bound reader latches.
+    // A reader that latched at birth answers every later read with the one word "latched", so without this the bridge would say a second, less informative line.
+    let latchSaid = false
+    const sayLatch = (message: string) => { if (!latchSaid) { latchSaid = true; warn(message) } }
     const rootsBridge = createRootsSourceBridge({
       reader: () => placementReader && placementReader.state() !== "disposed" ? placementReader : undefined,
       projectID: ctx.location.project.id, store: actionSQL, contain: () => store.containUnclosedTransaction(), key: () => markOwner?.lend()?.key ?? null,
-      report: message => warn(message),
+      report: sayLatch,
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
     const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })
@@ -564,6 +569,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // is also offered to the mark owner, so a throw there (contained by the source) cannot empty the slot.
     const offerReader = (reader: SharedReader) => {
       placementReader = reader
+      // A reader bound already latched says why now, once: nothing asks it a question until a request names a Session, and an empty request never does.
+      const born = reader.engine?.failure
+      if (born !== undefined && born !== "disposed") sayLatch(latchMessage(born))
       if (marksGate) bindMarkOwner(reader)
       dashboardOwners = composeOwners()
     }

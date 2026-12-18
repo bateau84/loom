@@ -63,7 +63,7 @@ import type { RetirableSQL, SQL } from "./store.js"
  *     contradiction between records, an unusable snapshot row, an unavailable lookup and more IDs than one snapshot may hold (`SNAPSHOT_IDS`)
  *     are all the same answer. No stale verdict is kept: every call reads the reader, and nothing is remembered between calls.
  *     One thing is said apart from the answer (ADR-011 section 4, "Complete latch set": "A fixed reason code is reported"): when the reader itself
- *     reports that it is latched, `report` gets `Dashboard placement admission unavailable (<code>)` ONCE for this bridge, with the reader's own closed reason
+ *     reports that it is latched, `report` gets `Dashboard placement admission unavailable (<code>)` ONCE for this bridge (the plugin's sink also says a reader that was bound already latched, and lets the two say it once between them), with the reader's own closed reason
  *     code (`close-failed`, `close-residue`, `lifecycle-failure`, ...) and nothing else. A disposed reader is not a latch, and a refused read that did not
  *     latch (busy, schema, a contradiction) reports nothing here, so a transient failure never makes noise.
  *   - A lookup entry exists for every admitted ID. `slug` carries the evidence (null when the input cannot be fingerprinted), `mismatch` carries none
@@ -129,19 +129,24 @@ const BOUNDARY_SQL = "SELECT seq FROM sqlite_sequence WHERE name = 'ledger'"
 const MARKS_SQL = "SELECT subject, subject_id AS subjectId, role, session_id AS sessionId, kind, fp, key_id AS keyId FROM session_lifetime_mark " +
   "WHERE subject = 'ledger' AND role = 'author' AND kind = 'direct' AND session_id = ?1 AND subject_id > ?2 AND subject_id <= ?3 ORDER BY subject_id"
 
+/**
+ * The one fixed message for a latched placement source (ADR-011 section 4, "Complete latch set"), shared by every place that says it: the reader's own closed reason
+ * word, or `internal-error` for anything that is not such a word. It names no identifier, path, title or evidence.
+ */
+export const latchMessage = (reason: unknown): string =>
+  `Dashboard placement admission unavailable (${typeof reason === "string" && /^[a-z]+(-[a-z]+)*$/.test(reason) ? reason : "internal-error"})`
+
 /** Every message names the rule broken, never a value. */
 const refuse = (what: string): never => { throw new Error(`Session roots source: ${what}`) }
 
 export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourceBridge {
   const { projectID, store } = deps
 
-  /** The reader's latch, said once (see "Unavailable" in the module header). The code is the reader's own closed reason word; anything else is `internal-error`. */
   let latchReported = false
   const reportLatch = (result: { available: boolean; reason?: unknown; latched?: unknown }): void => {
     if (latchReported || result.available || result.latched !== true || result.reason === "disposed") return
     latchReported = true
-    const code = typeof result.reason === "string" && /^[a-z]+(-[a-z]+)*$/.test(result.reason) ? result.reason : "internal-error"
-    try { deps.report?.(`Dashboard placement admission unavailable (${code})`) } catch { /* A failed diagnostic sink never changes an answer. */ }
+    try { deps.report?.(latchMessage(result.reason)) } catch { /* A failed diagnostic sink never changes an answer. */ }
   }
 
   /** The adapter's own report, read afresh each time: `undefined` when it cannot say (or when it throws, as a retired adapter does), which is never taken for "none". */
