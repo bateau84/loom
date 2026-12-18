@@ -8,6 +8,19 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Composed the approved O3 Option A documentation on one local branch, `docs/o3-option-a-composition-e3d57090`, over `fd1d394c` (which already holds `74a96be` and `49061e9`): ARS-024/ADR-014 `66a0eb2`, ARS-025 `f2863f3`, and BR-013/DS-004/SC-011 `1bf1236`. Documentation only. No hold is lifted, nothing is implemented, and ADR-017 is unchanged.
+  - [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md), for critic QA `dde20735` and concern `7b9312fb`:
+    - section 12.5 cites [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.4 condition 5 at `66a0eb2` as the controlling contrary-evidence check at X's end and the target's end;
+    - W(G) is refreshed for the pinned H in the final owned read, and no current handle is substituted;
+    - the stale "owed" paragraph on the contrary check is removed;
+    - the Status records the `dde20735` approval for an isolated, dormant owner implementation only;
+    - section 12.10 records that the ADR-016 O2 and O3 wiring is present at `fd1d394c`, with its review state.
+  - ARS-024:
+    - the K-off failure label for an unavailable snapshot is renamed "placement unavailable", because ADR-011 already uses "unplaced" for an owner with no workspace. The admission rule is unchanged;
+    - gate table: critic QA `caca5218` is recorded at its scope, F3a hold 1 is met at `016bc3da` (not an ancestor of `fd1d394c`), and holds 2 and 3 and the combined base `35a03b8` are met within the scope of critic QA `3a57df2c`;
+    - the ADR-016 row records the owner wiring `f208310`, its failed review `f754563d` and the unreviewed follow-up proofs at `16cbfa8`;
+    - the O3 row records `dde20735`.
+
 - Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.4 for critic QA `3df72cb9`, concern `0696e570`, finding 1, at `7bb8e39`.
   - New condition 5: a contrary direct author mark recorded after a generation was issued (`upM` set) withholds family links at X's end and at the target's end, even when the handle is current and the creation time is equal. Historical rows inside the window are still shown.
   - With K on, target handles are pinned before the first native await and never selected again. With K off, targets are pinned by their own observation, and placement covers only genuine targets.

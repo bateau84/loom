@@ -13,7 +13,10 @@ for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
 by sections 11 and 12 for the route composition handoff, then corrected
 for critic QA `a4779e9c` findings 4 and 5 and its follow-up `303718c0`,
 and amended for findings 1–3 (O3) under ARS-024 section 7.4 and the
-user's Option A (review pending). Not implemented. It adds no route, gate or scope. Integration stays under
+user's Option A. O3 is approved by critic QA `dde20735` (static) for an
+isolated, dormant owner implementation only, read together with ARS-024
+at `66a0eb2`; the rest of sections 11 and 12 is still under review. Not
+implemented. It adds no route, gate or scope. Integration stays under
 ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
 
 **Revision for `5f192d30` and `df7d70e8`.**
@@ -70,10 +73,23 @@ configuration.
 | With tracking off, the V17b rule excluded every witness row | The user's Option A, as ARS-024 at `7bb8e39` realizes it. Unbound rows inside the live window are sent with `attribution: null`. On a refused replacement no row is left, and the answer is unavailable. Links go only to targets admitted fresh, issued in the same answer and with a row shown, so moved targets stay unlinked | 4.2, 12.5 |
 | (with the above) | Guard and `send` in one synchronous block; O3 tokens bound exactly to their handle; no fallback substitution between modes, generations or tables | 4.2, 12.4, 12.5, 12.9 |
 
+**Composition and minor alignment for critic QA `dde20735` and concern
+`7b9312fb`** (on `f2863f3`, composed over `fd1d394c` with ARS-024
+`66a0eb2` and BR-013/DS-004/SC-011 `1bf1236`). It adds no permission,
+access, retention or configuration, and changes no rule.
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| Section 12.5 still pinned ARS-024 at `7bb8e39`, and the Confirmation still delegated the contrary veto to ARS-024 | ARS-024 section 7.4 condition 5 at `66a0eb2` is cited as the controlling check at X's end and the target's end, and the stale "owed" paragraph is removed | 12.5, Confirmation |
+| ARS-024's K-off oracle called an unavailable snapshot "unplaced", which ADR-011 already uses for an owner with no workspace | ARS-024 renames the failure label "placement unavailable". The admission rule is unchanged, and this section already says "unavailable placement" | ARS-024 section 7.4 |
+| `dde20735`: refresh W(G) for the pinned H in the final read, and never substitute a current handle | Stated in the release block | 12.5 |
+| The ADR-016 wiring of the O2 sites was described as separate future work | It is present at `fd1d394c`, and its review state is cited | 12.10 |
+
 **O3 correction for critic QA `3df72cb9` finding 2** (concern `0696e570`)
 on `08840ce`. It adds no permission, access, retention or configuration.
-Finding 1, the contrary-evidence check, is ARS-024's and is owed
-(Confirmation).
+Finding 1, the contrary-evidence check, is ARS-024's. It was owed at
+this revision and is now ARS-024 section 7.4 condition 5 at `66a0eb2`
+(answer `163b4c57`), adopted below.
 
 | Finding | Change | Where |
 | --- | --- | --- |
@@ -562,7 +578,7 @@ type WitnessFact = {
   the lifetime, so a row is never judged under the other mode as a
   fallback.
 
-  | Row | Tracking on (ARS-024 section 7.2 at `7bb8e39`) | Tracking off (ARS-024 section 7.2 at `7bb8e39`, "Instances with K off"; user decision `7a815ba3`, Option A) |
+  | Row | Tracking on (ARS-024 section 7.2 at `66a0eb2`) | Tracking off (ARS-024 section 7.2 at `66a0eb2`, "Instances with K off"; user decision `7a815ba3`, Option A) |
   | --- | --- | --- |
   | Outside W(G) (ARS-024 section 7.1) | not sent | not sent. With tracking off W(G) has only its live bounds, `lo = openHw` for g ≥ 1 and `up = closeHw` (ADR-014 L9) |
   | Bound to another generation | not sent | not sent (no row is bound with tracking off, ARS-024 section 14.6) |
@@ -1757,14 +1773,17 @@ send under H → (X, g), and which reads make them, in each tracking mode.
 The mode is the lifetime's one tracking decision (12.3). It is never
 chosen per Session, per target or per failure, so neither mode is a
 fallback for the other.
-- **Tracking on:** ARS-024 section 7.4 at `7bb8e39` (unchanged from
-  `3899d94`) is the authority. A
+- **Tracking on:** ARS-024 section 7.4 at `66a0eb2` is the authority. A
   moved parent or child keeps its link, through the target's own capture
   binding.
-- **Tracking off:** ARS-024 section 7.4 at `7bb8e39`, "Instances with K
+- **Tracking off:** ARS-024 section 7.4 at `66a0eb2`, "Instances with K
   off", is the authority. It realizes the user's decision `7a815ba3`
   (Option A, question `7b46c5bd`). Links go only to targets admitted
   fresh in the same answer, so a moved target is not linked.
+- **Both modes, both ends:** ARS-024 section 7.4 condition 5 at `66a0eb2`
+  is the controlling contrary-evidence check. It is condition 5 below for
+  X's end and the last row of the lifetime-evidence table for the
+  target's end. This section restates it and does not change it.
 
 **X's refusal evidence, on every O3 entry.** Rows (section 4.2) and links
 both depend on the record that refused X, so that record never travels
@@ -1799,6 +1818,20 @@ and `children: []`. Rows are still served by section 4.2:
    gives no links. A different `created` is a refused replacement and
    gives no links.
 4. At least one row of X is shown under H (section 4.2).
+5. **No contrary evidence after G was issued** (ARS-024 section 7.4
+   condition 5): W(G) has no upper bound from a contrary mark, so `upM`
+   is none (ARS-024 section 7.1). Such a mark is a direct author mark of
+   X under `G.keyId` with `fp ≠ G.fp` and `seq > G.issuedHw`. If one
+   exists, there is no parent link and no child link, even while H is
+   current and `refused.created = G.created`. X's historical rows inside
+   W(G) are still sent (section 4.2). With tracking off every `fp` is
+   null, so no mark is contrary and the check finds nothing, but it is
+   still evaluated (ADR-014 L1).
+
+Conditions 2, 4 and 5 are judged in the final synchronous block (Order
+and release, below), on the marks and W(G) that the final owned read
+reads for the pinned H. "H is current" plus "a row is shown" is never
+continuity evidence by itself.
 
 X is never read again: a second read would break the `FAMILY_READ_BOUND`
 count, and it could differ from the record that decided the answer.
@@ -1847,6 +1880,7 @@ section 7.4, "What this does not use").
 | Evidence | the pinned `{T, gT, HT}` (above): `HT` (ARS-024 section 13) is still current; its generation's `created` equals T's `time.created` from this request; and at least one row bound to `{T, gT}` is shown under `HT`. If T has rows bound to more than one generation, only the one pinned before the await can qualify | T is admitted by that snapshot; the answer's one issuance (below) gives T `issued` (T1, T2, T3 or T4); and at least one row of T is shown under its issued reference (section 4.2's tracking-off column). T6, T7, an unavailable or throwing issuance, no admission, unavailable placement or no shown row: no link |
 | A target that moved | keeps its link | no link: a target that is not admitted fresh has no lifetime evidence except its ID |
 | A target without that evidence | no link, for example one seen only on T3 or before the reader binding settled; never a fresh admission instead | no link; never a bare-ID join or a `handleOf` lookup instead |
+| Contrary evidence at T's end (ARS-024 section 7.4) | W(GT) for the pinned `HT` has no `upM`. Otherwise no link to T, and T's own rows are unaffected | the same check on the issued generation; with every `fp` null it finds nothing |
 | Link sent | `{ handle: HT, title: null }` | `{ handle: <the handle this answer issued for T>, title: null }` |
 
 **Order and release.**
@@ -1869,7 +1903,13 @@ section 7.4, "What this does not use").
 
     A refused read, or an end that cannot be confirmed, gives the
     unavailable body and stores nothing;
-  - classification of X's rows (section 4.2) and link selection;
+  - classification of X's rows (section 4.2) and link selection, on W(G)
+    refreshed in this owned read for the pinned H, and on W(GT) for each
+    pinned or issued target handle. W(G) is never taken from the
+    preflight, and no current handle is substituted for H or for a
+    target's handle;
+  - the contrary-evidence checks at both ends (condition 5 and the
+    lifetime-evidence table);
   - the final guards. If H is no longer current, every link is dropped
     and the rows are still sent. Every link's handle (the pinned `HT`, or
     the handle this answer issued) must still be current, or that link
@@ -2004,7 +2044,7 @@ defined in one place.
 | Every `WitnessRequest` (first, continuation, retained fallback) carries `refused: { created, parentID, fork } \| null`, handed by the Timeline owner beside every `journal-rule`, independent of `family` | 4.2, 12.5 |
 | `WitnessFamilyReads` carries the candidates' plain native records (`id`, `parentID`, fork, `time.created`). With tracking off it also carries the admitted reads of genuine family targets only; with tracking on, no admitted read | 12.5 |
 | A synchronous, read-only `WitnessAccess` pin of `{T, gT, HT}` per candidate, taken before the first native await and used unchanged after it (tracking on) | 12.5 |
-| `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `7bb8e39`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
+| `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `66a0eb2`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
 | An in-snapshot form of `WitnessAccess.page`, run inside one `bridge.source.decide` after the tracking-off family issuance | 12.5 |
 | `EngineeringHistory`'s read-only journal accessor | 12.7 |
 | `tiesOf`, `sessionPlan` and the control decision callable inside the Plan answer's one final owned read (`bridge.source.decide`) | 11.3 |
@@ -2015,10 +2055,14 @@ defined in one place.
 | The capability pin test | 12.8 |
 | Removal of the legacy handle table and owners from the listener | 12.2 |
 
-No other component interface changes. The ADR-016 rewiring of the O2 sites
-(`src/session-reference-ties.ts:152,180`,
-`src/session-reference-controls.ts:75`) is separate work. It must keep the
-in-snapshot forms that 11.3 needs. The bridge and the reader supply are
+No other component interface changes. The ADR-016 owner wiring (`f208310`)
+is present at the composition base `fd1d394c`, including the O2 sites
+(`src/session-reference-ties.ts:175,202`,
+`src/session-reference-controls.ts:102`) and O3
+(`src/session-witness-access.ts:199`). Its last review failed (reviewer
+assessment `f754563d`), and its follow-up proofs at `16cbfa8` are not
+reviewed (ARS-024 Confirmation, ADR-016 row). Changes for 11.3 must keep
+the in-snapshot forms it needs. The bridge and the reader supply are
 the F5 capture seam's (ARS-024 section 14.1). Their changes in 12.1 and
 12.3 are made by, or agreed with, that seam's owner, and are reviewed
 with F4.
@@ -2030,27 +2074,22 @@ and owner can then build in isolation against sections 1–8 and 11, and
 the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
 
-**Owed before O3 links are ready: the contrary-evidence check at both
-link ends** (critic QA `3df72cb9` finding 1, concern `0696e570`). A peer
-direct author mark contrary to a generation after its issuance closes
-that generation's window, but `registry.current` does not show it. So "the
-handle is current and a row is shown" is not continuity evidence without
-a conflict check, at X's end and at the target's end. That rule belongs to
-ARS-024 section 7.4, and its owner (Session
-`ses_d75c8231affe841TStnYqt9cU7`) has been asked for it. Until it is
-written and reviewed, O3 **family links** in both modes are not ready for
-wiring. Rows, tokens and the order of section 12.5 do not depend on it.
-
-**O3 (critic QA `a4779e9c` findings 1–3, concern `0c357582`).** Sections
-4.2, 12.4 and 12.5 follow ARS-024 sections 7.2 and 7.4 at `7bb8e39`
-(branch `docs/f5-witness-binding-e3d57090`):
+**O3 (critic QA `a4779e9c` findings 1–3, `3df72cb9`; concerns `0c357582`,
+`0696e570`).** Sections 4.2, 12.4 and 12.5 follow ARS-024 sections 7.2
+and 7.4 at `66a0eb2`:
 - tracking on: the lifetime rule;
 - tracking off: "Instances with K off", which realizes the user's Option
-  A (`7a815ba3`).
+  A (`7a815ba3`);
+- both modes: condition 5, the contrary-evidence check at X's end and at
+  the target's end.
 
-Owed, in order: critic review of both documents together, then the O3
-tests in the list below. The BR-013 wording is the specifier's. Nothing
-here lifts a hold or activates O3.
+Critic QA `dde20735` (pass, static) approved O3 for an **isolated,
+dormant owner implementation** against ARS-024 at `66a0eb2` and this
+section 12.5 **together**, not this specification alone. That approval
+makes no runtime, assembly or activation claim. **Owed:** that
+implementation, then the O3 tests in the list below, then review. The
+BR-013 wording is the specifier's. Nothing here lifts a hold or
+activates O3.
 
 **Implemented conformance** needs:
 - owner route tests, for each body above, that the bytes have exactly the
@@ -2136,6 +2175,13 @@ here lifts a hold or activates O3.
   - **tracking on:** a target generation that becomes current during the
     native `get`s, with the same `created`, is not linked; only the
     pinned `HT` can be;
+  - **contrary evidence** (ARS-024 section 7.4 condition 5): a direct
+    author mark of X after G's issuance with another fingerprint gives no
+    parent and no child link while H is current and `refused.created`
+    equals `G.created`, and X's rows before that mark are still sent. The
+    same mark on GT withholds only the link to T. With tracking off the
+    check is evaluated and finds nothing;
+  - W(G) is the one read in the final owned read, not the preflight's;
   - **tracking off:** a candidate that is not genuine family gets no
     placement read and no issuance. With zero admitted targets, the page
     still runs in one `Store.ownerRead` with a confirmed end;
@@ -2205,7 +2251,8 @@ here lifts a hold or activates O3.
   `src/session-witness-access.ts`, `src/session-timeline-owner.ts`,
   `src/engineering-history.ts`, `src/family-statistics.ts`,
   `src/host-version.ts`, `src/session-fingerprint.ts`, `src/plugin.ts`.
-- O3 (sections 4.2, 12.4, 12.5): ARS-024 sections 7.2, 7.4 and 13 at
-  `7bb8e39` (branch `docs/f5-witness-binding-e3d57090`; ruling
-  `f73dd708`, answer `641de461`, notice `ef5387ba`); the user's decision `7a815ba3` on
-  question `7b46c5bd` (Option A), from the decision request `964e9505`.
+- O3 (sections 4.2, 12.4, 12.5): ARS-024 sections 7.1, 7.2, 7.4 and 13
+  at `66a0eb2` (ruling `f73dd708`, answers `641de461` and `163b4c57`,
+  notice `ef5387ba`); the user's decision `7a815ba3` on question
+  `7b46c5bd` (Option A), from the decision request `964e9505`; critic QA
+  `dde20735` and concern `7b9312fb`.
