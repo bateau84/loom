@@ -5,6 +5,7 @@
 //
 // Run from the repository root, with the directory of a Playwright install (the one that holds node_modules/playwright-core):
 //   LOOM_TIMELINE_BROWSER_DEPS=/path/to/dir bun tests/actions-plan-browser/qualify.ts
+// LOOM_ACTIONS_PLAN_BROWSER_ONLY, when set to one of the widths below ("1280px", "320px", "320px, text doubled"), runs that one only (the doubled-text comparison then needs "320px" too, so it is skipped).
 // LOOM_TIMELINE_BROWSER_CHROME names the browser executable (default: google-chrome); LOOM_TIMELINE_BROWSER_OUT, when set, is a directory for screenshots.
 // It is not part of the default test run.
 import { createHash } from "node:crypto"
@@ -142,6 +143,7 @@ const sizes: Record<string, number[]> = {}
 try {
   const widths: Array<[string, number, boolean]> = [["1280px", 1280, false], ["320px", 320, false], ["320px, text doubled", 320, true]]
   for (const [label, width, double] of widths) {
+    if (process.env.LOOM_ACTIONS_PLAN_BROWSER_ONLY && process.env.LOOM_ACTIONS_PLAN_BROWSER_ONLY !== label) continue
     const tag = `[${label}] `
     // 1. Related Actions with a label for each tie, opened by keyboard; the Plan link by keyboard to a single Plan that opens directly, its heading carrying the label.
     {
@@ -255,7 +257,8 @@ try {
     // 5b. A tracking decision that differs between a Plan and its list is not an answer of the contract: one plain unexpected answer, not the changed view; so is a task link under tracking off.
     for (const [name, actions, plan] of [["a Plan read without tracking under a tracked list", "actions/valid/tracked-mixed-ties.json", "plan/valid/untracked.json"],
       ["a tracked Plan under an untracked list", "actions/valid/untracked.json", "plan/valid/tracked-linked-task.json"],
-      ["a task link under tracking off (untracked list)", "actions/valid/untracked.json", "plan/invalid/untracked-task-link.json"]] as const) {
+      ["a task link under tracking off (untracked list)", "actions/valid/untracked.json", "plan/invalid/untracked-task-link.json"],
+      ["a tracked Plan whose state is unavailable, under an untracked list", "actions/valid/untracked.json", "plan/valid/tracked-state-unavailable.json"]] as const) {
       state.actions = actions; state.plans = { [A1]: plan }
       const { context, page, problems } = await openPage(width, { double })
       await openSelf(page)
@@ -336,7 +339,7 @@ try {
     }
   }
   const [plain, big] = [sizes["320px"]!, sizes["320px, text doubled"]!]
-  check("the doubled-text view really doubles the page's text (heading, View Plan link)", plain.every((size, i) => big[i] === size * 2), JSON.stringify({ plain, big }))
+  if (plain && big) check("the doubled-text view really doubles the page's text (heading, View Plan link)", plain.every((size, i) => big[i] === size * 2), JSON.stringify({ plain, big }))
 } finally {
   await browser.close()
   await listener.close()

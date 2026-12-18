@@ -2563,9 +2563,10 @@ async function fetchPlan(target, action, tracking) {
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
   if (answer.session.handle !== target.handle || answer.action.handle !== action.handle) return { failure: "bad", result }
-  if (answer.state === "unavailable") return { failure: "unavailable", result }
   // The owner decides tracking once for the whole answer set, so a Plan that decides it differently from the list is not an answer of this contract (ARS-025 section 11.4).
+  // That is read before the Plan's own state: a nested "unavailable" or "none" still carries the decision. Only the one top-level unavailable body, which has none, is exempt.
   if (answer.tracking !== tracking) return { failure: "bad", result }
+  if (answer.state === "unavailable") return { failure: "unavailable", result }
   if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title || answer.action.attribution !== action.attribution) return { failure: "changed", result }
   return { plan: answer }
 }

@@ -454,6 +454,8 @@ test("a tracking decision that differs between a Plan and its list, or between p
   for (const [name, config] of [
     ["a Plan read without tracking under a tracked list", { actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: "plan/valid/untracked.json" } }],
     ["a tracked Plan under an untracked list", { actions: "actions/valid/untracked.json", plans: { [A1]: "plan/valid/tracked-linked-task.json" } }],
+    // The tracking decision is read before the Plan's own state: a tracked answer that says its Plan is unavailable is still not an answer for an untracked list (ARS-025 section 11.4).
+    ["a tracked Plan whose state is unavailable, under an untracked list", { actions: "actions/valid/untracked.json", plans: { [A1]: "plan/valid/tracked-state-unavailable.json" } }],
   ] as Array<[string, Config]>) {
     await inPage(config, async tab => {
       await openIt(tab)
@@ -483,6 +485,18 @@ test("a tracking decision that differs between a Plan and its list, or between p
     expect(posted(tab, ACTIONS_ROUTE).map(request => request.body)).toEqual([JSON.stringify({ handle: X }), JSON.stringify({ handle: X, continuation: C1 }), JSON.stringify({ handle: X }), JSON.stringify({ handle: X, continuation: C1 })])
     expect(posted(tab, PLAN_ROUTE)).toEqual([])
   })
+})
+
+test("the unavailable Plan body of any list is the one quiet note, and a nested unavailable state of the same tracking keeps it", async () => {
+  // Controls for the tracking check: the top-level unavailable body has no tracking to compare, and an untracked list can be answered by a state that agrees with it.
+  for (const [actions, file] of [["actions/valid/untracked.json", PLAN_UNAVAILABLE], ["actions/valid/tracked-mixed-ties.json", PLAN_UNAVAILABLE], ["actions/valid/tracked-mixed-ties.json", "plan/valid/tracked-state-unavailable.json"]] as const) {
+    await inPage({ actions, plans: { [A1]: file } }, async tab => {
+      await openIt(tab)
+      tab.click("go-plan")
+      await until(actions + " " + file, () => tab.dom.text("open-status") === PLAN_DOWN)
+      expect(showingTimeline(tab)).toBe(true)
+    })
+  }
 })
 
 test("a Plan state that cannot be given is named in its own place, without saying the Plan has no tasks, and the Session stays usable", async () => {
