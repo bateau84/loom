@@ -151,20 +151,32 @@ describe("breakdowns reconcile to the load count (ARS-020 groups, combined)", ()
     expect(tools.by_agent.map(row => [row.agent, row.count])).toEqual([["lead", 4], ["worker", 2]])
   })
 
-  test("a group combines only facts with the same recorded identity, across Sessions; equal displayed titles stay apart", () => {
-    const root = session("root", loaded("lead", "review", sameTitle("A1", "t1")))
-    const child = session("child", loaded("lead", "review", sameTitle("A1", "t1")), loaded("lead", "review", sameTitle("A2", "t1")), loaded("lead", "review", sameTitle("A1", "t2")))
-    const groups = counted(subtotal(consolidate(root, [child]))).groups
-    expect(groups.map(g => [g.action_id, g.node_id, g.count])).toEqual([["A1", "t1", 2], ["A1", "t2", 1], ["A2", "t1", 1]])
-    expect(groups.every(g => g.work?.action === "Same title")).toBe(true)
+  test("a group combines only facts with the same recorded identity, across Sessions; equal displayed titles stay apart in the private order", () => {
+    // Three recorded identities show one work. Their rows carry no identity, so each is told apart here by its own content check, and the
+    // order (recorded Action, then recorded task) is observed through those checks.
+    const root = session("root", loaded("lead", "review", sameTitle("A1", "t1"), true))
+    const child = session("child", loaded("lead", "review", sameTitle("A1", "t1"), false), loaded("lead", "review", sameTitle("A2", "t1"), true), loaded("lead", "review", sameTitle("A1", "t2"), false))
+    const tools = counted(subtotal(consolidate(root, [child])))
+    const shown = (task: string) => ({ action: "Same title", task })
+    const row = (task: string, count: number, included: number, not_included: number) =>
+      ({ skill: "review", agent: "lead", work: shown(task), count, content_check: { included, not_included, not_checked: 0 } })
+    // The recorded task is released verbatim as work.task (ARS-025 section 7); the Action ID is not, so A1/t1 and A2/t1 are equal-looking rows.
+    expect(tools.groups).toEqual([row("t1", 2, 1, 1), row("t2", 1, 0, 1), row("t1", 1, 1, 0)])
+    expect(tools.by_work).toEqual(tools.groups.map(({ work, count, content_check }) => ({ work, count, content_check })))
+    // The same facts supplied the other way round give the same rows in the same order.
+    const reversed = counted(subtotal(consolidate(session("root", [...child.facts].reverse()), [session("child", [...root.facts].reverse())])))
+    expect(reversed.groups).toEqual(tools.groups)
   })
 
   test("work: unscoped, unshown Action and shown Action are three groups; unshown work is null and orders last", () => {
-    const root = session("root", loaded("lead", "review"), loaded("lead", "review", { action_id: "HIDDEN", title: null }), loaded("lead", "review", { action_id: "A1", title: "Shown" }))
-    const groups = counted(subtotal(consolidate(root))).groups
-    expect(groups.map(g => [g.action_id, g.work])).toEqual([["A1", { action: "Shown", task: null }], [null, null], ["HIDDEN", null]])
-    const byWork = counted(subtotal(consolidate(root))).by_work
-    expect(byWork.map(row => [row.action_id, row.count])).toEqual([["A1", 1], [null, 1], ["HIDDEN", 1]])
+    const root = session("root", loaded("lead", "review", undefined, true), loaded("lead", "review", { action_id: "HIDDEN", title: null }, false), loaded("lead", "review", { action_id: "A1", title: "Shown" }, null))
+    const tools = counted(subtotal(consolidate(root)))
+    const row = (work: { action: string; task: string | null } | null, included: number, not_included: number, not_checked: number) =>
+      ({ skill: "review", agent: "lead", work, count: 1, content_check: { included, not_included, not_checked } })
+    // Shown work first (the receipt recorded no task, so task is null); the two rows that show no work follow, unscoped before the Action
+    // that cannot be shown. Nothing released says which, and a recorded task of a row with no work is never released.
+    expect(tools.groups).toEqual([row({ action: "Shown", task: null }, 0, 0, 1), row(null, 1, 0, 0), row(null, 0, 1, 0)])
+    expect(tools.by_work.map(({ work, count, content_check }) => ({ work, count, content_check }))).toEqual(tools.groups.map(({ work, count, content_check }) => ({ work, count, content_check })))
   })
 
   test("content checks: included, not included and not checked are separate and never inferred", () => {
@@ -417,7 +429,7 @@ describe("attribution partitions inside one shared budget (ARS-025 section 7)", 
   const teamParts = (result: ConsolidatedStatistics) => splitOf<TeamCounts>(figuresOf(result).team)
   const zeros = (): ToolCounts => ({ tool_calls_recorded: 0, skill_tool_calls: { completed: 0, error: 0 }, skill_loads: 0, groups: [], by_skill: [], by_agent: [], by_work: [] })
   const check = (included: number, not_included: number, not_checked: number) => ({ included, not_included, not_checked })
-  const unscoped = { work: null, action_id: null, node_id: null }
+  const unscoped = { work: null }
 
   // The family used for the hand-worked expectations. Root: two loads of one skill (one matched, one not established), a matched finished
   // skill call and a finished bash call that is not established. Child: a not-established load and skill call in error, a matched entry.
@@ -474,9 +486,10 @@ describe("attribution partitions inside one shared budget (ARS-025 section 7)", 
     const alone = <T extends { count: number; content_check: { included: number; not_included: number; not_checked: number } }>(key: (row: T) => string, rows: T[]) => added(key, rows, [])
     expect(added(row => row.skill, attributed.by_skill, prov.by_skill)).toEqual(alone(row => row.skill, recorded.by_skill))
     expect(added(row => row.agent, attributed.by_agent, prov.by_agent)).toEqual(alone(row => row.agent, recorded.by_agent))
-    expect(added(row => JSON.stringify([row.skill, row.agent, row.action_id, row.node_id]), attributed.groups, prov.groups))
-      .toEqual(alone(row => JSON.stringify([row.skill, row.agent, row.action_id, row.node_id]), recorded.groups))
-    expect(added(row => JSON.stringify([row.action_id, row.node_id]), attributed.by_work, prov.by_work)).toEqual(alone(row => JSON.stringify([row.action_id, row.node_id]), recorded.by_work))
+    // Rows carry no identity, so rows that show the same work add up together on both sides of each comparison.
+    expect(added(row => JSON.stringify([row.skill, row.agent, row.work]), attributed.groups, prov.groups))
+      .toEqual(alone(row => JSON.stringify([row.skill, row.agent, row.work]), recorded.groups))
+    expect(added(row => JSON.stringify(row.work), attributed.by_work, prov.by_work)).toEqual(alone(row => JSON.stringify(row.work), recorded.by_work))
     const teams = teamParts(split)
     expect(teams.attributed.entries + teams.provisional.entries).toBe(teamOf(whole).entries)
     const entriesOf = (rows: { agent: string; entries: number }[]) => rows.map(row => [row.agent, row.entries] as [string, number])
@@ -622,16 +635,6 @@ describe("attribution partitions inside one shared budget (ARS-025 section 7)", 
     expect(teamParts(own)).toEqual({ attributed: { entries: 2, by_agent: [{ agent: "lead", entries: 2 }] }, provisional: { entries: 2, by_agent: [{ agent: "lead", entries: 2 }] } })
     expect(tracked(session("root", entry("lead"), provisional(entry("lead"))), [], 1)).toEqual({ status: "unavailable" })
   })
-
-  test("no Session key, fact identity, count of what was left out or reason reaches the figures", () => {
-    const root = session("session-key-secret", loaded("lead", "review", { action_id: "ACTION-SECRET-ID", title: "Shown title" }, true), provisional(entry("lead")))
-    const hidden = session("hidden-session-secret", ...many(40, () => provisional(entry("lead"))))
-    const result = subtotal(tracked(root, [hidden], 5))
-    const keys = (value: unknown): string[] => value && typeof value === "object" ? Object.entries(value).flatMap(([key, inner]) => [key, ...keys(inner)]) : []
-    expect(keys(result.figures).filter(key => ["id", "session", "facts", "counted_sessions", "omission", "reason", "limit", "budget", "raw"].includes(key))).toEqual([])
-    const serialized = JSON.stringify(result.figures)
-    for (const secret of ["session-key-secret", "hidden-session-secret", "fact-", "40"]) expect(serialized).not.toContain(secret)
-  })
 })
 
 describe("the wire body (ARS-025 section 7)", () => {
@@ -670,7 +673,7 @@ describe("the wire body (ARS-025 section 7)", () => {
       { skill: "sql", agent: "coder", work: { action: "Cache", task: null }, count: 1, content_check: { included: 1, not_included: 0, not_checked: 0 } },
       { skill: "sql", agent: "coder", work: null, count: 1, content_check: { included: 0, not_included: 0, not_checked: 1 } },
     ])
-    // The rollup (work, action_id, node_id, count, content_check) has no skill or agent and is not what is sent.
+    // The work-only rollup (work, count, content_check) has no skill or agent and is not what is sent.
     expect(rows.every(row => "skill" in row && "agent" in row)).toBe(true)
     expect(wireTools(consolidate(root)).by_work.reduce((sum, row) => sum + row.count, 0)).toBe(wireTools(consolidate(root)).skill_loads)
   })
@@ -695,22 +698,6 @@ describe("the wire body (ARS-025 section 7)", () => {
     expect(Object.keys(body.team.recorded.by_agent[0]!)).toEqual(["agent", "entries"])
   })
 
-  test("no recorded identity, Session key, fact identity, subtotal count or omission reaches the body", () => {
-    const work = { action_id: "ACTION-SECRET-ID", node_id: "t1", title: "Shown title" }
-    const root = session("session-key-secret", loaded("lead", "review", work, true), provisional(loaded("lead", "review", { action_id: "OTHER-SECRET-ID", title: null })))
-    const hidden = session("hidden-session-secret", ...many(40, () => provisional(entry("lead"))))
-    // Room for everything, then a budget the hidden Session crosses (an omission is established), each with tracking on and off.
-    const results = [consolidate(root, [hidden], 1_000, false, true), consolidate(root, [hidden], 1_000, false, false),
-      consolidate(root, [hidden], 5, false, true), consolidate(root, [hidden], 5, false, false)]
-    expect(subtotal(results[2]!).omission).toBe("established")
-    for (const result of results) {
-      const body = recordedActivity(result)!
-      expect(keys(body).filter(key => forbiddenKeys.includes(key))).toEqual([])
-      const serialized = JSON.stringify(body)
-      for (const secret of ["session-key-secret", "hidden-session-secret", "SECRET-ID", "fact-", "counted_sessions", "omission", "established"]) expect(serialized).not.toContain(secret)
-    }
-  })
-
   test("the body is rebuilt, not aliased: it does not change the component's figures and later changes to it do not reach them", () => {
     const result = tracked(session("root", loaded("a", "alpha"), loaded("b", "beta"), loaded("b", "beta")))
     const before = JSON.stringify(result)
@@ -719,5 +706,94 @@ describe("the wire body (ARS-025 section 7)", () => {
     body.tools.attributed.by_skill.length = 0
     body.tools.attributed.skill_tool_calls.error = 99
     expect(JSON.stringify(result)).toBe(before)
+  })
+})
+
+// Value-level non-disclosure (ARS-025 section 7 at 433ced8). Every private value below contains CANARY and no shown label does, so a private
+// value copied into ANY key or value of an answer is found by value, not by the shape of the key sets. The one permitted release is a
+// recorded task node ID, verbatim, as `work.task` inside a non-null `work`. Everything else is private: Session keys, fact identities,
+// recorded Action IDs, and the task of a group that shows no work. Several groups share one shown label but differ in recorded identity.
+describe("private identities never reach a serialized answer, by value", () => {
+  const withId = <T extends EligibleFact>(fact: T, id: string): T => ({ ...fact, id })
+  const work = (action: string, node: string | null) => ({ action_id: action, node_id: node, title: "Same label" })
+  const family = () => ({
+    root: session("CANARY-session-root",
+      // Two recorded Actions with one title and one task name: equal work on the wire, so two equal rows.
+      withId(loaded("lead", "review", work("CANARY-action-1", "CANARY-node-shared"), true), "CANARY-fact-1"),
+      withId(loaded("lead", "review", work("CANARY-action-2", "CANARY-node-shared"), true), "CANARY-fact-2"),
+      // An Action that cannot be shown: its row has no work, and neither recorded identity is released.
+      withId(provisional(loaded("lead", "review", { action_id: "CANARY-action-hidden", node_id: "CANARY-node-hidden", title: null }, null)), "CANARY-fact-3"),
+      withId(finished("lead", "skill"), "CANARY-fact-4")),
+    child: session("CANARY-session-child",
+      // The same recorded Action as the first, with another task: a third row with its own task.
+      withId(loaded("lead", "review", work("CANARY-action-1", "CANARY-node-3"), true), "CANARY-fact-5"),
+      withId(provisional(entry("worker")), "CANARY-fact-6")),
+    hidden: session("CANARY-session-hidden", ...many(30, () => provisional(entry("lead"))).map((fact, n) => withId(fact, `CANARY-fact-hidden-${n}`))),
+  })
+  /** Every key and every string or number value at any depth, with its path. */
+  const leaves = (value: unknown, path = ""): [string, string][] => value && typeof value === "object"
+    ? Object.entries(value).flatMap(([key, inner]) => [[`${path}.${key}`, key] as [string, string], ...leaves(inner, `${path}.${Array.isArray(value) ? "[]" : key}`)])
+    : [[path, typeof value === "string" ? value : JSON.stringify(value)]]
+  const answers = () => {
+    const { root, child, hidden } = family()
+    const all: [string, ConsolidatedStatistics][] = []
+    for (const tracking of [true, false]) {
+      all.push([`wide, tracking ${tracking}`, consolidate(root, [child, hidden], 1_000, false, tracking)])
+      // The hidden Session crosses the budget: an omission is established, and it must not be visible either.
+      all.push([`tight, tracking ${tracking}`, consolidate(root, [child, hidden], 8, false, tracking)])
+      all.push([`own, tracking ${tracking}`, consolidateStatistics({ selected: root, descendants: { status: "unavailable" }, budget: 1_000, tracking })])
+    }
+    return all
+  }
+  /** The only canary a body may carry: a shown work's task, verbatim. */
+  const released = new Set(["CANARY-node-shared", "CANARY-node-3"])
+
+  test("no figure or body contains a Session key, fact identity or Action ID, or the task of work that is not shown; a shown task is released verbatim", () => {
+    for (const [name, result] of answers()) {
+      if (result.status === "unavailable") throw new Error(`${name}: unavailable`)
+      for (const [what, value] of [["figures", result.figures], ["body", recordedActivity(result)]] as const) {
+        const found = leaves(value).filter(([, text]) => text.includes("CANARY"))
+        // Whatever carries a canary is a `task` inside a `work`, holding a recorded task of shown work, and nothing else.
+        for (const [path, text] of found) {
+          expect(path, `${name}: ${what}: ${text}`).toMatch(/\.work\.task$/)
+          expect(released.has(text), `${name}: ${what}: ${text}`).toBe(true)
+        }
+        expect(found.length, `${name}: ${what}`).toBeGreaterThan(0)
+        for (const never of ["CANARY-session", "CANARY-fact", "CANARY-action", "CANARY-node-hidden"]) expect(JSON.stringify(value), `${name}: ${what}`).not.toContain(never)
+      }
+      const body = JSON.stringify(recordedActivity(result))
+      for (const hint of ["counted_sessions", "omission", "established", "action_id", "node_id"]) expect(body, `${name}: ${hint}`).not.toContain(hint)
+    }
+    // The tight budget really left the hidden Session out, so the omission above was real and still not visible.
+    expect(subtotal(answers().find(([name]) => name === "tight, tracking true")![1])).toMatchObject({ counted_sessions: 2, omission: "established" })
+  })
+
+  test("distinct recorded work with equal shown work stays distinct rows; work that is not shown is null with neither identity", () => {
+    const { root, child } = family()
+    const body = recordedActivity(consolidate(root, [child], 1_000, false, true))!
+    if (body.tools.state !== "counted" || !("attributed" in body.tools)) throw new Error("expected split tools")
+    const shown = (task: string) => ({ skill: "review", agent: "lead", work: { action: "Same label", task }, count: 1, content_check: { included: 1, not_included: 0, not_checked: 0 } })
+    // Recorded order: Action 1 with task "3", Action 1 with the shared task, Action 2 with the shared task. The last two are equal rows.
+    expect(body.tools.attributed.by_work).toEqual([shown("CANARY-node-3"), shown("CANARY-node-shared"), shown("CANARY-node-shared")])
+    expect(body.tools.attributed.skill_loads).toBe(3)
+    expect(body.tools.provisional.by_work).toEqual([{ skill: "review", agent: "lead", work: null, count: 1, content_check: { included: 0, not_included: 0, not_checked: 1 } }])
+  })
+
+  test("renaming every private identity that is not released leaves the answer unchanged; the recorded task is the only identity that is carried through", () => {
+    const { root, child } = family()
+    const first = recordedActivity(consolidate(root, [child], 1_000, false, true))
+    const rename = (contributor: Contributor, suffix: string, nodes = false): Contributor => session(`${contributor.session}${suffix}`, contributor.facts.map(fact => ({ ...fact, id: `${fact.id}${suffix}`,
+      ...("action_id" in fact && fact.action_id !== null ? { action_id: `${fact.action_id}${suffix}` } : {}), ...(nodes && "node_id" in fact && fact.node_id !== null ? { node_id: `${fact.node_id}${suffix}` } : {}) })))
+    // Appending to every Session key, fact ID and Action ID keeps their relative order and which facts share one, so the body is unchanged.
+    expect(recordedActivity(consolidate(rename(root, "-x"), [rename(child, "-x")], 1_000, false, true))).toEqual(first)
+    // Renaming the recorded tasks changes exactly the released task text and nothing else.
+    const renamed = JSON.stringify(recordedActivity(consolidate(rename(root, "-x", true), [rename(child, "-x", true)], 1_000, false, true)))
+    expect(renamed).toBe(JSON.stringify(first).replaceAll("CANARY-node-shared", "CANARY-node-shared-x").replaceAll("CANARY-node-3", "CANARY-node-3-x"))
+  })
+
+  test("an Action ID that reads like a shown label is still never sent; only the Action's title is", () => {
+    const body = recordedActivity(consolidate(session("r", loaded("lead", "review", { action_id: "Fix cache expiry", node_id: null, title: "Release prep" }, true)), [], 1_000, false, false))!
+    expect(JSON.stringify(body)).not.toContain("Fix cache expiry")
+    expect(JSON.stringify(body)).toContain("Release prep")
   })
 })
