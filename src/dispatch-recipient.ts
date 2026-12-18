@@ -72,7 +72,7 @@ export type DispatchFact = Readonly<{
 
 /** A provisional candidate's full identity (B2 "Exact occurrence"): a host result applies to exactly this and no other pair. */
 export type CandidateIdentity = Readonly<{
-  startSeq: number; startId: string; finishSeq: number; finishId: string; messageId: string; callId: string; status: "completed" | "error"
+  startSeq: number; startId: string; finishSeq: number; finishId: string; messageId: string; callId: string; status: "completed"
 }>
 
 /** One accepted, released host result: the persisted report named `recipient` (an exact string), or nothing usable (null). */
@@ -167,11 +167,15 @@ function pairedRowLocal(start: DispatchFact, finish: DispatchFact): boolean {
     && s.tool === f.tool && same(s.messageId, f.messageId) && same(s.callId, f.callId)
 }
 
-/** B1 conditions 2 to 5, all row-local: the same answer at base and at the release for the same two rows. */
+/**
+ * B1 conditions 2 to 5, all row-local: the same answer at base and at the release for the same two rows. A failed call is never a candidate
+ * (amendment 5, H15): no stock failure carries a reported child, so an `error` finish is refused whatever marks or host results are supplied.
+ * Its start stays a dispatch start with outcome `error`, and it still counts for key uniqueness.
+ */
 function rowLocalCandidate(start: DispatchFact, finish: DispatchFact): CandidateIdentity | null {
   if (!pairedRowLocal(start, finish)) return null
   const s = start.call!, f = finish.call!
-  if (s.tool !== "subagent" || (f.status !== "completed" && f.status !== "error")) return null
+  if (s.tool !== "subagent" || f.status !== "completed") return null
   if (!isExact(s.messageId) || !isExact(s.callId)) return null
   if (!s.authorMark || !f.authorMark || !f.reportedChildMark) return null
   return { startSeq: start.seq, startId: start.id, finishSeq: finish.seq, finishId: finish.id, messageId: s.messageId, callId: s.callId, status: f.status }
