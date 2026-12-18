@@ -6,7 +6,7 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
-import { copyStartMarks, implicitSelection, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture } from "./session-mark-capture.js"
+import { containUnconfirmedRollback, copyStartMarks, implicitSelection, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
@@ -17,6 +17,12 @@ export interface SQL {
   exec(sql: string): unknown
   prepare(sql: string): { get(...params: any[]): unknown; all(...params: any[]): unknown[]; run(...params: any[]): unknown }
 }
+/** An adapter that can be taken out of service for good. Only such an adapter may carry mark capture (ADR-014 F3a): a mark-bearing
+ * transaction whose rollback cannot be confirmed must be able to release its lock and fail every sharer closed. */
+export interface RetirableSQL extends SQL {
+  /** Latches the adapter, then force-closes the connection once. Never throws, never reopens, never retries; idempotent. */
+  retire(): void
+}
 /** One ledger INSERT as the private Session witness sees it. `seq` is the
  * rowid the INSERT itself reported on this connection; `sha256` hashes the
  * exact encoded bytes inserted. No body is carried. */
@@ -25,8 +31,8 @@ export interface LedgerInsertObserver {
   /** Cheap pre-check so unrelated inserts are never hashed. */
   wants(sessionID: string): boolean
   inserted(report: LedgerInsertReport): void
-  /** Called by the Store when `wants` or `inserted` threw. The write is already unaffected. */
-  invalidate(): void
+  /** Called by the Store when `wants` or `inserted` threw, or when a mark-bearing write's rollback could not be confirmed. The write is already unaffected. */
+  invalidate(reason?: string): void
 }
 export type LedgerReadBack = { state: "absent" } | { state: "elsewhere" } | { state: "present"; session_id: string; kind: string; sha256: string }
 /** Owner-only handle to one Store's ledger inserts. Nothing here is a tool,
@@ -125,7 +131,10 @@ export class Store {
   // execution; neither original material nor classification results are cached.
   private appendStatement?: ReturnType<SQL["prepare"]>
   private ledgerObserver?: LedgerInsertObserver
+  /** Mark capture needs a retirable adapter; on any other the caller's marks are ignored and the Store writes as it did before. */
+  private readonly captureAvailable: boolean
   constructor(private db: SQL, _projectScope = "", private refuseAffected = false) {
+    this.captureAvailable = markCaptureAvailable(db)
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
@@ -198,20 +207,42 @@ export class Store {
       detach: () => { if (this.ledgerObserver === observer) this.ledgerObserver = undefined },
     })
   }
+  /**
+   * The failure path of every mark-bearing write transaction on this Store's adapter, including a collaborator's own (ADR-014 F3a):
+   * call it when that transaction's ROLLBACK threw after a `SessionMarkWriteError`, and throw what it returns. It confirms the
+   * transaction ended, or retires the shared adapter and invalidates this Store's ledger witness (see `containUnconfirmedRollback`).
+   */
+  containUnconfirmedRollback(): SessionMarkWriteError {
+    return containUnconfirmedRollback(this.db, reason => this.ledgerObserver?.invalidate(reason))
+  }
+  /**
+   * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,
+   * on any other they are ignored and the write runs exactly as it did without them. A collaborator never decides this itself.
+   * Pass the `actor` of a ledger row an actor writes: a record whose `agent` is `system` has no actor (ADR-014 rule 3.5), so it gets
+   * no author mark, no basis and no judged or copied selection, and is written as without marks. (A system record's permitted origin
+   * copies do not come through here: they are written by the writer that names the origin.)
+   */
+  captured<T>(requested: T | undefined, actor?: Actor): T | undefined { return this.captureAvailable && actor?.agent !== "system" ? requested : undefined }
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
-    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) {
-      // SQLite ends the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that
-      // would follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
-      if (this.db.inTransaction === false) throw e
-      try { this.db.exec("ROLLBACK") } catch (rollback) {
-        // The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. The fixed
-        // replacement says only that the rollback is unconfirmed. Any other failure keeps its rollback error, exactly as before.
-        if (e instanceof SessionMarkWriteError) throw new SessionMarkWriteError("rollback-unconfirmed")
-        throw rollback
-      }
-      throw e
+    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) { return this.failTransaction(e) }
+  }
+  /**
+   * The one failure path of a write transaction that this Store's adapter began, shared with a collaborator's transaction that carries
+   * marks (ADR-014 F3a): call it from the `catch` after BEGIN and let it throw. It never returns, and it never begins a transaction.
+   *  - SQLite ended the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that would
+   *    follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
+   *  - The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. Whether the
+   *    transaction is really over, and what one that is not over costs, is decided by the shared containment
+   *    (`containUnconfirmedRollback`). Any other failure keeps its rollback error, exactly as before.
+   */
+  failTransaction(e: unknown): never {
+    if (this.db.inTransaction === false) throw e
+    try { this.db.exec("ROLLBACK") } catch (rollback) {
+      if (e instanceof SessionMarkWriteError) throw this.containUnconfirmedRollback()
+      throw rollback
     }
+    throw e
   }
   action(id: string): Action {
     const row = this.db.prepare(`SELECT ${guardedData()} FROM actions WHERE id=?`).get(uid(id))
@@ -224,7 +255,8 @@ export class Store {
     return { items: rows.slice(0, 50).map(r => parse<Action>(r)), next_offset: rows.length > 50 ? offset + 50 : null }
   }
   /** `marks` is ADR-014 F3a capture, off unless supplied (src/session-mark-capture.ts). */
-  create(title: string, goal: string, actor: Actor, marks?: SessionMarkCapture): Action {
+  create(title: string, goal: string, actor: Actor, requested?: SessionMarkCapture): Action {
+    const marks = this.captured(requested)
     const a: Action = { id: randomUUID(), title: nonempty(title, "title", 500), goal: nonempty(goal, "goal"), state: "active", revision: 1, created_at: now() }
     return this.transaction(() => {
       this.db.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run(a.id, encode(a))
@@ -257,7 +289,8 @@ export class Store {
     if (!row && revision !== undefined && revision !== 0) throw new Error("Unknown plan revision")
     return row ? parse<Plan>(row, PROCESSING_LIMITS.storedPlanChars) : { revision: 0, nodes: [] }
   }
-  savePlan(id: string, expected: number, nodes: unknown, savedBy?: Actor, marks?: SessionMarkCapture): Plan {
+  savePlan(id: string, expected: number, nodes: unknown, savedBy?: Actor, requested?: SessionMarkCapture): Plan {
+    const marks = this.captured(requested)
     const valid = validatePlan(nodes)
     return this.transaction(() => {
       // Read revision metadata only: an oversized old plan must remain replaceable
@@ -417,7 +450,8 @@ export class Store {
     })
   }
   /** Validate and save the reference atomically; later plan edits may invalidate it. */
-  select(session: string, focus?: Focus, marks?: SessionMarkCapture) {
+  select(session: string, focus?: Focus, requested?: SessionMarkCapture) {
+    const marks = this.captured(requested)
     return this.transaction(() => {
       if (focus) {
         if (focus.node_id === undefined) this.action(focus.action_id)
@@ -441,7 +475,8 @@ export class Store {
     return this.append({ ...actor, ...focus, fingerprint, kind: "observation", data })
   }
   /** Capture selection and its contract in the same transaction as the start. */
-  startObservation(actor: Actor, data: Record<string, unknown>, marks?: SessionMarkCapture): LedgerRecord {
+  startObservation(actor: Actor, data: Record<string, unknown>, requested?: SessionMarkCapture): LedgerRecord {
+    const marks = this.captured(requested, actor)
     return this.transaction(() => {
       const saved = this.selected(actor.session_id)
       // Rule 3.3: decided here, in the start's own write transaction, before any scope-dependent step. A blocked selection is not
@@ -502,7 +537,8 @@ export class Store {
    * equal inputs, and elapsed time never disambiguate a reused host call key.
    * The transaction also prevents two writers from claiming the same start.
    */
-  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true, marks?: FinishMarkCapture): LedgerRecord | undefined {
+  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true, requested?: FinishMarkCapture): LedgerRecord | undefined {
+    const marks = this.captured(requested)
     return this.transaction(() => {
       const key = String(data.correlation_key)
       this.admitObservationBasis(key,actor.session_id)
@@ -575,9 +611,9 @@ export class Store {
       try { observer.invalidate() } catch { /* An observer failure never reaches the write. */ }
     }
   }
-  record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }, marks?: RecordMarkCapture): LedgerRecord {
+  record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }, requested?: RecordMarkCapture): LedgerRecord {
     requireDormantWriter(input)
-    return this.recordOrdinary(actor,focus,input,undefined,undefined,marks)
+    return this.recordOrdinary(actor,focus,input,undefined,undefined,this.captured(requested, actor))
   }
   /** Ordinary validation of a record whose saved selection was not applied: exactly the unscoped check, plus the fixed cause and remedy. */
   private validatedUnscopedObservation(actor:Actor,id:string):LedgerRecord {

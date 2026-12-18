@@ -8,6 +8,7 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-18
 
+- Extended the [testing guide](/docs/user-docs/testing.md) entry for the isolated ADR-014 F3a capture plumbing to the collaboration writers (rule 3.5) over the Store's shared rollback containment, with the rule 3.5 system-actor exclusion, and added the two session-mark modules to the reload test's copied module list. Still default off with no production caller, so no user guide changed.
 - Added the real-Store proof of the isolated ADR-014 F3a capture plumbing to the [testing guide](/docs/user-docs/testing.md). The plumbing is default off, supplies no production argument and changes no documented behavior, so no user guide changed.
 
 - Changed the [manual backup verifier](/docs/user-docs/manual-backup-restore.md#2-restore-and-verify-on-separate-copies) to compare the private `session_fingerprint_key` and `session_lifetime_mark` tables but print only `TABLE <name> <count> private`, and to forbid an earlier saved verifier on a Store that has either table. Neither table exists in this revision. Updated the [testing guide](/docs/user-docs/testing.md) for the synthetic non-disclosure tests.
