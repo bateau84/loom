@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { test, expect, beforeAll, afterAll } from "bun:test"
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -237,4 +237,183 @@ test("manual copy refuses overwrites and invalid sources; SQL verification detec
     expect(python(verifyScript, [filename, filename]).exitCode).not.toBe(0)
     expect(files(source)).toEqual(original)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+// ---------------------------------------------------------------------------
+// Private Session-attribution tables: the raw-row verifier must compare them
+// but never print a row, key, fingerprint or session value.
+//
+// Everything here is synthetic and test-owned. The production Store does NOT
+// create these tables in this revision; the tests add them to disposable
+// copies so the published verifier is proven before any such table can exist.
+// Suppression must be by table name, not by column type or an encoding error.
+// ---------------------------------------------------------------------------
+type Shape = "blob" | "printable" | "uppercase-name"
+type Side = "A" | "B"
+const shapes: Shape[] = ["blob", "printable", "uppercase-name"]
+const tableNames = (shape: Shape) => shape === "uppercase-name"
+  ? { key: "SESSION_FINGERPRINT_KEY", mark: "SESSION_LIFETIME_MARK" }
+  : { key: "session_fingerprint_key", mark: "session_lifetime_mark" }
+const CONTROL_SENTINEL = "CONTROLSENT-visible"
+
+// Distinct, recognisable secrets per side so a leak of either copy is detected.
+function secretsFor(shape: Shape, side: Side) {
+  const text = shape === "printable"
+  const key = text ? `keysent-${side}-`.padEnd(64, "0") : Buffer.concat([Buffer.from(`KEYSENT-${side}-`), Buffer.alloc(22, 0xa7)])
+  const keyID = text ? `kidsent-${side}` : Buffer.from(`KID-${side}-xx`)
+  const fingerprints = [1, 2].map(n => text ? `fpsent-${side}-${n}` : Buffer.from(`FPSENT-${side}-${n}`))
+  const sessionID = `ses_SESSSENT_${side}`
+  return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID] as (string | Buffer)[] }
+}
+// Every plausible encoding of every secret of both sides, in any output channel.
+function needles(shape: Shape) {
+  return (["A", "B"] as Side[]).flatMap(side => secretsFor(shape, side).all).flatMap(value => {
+    const bytes = Buffer.from(value)
+    return [bytes.toString("latin1"), bytes.toString("hex"), bytes.toString("hex").toUpperCase(), bytes.toString("base64"),
+      Array.from(bytes).join(", "), Array.from(bytes).join(",")]
+  })
+}
+function leaked(shape: Shape, ...channels: string[]) {
+  return channels.flatMap(text => needles(shape).filter(needle => text.includes(needle)))
+}
+
+function addPrivateTables(filename: string, shape: Shape, options: { side?: Side; rows?: boolean } = {}) {
+  const side = options.side ?? "A", names = tableNames(shape), secret = secretsFor(shape, side)
+  const db = new Database(filename)
+  try {
+    db.exec(shape === "printable"
+      ? `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key TEXT NOT NULL, key_id TEXT NOT NULL);
+         CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp TEXT NOT NULL, key_id TEXT NOT NULL, kind TEXT NOT NULL)`
+      : `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key BLOB NOT NULL CHECK (length(key) = 32), key_id BLOB NOT NULL CHECK (length(key_id) = 8));
+         CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp BLOB NOT NULL, key_id BLOB NOT NULL, kind TEXT NOT NULL)`)
+    // A control table proves other tables still print rows and the detector can see text.
+    db.exec(`CREATE TABLE loom_synthetic_control(id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+      INSERT INTO loom_synthetic_control VALUES (1, '${CONTROL_SENTINEL}')`)
+    if (options.rows !== false) {
+      db.query(`INSERT INTO ${names.key} VALUES (1, ?, ?)`).run(secret.key, secret.keyID)
+      const mark = db.query(`INSERT INTO ${names.mark} VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      mark.run("ledger", "1", "author", secret.sessionID, secret.fingerprints[0], secret.keyID, "direct")
+      mark.run("ledger", "2", "reported-child", null, secret.fingerprints[1], secret.keyID, "copied")
+    }
+  } finally { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close() }
+}
+
+let baseRoot: string
+beforeAll(() => { baseRoot = mkdtempSync(join(tmpdir(), "ALP02-private-base-")); mkdirSync(join(baseRoot, "base")); seed(join(baseRoot, "base", "ledger.sqlite")) })
+afterAll(() => rmSync(baseRoot, { recursive: true, force: true }))
+
+// Copy the seeded Store, add synthetic private tables, then run the published copy
+// block through backup, restored, reference and check exactly as the procedure does.
+function stage(name: string, shape: Shape | undefined, options: { rows?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), `ALP02-private-${name}-`)), source = join(root, "source")
+  mkdirSync(source)
+  copyFileSync(join(baseRoot, "base", "ledger.sqlite"), join(source, "ledger.sqlite"))
+  if (shape) addPrivateTables(join(source, "ledger.sqlite"), shape, options)
+  else {
+    const db = new Database(join(source, "ledger.sqlite"))
+    try { db.exec(`CREATE TABLE loom_synthetic_control(id INTEGER PRIMARY KEY, note TEXT NOT NULL); INSERT INTO loom_synthetic_control VALUES (1, '${CONTROL_SENTINEL}')`) }
+    finally { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close() }
+  }
+  const [backup, restored, reference, check] = ["backup", "restored", "reference", "check"].map(part => join(root, part))
+  success(python(copyScript, [join(source, "ledger.sqlite"), backup]))
+  success(python(copyScript, [join(backup, "ledger.sqlite"), restored]))
+  success(python(copyScript, [join(backup, "ledger.sqlite"), reference]))
+  success(python(copyScript, [join(restored, "ledger.sqlite"), check]))
+  const verify = () => python(verifyScript, [join(reference, "ledger.sqlite"), join(check, "ledger.sqlite")])
+  const edit = (change: (db: Database) => void) => {
+    const db = new Database(join(check, "ledger.sqlite"))
+    try { change(db) } finally { db.close() }
+  }
+  return { root, verify, edit, files: { source: files(source), backup: files(backup) } , dirs: { source, backup, restored } }
+}
+
+test("legacy Store without private tables verifies exactly as before and shows no private lines", () => {
+  const run = stage("absent", undefined)
+  try {
+    const out = success(run.verify()), lines = out.split("\n")
+    expect(lines).toContain("TABLE ledger 20")
+    expect(lines.some(line => line.startsWith("ROW ledger "))).toBe(true)
+    expect(lines.filter(line => / private$/.test(line) || /session_(fingerprint_key|lifetime_mark)/i.test(line))).toEqual([])
+    expect(lines).toContain(`ROW loom_synthetic_control {"id": 1, "note": "${CONTROL_SENTINEL}"}`)
+    expect(out).toContain("PASS: identical SQL state and intact SQLite")
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+})
+
+for (const shape of shapes) {
+  test(`private tables with equal ${shape} content print only counts, never rows or values`, () => {
+    const run = stage(`equal-${shape}`, shape), names = tableNames(shape)
+    try {
+      const result = run.verify(), out = success(result), lines = out.split("\n")
+      expect(lines).toContain(`TABLE ${names.key} 1 private`)
+      expect(lines).toContain(`TABLE ${names.mark} 2 private`)
+      expect(lines.filter(line => line.startsWith("ROW ") && line.toLowerCase().startsWith("row session_"))).toEqual([])
+      expect(leaked(shape, result.stdout.toString(), result.stderr.toString())).toEqual([])
+      // Control: other tables still print rows and a sentinel in text is visible to the detector.
+      expect(lines).toContain(`ROW loom_synthetic_control {"id": 1, "note": "${CONTROL_SENTINEL}"}`)
+      expect(lines.some(line => line.startsWith("ROW ledger "))).toBe(true)
+      expect(out).toContain("PASS: identical SQL state and intact SQLite")
+    } finally { rmSync(run.root, { recursive: true, force: true }) }
+  })
+}
+
+test("empty private tables are named and counted as private, not silently passed", () => {
+  const run = stage("empty", "blob", { rows: false })
+  try {
+    const result = run.verify(), lines = success(result).split("\n")
+    expect(lines).toContain("TABLE session_fingerprint_key 0 private")
+    expect(lines).toContain("TABLE session_lifetime_mark 0 private")
+    expect(lines.filter(line => line.startsWith("ROW ") && line.startsWith("ROW session_"))).toEqual([])
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+})
+
+const mismatches: { name: string; message: string; change: (db: Database, names: ReturnType<typeof tableNames>) => void }[] = [
+  { name: "key value differs", message: "SQL content differs in session_fingerprint_key",
+    change: (db, n) => db.query(`UPDATE ${n.key} SET key=?`).run(secretsFor("blob", "B").key as Buffer) },
+  { name: "key identifier differs", message: "SQL content differs in session_fingerprint_key",
+    change: (db, n) => db.query(`UPDATE ${n.key} SET key_id=?`).run(secretsFor("blob", "B").keyID as Buffer) },
+  { name: "mark fingerprint differs", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.query(`UPDATE ${n.mark} SET fp=? WHERE subject_id='2'`).run(secretsFor("blob", "B").fingerprints[1] as Buffer) },
+  { name: "mark session differs", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.query(`UPDATE ${n.mark} SET session_id=? WHERE subject_id='1'`).run(secretsFor("blob", "B").sessionID) },
+  { name: "mark row missing", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.exec(`DELETE FROM ${n.mark} WHERE subject_id='2'`) },
+  { name: "mark row added", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.query(`INSERT INTO ${n.mark} VALUES ('plan','x','selection',?,?,?,'direct')`)
+      .run(secretsFor("blob", "B").sessionID, secretsFor("blob", "B").fingerprints[0] as Buffer, secretsFor("blob", "B").keyID as Buffer) },
+  { name: "key table emptied", message: "SQL content differs in session_fingerprint_key",
+    change: (db, n) => db.exec(`DELETE FROM ${n.key}`) },
+  { name: "private table dropped from one copy", message: "Schema differs",
+    change: (db, n) => db.exec(`DROP TABLE ${n.mark}`) },
+  { name: "private table schema altered", message: "Schema differs",
+    change: (db, n) => db.exec(`CREATE INDEX synthetic_private_index ON ${n.mark}(session_id)`) },
+  { name: "private row violates its constraint", message: "Integrity check failed",
+    change: (db, n) => { db.exec("PRAGMA ignore_check_constraints=ON"); db.query(`UPDATE ${n.key} SET key=?`).run(Buffer.from("SHORT")) } },
+]
+for (const mismatch of mismatches) test(`private table mismatch is rejected without disclosure: ${mismatch.name}`, () => {
+  const run = stage("mismatch", "blob")
+  try {
+    run.edit(db => mismatch.change(db, tableNames("blob")))
+    const result = run.verify(), stdout = result.stdout.toString(), stderr = result.stderr.toString()
+    expect(result.exitCode).not.toBe(0)
+    expect(stderr).toContain(mismatch.message)
+    expect(stdout).not.toContain("PASS")
+    expect(stdout.split("\n").filter(line => line.toLowerCase().startsWith("row session_"))).toEqual([])
+    expect(leaked("blob", stdout, stderr)).toEqual([])
+    // Python must fail through the verifier's own message, not an unhandled traceback.
+    expect(stderr).not.toContain("Traceback")
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+})
+
+test("verification of private tables leaves source and backup file sets unchanged", () => {
+  const run = stage("preserve", "blob")
+  try {
+    success(run.verify())
+    expect(files(run.dirs.source)).toEqual(run.files.source)
+    expect(files(run.dirs.backup)).toEqual(run.files.backup)
+  } finally { rmSync(run.root, { recursive: true, force: true }) }
+})
+
+test("manual names the private tables and forbids a pre-change verifier", () => {
+  for (const name of ["session_fingerprint_key", "session_lifetime_mark"]) expect(manual).toContain(name)
+  expect(manual).toMatch(/verifier saved before this change\*{0,2} must not be used/i)
 })

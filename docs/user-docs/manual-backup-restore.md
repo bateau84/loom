@@ -3,7 +3,7 @@ type: Playbook
 title: "Manual stopped-writers backup and restore"
 description: "Describes manual stopped-writer backup and restore of Loom state."
 tags: [loom, backup, recovery]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 # Manual stopped-writers backup and restore
@@ -152,6 +152,22 @@ row**, including record qualifications, fingerprints, sequence order, selections
 historical Action definitions and delivery bookkeeping. It emits a full audit
 for human inspection, not an empty-database boot check.
 
+**Private tables.** The tables `session_fingerprint_key` and
+`session_lifetime_mark` hold private Session-attribution material. This Loom
+revision does not create them; the verifier handles them in advance so that
+privacy never depends on a table happening to be empty. When either table is
+present, the verifier still checks its schema and integrity and compares every
+row between the two copies. It prints only `TABLE <name> <count> private`, never
+a row, key, fingerprint or Session value, and a mismatch names the table without
+content. The match is by table name, not by column type, so printable values are
+suppressed too. Stores without these tables verify and print exactly as before.
+
+**A verifier saved before this change must not be used on a Store that has
+either table, whatever it prints.** The earlier block prints every row of every
+table and shows nothing private only by accident, when those tables are empty.
+Preserve the stopped copies and use the current block. Check counts, not
+contents, for private tables; keep the backup and every audit file private.
+
 <!-- backup-verify: executed verbatim by the native regression -->
 ```python
 from contextlib import ExitStack, closing
@@ -164,6 +180,11 @@ import sys
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+# Private tables are verified like every other table, but only their names and
+# row counts are ever printed. Matching is by table name (SQLite names are
+# case-insensitive), never by column type or by a serialization failure.
+PRIVATE_TABLES = frozenset({"session_fingerprint_key", "session_lifetime_mark"})
 
 require(len(sys.argv) == 3, "usage: verify-ledger.py REFERENCE_DB CHECK_DB")
 paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
@@ -202,12 +223,18 @@ with ExitStack() as stack:
         quoted = '"' + table.replace('"', '""') + '"'
         cursors = [db.execute("SELECT * FROM " + quoted + " ORDER BY rowid") for db in databases]
         columns = [column[0] for column in cursors[0].description]
+        private = table.casefold() in PRIVATE_TABLES
         count = 0
         for original, restored in zip_longest(*cursors):
+            # The message names the table only, never a row, key or value.
             require(original == restored, "SQL content differs in " + table)
             count += 1
-            print("ROW", table, json.dumps(dict(zip(columns, restored)), ensure_ascii=False))
-        print("TABLE", table, count)
+            if not private:
+                print("ROW", table, json.dumps(dict(zip(columns, restored)), ensure_ascii=False))
+        if private:
+            print("TABLE", table, count, "private")
+        else:
+            print("TABLE", table, count)
     print("PASS: identical SQL state and intact SQLite; inspect meaningful records below the file-copy level")
 ```
 
@@ -266,8 +293,12 @@ The test executes both Python blocks above against its own real Store fixtures
 under the host temporary directory (`TMPDIR` if set), with `ALP02-*` names. It
 checks a clean close and stopped-process residual WAL, preserved originals,
 meaningful restored records/relationships, and refusal to overwrite existing
-destinations. It is not evidence from a production Store, an online-backup claim,
-native-host continuity proof or overall alpha acceptance.
+destinations. It also adds **synthetic** private tables to disposable copies
+(absent, empty, non-empty with binary or printable values, upper-case names,
+and several mismatches) and checks that the audit and every error contain
+counts only. The production Store does not create those tables. The test is not
+evidence from a production Store, an online-backup claim, native-host continuity
+proof or overall alpha acceptance.
 
 Observed qualification from base `a5e27a13f93947891ceeba15dd75e58c7ab2ee7c`
 (`loom-plugin` `2.0.0-alpha.1`): Bun 1.4.3 / SQLite 3.53.4 and Python 3.12.3 /
