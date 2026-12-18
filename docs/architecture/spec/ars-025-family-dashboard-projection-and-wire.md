@@ -156,16 +156,23 @@ reads the chain again from the first page and refocuses link 2.
   - A note's `created_at` is `new Date(time.created).toISOString()` of the
     native value.
   - `null` means "not comparable", never "unknown because hidden".
-- **Store reads (owner side).** Each owner answer takes its outermost Loom
-  Store read through the Store's owner read
-  ([ADR-016](../decisions/adr-016-owner-read-transaction-containment.md)).
-  The owner read refuses, with no statement, a connection that is already
-  in a transaction or cannot say. It releases a value only after a confirmed
-  end. It hands an unconfirmed end to the Store's containment. A refusal or
-  a failed end is the owner's failed Store read: on the Timeline the failed
-  L_f of section 4.1, and on statistics the unavailable answer of section 7.
-  A Timeline answer for a viewed Session that is not admitted reads nothing
-  from the Store. No wire body changes.
+- **Store reads (owner side).** Each owner answer takes every outermost Loom
+  Store read through the owned read of
+  [ADR-016](../decisions/adr-016-owner-read-transaction-containment.md):
+  `Store.ownerRead`, or the roots bridge's `decide` for registry decisions
+  and the entry answer of section 4.4.
+  - The owned read refuses, with no statement, a connection that is already
+    in a transaction or cannot say.
+  - It releases a value only after its own exactly named savepoint was
+    released and the connection reports no transaction.
+  - It hands an unconfirmed end to the Store's containment.
+  - A refusal or a failed end is the owner's failed Store read: on the
+    Timeline the failed L_f of section 4.1, on the entry route and
+    statistics the unavailable answer of sections 4.4 and 7.
+  - A dropped answer writes no continuation.
+  - A Timeline answer for a viewed Session that is not admitted reads
+    nothing from the Store.
+  - No wire body changes.
 - **Tracking presentation** (`tracking`). The owner decides it once per
   instance, when the reader binding settles (ADR-014 section 1, "Decided
   once"). It never varies by Session, call, error or link count (DS-004
