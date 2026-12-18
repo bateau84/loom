@@ -1,5 +1,15 @@
 # Automatic AOS learning — behavioral requirements
 
+## Where do I find child Sessions and what counts toward the parent?
+
+Follow the [parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+Two calls to one child remain two calls, but its work counts once in
+[family statistics (BR-012)](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md).
+Family alone cannot identify a call. These are accepted targets under
+[progressive navigation (QS-006)](../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
+Family D (`caeaf386-af94-4036-bb21-aa24f9c8f7dc`) authorizes investigation
+only, not deployment, new retention or weaker coverage.
+
 **Status:** Draft requirements authored against the user-accepted architecture in [PR #233](https://github.com/bateau84/loom/pull/233), for independent requirements assessment. No requirements are claimed implemented. The concept's independent architecture GO does not constitute implementation or requirements acceptance.
 
 **Later authority:** The accepted [native evidence specification](../../architecture/spec/ars-001-learning-native-evidence-spec.md) records acceptance of the original BR/QS/OC baseline; earlier proposed labels remain historical. The operator's 2026-11-26 #227 assignment adds BR-010 and QS-006 for shared layered engineering history. These are accepted product targets, not a claim that every layer or original-source boundary is implemented. See the [bounded architecture and delivery mapping](../../architecture/design/ard-008-learning-engineering-history.md).

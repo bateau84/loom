@@ -11,3 +11,4 @@
 - [BR-009 — Present controlled system-improvement recommendations](br-009-present-controlled-system-improvements.md)
 - [BR-010 — Navigate layered engineering history](br-010-layered-engineering-history.md), including [which Session titles the local site may show](br-010-layered-engineering-history.md#session-titles).
 - [BR-011 — Start one local history website](br-011-local-history-startup.md), including [OpenCode compatibility across installations](br-011-local-history-startup.md#opencode-compatibility).
+- [BR-012 — Consolidate Session statistics across eligible descendants](br-012-session-statistics-by-scope.md).

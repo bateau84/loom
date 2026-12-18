@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -57,8 +57,45 @@ satisfy a bounded subset only when the remaining owner dependencies are named.
 
 On the read-only localhost [website](br-011-local-history-startup.md), let the
 operator choose a participating local OpenCode project and find current or
-past Sessions without record IDs, including archived, child and unplanned
-Sessions. From a Session, show the operator what the work aimed to
+past Sessions without record IDs. The project’s Session list shows only
+independently admitted Sessions established as top-level, including archived
+and unplanned Sessions that meet that rule. A fork is not a child of the
+Session it was forked from; list it independently if it qualifies as
+top-level. A missing or unreadable parent is not evidence that a Session is
+top-level.
+
+An eligible native child is discoverable through its immediate parent’s
+Timeline, never a header list, project-list row or shortcut from a more distant
+ancestor. This applies again on each child’s page. Use OpenCode’s established
+creation-time family relationship, not a fork, matching title, Action,
+nearby event or inferred assignment. Preserve the existing B1 rule: the
+relationship must be established and both journals must independently be
+eligible under the applicable read. An empty but eligible journal remains
+browsable; the existing journal eligibility ceiling still applies. An eligible
+link does not depend on whether its target contributes to a statistics
+subtotal. Discovery through a branch can stop at a missing, out-of-scope or
+otherwise ineligible ancestor; neither promote its descendants nor bridge
+around it or disclose the gap’s protected details. Where browsing is bounded
+or unavailable, do not present an unestablished list as exhaustive or claim
+that there are no children. Preserve separately admitted reads; changing this
+navigation does not change capture, retention or source admission.
+
+**Dispatch in the Timeline.** Show each evidenced dispatch among the caller's
+other tool calls at its evidenced call time. Preserve uncertain order; a
+finish time alone dates only the finish. Matching tool entries, receipts and
+later outcomes do not add calls. Repeated calls to one Session remain
+distinct, including failed attempts. Only a proven, permitted call-to-child
+association satisfying B1 can make that call a link to the child. Otherwise
+leave it unbound. Reuse does not change the creation parent. Keep child
+journals separate from the caller's events.
+
+**Specification choice:** For each eligible immediate child without such a
+link, provide one family-only link within the Timeline. Place it by proven
+creation time as creation, otherwise mark its placement unknown apart from
+dated events. Never infer dispatch or target from title, agent, nearby call,
+first activity or last update. This applies after restart as well as live.
+
+From a Session, show the operator what the work aimed to
 accomplish, any associated Plans and tasks, what was assigned and to whom,
 and how work was carried out: who acted, the tools, calls and methods they
 used, decisions, failed attempts, corrections and verification. Make eligible
@@ -160,6 +197,28 @@ eligible Timeline remains usable. Where an applicable source decision
 independently identifies a value as a restricted copy, verify that reusing
 the value in a Plan or Action does not make it readable.
 
+Compare current and retained Timelines with permitted history: two calls to
+one child separated by another tool, a failed call, an unbound call and a
+family-only child with unknown creation time. Check order across pages and
+return to the exact invoking entry. With more than 50 eligible children,
+check every page for menu or header links and silent cutoff. A qualified
+bounded view cannot prove full discovery or an exact call binding.
+
+Verify family browsing separately from exact assignment evidence. From the
+project list, open an eligible top-level Session, follow two immediate-child
+links in succession, then return through the named controls and with browser
+Back. Each return restores the invoking context and visible keyboard focus;
+if a fresh read no longer offers the link, focus a visible surviving control
+in that context rather than redisplaying the link. Check that an eligible
+archived root and an eligible fork are independently reachable, and that a
+child does not appear in the project list. In controlled cases, make one child
+empty but eligible, another browsable but uncounted, and another ineligible
+under the journal ceiling with a descendant of its own. The first two remain
+browsable; the last branch is not bridged or promoted. Check the same
+no-bridge rule for missing and cross-scope parents. Inspect visible and
+serialized results for protected hints, including through coverage and
+continuations. A family link does not satisfy the exact assignment check.
+
 In the ordinary installed browser and on the shared permitted read, follow a
 genuine operator-selected past Session produced through normal OpenCode work
 before the serving instance started (or ended in a previous process; a fresh
@@ -235,6 +294,13 @@ by the site.
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator feedback after testing `168b104d` (2026-12-18, Action
+  `e3d57090-6332-4e77-9edf-b81ef452a3a5`): children belong in the parent
+  Timeline, not the menu or header; dispatch belongs among tool calls.
+  This refines the 2026-12-17 parent-only direction and preserves
+  [B1 family eligibility](../../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md#family-links-b1)
+  (`6f9cb905-1ac4-4529-8bc1-7b56a01acc9a`).
 
 - Operator's 2026-12-17 choice to release exact current OpenCode titles to the
   existing unpaired loopback audience (“Titles B”), recorded by General on
