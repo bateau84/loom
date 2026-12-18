@@ -8,6 +8,17 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `24d63d34`, concern `927e6628`, at `3a61d56`.
+  - Section 14.4 sorts capture outcomes into four classes:
+    - optional misses, which leave the Store writable and write the record unbound;
+    - the existing hook stop on an aborted lifetime;
+    - retirement through a latched bridge, after which no write succeeds;
+    - defensive mappings that one observation cannot reach: `issueAnswer`'s `unavailable` and `aborted`, and a foreign transaction.
+  - C2 tests each class with its own oracle, and C8 covers retirement.
+  - Section 14.5 separates eligibility for the reported-child lookup, checked before the child read, from the final pairing, which comes after it. C5 and C7 cover the eligible-but-unpaired and ineligible cases, with exact read counts.
+  - No access, read or retry is added.
+
+  For concern `8481cbc5`, [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) F3a hold 1 now promises no new refusal and no downgrade support. The frozen `3f08da9` and `c9ffcfa` writers refuse a reopen because of the existing version rule (v2 since `e1c6a66`), identically with and without the objects. Main `5d84e8b` is the version-compatible earlier writer, and its reopen-and-write proof is owed, with a no-opt-in control. ADR-014 also updates its "Reconsider" trigger and the F3a row (holds 2 and 3 have named coverage per `24d63d34`). The ARS-024 gate table is updated. F5 stays **Blocked**. Documentation only.
 - Specified the capture side of ADR-014 slice F5 in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14, from architect result `66bf027f` on `7411801` and `79d6c05`.
   - There is one registry and one roots-source bridge per plugin lifetime. The routes and capture share them whatever the tracking state; with tracking off, capture makes no registry call.
   - One placement snapshot per capture gives both the direct mark and the issued read. An observation is issued at most once.
