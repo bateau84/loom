@@ -8,7 +8,8 @@ import {
   type Evidence, type IssueOutcome, type MarksProbe, type MarksSince, type Observation, type Reference, type SessionRegistry,
 } from "../src/session-registry.js"
 import {
-  classifyFresh, classifyUnderReference, classifyWitnessRow, decideControl, releaseControl, sameSessionLink, windowOf,
+  classifyFresh as classifyPrepared, classifyUnderReference, classifyWitnessRow, decideControl as decidePrepared, prepareSession, releaseControl,
+  sameSessionLink as linkPrepared, windowOf as windowPrepared,
   type ControlRecord, type ControlWithheld, type Item, type Position, type WitnessRow,
 } from "../src/session-window.js"
 
@@ -80,8 +81,14 @@ function world() {
   return { reg, abort, marks, iss, take, issueWith, handle, ref, setHw: (v: number) => { hw = v } }
 }
 
-const o2 = (reference: Reference, marks: readonly unknown[], item: Item) => classifyUnderReference(reference, windowOf(reference, marks), item)
-const o3 = (reference: Reference, marks: readonly unknown[], row: WitnessRow) => classifyWitnessRow(reference, windowOf(reference, marks), row)
+// Each wrapper prepares one snapshot per call (so a vector reads as one answer); the bulk tests below use the prepared API directly.
+const windowOf = (reference: Reference, marks: readonly unknown[]) => windowPrepared(prepareSession(reference, null, marks))
+const classifyFresh = (reference: Reference, cur: Evidence, marks: readonly unknown[], item: Item) => classifyPrepared(prepareSession(reference, cur, marks), item)
+const sameSessionLink = (reference: Reference, cur: Evidence, marks: readonly unknown[], item: Item) => linkPrepared(prepareSession(reference, cur, marks), item)
+const decideControl = (input: { issued: IssueOutcome; reference: Reference | undefined; cur: Evidence; marks: readonly unknown[]; record: ControlRecord }) =>
+  decidePrepared({ issued: input.issued, snapshot: input.reference === undefined ? undefined : prepareSession(input.reference, input.cur, input.marks), record: input.record })
+const o2 = (reference: Reference, marks: readonly unknown[], item: Item) => classifyUnderReference(prepareSession(reference, null, marks), item)
+const o3 = (reference: Reference, marks: readonly unknown[], row: WitnessRow) => classifyWitnessRow(prepareSession(reference, null, marks), row)
 const row = (seq: number, binding: WitnessRow["binding"], extra: Partial<WitnessRow> = {}): WitnessRow => ({ eligible: true, position: at(seq), binding, ...extra })
 const windowBounds = (reference: Reference, marks: readonly unknown[]) => {
   const w = windowOf(reference, marks)
@@ -271,7 +278,7 @@ describe("windowOf: W(G) (ARS-024 section 7.1)", () => {
     expect(windowOf(r, marks)).toEqual({ kind: "unestablished" })
     expect(o2(r, marks, item(7, marks[0]!))).toEqual({ verdict: "excluded", why: "no-window" })
     expect(o3(r, marks, row(6, { id: ID, g: 0 }))).toEqual({ verdict: "excluded", why: "no-window" })
-    const items = { equal: item(7, marks[0]!), unequal: item(2, marks[2]!), unmarked: item(2, null) }
+    const items = { equal: item(7, marks[0]!), unequal: item(2, marks[2]!), unmarked: item(3, null) }
     expect(Object.fromEntries(Object.entries(items).map(([k, i]) => [k, classifyFresh(r, A, marks, i)]))).toEqual({ equal: "unestablished", unequal: "different", unmarked: "unestablished" })
     expect(Object.fromEntries(Object.entries(items).map(([k, i]) => [k, sameSessionLink(r, A, marks, i)]))).toEqual({ equal: "link", unequal: "withheld", unmarked: "link" })
   })
@@ -406,21 +413,20 @@ describe("controls and links (section 9 rules 1 and 2)", () => {
   })
 
   test("V23 without support the decision is computed from the inputs and withheld; the same inputs with support are released", () => {
-    const marks = [direct()]
     const cases: [string, ControlRecord, readonly unknown[], Evidence, ControlWithheld][] = [
-      ["ineligible", record(12, direct(), { eligible: false }), marks, Q, "record-ineligible"],
-      ["K off", record(), marks, null, "no-current-fingerprint"],
-      ["no mark at r", record(13, null), marks, Q, "no-direct-author-mark"],
-      ["not a ledger record", { eligible: true, position: { kind: "hw", hw: 12 }, authorMark: direct() }, marks, Q, "not-a-ledger-record"],
+      ["ineligible", record(12, direct(), { eligible: false }), [direct()], Q, "record-ineligible"],
+      ["K off: t is issued with no fingerprint, and so is the decision", record(), [direct()], null, "no-current-fingerprint"],
+      ["no mark at r, and M(t) holds none at its seq", record(13, null), [direct()], Q, "no-direct-author-mark"],
+      ["a Plan-position record carrying its own Plan row", { eligible: true, position: { kind: "hw", hw: 12 }, authorMark: planMark(Q, 12, T) }, [author(Q, 5, "explicit", T)], Q, "not-a-ledger-record"],
     ]
-    for (const [name, rec, m, cur, reason] of cases) {
+    for (const [name, rec, marks, cur, reason] of cases) {
       const w = world()
-      const { issued, reference } = admit(w)
-      expect({ name, decision: decideControl({ issued, reference, cur, marks: m, record: rec }) }).toEqual({ name, decision: { kind: "withheld", reason } })
+      const { issued, reference } = admit(w, cur)
+      expect({ name, decision: decideControl({ issued, reference, cur, marks, record: rec }) }).toEqual({ name, decision: { kind: "withheld", reason } })
     }
     const w = world()
     const { issued, reference } = admit(w)
-    expect(decideControl({ issued, reference, cur: Q, marks, record: record() }).kind).toBe("decided")
+    expect(decideControl({ issued, reference, cur: Q, marks: [direct()], record: record() }).kind).toBe("decided")
   })
 
   test("per role, original versus copied: only a direct `author` row naming t supports a control; a copied author, ref, selection, Plan or another Session's row never does", () => {
@@ -428,7 +434,6 @@ describe("controls and links (section 9 rules 1 and 2)", () => {
       ["copied author", { ...direct(), kind: "copied" }],
       ["ref:question_id", { ...direct(), role: "ref:question_id", kind: "copied", basis: null }],
       ["selection", { ...direct(), role: "selection", kind: "copied", basis: null }],
-      ["Plan subject", planMark(Q, 12, T)],
       ["another Session's author mark", author(ev("Q", 300, K1, "ses_x"), 12, "explicit", "ses_x")],
     ]
     for (const [name, mark] of unsupported) {
@@ -458,7 +463,7 @@ describe("controls and links (section 9 rules 1 and 2)", () => {
     const reference = w.reg.resolve((t3 as { handle: string }).handle)
     expect(decideControl({ issued: t3, reference, cur: Q, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
     const stale: IssueOutcome = { kind: "stale", transition: "T7" }
-    expect(decideControl({ issued: stale, reference: undefined, cur: Q, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+    expect(decideControl({ issued: stale, reference: undefined, cur: null, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
   })
 
   test("V42 a stale observation (T6) of a target that was replaced and replaced back withholds the control", () => {
@@ -539,6 +544,23 @@ describe("controls and links (section 9 rules 1 and 2)", () => {
       .toEqual({ kind: "withheld", reason: "not-a-ledger-record" })
   })
 
+  test("a mark row that belongs to another record is rejected even with an EQUAL fingerprint (Q@14 offered for the record at 12, a Plan row for a ledger record, a ledger row for a Plan position)", () => {
+    const marks = [direct(12), direct(14)]
+    const w = world()
+    const { issued, reference } = admit(w)
+    const throwsOther = (rec: ControlRecord) => expect(() => decideControl({ issued, reference, cur: Q, marks, record: rec })).toThrow(/belongs to another record/)
+    throwsOther(record(12, direct(14))) // equal fingerprint, the row at seq 14: it would decide and release before this check
+    throwsOther(record(12, planMark(Q, 12, T)))
+    throwsOther(record(12, { ...direct(12), subject: "plan" }))
+    throwsOther({ eligible: true, position: { kind: "hw", hw: 12 }, authorMark: direct(12) })
+    throwsOther({ eligible: true, position: { kind: "none" }, authorMark: direct(12) })
+    expect(() => decideControl({ issued, reference, cur: Q, marks, record: record(12, "not a row") })).toThrow(/not a stored row/)
+    // the same record with its own row is decided, so the rejection is about the row's subject and nothing else
+    expect(decideControl({ issued, reference, cur: Q, marks, record: record(12, direct(12)) }).kind).toBe("decided")
+    // and it is checked before any outcome of `issue` is read, so a stale answer cannot hide a caller bug
+    expect(() => decideControl({ issued: { kind: "stale", transition: "T6" }, reference: undefined, cur: Q, marks, record: record(12, direct(14)) })).toThrow(/belongs to another record/)
+  })
+
   test("V26 a same-Session link needs an eligible r whose class against the viewed cur is not different: an earlier lifetime's record with the same ID gets none", () => {
     const w = world()
     const r = w.ref(w.iss(100, A, 0))
@@ -557,14 +579,15 @@ describe("purity and input checks", () => {
     w.iss(100, A, 2, 2)
     const reference = w.reg.resolve(h0)!
     const marks = [author(B, 1), author(A, 3, "explicit")]
-    const snapshot = JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))
+    const before = JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))
     const size = w.reg.size()
-    const window = windowOf(reference, marks)
-    classifyUnderReference(reference, window, tie(A, 3))
-    classifyWitnessRow(reference, window, row(1, { id: ID, g: 0 }))
-    classifyFresh(reference, A, marks, tie(A, 3))
-    sameSessionLink(reference, A, marks, tie(A, 3))
-    expect(JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))).toBe(snapshot)
+    const snapshot = prepareSession(reference, A, marks)
+    windowPrepared(snapshot)
+    classifyUnderReference(snapshot, tie(A, 3))
+    classifyWitnessRow(snapshot, row(1, { id: ID, g: 0 }))
+    classifyPrepared(snapshot, tie(A, 3))
+    linkPrepared(snapshot, tie(A, 3))
+    expect(JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))).toBe(before)
     expect(w.reg.size()).toEqual(size)
     expect(w.reg.resolve(h0)).toEqual(reference)
   })
@@ -585,5 +608,116 @@ describe("purity and input checks", () => {
     const dup = [author(A, 2), author(A, 2)]
     expect(windowOf(r, dup)).toEqual({ kind: "unestablished" })
     expect(windowOf(r, [{ ...author(A, 0) }])).toEqual({ kind: "unestablished" }) // seq below 1
+  })
+})
+
+describe("prepareSession: history is prepared once per answer snapshot", () => {
+  /** N direct marks of one Session, every row behind a read counter. A quadratic prepare shows as reads growing with N squared. */
+  function counted(n: number, evidence: (seq: number) => NonNullable<Evidence>) {
+    const reads = { count: 0 }
+    const rows = Array.from({ length: n }, (_, i) => {
+      const row = author(evidence(i + 1), i + 1)
+      return new Proxy(row, { get(target, key) { reads.count++; return target[key as string] } })
+    })
+    return { rows, reads }
+  }
+  const mixed = (seq: number) => (seq % 97 === 0 ? B : A)
+
+  test("preparing reads each stored row a bounded number of times, whatever the number of rows", () => {
+    const perRow: number[] = []
+    for (const n of [500, 2000]) {
+      const w = world()
+      const r = w.ref(w.iss(100, A, n))
+      const { rows, reads } = counted(n, mixed)
+      prepareSession(r, A, rows)
+      perRow.push(reads.count / n)
+    }
+    expect(perRow[0]!).toBeLessThan(40)
+    expect(perRow[1]!).toBeLessThan(40)
+    expect(Math.abs(perRow[1]! - perRow[0]!)).toBeLessThan(1) // reads per row do not grow with the history
+  })
+
+  test("after preparing, no row is read again: classification, O3, links and controls all run with the rows revoked", () => {
+    const w = world()
+    const { issued, reference } = (() => { const o = w.iss(300, ev("Q", 300, K1, T), 12, 12, T); return { issued: o, reference: w.reg.resolve((o as { handle: string }).handle)! } })()
+    const Qt = ev("Q", 300, K1, T)
+    const rows = [author(Qt, 5, "none", T), author(Qt, 12, "explicit", T), author(Qt, 20, "none", T)]
+    const { proxy, revoke } = Proxy.revocable(rows, {})
+    const snapshot = prepareSession(reference, Qt, proxy)
+    revoke()
+    expect(() => proxy.length).toThrow() // the rows really are gone
+    const eligible = (seq: number): Item => item(seq, rows[[5, 12, 20].indexOf(seq)]!)
+    expect(windowPrepared(snapshot)).toMatchObject({ kind: "window" })
+    expect(classifyUnderReference(snapshot, eligible(5)).verdict).toBe("attributed")
+    expect(classifyWitnessRow(snapshot, row(5, { id: T, g: 0 })).verdict).toBe("attributed")
+    expect(classifyPrepared(snapshot, eligible(12))).toBe("matched")
+    expect(linkPrepared(snapshot, eligible(20))).toBe("link")
+    expect(decidePrepared({ issued, snapshot, record: record(12, rows[1]) })).toMatchObject({ kind: "decided" })
+    expect(() => decidePrepared({ issued, snapshot, record: record(12, direct(20)) })).toThrow(/another record/)
+    expect(() => decidePrepared({ issued, snapshot, record: record(12, null) })).toThrow(/disagrees with the marks/) // M(t) still holds Q@12, from the prepared index
+  })
+
+  function record(seq = 12, authorMark: unknown = null): ControlRecord { return { eligible: true, position: at(seq), authorMark } }
+  const direct = (seq: number): Row => author(ev("Q", 300, K1, T), seq, "explicit", T)
+
+  test("a prepared snapshot is frozen and private: edits to the marks list, a later registry change, and a forged value change nothing", () => {
+    const w = world()
+    const h0 = w.handle(w.iss(100, A, 5))
+    const reference = w.reg.resolve(h0)!
+    const marks: Row[] = [author(A, 3), author(B, 6)]
+    const snapshot = prepareSession(reference, A, marks)
+    const before = [windowPrepared(snapshot), classifyPrepared(snapshot, item(3, marks[0]!)), classifyUnderReference(snapshot, item(7, author(A, 7))), classifyUnderReference(snapshot, item(4, author(A, 4)))]
+    marks.splice(0, marks.length, author(A, 1), author(A, 2)) // the caller reuses its list
+    ;(reference.generations[0]!.fp as Uint8Array)[0]! ^= 0xff // and edits the bytes of the reference it passed
+    w.iss(200, B, 9, 9) // a later answer supersedes the generation
+    expect(Object.isFrozen(snapshot)).toBe(true)
+    expect(Object.isFrozen(windowPrepared(snapshot))).toBe(true)
+    expect([windowPrepared(snapshot), classifyPrepared(snapshot, item(3, author(A, 3))), classifyUnderReference(snapshot, item(7, author(A, 7))), classifyUnderReference(snapshot, item(4, author(A, 4)))]).toEqual(before)
+    expect(before[3]).toEqual({ verdict: "attributed", why: "matched" })
+    expect(() => windowPrepared({ id: ID, g: 0 })).toThrow(/not made by prepareSession/)
+    expect(() => classifyPrepared(Object.freeze({ ...snapshot }), item(3, null))).toThrow(/not made by prepareSession/)
+  })
+
+  test("a duplicate seq is found before the key filter: two rows at one seq under two OTHER keys still make the history unestablished", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 5))
+    const K3 = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 255)
+    const marks = [author(ev("X", 100, K2), 7), author(ev("Y", 100, K3), 7), author(A, 2)]
+    const snapshot = prepareSession(r, A, marks)
+    expect(windowPrepared(snapshot)).toEqual({ kind: "unestablished" })
+    expect(classifyPrepared(snapshot, item(2, marks[2]!))).toBe("unestablished")
+    expect(classifyUnderReference(snapshot, item(2, marks[2]!))).toEqual({ verdict: "excluded", why: "no-window" })
+  })
+
+  test("a control's current-handle release check is unchanged: decided on the issued generation, withheld by the guard once another answer supersedes it", () => {
+    const w = world()
+    const Qt = ev("Q", 300, K1, T)
+    const issued = w.iss(300, Qt, 12, 12, T)
+    const snapshot = prepareSession(w.reg.resolve((issued as { handle: string }).handle)!, Qt, [direct(12)])
+    const decision = decidePrepared({ issued, snapshot, record: record(12, direct(12)) })
+    expect(releaseControl(decision, (h) => w.reg.current(h))).toBe("released")
+    w.iss(400, ev("R", 400, K1, T), 14, 14, T)
+    expect(releaseControl(decision, (h) => w.reg.current(h))).toBe("withheld")
+    // The snapshot is an answer-time copy: it still sees g0 as last, so only the release guard (above) can know about the later change.
+    expect(decidePrepared({ issued, snapshot, record: record(12, direct(12)) }).kind).toBe("decided")
+  })
+
+  test("coarse bulk guard: 20,000 marks, 20,000 fresh classifications and 2,000 controls finish well inside a bound that a per-item history rebuild (about 6 ms each here) could not meet", () => {
+    const n = 20000
+    const w = world()
+    const Qt = ev("Q", 300, K1, T)
+    const issued = w.iss(300, Qt, n, n, T)
+    const reference = w.reg.resolve((issued as { handle: string }).handle)!
+    const rows = Array.from({ length: n }, (_, i) => author(Qt, i + 1, "explicit", T))
+    const started = performance.now()
+    const snapshot = prepareSession(reference, Qt, rows)
+    let matched = 0
+    for (let i = 0; i < n; i++) if (classifyPrepared(snapshot, item(i + 1, rows[i]!)) === "matched") matched++
+    let decided = 0
+    for (let i = 0; i < 2000; i++) if (decidePrepared({ issued, snapshot, record: record(i + 1, rows[i]) }).kind === "decided") decided++
+    const elapsed = performance.now() - started
+    expect(matched).toBe(n)
+    expect(decided).toBe(2000)
+    expect(elapsed).toBeLessThan(5000)
   })
 })

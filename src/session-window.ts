@@ -7,20 +7,27 @@
  * `src/session-registry.ts` is unchanged. It is pure: every function is a computation over values the caller read. It stores nothing, reads no
  * Store, takes no observation, issues no handle and never changes the registry. Integration stays held (ARS-024 Confirmation).
  *
+ * Prepare once, classify many. Everything that depends on the whole mark history of one Session is computed ONCE by `prepareSession`, for one
+ * reference, one current fingerprint and one list of stored rows, all read in the same answer snapshot: the history's validity, W(G), the
+ * attribution context against `cur`, the live-downgrade condition and an index of the direct marks by `seq`. Every classification after it is
+ * O(1) in the number of marks, so a page or a bulk read never repeats the history per item (ARS-024 section 13 leaves private helpers free).
+ * The prepared value is opaque and frozen; its state lives in this module, so it cannot be forged or edited, and it must not outlive the answer
+ * snapshot it describes (marks are immutable rows, section 10; a later read means a new `prepareSession`).
+ *
  * Inputs, and what is trusted.
  *  - A `Reference` comes from `SessionRegistry.resolve`; it is owner state and is checked only for structural coherence (a violation is a
  *    caller bug and throws `TypeError`).
  *  - Marks are STORED ROWS and are untrusted data, in the shape `SessionMark` has (`subject`, `subjectId`, `role`, `sessionId`, `kind`, `fp`,
  *    `keyId`, `basis`). Which rows count is decided here from the row itself and never from a label the caller attaches: only a ledger `author`
- *    row of `kind: "direct"` naming the Session is history (ADR-014 section 4). A malformed or duplicated qualifying row makes the history
- *    unestablished, never a guess.
+ *    row of `kind: "direct"` naming the Session is history (ADR-014 section 4). A malformed or duplicated qualifying row (a duplicate `seq` is
+ *    found before the key filter, whatever the key) makes the history unestablished, never a guess.
  *  - Eligibility (ADR-006, ADR-005 section B) and positions are facts the caller establishes in the answer's own read. This module never
  *    decides eligibility; an ineligible item is excluded first.
  *
  * Private handling (OC-003, I5). No fingerprint, key, ID or slug appears in a result's text or in an error message: results are fixed codes,
  * and an error names the rule that was broken, never a value.
  */
-import { attributionContext, classifyAttribution, compareFingerprints, directHistory } from "./session-fingerprint.js"
+import { attributionContext, classifyAttribution, compareFingerprints, directHistory, type AttributionContext } from "./session-fingerprint.js"
 import type { Evidence, Generation, Handle64, IssueOutcome, Reference } from "./session-registry.js"
 
 /** Validity of a direct history does not depend on the key (ADR-014 section 4: duplicates are checked before the key filter); any 8 bytes probe it. */
@@ -43,8 +50,7 @@ function checkReference(reference: Reference): void {
   })
 }
 
-const at = (reference: Reference): Generation => reference.generations[reference.g]!
-const lastOf = (reference: Reference): Generation => reference.generations[reference.generations.length - 1]!
+const copyBytes = (bytes: Uint8Array | null): Uint8Array | null => (bytes === null ? null : Uint8Array.from(bytes))
 const known = (e: Pick<Generation, "fp" | "keyId">): e is { fp: Uint8Array; keyId: Uint8Array } => e.fp !== null && e.keyId !== null
 const against = (gen: Generation): { fp: Uint8Array; keyId: Uint8Array } | undefined => (known(gen) ? { fp: gen.fp, keyId: gen.keyId } : undefined)
 
@@ -61,6 +67,18 @@ function separable(generations: readonly Generation[], G: Generation): boolean {
   })
 }
 
+/**
+ * True when marks cannot tell the ID's current generation from an earlier one: the current g >= 1 and some earlier generation has a
+ * fingerprint equal to c, null, or under another key.
+ */
+function marksCannotSeparate(generations: readonly Generation[], current: Generation, cur: NonNullable<Evidence>): boolean {
+  if (current.g < 1) return false
+  return generations.slice(0, current.g).some((earlier) => {
+    const other = against(earlier)
+    return other === undefined || compareFingerprints(other, cur) !== "different"
+  })
+}
+
 // ---- marks --------------------------------------------------------------------------------------------------------------------------
 
 /** One valid direct ledger author mark of the ID: `seq` and the evidence the row holds. */
@@ -71,7 +89,8 @@ const isDirectAuthorOf = (row: unknown, id: string): boolean => isRow(row) && ro
 
 /**
  * M(id), or `undefined` when the history is unestablished. Validity (a duplicate `seq` before the key filter, a non-positive `seq`, a
- * malformed `fp` or `keyId`) has one owner, `directHistory`; once it holds, every row `isDirectAuthorOf` selects is well formed.
+ * malformed `fp` or `keyId`) has one owner, `directHistory`; once it holds, every row `isDirectAuthorOf` selects is well formed and its `seq`
+ * is unique among them, whatever its key.
  */
 function directMarks(id: string, marks: readonly unknown[]): readonly DirectMark[] | undefined {
   if (directHistory(id, PROBE_KEY, marks).kind !== "history") return undefined
@@ -89,18 +108,13 @@ export type Window =
   | Readonly<{ kind: "window"; loM: number | null; upM: number | null; lo: number | null; up: number | null; separable: boolean }>
 
 /**
- * W(G) for the generation the reference names. An unestablished history gives an empty window: O2 and O3 show nothing for this reference.
- *
  * Contrary mark (owner ruling F1): G's fingerprint is known, the mark is under G's key, and it differs. With G's fingerprint null, or under
  * another key, no mark is contrary, so nothing is excluded by a mark and nothing is attributed. `loM` is the largest contrary `seq` at or
  * below G's `issuedHw`, `upM` the smallest above it; `lo` is `openHw` for a g >= 1 that marks cannot separate; `up` is `closeHw`.
  * The continuity baseline is never read: a later baseline never strengthens O2 retroactively.
  */
-export function windowOf(reference: Reference, marks: readonly unknown[]): Window {
-  checkReference(reference)
-  const G = at(reference)
-  const direct = directMarks(reference.id, marks)
-  if (direct === undefined) return { kind: "unestablished" }
+function buildWindow(generations: readonly Generation[], G: Generation, direct: readonly DirectMark[] | undefined): Window {
+  if (direct === undefined) return Object.freeze({ kind: "unestablished" })
   const own = against(G)
   let loM: number | null = null
   let upM: number | null = null
@@ -111,8 +125,73 @@ export function windowOf(reference: Reference, marks: readonly unknown[]): Windo
       else upM = upM === null ? mark.seq : Math.min(upM, mark.seq)
     }
   }
-  const sep = separable(reference.generations, G)
-  return { kind: "window", loM, upM, lo: G.g >= 1 && !sep ? G.openHw : null, up: G.closeHw, separable: sep }
+  const sep = separable(generations, G)
+  return Object.freeze({ kind: "window", loM, upM, lo: G.g >= 1 && !sep ? G.openHw : null, up: G.closeHw, separable: sep })
+}
+
+// ---- the prepared snapshot ----------------------------------------------------------------------------------------------------------
+
+/**
+ * One Session's reference, current fingerprint and stored marks, prepared once. Opaque: only `id` and `g` (the reference's generation) show.
+ * Prepare one per Session per answer snapshot, then classify any number of items against it.
+ */
+export type SessionSnapshot = Readonly<{ id: string; g: number }>
+
+type State = Readonly<{
+  id: string
+  /** Private copies: the registry's own arrays are never shared with a caller or edited here. */
+  generations: readonly Generation[]
+  G: Generation
+  last: Generation
+  window: Window
+  /** M(id) by `seq`, or undefined when the history is unestablished. `seq` is unique (validity). */
+  directBySeq: ReadonlyMap<number, DirectMark> | undefined
+  cur: Evidence
+  /** The ADR-014 section 4 context against `cur`; undefined when `cur` is null. */
+  context: AttributionContext | undefined
+  /** Section 7.3's live downgrade holds for items at or below `last.openHw`. */
+  downgrades: boolean
+}>
+
+const prepared = new WeakMap<object, State>()
+
+function stateOf(snapshot: SessionSnapshot): State {
+  const state = prepared.get(snapshot)
+  if (state === undefined) invalid("the snapshot was not made by prepareSession")
+  return state
+}
+
+/**
+ * Prepares one Session's snapshot: validates the reference, takes private copies of what it keeps, computes W(G) for `reference.g`, the
+ * attribution context against `cur` and the downgrade condition, and indexes the direct marks by `seq`. Cost O(marks log marks), once.
+ *
+ * `cur` is the fingerprint of the answer's own native read of this Session after `issue`; null (K off, an optional miss, or no fresh read at
+ * all, as on O2) makes every fresh classification unestablished. `marks` is every stored row the answer read for this Session, in any order;
+ * rows that are not its direct ledger author marks are ignored and the history is judged by `directHistory`.
+ */
+export function prepareSession(reference: Reference, cur: Evidence, marks: readonly unknown[]): SessionSnapshot {
+  checkReference(reference)
+  const generations = Object.freeze(reference.generations.map((gen): Generation => Object.freeze({ ...gen, fp: copyBytes(gen.fp), keyId: copyBytes(gen.keyId), cmpFp: copyBytes(gen.cmpFp), cmpKeyId: copyBytes(gen.cmpKeyId) })))
+  const G = generations[reference.g]!
+  const last = generations[generations.length - 1]!
+  const direct = directMarks(reference.id, marks)
+  const currentCopy = cur === null ? null : Object.freeze({ fp: Uint8Array.from(cur.fp), keyId: Uint8Array.from(cur.keyId) })
+  const state: State = {
+    id: reference.id, generations, G, last,
+    window: buildWindow(generations, G, direct),
+    directBySeq: direct === undefined ? undefined : new Map(direct.map((mark) => [mark.seq, mark])),
+    cur: currentCopy,
+    context: currentCopy === null ? undefined : attributionContext(directHistory(reference.id, currentCopy.keyId, marks), currentCopy),
+    downgrades: currentCopy !== null && marksCannotSeparate(generations, last, currentCopy),
+  }
+  const snapshot: SessionSnapshot = Object.freeze({ id: reference.id, g: reference.g })
+  prepared.set(snapshot, state)
+  return snapshot
+}
+
+/** W(G) for the generation the snapshot's reference names. An unestablished history gives an empty window: O2 and O3 show nothing for it. */
+export function windowOf(snapshot: SessionSnapshot): Window {
+  return stateOf(snapshot).window
 }
 
 /** Where an item sits against the ledger (section 7.1, "Position of an item"). A legacy Plan or selection without a mark has none. */
@@ -182,10 +261,9 @@ export type Verdict = Readonly<{
   why: "ineligible" | "no-window" | "outside" | "different" | "matched" | "uncertain" | "explicit-tie-below-lo" | "unbound"
 }>
 
-/** O2, section 7.2 steps 1 to 5 in this order. `window` is `windowOf` for the same reference and marks, computed once for all items. */
-export function classifyUnderReference(reference: Reference, window: Window, item: Item): Verdict {
-  checkReference(reference)
-  const G = at(reference)
+/** O2, section 7.2 steps 1 to 5 in this order, against the snapshot's reference generation. */
+export function classifyUnderReference(snapshot: SessionSnapshot, item: Item): Verdict {
+  const { G, window } = stateOf(snapshot)
   if (!item.eligible) return { verdict: "excluded", why: "ineligible" }
   if (window.kind !== "window") return { verdict: "excluded", why: "no-window" }
   const failed = failedBounds(window, effectivePosition(item))
@@ -219,15 +297,14 @@ export type WitnessRow = Readonly<{
  * without the row's own mark. Unbound: unmarked when G's fingerprint is known; when it is null the row is excluded, because an unbound capture
  * cannot inherit G by ID (V17b). The F2 exception does not apply: a witness row carries no `basis` and no mark of its own to compare.
  */
-export function classifyWitnessRow(reference: Reference, window: Window, row: WitnessRow): Verdict {
-  checkReference(reference)
-  const G = at(reference)
+export function classifyWitnessRow(snapshot: SessionSnapshot, row: WitnessRow): Verdict {
+  const { id, G, window } = stateOf(snapshot)
   if (!row.eligible) return { verdict: "excluded", why: "ineligible" }
   if (window.kind !== "window") return { verdict: "excluded", why: "no-window" }
   const position: Position = row.matchedStartSeq === undefined ? row.position : { kind: "ledger", seq: row.matchedStartSeq }
   if (failedBounds(window, position).length > 0) return { verdict: "excluded", why: "outside" }
   if (row.binding !== null) {
-    if (row.binding.id !== reference.id || row.binding.g !== reference.g) return { verdict: "excluded", why: "different" }
+    if (row.binding.id !== id || row.binding.g !== G.g) return { verdict: "excluded", why: "different" }
     return known(G) ? { verdict: "attributed", why: "matched" } : { verdict: "qualified", why: "uncertain" }
   }
   return known(G) ? { verdict: "qualified", why: "uncertain" } : { verdict: "excluded", why: "unbound" }
@@ -237,34 +314,21 @@ export function classifyWitnessRow(reference: Reference, window: Window, row: Wi
 
 export type Fresh = "matched" | "different" | "unestablished"
 
-/**
- * True when marks cannot tell the ID's current generation from an earlier one: the current g >= 1 and some earlier generation has a
- * fingerprint equal to c, null, or under another key.
- */
-function marksCannotSeparate(reference: Reference, cur: NonNullable<Evidence>): boolean {
-  const current = lastOf(reference)
-  if (current.g < 1) return false
-  return reference.generations.slice(0, current.g).some((earlier) => {
-    const other = against(earlier)
-    return other === undefined || compareFingerprints(other, cur) !== "different"
-  })
-}
-
 const numericPosition = (position: Position): number | undefined => (position.kind === "ledger" ? position.seq : position.kind === "hw" ? position.hw : undefined)
 
 /**
- * ADR-014 section 4's table against the current fingerprint `cur` of the ID, in the order it was read after `issue` (so the reference holds the
- * ID's current generation last, whichever handle the request carried). Section 7.3's positional live downgrade REPLACES the table's
- * "equal-tag live generations" condition: an item matched only by fingerprint, with position <= `openHw` of the current generation, is
- * unestablished when marks cannot separate that generation from an earlier one (V7). An unestablished history stops equal from meaning matched
- * (V16); a comparable unequal mark stays different whatever the history. `cur` null (K off or an optional miss) gives unestablished.
+ * ADR-014 section 4's table against the snapshot's current fingerprint, in the order it was read after `issue` (so the ID's current generation
+ * is the snapshot's last, whichever handle the request carried). Section 7.3's positional live downgrade REPLACES the table's "equal-tag live
+ * generations" condition: an item matched only by fingerprint, with position <= `openHw` of the current generation, is unestablished when
+ * marks cannot separate that generation from an earlier one (V7). An unestablished history stops equal from meaning matched (V16); a
+ * comparable unequal mark stays different whatever the history. A snapshot prepared with `cur` null (K off, an optional miss, or no fresh
+ * read as on O2) gives unestablished.
  */
-export function classifyFresh(reference: Reference, cur: Evidence, marks: readonly unknown[], item: Item): Fresh {
-  checkReference(reference)
-  if (cur === null) return "unestablished"
-  const context = attributionContext(directHistory(reference.id, cur.keyId, marks), cur)
+export function classifyFresh(snapshot: SessionSnapshot, item: Item): Fresh {
+  const { cur, context, downgrades, last } = stateOf(snapshot)
+  if (cur === null || context === undefined) return "unestablished"
   const position = numericPosition(effectivePosition(item))
-  const downgraded = position !== undefined && marksCannotSeparate(reference, cur) && position <= (lastOf(reference).openHw ?? 0)
+  const downgraded = downgrades && position !== undefined && position <= (last.openHw ?? 0)
   return classifyAttribution(cur, effectiveMark(item), context, downgraded)
 }
 
@@ -275,8 +339,8 @@ export function classifyFresh(reference: Reference, cur: Evidence, marks: readon
  * Session, and its fresh class against that Session's `cur` must not be different. Equal IDs alone never suffice (V26). An unestablished
  * class does not refuse the link; only the comparable unequal one does (ARS-024 conversion row for `3eb1c94e`). It never yields a control.
  */
-export function sameSessionLink(reference: Reference, cur: Evidence, marks: readonly unknown[], record: Item): "link" | "withheld" {
-  return record.eligible && classifyFresh(reference, cur, marks, record) !== "different" ? "link" : "withheld"
+export function sameSessionLink(snapshot: SessionSnapshot, record: Item): "link" | "withheld" {
+  return record.eligible && classifyFresh(snapshot, record) !== "different" ? "link" : "withheld"
 }
 
 export type ControlWithheld =
@@ -286,53 +350,59 @@ export type ControlDecision =
   | Readonly<{ kind: "decided"; handle: Handle64; id: string; g: number }>
   | Readonly<{ kind: "withheld"; reason: ControlWithheld }>
 
-/** The linked record r: eligible in this answer's own journal read, at a ledger position, with the stored row of its `author` role (or none). */
+/** The linked record r: eligible in this answer's own journal read, at a position, with the stored row of its `author` role (or none). */
 export type ControlRecord = Readonly<{ eligible: boolean; position: Position; authorMark?: unknown }>
 
 /**
+ * A supplied mark row must be the row OF THIS RECORD: a ledger record's mark is the ledger row at its own `seq`, and a record at another kind
+ * of position has no ledger row. A row from another record is a caller bug and throws, even when its fingerprint equals the right one
+ * (a Q mark at seq 14 offered for the record at seq 12 must never stand in for it). Whether the row SUPPORTS a control (role, kind, naming
+ * the target) is decided afterwards and only withholds.
+ */
+function ownMark(record: ControlRecord): Readonly<Record<string, unknown>> | undefined {
+  const mark = record.authorMark
+  if (mark === null || mark === undefined) return undefined
+  if (!isRow(mark)) invalid("the control record's mark is not a stored row")
+  if (record.position.kind === "ledger" ? mark.subject !== "ledger" || mark.subjectId !== record.position.seq : mark.subject === "ledger") invalid("the control record's mark belongs to another record")
+  return mark
+}
+
+/**
  * The evidence side of a cross-Session control for target t and linked record r (rule 2). The caller has already admitted t natively in this
- * answer and run `issue` for it; `issued` is that outcome and `reference` is `resolve(issued.handle)` read afterwards, with `cur` the
- * fingerprint of that same read and `marks` the stored rows the answer read for t (the one list the classification also reads).
+ * answer and run `issue` for it; `issued` is that outcome and `snapshot` is `prepareSession(registry.resolve(issued.handle), cur, marks)` for
+ * the fingerprint of that same read and the stored rows the answer read for t. A snapshot is prepared once per target and serves every record
+ * linked to it.
  *
  * Released only when ALL hold: `issue` gave T1, T2 or T4 (T3, T6, T7 withhold); the returned generation is still t's last; r is eligible; `cur`
  * is known; r is a ledger record whose own DIRECT AUTHOR mark naming t exists (a copied author mark, a `ref:` or `selection` mark, a Plan or
- * focus mark never counts: only the original row of role `author` and kind `direct` supports a control); and section 7.3 classifies r as matched
- * against `cur`. No previously issued handle is required (T1 creates the generation), and no earlier answer's control is ever input.
+ * focus mark never counts: only the original row of role `author` and kind `direct` supports a control); and section 7.3 classifies r as
+ * matched against `cur`. No previously issued handle is required (T1 creates the generation), and no earlier answer's control is ever input.
  *
- * Input consistency (section 10): marks are immutable and r's mark is a record of the same snapshot, so r's direct mark must be exactly the one
- * M(t) holds at r's `seq`, and a record without one must find none there. A disagreement is invalid input and throws; it is not decided on.
- * When M(t) is unestablished it cannot be checked, and no record can classify as matched.
+ * Input consistency (section 10): marks are immutable and r's mark is a record of the same snapshot, so r's mark must be r's own row (see
+ * `ownMark`), r's direct mark must be exactly the one M(t) holds at r's `seq`, and a record without one must find none there. A disagreement
+ * is invalid input and throws; it is not decided on. When M(t) is unestablished it cannot be checked, and no record can classify as matched.
  */
-export function decideControl(input: Readonly<{
-  issued: IssueOutcome
-  reference: Reference | undefined
-  cur: Evidence
-  marks: readonly unknown[]
-  record: ControlRecord
-}>): ControlDecision {
-  const { issued, reference, cur, marks, record } = input
+export function decideControl(input: Readonly<{ issued: IssueOutcome; snapshot: SessionSnapshot | undefined; record: ControlRecord }>): ControlDecision {
+  const { issued, snapshot, record } = input
+  const mark = ownMark(record)
   if (issued.kind !== "issued") return { kind: "withheld", reason: "issue-not-T1-T2-T4" }
-  if (reference === undefined || reference.generations[issued.g]?.handle !== issued.handle) invalid("the reference is not the one issued")
-  checkReference(reference)
-  const t = reference.id
-  const supported = isDirectAuthorOf(record.authorMark, t) ? record.authorMark : undefined
-  const direct = directMarks(t, marks)
-  if (direct !== undefined && record.position.kind === "ledger") {
-    const seq = record.position.seq
-    const held = direct.filter((mark) => mark.seq === seq)
-    const mark = supported as Readonly<{ fp: Uint8Array; keyId: Uint8Array }> | undefined
-    const agrees = mark === undefined ? held.length === 0 : held.length === 1 && compareFingerprints(held[0], mark) === "equal"
+  if (snapshot === undefined) invalid("the snapshot is not the one issued")
+  const state = stateOf(snapshot)
+  if (state.generations[issued.g]?.handle !== issued.handle) invalid("the snapshot is not the one issued")
+  const supported = isDirectAuthorOf(mark, state.id) ? mark : undefined
+  if (state.directBySeq !== undefined && record.position.kind === "ledger") {
+    const held = state.directBySeq.get(record.position.seq)
+    const agrees = supported === undefined ? held === undefined : held !== undefined && compareFingerprints(held, supported) === "equal"
     if (!agrees) invalid("the control record disagrees with the marks it was read with")
   }
   if (issued.transition === "T3") return { kind: "withheld", reason: "issue-not-T1-T2-T4" }
-  if (issued.g !== lastOf(reference).g) return { kind: "withheld", reason: "superseded" }
+  if (issued.g !== state.last.g) return { kind: "withheld", reason: "superseded" }
   if (!record.eligible) return { kind: "withheld", reason: "record-ineligible" }
-  if (cur === null) return { kind: "withheld", reason: "no-current-fingerprint" }
+  if (state.cur === null) return { kind: "withheld", reason: "no-current-fingerprint" }
   if (record.position.kind !== "ledger") return { kind: "withheld", reason: "not-a-ledger-record" }
   if (supported === undefined) return { kind: "withheld", reason: "no-direct-author-mark" }
-  const item: Item = { eligible: true, position: record.position, mark: supported }
-  if (classifyFresh(reference, cur, marks, item) !== "matched") return { kind: "withheld", reason: "not-matched" }
-  return { kind: "decided", handle: issued.handle, id: t, g: issued.g }
+  if (classifyFresh(snapshot, { eligible: true, position: record.position, mark: supported }) !== "matched") return { kind: "withheld", reason: "not-matched" }
+  return { kind: "decided", handle: issued.handle, id: state.id, g: issued.g }
 }
 
 /**
