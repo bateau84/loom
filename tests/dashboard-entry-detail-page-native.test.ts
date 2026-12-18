@@ -351,6 +351,10 @@ for (const viewport of [1280, 320]) {
       expect(childPosts()).toBe(before)
       expect(standing(tab)).toMatchObject({ view: "session", changedState: true, back: true, named: true, startAgain: false, open: [], pane: "timeline" })
       expect(tab.dom.active).toBe(tab.dom.get("h-session"))
+      // The history entry of the changed view keeps the reading boundary as a name (empty: nothing was read), never the count or the loaded Actions an earlier entry kept.
+      expect(state(tab)).toMatchObject({ view: "session", through: "", open: [], arrived: "" })
+      expect(state(tab)).not.toHaveProperty("reached")
+      expect(state(tab)).not.toHaveProperty("loaded")
       // The named return reads the parent again.
       tab.click("return")
       await until("parent", () => titleOf(tab.dom.get("h-session")) === RAIL_TITLE && tab.dom.visible("journal-view") && !tab.dom.visible("journal-changed"))

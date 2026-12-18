@@ -401,8 +401,16 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
   const read = (page: any) => page.evaluate(() => {
     const rows = [...document.querySelectorAll("#journal .events > li")], at = rows.findIndex(row => row.getBoundingClientRect().bottom > 0), a = document.activeElement
     return { y: Math.round(window.scrollY), max: Math.round(document.documentElement.scrollHeight - innerHeight), entry: at, top: Math.round(at < 0 ? 0 : rows[at]!.getBoundingClientRect().top), child: [...document.querySelectorAll("#journal .child a")].indexOf(a as Element), active: a?.id ?? "",
+      browseOut: document.getElementById("browse")!.getBoundingClientRect().bottom <= 0,
       collapsed: document.getElementById("rail")!.classList.contains("collapsed"), expanded: document.getElementById("browse")!.getAttribute("aria-expanded"), rows: document.querySelectorAll("#sessions a").length }
   })
+  // "Deep" has to mean Browse Sessions is clearly out of view: the page keeps focus on a button the reader can still see, even partly (a refreshed list changes the page's height by a few
+  // dozen px when it closes). In a window nearly as tall as the page, reaching the last child control scrolls only a little, so the reader is taken to the bottom of the page; the
+  // check below asserts that Browse Sessions is out of view.
+  const leaveBrowseBehind = async (page: any) => {
+    await page.evaluate(() => { if (document.getElementById("browse")!.getBoundingClientRect().bottom > -100) window.scrollTo(0, document.documentElement.scrollHeight) })
+    await settle(page)
+  }
   for (const route of ["keyboard", "pointer", "Home then pointer"] as const) for (const refresh of [false, true]) {
     const label = `${tag}${route}, rail ${refresh ? "2 → 69" : "2 → 2"} rows: `
     state.rail = () => "rail/valid/first-page.json"
@@ -414,8 +422,9 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
       await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
       check(label + "Tab reaches the last child control", await tabToChild(page, 2))
       await settle(page)
+      await leaveBrowseBehind(page)
       const before = await read(page)
-      check(label + "the reader is deep in the Session", before.y > 0 && before.entry >= 0 && before.child === 2, JSON.stringify(before))
+      check(label + "the reader is deep in the Session, with Browse Sessions out of view", before.y > 0 && before.entry >= 0 && before.child === 2 && before.browseOut, JSON.stringify(before))
       // Up to Browse Sessions and open it.
       if (route === "keyboard") { check(label + "Shift+Tab reaches Browse Sessions", await keyUntil(page, "Shift+Tab", "browse")); await page.keyboard.press("Enter") }
       else {
@@ -456,6 +465,7 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
     await tabToChild(page, 2)
     await settle(page)
+    await leaveBrowseBehind(page)
     const deep = await read(page)
     await page.click("#browse")
     await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
@@ -467,7 +477,7 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
     await page.click("#browse"); await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "false")
     await settle(page)
     const again = await read(page)
-    check(tag + "after switching Session with the list open, neither the new Session nor opening and closing the list again goes back to the old place", deep.y > 0 && other.child === -1 && other.active === "h-session" && Math.abs(again.y - other.y) <= 1, JSON.stringify({ deep, other, again }))
+    check(tag + "after switching Session with the list open, neither the new Session nor opening and closing the list again goes back to the old place", deep.y > 0 && other.child === -1 && other.active === "h-session" && Math.abs(again.y - other.y) <= 1 && deep.browseOut, JSON.stringify({ deep, other, again }))
   } finally { await context.close() }
   check(tag + "no console or CSP error (switch)", errs.length === 0, errs.join(" | "))
 }
@@ -554,6 +564,10 @@ try {
     const control = await focusOf(page)
     const restored = await scrollOf(page)
     check(tag + "control run: with no input a held return ends on the invoking control, in view", control.child === 1 && control.visible, JSON.stringify({ control, restored, saved }))
+    // A restoration is observable only when it scrolls somewhere. Recorded activity is read after the Session is shown, and the page holds the reader's place while it appears, so a window
+    // taller than the page ends a restoration at a small, unrelated offset: when the saved place is the top of the page and the invoking control is in the window from there, nothing was
+    // restored and that offset is the hold's own, which the runs below must not be compared against.
+    const nothingToRestore = saved === 0 && restored + control.top < height
 
     for (const input of ["Tab key", "wheel"]) {
       await toChild(1)
@@ -581,7 +595,7 @@ try {
           (after.id === "main" && after.onScreen === 0)), // the main region only when no entry, heading or control is on screen (the reader has scrolled past all of them)
         JSON.stringify({ before, after }))
       check(tag + `${input} during a held return: the place is not scrolled back to the restored position, and does not move after the response`,
-        later.y === scrollAfter && (restored === 0 || scrollAfter !== restored), JSON.stringify({ scrollBefore, scrollAfter, later: later.y, restored }))
+        later.y === scrollAfter && (restored === 0 || nothingToRestore || scrollAfter !== restored), JSON.stringify({ scrollBefore, scrollAfter, later: later.y, restored, saved, nothingToRestore }))
     }
 
     // 4. A control that is gone: a note has no entry, so the Timeline takes focus (the heading when there is no view switch), never a neighbouring child.
@@ -730,4 +744,4 @@ try {
 }
 const failed = checks.filter(([, ok]) => !ok)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
-process.exit(failed.length === 0 ? 0 : 1)
+process.exit(failed.length === 0 && checks.length > 0 ? 0 : 1)   // a run that checked nothing is not a pass

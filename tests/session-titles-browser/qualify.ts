@@ -59,7 +59,7 @@ class Owner {
         ? { occurrence: "fact", dated: true, tied: false, attribution: "best-effort", fact: { kind: "tool-started", recorded_at: stamp(at), agent: "coder", entry: entryHandle(at), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: child } } }
         : { occurrence: "note", dated: true, tied: false, attribution: null, created_at: stamp(at), child })
     })
-    return { session: this.identity(session.name), scope: "retained", tracking: true, family: "links", occurrences, continuation: more ? "c_tl_2" : null }
+    return { session: this.identity(session.name), scope: "retained", tracking: true, family: "links", occurrences, continuation: more ? "c".repeat(64) : null }   // every non-null continuation is 64 lowercase hexadecimal characters (ARS-025 section 1)
   }
   answer(path: string, request: any): unknown {
     if (path === "/catalog/sessions") {
@@ -406,4 +406,4 @@ try {
 const failed = checks.filter(([, ok]) => !ok)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
 for (const [name, , detail] of failed) console.log("FAILED " + name + " :: " + detail)
-process.exit(failed.length ? 1 : 0)
+process.exit(failed.length === 0 && checks.length > 0 ? 0 : 1)   // a run that checked nothing is not a pass

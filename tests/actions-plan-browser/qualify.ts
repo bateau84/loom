@@ -347,4 +347,4 @@ try {
 const failed = checks.filter(([, passed]) => !passed)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
 for (const [name, , detail] of failed) console.log("FAILED " + name + " :: " + detail)
-process.exit(failed.length === 0 ? 0 : 1)
+process.exit(failed.length === 0 && checks.length > 0 ? 0 : 1)   // a run that checked nothing is not a pass

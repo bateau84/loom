@@ -128,6 +128,17 @@ const focusSeen = (page: any, id: string) => page.evaluate((target: string) => {
   const inside = box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < window.innerHeight
   return { ok: inside && el.matches(":focus-visible"), why: JSON.stringify({ top: box.top, bottom: box.bottom, win: window.innerHeight, visible: el.matches(":focus-visible") }) }
 }, id)
+/**
+ * Where a control the reader is on may be after an answer lands above it, in a window `windowHeight` high: exactly where they saw it (within 2 px) while all of it still fits in the
+ * window there, and otherwise moved only as far as keeps all of it in the window (its bottom edge on the window's), never anywhere else. The first is the holding of the reading
+ * place, the second the Timeline page's rule that a focused control that was wholly on screen stays wholly on screen; where they meet, the control grew too tall to stay put.
+ */
+const placeKept = (at: number, now: { top: number; bottom: number }, windowHeight: number) => {
+  const whole = now.top >= 0 && now.bottom <= windowHeight + 1
+  const stayed = Math.abs(now.top - at) <= 2
+  const grewPastTheEdge = at + (now.bottom - now.top) > windowHeight + 1
+  return whole && (stayed || (grewPastTheEdge && Math.abs(now.bottom - windowHeight) <= 1))
+}
 const sizes: Record<string, number[]> = {}
 
 try {
@@ -237,8 +248,8 @@ try {
       const at = await page.evaluate(() => (document.activeElement as HTMLElement).getBoundingClientRect().top)
       state.gate = null; release()
       await page.waitForFunction(() => document.getElementById("activity-retry")!.hidden && document.getElementById("activity-figures")!.children.length === 4)
-      const now = await page.evaluate(() => ({ id: document.activeElement?.id || document.activeElement?.tagName, top: (document.activeElement as HTMLElement).getBoundingClientRect().top }))
-      check(tag + "a reader who moved on keeps their focus and its place when the answer arrives; focus is not taken to the heading", now.id === on && on !== "h-activity" && Math.abs(now.top - at) <= 2 && now.top >= 0 && now.top < 480, JSON.stringify({ on, at, now }))
+      const now = await page.evaluate(() => { const box = (document.activeElement as HTMLElement).getBoundingClientRect(); return { id: document.activeElement?.id || document.activeElement?.tagName, top: box.top, bottom: box.bottom } })
+      check(tag + "a reader who moved on keeps their focus and its place when the answer arrives (exactly, or only as far as keeps the control wholly in the window); focus is not taken to the heading", now.id === on && on !== "h-activity" && placeKept(at, now, 480), JSON.stringify({ on, at, now }))
       await context.close()
     }
     // 4c. The changed answer: This view changed in the panel, with no figure, breakdown, Team count or Retry; read once; the way back stays and works by keyboard.
@@ -284,8 +295,8 @@ try {
       const at = await page.evaluate(() => document.getElementById("stats-summary")!.getBoundingClientRect().top)
       state.gate = null; release()
       await read(page)
-      const after = await page.evaluate(() => ({ y: window.scrollY, top: document.getElementById("stats-summary")!.getBoundingClientRect().top, focus: document.activeElement?.id }))
-      check(tag + "the late answer keeps focus on the summary, and the summary exactly where the reader saw it, in the window", after.focus === "stats-summary" && after.top >= 0 && after.top < 480 && Math.abs(after.top - at) <= 2, JSON.stringify({ at, ...after }))
+      const after = await page.evaluate(() => { const box = document.getElementById("stats-summary")!.getBoundingClientRect(); return { y: window.scrollY, top: box.top, bottom: box.bottom, focus: document.activeElement?.id } })
+      check(tag + "the late answer keeps focus on the summary, and the summary exactly where the reader saw it (or only as far as keeps it wholly in the window), in the window", after.focus === "stats-summary" && placeKept(at, after, 480), JSON.stringify({ at, ...after }))
       await context.close()
 
       let late: () => void = () => {}
@@ -311,4 +322,4 @@ try {
 const failed = checks.filter(([, passed]) => !passed)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
 for (const [name, , detail] of failed) console.log("FAILED " + name + " :: " + detail)
-process.exit(failed.length === 0 ? 0 : 1)
+process.exit(failed.length === 0 && checks.length > 0 ? 0 : 1)   // a run that checked nothing is not a pass
