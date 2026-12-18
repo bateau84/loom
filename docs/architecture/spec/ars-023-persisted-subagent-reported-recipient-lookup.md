@@ -9,6 +9,12 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 3 (reported-child interface, F3b and F6): B9 U2 and U3, and
+  "Reported-child mark". The mark's subject is the finish row and its
+  position is the finish's own `seq`. It is classified once, under
+  ARS-024 section 7.3, against c's admission in this answer, and both
+  currencies are rechecked at release. A raw child ID in a stored mark is
+  forbidden. Adds D27.
 - Amendment 2 (raw U+0000 and release): R4 adds a byte-wise U+0000 guard
   on `data` and on the returned `session_v2.id`, comparisons are dense, and
   acceptance is separated from release after the shared close. It answers
@@ -1192,12 +1198,54 @@ nothing and stores nothing.
 | Item | ADR-014 as available | Used by |
 | --- | --- | --- |
 | U1 Author marks and classification | Sections 2–4: matched, different or unestablished against a target, here `coherentRow(X)` from N_X; conflict from direct author marks and the live-mismatch set. Returns the class only | B1 conditions 6 and 9, B2 steps 6.1 and 6.4, B6.3 |
-| U2 Reported-child mark (**C1 covered**) | Section 7: at `tool.execute.after`, `result.metadata.sessionID` for success and `error.metadata.sessionID` for error, only if a string; guarded by its own `session_v2` row check with `parent_id = X` and placement; HMAC mark, `session_id` null | B1 condition 5 |
-| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7: matched only with a comparable, equal mark and neither a conflict nor a live mismatch on c's ID; the HMAC includes the ID | B2 step 6.5, B6.4 |
+| U2 Reported-child mark (**C1 covered**) | Section 7 and ARS-024 section 8 (reported-child lookup shape): at `tool.execute.after`, `result.metadata.sessionID` for success and `error.metadata.sessionID` for error, only if a string in `uid`; written only when X and the child are both admitted in one snapshot and the child is X's non-fork child with matching creation times; one direct HMAC mark on the finish's own ledger row, `session_id` null (see "Reported-child mark" below) | B1 condition 5 |
+| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7, with ARS-024 section 7.3: the mark is classified fresh against c's current generation at position `finishSeq`; matched only when comparable and equal, c's history is established, no positional downgrade applies, and c's admitted generation is its last. The HMAC includes the ID | B2 step 6.5, B6.4 |
 | U4 Session handles | Section 6, the shared handle contract, which is still evolving. ARS-023 relies only on the properties listed in B10, not on an encoding | B6.6, B8 (C_bind), B10 |
 | U5 Route rule | Section 5: different rows are excluded; unestablished rows are shown qualified and never support a link | B1 J(b), condition 9 |
 | U6 Independent family | Section 5 and ADR-013 rule 1: membership on native evidence only; a note yields only to a usable bound link; notes stay under a known replacement | B7 |
 | U7 Capability `session-fingerprint-read` | Section "Advisory identity" and F2 | Release gate |
+
+**Reported-child mark: subject, position and currency (F3b and F6).**
+This states how ARS-023 consumes the mark. ADR-014 section 7 owns the
+mark, and ARS-024 owns classification and currency.
+- **Subject: the finish row, never the child.** The mark is the row
+  (`subject = 'ledger'`, `subject_id` = the finish's own ledger `seq`,
+  `role = 'reported-child'`, `kind = 'direct'`, `session_id` NULL, `basis`
+  NULL, `ledger_hw` NULL). The table's primary key (`subject`,
+  `subject_id`, `role`) allows one per finish. It is written in the
+  finish's own savepoint, with that insert's row ID (ADR-014 rule 3.2).
+- **The child appears only inside `fp`.** `fp = HMAC-SHA256(K,
+  "loom.session-fp.v1" ‖ id ‖ slug ‖ time_created)` over the reported
+  child (ADR-014 section 1). A stored reported-child mark that names the
+  child by raw ID, in `session_id` or anywhere else, is **forbidden**
+  (ADR-014 section 2, section 7 "Retention"; OC-003). The table's `CHECK`
+  refuses it. No copied reported-child mark exists.
+- **The mark verifies; it never supplies the recipient.** The candidate
+  child ID comes only from R4's persisted report (B4). The mark is found
+  by its finish's `seq`, never by a child ID. It is then compared with c's
+  current fingerprint. Nothing recovers an ID from it.
+- **Position: the finish's own `seq`.** The mark is a direct mark of the
+  finish row. ARS-024 section 7.1's exception, where a finish matched
+  exactly to its start takes the start's `seq`, applies to the **author**
+  class only, because that author mark is copied from the start. It never
+  applies to the reported-child mark.
+- **Against what: c's admission in this answer.** c's current
+  fingerprint and generation come from the fresh admission that admitted c
+  into E(X) in this answer, the same issuance whose handle the binding
+  uses (ARS-024 section 9, "each `FamilyMember.handle` is the handle this
+  answer's own `issue` returned"). c's direct history is read in L_f's
+  Store snapshot. Classification is ARS-024 section 7.3 at position
+  `finishSeq`, including its positional downgrade and its
+  unestablished-history rule. A child admission that is not its ID's last
+  generation never classifies as matched.
+- **Currency is rechecked separately at release** (ARS-024 section 9).
+  Classification does not replace it.
+  - X: `current(hX)`, otherwise established loss (V19).
+  - c: `current(hc)` for the bound handle and every family note's handle,
+    otherwise the answer is not released (V20): unavailable on a first
+    page, interrupted on a later page, and never a note for the superseded
+    generation.
+  - Both: the caller loss wins (V36g).
 
 **Interface needs (handed back to General).** ARS-023 needs these from
 the generation owner, ADR-007 and ADR-013. It never needs a fingerprint,
@@ -1591,6 +1639,52 @@ These are obligations; none has run.
 - **D25 no progress capture:** static and fixture checks find no
   subscription to `session.tool.progress`, and no held progress value, in
   ARS-023 code (C2 is rejected).
+- **D27 reported-child mark, writer and consumer (F3b, F6; B9
+  "Reported-child mark"):** method-neutral, on synthetic Stores only.
+  - **Writer.**
+    - W1: success finish, `result.metadata.sessionID` = c, X and c
+      admitted in one snapshot, c is X's non-fork child: exactly one row
+      ('ledger', finish `seq`, 'reported-child', 'direct', `session_id`
+      NULL, `basis` NULL, `ledger_hw` NULL). Its `fp` equals
+      `HMAC-SHA256(K, "loom.session-fp.v1" ‖ c ‖ slug ‖ time_created)`, and
+      its `subject_id` is the finish insert's own row ID.
+    - W2: the same for an `error` finish with `error.metadata.sessionID`.
+    - W3: no mark, and the finish still written, for each of: a non-string
+      value; an ID outside `uid`; not X's child; a fork; a parent time
+      mismatch; a child time mismatch; the child not admitted; a lookup
+      exception; a parity disagreement; K off; the capability absent; an
+      ADR-011 latch.
+    - W4: a failing mark insert rolls back its nested savepoint, and the
+      finish is kept.
+    - W5: a direct insert of a reported-child row with a non-null
+      `session_id`, a `kind` of `copied`, or a non-null `basis` is refused
+      by the table. A second reported-child row for the same finish is
+      refused by the primary key.
+    - W6: a canary child ID appears in no mark row and in no new column
+      after capture. The pre-existing `result_digest` is a hash and is not
+      compared.
+    - W7: no subscription to `session.tool.progress` (C2).
+  - **Consumer.** Start at `seq` 40 and finish at 60, matched exactly.
+    c's current generation g = 1 has an earlier generation that marks
+    cannot separate (ARS-024 V7):
+    - R1: c's `openHw` = 50 gives **matched**. A consumer that used the
+      start's `seq` (40 ≤ 50) would downgrade, so this kills that mutant;
+    - R2: `openHw` = 65 gives **unestablished** (60 ≤ 65);
+    - R3: a child admission that is not its ID's last generation gives no
+      match;
+    - R4: c's direct history unestablished (two marks with one `seq`) gives
+      **unestablished** for an equal mark;
+    - R5: the persisted report names c′, whose mark was taken of c (a
+      rewrite after Loom's hook) gives **different**;
+    - R6: a mark under another `key_id` gives **unestablished**;
+    - R7: a child admission whose reference is not the issuance behind the
+      family member's handle, such as another generation or a cached
+      reference, never gives matched;
+    - R8: c superseded after the family read, before release: the answer
+      is not released, with no link and no note for generation 0; X
+      superseded: established loss; both: the caller loss wins;
+    - R9 (static): the consumer reads the reported-child mark only by
+      (`subject`, `subject_id` = finish `seq`, `role`), never by a child ID.
 - **D26 exact text across the binding (B4):**
   - two Loom keys that differ only in a lone surrogate (`"c\ud800"`,
     `"c\udbff"`), and one containing U+FFFD (`"c\ufffd"`), with a host

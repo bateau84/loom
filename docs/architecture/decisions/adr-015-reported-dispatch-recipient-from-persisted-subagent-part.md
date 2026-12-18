@@ -7,6 +7,10 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
+- Amendment 3: the reported-child mark is consumed at its finish's own
+  `seq`, against the child's admission in the same answer, with caller and
+  child currency rechecked at release; a raw child ID in a stored mark is
+  forbidden (ARS-023 B9, D27).
 - Amendment 2: a raw U+0000 in stored `data` or a child ID leaves its own
   call unbound (ARS-023 B4 guard 2, concern `a413586d`); results are used
   only after the shared close reports no latch (concern `77fdb4c8`).
