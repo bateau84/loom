@@ -21,6 +21,9 @@ import type { PlacementBinding, SharedReader } from "../src/placement-reader.js"
 import { admitAllPlacement } from "./helpers/placement.js"
 import { DEFAULT_ROWS, rebuildSessions, type SessionRow } from "./helpers/placement-lookup-probe.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
+import type { RootsSourceBridge } from "../src/roots-source-bridge.js"
+import type { SessionRegistry } from "../src/session-registry.js"
+import type { SessionWitness } from "../src/session-witness.js"
 import { createFixture, disposeAllFixtures, evaluateGate, useHostVersion, type Fixture } from "./helpers/placement-wal-fixture.js"
 
 const gate = evaluateGate()
@@ -380,6 +383,157 @@ suite(`startup failures and lifecycle${TAG}`, () => {
   })
 })
 
+suite(`F5 capture wiring through the real core: one shared registry and bridge, binding by hook and tool, tracking off${TAG}`, () => {
+  type Seam = { sessionWitness: SessionWitness; sessionRegistry: SessionRegistry; rootsSourceBridge: RootsSourceBridge }
+  const seam = (w: World) => w.f.cleanup as unknown as Seam
+  const reads = (w: World, id: string) => w.f.sessionReads.filter((read: string) => read === id).length
+  const bindings = (w: World, id = "ses_x") => seam(w).sessionWitness.admittedRows(id).map(row => (row.binding ? row.binding.g : null))
+  /** Counts every `registry.observe()` the composition's capture makes, through the same object the seam exposes. */
+  const countObserve = (w: World) => { const registry = seam(w).sessionRegistry, original = registry.observe; const count = { n: 0 }; registry.observe = () => { count.n++; return original() }; return count }
+
+  test("C1: the registry capture issued into is the one the seam exposes: a handle issued by a later answer on the exposed pair is the SAME generation, resolves, and is current", async () => {
+    const w = await build()
+    w.native()
+    await startFinish(w, call("ses_x", "c1"))
+    const { sessionRegistry, rootsSourceBridge } = seam(w)
+    expect(sessionRegistry.size()).toEqual({ ids: 1, generations: 1 }) // issued by the hook's capture
+    const observation = sessionRegistry.observe()
+    const lookup = rootsSourceBridge.source.snapshot([nativeOf("ses_x", w.directory)]).lookups.get("ses_x")!
+    const answer = rootsSourceBridge.source.decide(({ hPost, marksSince }) => sessionRegistry.issueAnswer({ reads: [{ id: "ses_x", created: T(1), cur: lookup.cur, lookup: lookup.lookup, observation }], hPost, marksSince }))
+    const outcome = answer.kind === "issued" ? answer.byId.get("ses_x") : undefined
+    expect(outcome).toMatchObject({ kind: "issued", transition: "T2", g: 0 }) // the capture's own generation was found, not a second registry's empty table
+    const handle = (outcome as { handle: string }).handle
+    expect(sessionRegistry.resolve(handle)).toMatchObject({ id: "ses_x", g: 0, state: "current" })
+    expect(sessionRegistry.current(handle)).toBe(true)
+    expect(sessionRegistry.size()).toEqual({ ids: 1, generations: 1 })
+  })
+
+  test("C2 and C5 through the hooks and the tools: the start and a Loom record bind g 0 (T1, then T2), the finish takes its start's g, and a read, a Plan save and a create bind and issue nothing", async () => {
+    const w = await build()
+    w.native()
+    await startFinish(w, call("ses_x", "c1"))
+    expect(bindings(w)).toEqual([0, 0]) // the start (T1) and its finish, which made no observation of its own
+    const action = await w.f.invoke("action", { operation: "create", title: "A", goal: "G" }, "ses_x") as { result: { id: string } }
+    await w.f.invoke("record", { operation: "add", kind: "result", statement: "r1" }, "ses_x")
+    await w.f.invoke("record", { operation: "query", session_only: true }, "ses_x") // writes nothing: no snapshot, no issuance
+    await w.f.invoke("plan", { operation: "save", action_id: action.result.id, expected_revision: 0, nodes: [{ id: "n1", kind: "task", title: "T" }] }, "ses_x")
+    expect(bindings(w)).toEqual([0, 0, 0]) // the record is a third witnessed row (T2); create, the query and the Plan save have no ledger row to bind
+    expect(seam(w).sessionRegistry.size()).toEqual({ ids: 1, generations: 1 })
+    const stored = w.rows("SELECT role,kind,basis,hex(fp) AS fp FROM session_lifetime_mark WHERE subject='ledger' AND role='author' AND kind='direct'")
+    for (const mark of stored) expect(String(mark.fp)).toBe(expected(w.key()!, "ses_x")) // C3 through the composition: every direct mark is the oracle's
+  })
+
+  test("a changed creation time binds g 1 at the next capture and the earlier rows keep g 0", async () => {
+    const w = await build()
+    w.native()
+    await w.f.hooks.get("execute.before")(call("ses_x", "c1"))
+    expect(bindings(w)).toEqual([0])
+    // The host now reports another creation time for the same ID, and the placement snapshot of its slug row agrees: a new lifetime of the ID.
+    w.f.sessions.set("ses_x", nativeOf("ses_x", w.directory, { time: { created: T(1) + 7, updated: 100 } }))
+    rebuildSessions(w.fixture, rowsFor(w.directory).map(row => (row.id === "ses_x" ? { ...row, time: T(1) + 7 } : row)))
+    await w.f.hooks.get("execute.before")(call("ses_x", "c2"))
+    expect(bindings(w)).toEqual([0, 1])
+    expect(seam(w).sessionRegistry.size()).toEqual({ ids: 1, generations: 2 })
+  })
+
+  const subagent = (id: string, prompt = "p") => call("ses_x", id, "subagent", { agent: "investigator", prompt })
+  const completed = { status: "completed", result: { content: "ok", metadata: { sessionID: "ses_c", status: "completed" } } }
+  const captureOff = (w: World) => writeFile(join(w.directory, ".loom.yaml"), config.replace("capture: automatic", "capture: off"))
+
+  test("C5/C7 eligible and paired: one author get, one child get, one lookup; the finish has the reported-child mark AND its start's binding", async () => {
+    const w = await build()
+    w.native()
+    const observed = countObserve(w)
+    await w.f.hooks.get("execute.before")(subagent("k1"))
+    const [x0, c0, n0] = [reads(w, "ses_x"), reads(w, "ses_c"), observed.n]
+    await w.f.hooks.get("execute.after")({ ...subagent("k1"), ...completed })
+    expect([reads(w, "ses_x") - x0, reads(w, "ses_c") - c0, observed.n - n0]).toEqual([1, 1, 0]) // the finish: its one author read, the one child read, and no observation
+    expect(bindings(w)).toEqual([0, 0])
+    expect(w.rows("SELECT count(*) AS n FROM session_lifetime_mark WHERE role='reported-child'")[0]!.n).toBe(1)
+  })
+
+  test("C5/C7 eligible but not paired, capture automatic: the same one child get and one lookup, then an unmatched, unbound finish with no copied or reported-child mark", async () => {
+    const w = await build()
+    w.native()
+    await w.f.hooks.get("execute.before")(subagent("k2"))
+    const c0 = reads(w, "ses_c")
+    await w.f.hooks.get("execute.after")({ ...subagent("k2", "CHANGED"), ...completed }) // the input digest changed after the start
+    expect(reads(w, "ses_c") - c0).toBe(1)
+    expect(bindings(w)).toEqual([0, null])
+    const [finish] = observations(w, "finished")
+    expect(marksOf(w, String(finish!.id))).toEqual([])
+    expect(w.rows("SELECT count(*) AS n FROM session_lifetime_mark WHERE role='reported-child'")[0]!.n).toBe(0)
+  })
+
+  test("C5/C7 eligible but not paired, capture disabled after the start: the same one child get, then NO row and no witness row", async () => {
+    const w = await build()
+    w.native()
+    await w.f.hooks.get("execute.before")(subagent("k3"))
+    await captureOff(w)
+    const c0 = reads(w, "ses_c"), rows0 = w.rows("SELECT count(*) AS n FROM ledger")[0]!.n
+    await w.f.hooks.get("execute.after")({ ...subagent("k3", "CHANGED"), ...completed })
+    expect(reads(w, "ses_c") - c0).toBe(1)
+    expect(w.rows("SELECT count(*) AS n FROM ledger")[0]!.n).toBe(rows0)
+    expect(bindings(w)).toEqual([0])
+  })
+
+  test("C5 paired, capture disabled after the start: the finish is still written with its start's binding", async () => {
+    const w = await build()
+    w.native()
+    await w.f.hooks.get("execute.before")(subagent("k4"))
+    await captureOff(w)
+    await w.f.hooks.get("execute.after")({ ...subagent("k4"), ...completed })
+    expect(observations(w, "finished")).toHaveLength(1)
+    expect(bindings(w)).toEqual([0, 0])
+  })
+
+  test("C5/C7 not eligible: an error finish and a finish with missing metadata make no child read and no lookup, and are written with their start's binding", async () => {
+    const w = await build()
+    w.native()
+    await startFinish(w, subagent("k5"), { status: "error", error: { message: "boom", metadata: { sessionID: "ses_c" } }, result: { metadata: { sessionID: "ses_c" } } })
+    await startFinish(w, subagent("k6"), { status: "completed", result: { content: "ok" } })
+    expect(reads(w, "ses_c")).toBe(0)
+    expect(bindings(w)).toEqual([0, 0, 0, 0])
+  })
+
+  const OFF: ReadonlyArray<readonly [string, Options]> = [
+    ["the composition's gate is off", { gate: false, neverBind: true }],
+    ["the placement source never binds a reader", { neverBind: true }],
+    ["the host version is unqualified", { hostVersion: "2.6.0" }],
+  ]
+  for (const [name, options] of OFF) {
+    test(`C6 tracking off (${name}): no observation, snapshot or issuance, no binding on any row, the registry exists and is empty, and the host-read count is unchanged`, async () => {
+      const lookups = { n: 0 } // every shared-reader lookup of any kind: capture asks for none while tracking is off
+      const w = await build({ ...options, wrap: reader => ({ ...reader, readLookup: (request, project) => { lookups.n++; return reader.readLookup(request, project) } }) })
+      w.native()
+      const observed = countObserve(w)
+      await startFinish(w, call("ses_x", "c1"))
+      await w.f.invoke("record", { operation: "add", kind: "result", statement: "r1" }, "ses_x")
+      await startFinish(w, subagent("k7"), completed)
+      expect(observed.n).toBe(0)
+      expect(lookups.n).toBe(0)
+      expect(bindings(w)).toEqual([null, null, null, null, null])
+      expect(seam(w).sessionRegistry.size()).toEqual({ ids: 0, generations: 0 })
+      expect(seam(w).rootsSourceBridge.retired()).toBe(false)
+      if (w.rows("SELECT name FROM sqlite_schema WHERE name = 'session_lifetime_mark'").length > 0) expect(w.rows("SELECT 1 FROM session_lifetime_mark")).toEqual([]) // the tables exist only when the gate installed them
+      expect(reads(w, "ses_c")).toBe(0) // off: not even the child is read
+      expect(observations(w, "finished")).toHaveLength(2)
+    })
+  }
+
+  test("C6 the lifetime's abort ends tracking: a later write is unbound and is not observed", async () => {
+    const w = await build()
+    w.native()
+    await startFinish(w, call("ses_x", "c1"))
+    const observed = countObserve(w)
+    await w.f.invoke("record", { operation: "add", kind: "result", statement: "before" }, "ses_x")
+    expect(observed.n).toBe(1)
+    await w.f.close()
+    expect(seam(w).sessionRegistry.live()).toBe(false)
+    expect(seam(w).sessionRegistry.size()).toEqual({ ids: 0, generations: 0 }) // the registry dropped its tables with the lifetime
+  })
+})
+
 // ---- always runs: static constraints ---------------------------------------------------------------------------------------------------
 
 describe("static constraints", () => {
@@ -404,16 +558,33 @@ describe("static constraints", () => {
 
   test("the capture is the actor's: no capture names a Session other than the event's own, and no argument is computed across an await", () => {
     const plugin = code("src/plugin.ts")
-    for (const match of plugin.matchAll(/markOwner\??\.(author|record|finish|origin)\(([^)]*)\)/g)) {
-      const args = match[2]!
-      if (match[1] === "author") expect(args, match[0]).toMatch(/^(actor\.session_id, callerNative|event\.sessionID, native)$/)
-      if (match[1] === "record") expect(args, match[0]).toMatch(/^actor\.session_id, callerNative, input\.action_id !== undefined \? "explicit" : "implicit"$/)
-      if (match[1] === "origin") expect(args, match[0]).toBe("")
-    }
+    // ARS-024 section 14.3 rule 4 (deliberate update at F5): the author evidence and the issued read come from ONE snapshot, so the plugin no longer asks the owner to read
+    // (`author`, `record`). Every witness-bound write goes through `entry.bound` and every row-less one through `entry.direct`, each naming the event's own Session and the
+    // native record read for it. `finish` and `origin` copy from earlier rows and read no author.
+    expect(plugin).not.toMatch(/markOwner\??\.(author|record)\(/)
+    for (const match of plugin.matchAll(/markOwner\??\.(finish|origin)\(([^)]*)\)/g)) if (match[1] === "origin") expect(match[2], match[0]).toBe("")
+    expect(plugin.match(/entry\.bound\(/g)).toHaveLength(6) // the start and five Loom writes: answer, ask (two sites), execute, record
+    expect(plugin.match(/entry\.direct\(/g)).toHaveLength(1)
+    for (const match of plugin.matchAll(/entry\.(bound|direct)\(([^)]*?)(?:, marks =>|\))/g)) expect(match[2], match[0]).toMatch(/^(actor\.session_id, callerNative|event\.sessionID, native)$/)
+    expect(plugin.match(/capture\.enter\(\)/g)).toHaveLength(2) // the start hook and the Loom tool entry, each immediately before its one native read
+    // The observation and its native read sit in one synchronous step: nothing awaits between them (section 14.3 step 1).
+    expect(plugin).toMatch(/const entry = capture\.enter\(\)\n\s*const native = await ownedNative\(event\.sessionID\)/)
+    expect(plugin).toMatch(/const entry = capture\.enter\(\)[^\n]*\n\s*const callerNative = await ownedNative\(toolContext\.sessionID\)/)
     // The capture arguments sit inside the one synchronous call they belong to (they are evaluated as its arguments, with no `await` in between).
-    expect(plugin).not.toMatch(/await[^\n]*markOwner\??\.(author|record|finish|origin)\(/)
-    expect(plugin).toMatch(/observer\.before\(event, markOwner\?\.author\(event\.sessionID, native\)\)/)
-    expect(plugin).toMatch(/observer\.after\(observed, captureEnabled, markOwner\?\.finish\(reported\)\)/)
+    expect(plugin).not.toMatch(/await[^\n]*(markOwner\??\.(finish|origin)|marks\.(author|record))\(/)
+    expect(plugin).toMatch(/entry\.bound\(event\.sessionID, native, marks => observer\.before\(event, marks\.author\(\)\)\)/)
+    // A finish takes no observation or snapshot: its binding comes from its paired start (section 14.5), and only while tracking is on.
+    expect(plugin).toMatch(/observer\.after\(observed, captureEnabled, markOwner\?\.finish\(reported\)\),\s*markOwner\?\.state\(\)\.status === "on" \? "from-paired-start" : undefined\)/)
+  })
+
+  test("ARS-024 14.1 one instance: the composition creates ONE registry and ONE bridge, no other module creates either, and the capture module is synchronous and silent", () => {
+    const plugin = code("src/plugin.ts")
+    expect(plugin.match(/createSessionRegistry\(/g)).toHaveLength(1)
+    expect(plugin.match(/createRootsSourceBridge\(/g)).toHaveLength(1)
+    expect(plugin.match(/createSessionCapture\(/g)).toHaveLength(1)
+    for (const file of tsFiles("src").filter(file => !["src/plugin.ts", "src/session-registry.ts", "src/roots-source-bridge.ts", "src/session-capture.ts"].includes(file))) expect(code(file), file).not.toMatch(/createSessionRegistry\(|createRootsSourceBridge\(|createSessionCapture\(/)
+    // The capture awaits nothing, keeps no timer or listener, and writes no log or file: no observation, binding, g, fingerprint or key can leave it (I5, OC-003).
+    expect(code("src/session-capture.ts")).not.toMatch(/\basync\b|\bawait\b|Promise|setTimeout|setInterval|addEventListener|console\.|node:fs|process\.env|throw /)
   })
 
   test("only completed subagent finishes name a child: the lookup key comes from the F3b helper and the child read happens only for a paired call", () => {

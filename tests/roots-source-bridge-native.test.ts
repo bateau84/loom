@@ -1263,9 +1263,11 @@ describe("the bridge as a module", () => {
   const own = readFileSync(join(root, "src", "roots-source-bridge.ts"), "utf8")
   const code = own.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
 
-  test("it is isolated: nothing imports it, and it binds no reader, opens no file or connection and starts nothing", () => {
+  test("it is isolated: only the plugin composition imports it, and it binds no reader, opens no file or connection and starts nothing", () => {
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
-    expect(sources.filter(file => /roots-source-bridge/.test(readFileSync(file, "utf8")) && !file.endsWith("roots-source-bridge.ts"))).toEqual([])
+    // DELIBERATE PIN UPDATE (F5 capture, ARS-024 section 14.1): the composition creates the ONE bridge of the plugin lifetime and hands its `source` and `ledgerBoundary`
+    // to the registry and the capture. No other module imports it, and no route, listener or page does.
+    expect(sources.filter(file => /roots-source-bridge/.test(readFileSync(file, "utf8")) && !file.endsWith("roots-source-bridge.ts")).map(file => file.slice(root.length + 1))).toEqual([join("src", "plugin.ts")])
     expect(readFileSync(join(root, "server.ts"), "utf8")).not.toContain("roots-source-bridge")
     expect(code).not.toMatch(/bindPlacementReader|node:fs|node:child_process|bun:sqlite|setTimeout|setInterval|addEventListener|process\.env|console\./)
     expect(code).not.toMatch(/\basync\b|\bawait\b|Promise/) // synchronous, like the registry and the catalog's source contract
