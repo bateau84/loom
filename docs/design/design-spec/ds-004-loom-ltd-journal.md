@@ -228,7 +228,7 @@ current observation, use **Title unavailable** for a permitted name.
 | Catalog, selection, retained journal, entry or statistics supplies a newer name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
 | Accepted missing title, or an accepted “unavailable” answer for the subject of a selection, journal, entry or statistics read | When this observation wins, discard that Session’s previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal explicitly supplies missing titles for itself and its included family links. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
 | Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Use only an independently eligible current name. On a title-neutral fallback show **Title unavailable** where a Session name is needed; never revive a cached title. Keep existing entry and report link text. No extra lookup. |
-| Unavailable catalog page, Session absent from a catalog or family list, aborted request, network failure, non-200 status or malformed answer | No title observation. Leave names unchanged. Keep error notices title-free. |
+| Changed or interrupted read, unavailable catalog page, Session absent from a catalog or family list, aborted request, network failure, non-200 status or malformed answer | No title observation. Leave names unchanged. Keep error notices title-free. These cases differ from an accepted unavailable answer about the requested Session above (ARS-022 §6 P3). |
 | The reader leaves before a request completes | Still apply any winning title observation to all mounted names, including named returns. Do not reopen the abandoned view, move focus, alter history or change where a return leads. |
 
 **Check after leaving.** The rail shows “Old” for Session H. The reader
@@ -405,21 +405,69 @@ keeps still-admitted rows and offers Retry there; a completed read that
 changes prior outcomes, targets, attribution or access clears superseded
 material and starts fresh. Never append a different account to an old one.
 
-**Open and return.** Enter or tap opens the child's Timeline at its heading.
-Keep **Back to Session** with the parent title slot through view switches.
+#### Instance-only family navigation (O3)
+
+Keep “Showing only what this OpenCode instance itself recorded for this
+Session.” Within **Timeline**, after the loaded entries and their paging
+control, show **Family links · time unknown** only for supplied witness
+links. Use one compact vertical list in reading order, not a header grid,
+rail, Plan panel or another copy of the retained notes. Say “Family
+relationship only. These links don’t identify a dispatch.” No event
+time, creation claim, sender, portrait, recipient, attribution inferred
+from nearby facts or contribution to counts. Keep the list reachable
+without loading another page, even with no displayed events.
+
+Show an independently supplied **Open parent Session** first unless the
+named return already goes to that same parent. Then show **Open child
+Session · link n** in supplied order, starting at one. Use **Title
+unavailable** for each witness title slot, including the witnessed subject.
+Apply the missing-title observation separately to every supplied identity
+under P3. Keep each cue and title slot in the accessible name. Wrap at
+320 CSS px with doubled text; keep controls at least 44 CSS px high.
+
+Append later witness facts before this group; empty family slots
+on a continuation do not retract or repeat the first page’s links. On
+a switch from retained history to a fresh witness answer, clear the old
+chain and links. If that answer to a continuation supplies no links,
+offer **Reload Timeline** for a fresh first read, not “No children”.
+Keep focus there while reading, then on the Timeline heading unless the
+reader moved on. On failure use the ordinary Timeline recovery.
+Never carry links across scopes. No retained note, dispatch or retained
+statistics is needed to use an eligible witness link.
+
+#### Open and return
+
+Enter or tap opens the destination Timeline at its heading. Keep one
+**Back to Session** with the originating Session’s title slot immediately
+above the main heading through view switches, not after the journal.
+When following a witness parent link upward, the return names the
+originating child, not another parent; it retraces the visit, not a new
+family discovery route.
 Named return retraces to the originating Timeline without creating a bounce
 back to the child. Browser Back across that same step does likewise. Recheck
 applicable access and available evidence for both lifetimes, restore eligible pages, disclosures
 and reading position, then focus the exact invoking control in view,
-one level at a time. Distinguish repeated
-calls and family notes by occurrence at the restored position, relationship and destination, never
-by child alone. A new family note cannot replace a lost reported link or
-vice versa. Don't wait for statistics. While restoring, keep visible focus on the nearest restored
-entry or heading; cancel delayed focus and scroll if the reader interacts
-or leaves. If the control vanished, announce “This view changed” and focus
-the nearest surviving control in that entry, otherwise the Timeline view
-control. If the parent is unavailable, offer **Back to Sessions** with
-visible focus. Never replay stale links or follow a substitute.
+one level at a time. Recheck the exact call or note, destination, outcome
+where applicable and attribution. For an originating witness control,
+match the same witness source, direction and destination on a fresh first
+read. Retained notes, reported links and witness controls never substitute
+for one another. Position, ordinal and name do not establish identity.
+Keep counts and titles out of browser history. Do not wait for statistics.
+
+- From the start of the return, keep visible focus on a surviving control
+  or heading. Tab, other deliberate focus movement, scroll, pointer or
+  touch input, or leaving cancels delayed focus and scroll, including
+  while the first read is pending. Never pull the reader back on completion.
+- An interrupted continuation during restoration keeps eligible progress.
+  Offer **Retry** there for the same continuation and resume the search,
+  not a catalog outage or a restart. Keep **Back to Sessions** available.
+- If the control vanished or changed scope, announce “This view changed”.
+  Focus a surviving control in that same entry, otherwise **Timeline**
+  (its heading if there is no view switch). A lost standalone family
+  control has no surviving entry: never focus a neighbouring child.
+  If the origin itself is unavailable, focus **Back to Sessions**.
+  A usable O3 origin is not an unavailable origin. For a missing root,
+  use the rail recovery above. Never replay stale controls.
 
 ### Reading the journal
 

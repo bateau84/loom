@@ -35,6 +35,15 @@ survives but the reference to A cannot be established, read the qualified
 answer without a guessed link. Changing the selected work during a call
 does not transfer the earlier work to the new selection.
 
+**Instance-only return:** With two untitled witness children, follow the
+second link in Timeline. Return by name and repeat with Back. Focus reveals
+the same link even if it moved. Follow an independently available parent
+link and retrace that visit too. If a link disappears or only a retained
+namesake remains, the reader hears the change without landing on a different
+child. Tab during the reread prevents a late focus jump. An accepted
+unavailable answer clears its subject’s earlier title; interruption alone
+does not. Retry an interrupted retained return from the same stopping point.
+
 **Observable outcome:** The reader can tell whether Sessions are available
 and whether history is. A Session list alone displays no history. A reload or
 a new tab starts at the Session list, and a stale view says "This view
