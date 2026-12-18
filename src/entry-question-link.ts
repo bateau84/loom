@@ -191,10 +191,13 @@ export function createEntryQuestionLinks(deps: Readonly<{
         if (target !== null) {
           const position = { kind: "ledger" as const, seq: target.seq }
           if (target.session_id === viewer.id) {
-            // Rule 1. The projection found it eligible in this read; only a comparable unequal fresh class refuses it.
+            // Rule 1. The projection found it eligible in this read; only a comparable unequal fresh class refuses it. That inequality is the
+            // question's own mark against the current fingerprint and holds whatever the history (ARS-024 section 7.3), so an unreadable direct
+            // history cannot keep the link: it is read as no marks, which can only fail to establish equality, never hide a difference.
+            // Without the question's own mark there is nothing to compare, and the link is kept.
             const viewerMarks = marks.direct(viewer.id), questionMark = marks.author(target.seq)
-            const verdict = viewerMarks === "unavailable" || questionMark === "unavailable" ? "link"
-              : sameSessionLink(prepareSession(registry.resolve(own.handle) ?? caller("the issued handle does not resolve"), viewer.cur, viewerMarks), { eligible: true, position, mark: questionMark })
+            const verdict = questionMark === "unavailable" ? "link"
+              : sameSessionLink(prepareSession(registry.resolve(own.handle) ?? caller("the issued handle does not resolve"), viewer.cur, viewerMarks === "unavailable" ? [] : viewerMarks), { eligible: true, position, mark: questionMark })
             if (verdict === "link") { session = null; outcome = { link: "same-session" } } else outcome = { link: "withheld", why: "different" }
           } else if (targetRead === undefined || target.session_id !== targetRead.id) {
             outcome = { link: "withheld", why: "target-not-admitted" }

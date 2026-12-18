@@ -326,6 +326,31 @@ describe("same-Session question link (rule 1)", () => {
     expectWithheld(w.open(handle, answer, { target: "none", questionSession: VIEWER }), "different")
   })
 
+  describe("an unreadable part of the evidence", () => {
+    const marksWith = (w: World, over: Partial<ReturnType<typeof createEntryMarks>>) => w.links({ marks: { ...createEntryMarks(w.connection), ...over } })
+    const unreadableHistory = { direct: () => "unavailable" as const }
+    const unreadableMark = { author: () => "unavailable" as const }
+
+    test("a known inequality refuses the link and its label whether or not the direct history can be read", () => {
+      for (const over of [{}, unreadableHistory]) {
+        const w = new World()
+        const answer = w.answer(VIEWER, w.ask(VIEWER, VIEWER, B).id) // the question's own mark is B; the viewed Session is A
+        expectWithheld(w.open(w.viewerHandle(A), answer, { target: "none", questionSession: VIEWER }, marksWith(w, over)), "different")
+      }
+    })
+
+    test("controls: an equal mark, an unmarked question and a mark that cannot be read all keep the link when the history cannot be read", () => {
+      for (const [fp, over] of [[A, unreadableHistory], [null, unreadableHistory], [B, unreadableMark], [A, unreadableMark]] as const) {
+        const w = new World()
+        const answer = w.answer(VIEWER, w.ask(VIEWER, VIEWER, fp).id)
+        const result = w.open(w.viewerHandle(A), answer, { target: "none", questionSession: VIEWER }, marksWith(w, over))
+        expect(entryOf(result)).toMatchObject({ text: "TTL-LABEL", reason: "TTL fits our clock" })
+        expect(entryOf(result).question.session).toBeNull()
+        expect(released(result).question).toEqual({ link: "same-session" })
+      }
+    })
+  })
+
   test("a Store without private mark tables keeps same-Session links and still withholds a cross-Session one", () => {
     const w = new World({ marks: false })
     const same = w.answer(VIEWER, w.ask(VIEWER, VIEWER, null).id)
