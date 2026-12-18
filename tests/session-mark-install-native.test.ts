@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createHash } from "node:crypto"
 import { Store, type RetirableSQL, type SQL, type StoreOptions } from "../src/store.js"
 import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
 import { assertClassification, classificationAdmitted } from "../src/semantic-reader.js"
@@ -10,11 +11,12 @@ import { SESSION_MARK_DEFINITIONS, inspectSessionMarkSchema, sessionKeyId } from
 import { SessionMarkWriteError } from "../src/session-mark-capture.js"
 import { Store as Baseline } from "./fixtures/baseline-c9ffcfa/producer/store.js"
 import { Store as Earliest } from "./fixtures/historical-3f08da9/store.js"
+import { Store as Published } from "./fixtures/published-168b104d/store.js"
 
 // ADR-014 F3a integration hold 1: the Store constructor's opt-in installation of the private mark objects and the key lifetime it gates.
 // Every case drives the real Store constructor over a disposable SQLite file through the real bun:sqlite adapter. Failure injection fakes only
 // an external SQLite failure on the connection, never the code under test. Nothing here reads native state; the owner binding that uses this
-// is in `session-mark-owner-native.test.ts`. The frozen 3f08da9 and c9ffcfa writers are the "older writers".
+// is in `session-mark-owner-native.test.ts`. The frozen 3f08da9 and c9ffcfa writers are the "older writers" that are refused by version; the published 168b104d writer is the older writer that is version compatible.
 
 const INSTALL: StoreOptions = { sessionMarks: "install" }
 const actor = (session_id: string) => ({ session_id, agent: "fixture-engineer" })
@@ -675,6 +677,151 @@ test("a frozen older writer that reopens a Store the current constructor opened 
         } finally { db.close(true) }
       }
     }
+  } finally { s.done() }
+})
+
+// ---- the published pre-tracking writer ----------------------------------------------------------------------------------------------
+// ADR-014 F3a integration hold 1. The frozen 3f08da9 and c9ffcfa writers above accept only versions 0 and 1, so no Store this constructor opened can be reopened by
+// them: they prove the refusal above, not the ADR's "an older writer reopened after the change opens the Store and writes normally". The
+// writer that is genuinely version compatible is the Store published at 168b104d (origin/timeline-integration-e3d57090): it accepts
+// `user_version` 0 to 3, contains no mark code, and runs only its own statements. It is frozen byte for byte, with its source closure, in
+// `fixtures/published-168b104d` (its README and manifest give the provenance). Each case reopens a real file the current constructor wrote.
+
+const NODES = [{ id: "n1", kind: "task", title: "Synthetic task" }]
+const fill = (byte: number) => new Uint8Array(32).fill(byte)
+const identifiers = (value: unknown) => String(value).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/[0-9a-f]{64}/g, "<hash>")
+/** The private rows, or none where the tables do not exist (the control). */
+const privateRows = (db: Database) => objects(db).length === 0 ? { key: [], marks: [] as { subject: string; subject_id: string | number }[] } : {
+  key: db.query("SELECT singleton,hex(key) AS key,hex(key_id) AS key_id FROM session_fingerprint_key").all(),
+  marks: db.query("SELECT subject,subject_id,role,session_id,hex(key_id) AS key_id,hex(fp) AS fp,kind,basis,ledger_hw FROM session_lifetime_mark ORDER BY subject,subject_id,role").all() as { subject: string; subject_id: string | number }[],
+}
+/** Everything a Store holds apart from the private objects, with generated identifiers and timestamps replaced so two files compare. */
+const publicState = (db: Database) => ({
+  actions: (db.query("SELECT data FROM actions ORDER BY rowid").all() as { data: string }[]).map(row => identifiers(row.data)),
+  plans: (db.query("SELECT revision,data FROM plans").all() as { revision: number; data: string }[]).map(row => [row.revision, identifiers(row.data)] as const).sort((a, b) => a[1] < b[1] ? -1 : 1),
+  focus: (db.query("SELECT session_id,data FROM focus ORDER BY session_id").all() as { session_id: string; data: string }[]).map(row => [row.session_id, identifiers(row.data)]),
+  ledger: (db.query("SELECT seq,session_id,kind,data FROM ledger ORDER BY seq").all() as { seq: number; session_id: string; kind: string; data: string }[]).map(row => [row.seq, row.session_id, row.kind, identifiers(row.data)]),
+})
+const sound = (db: Database) => ({ integrity: db.query("PRAGMA integrity_check").all(), foreignKeys: db.query("PRAGMA foreign_key_check").all() })
+
+/**
+ * The current constructor writes a Store: with the opt-in and real private rows (a key, direct author marks for a ledger row, a Plan
+ * revision and two selections), or as a build without the opt-in does, with the same calls and no private object at all.
+ */
+function writeWithCurrentBuild(dir: string, marked: boolean) {
+  const f = openAt(dir, marked ? INSTALL : undefined)
+  try {
+    let author: { author: { fp: Uint8Array; keyId: Uint8Array } } | undefined
+    if (marked) {
+      const key = f.store.loadSessionFingerprintKey()
+      if (key.status !== "ready") throw new Error("key unavailable")
+      author = { author: { fp: fill(7), keyId: key.keyId } }
+    }
+    const action = f.store.create("Compat", "goal", actor("P"))
+    f.store.savePlan(action.id, 0, NODES, actor("P"), author)
+    f.store.select("P", { action_id: action.id }, author)
+    f.store.select("Q", { action_id: action.id }, author)
+    f.store.record(actor("P"), { action_id: action.id }, { kind: "claim", statement: "written by the current build" }, author && { ...author, provenance: "explicit" })
+    return { path: f.path, actionId: action.id }
+  } finally { f.close() }
+}
+/**
+ * The published writer's own calls over the Store: a selection that updates, one that clears, a fresh one, a record, an Action and a Plan.
+ * This writer never deletes a focus row (a clear is an upsert of null), so it reaches the insert and update triggers, not the delete trigger.
+ */
+function writeWithPublishedBuild(db: Database, actionId: string) {
+  const writer = new Published(db)
+  const focus = { action_id: actionId }
+  writer.select("P", focus) // update of a selected Session
+  writer.select("Q", undefined) // clear: an update to null
+  writer.select("R", focus) // insert
+  const claim = writer.record(actor("P"), focus, { kind: "claim", statement: "written by the published writer" })
+  const created = writer.create("By the published writer", "goal", actor("R"))
+  const plan = writer.savePlan(created.id, 0, NODES, actor("R"))
+  // `create` selects the new Action for its creator, so R ends on it; P kept the old one and Q is cleared.
+  return [claim.kind, (claim.data as { statement?: string }).statement, created.title, plan.revision, writer.selected("P")?.action_id === actionId, writer.selected("Q"), writer.selected("R")?.action_id === created.id]
+}
+
+test("the published pre-tracking writer reopens a Store whose private tables hold real rows, writes it exactly as it writes an unmarked control, and its focus writes fire the triggers", () => {
+  const outcomes: Record<string, unknown> = {}
+  for (const label of ["control", "marked"] as const) {
+    const s = scratch()
+    try {
+      const { path, actionId } = writeWithCurrentBuild(s.dir, label === "marked")
+      const db = new Database(path)
+      try {
+        const before = { objects: objects(db), rows: privateRows(db), generation: generation(db), version: version(db) }
+        if (label === "marked") { // The private tables are real: five objects, a key, and a mark for each subject kind.
+          expect(before.objects.map(row => row.name).sort()).toEqual(SESSION_MARK_DEFINITIONS.map(definition => definition.name).sort())
+          expect(before.rows.key.length).toBe(1)
+          expect(new Set(before.rows.marks.map(mark => mark.subject))).toEqual(new Set(["ledger", "plan", "focus"]))
+          expect(before.rows.marks.filter(mark => mark.subject === "focus").map(mark => mark.subject_id)).toEqual(["P", "Q"])
+        } else expect(before.objects).toEqual([])
+        expect(before.version).toBe(2)
+        const highWater = (db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq
+        const transcript = writeWithPublishedBuild(db, actionId) // Throws if the writer refuses or any statement fails.
+        // No DDL and no version change by the writer, and the file is as sound as before.
+        expect(version(db)).toBe(2)
+        expect(db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" }) // The Store stays in WAL; both writers set it.
+        expect(generation(db)).toBe(before.generation)
+        expect(sound(db)).toEqual({ integrity: [{ integrity_check: "ok" }], foreignKeys: [] })
+        const after = privateRows(db)
+        if (label === "marked") {
+          expect(objects(db)).toEqual(before.objects) // No private object created, dropped or altered.
+          expect(after.key).toEqual(before.rows.key)
+          // The update trigger fires for the writer that has never heard of it: its update and its clear removed exactly the selection marks it replaced.
+          expect(after.marks.filter(mark => mark.subject === "focus")).toEqual([])
+          // Every other mark is as it was, and none was invented for what the writer wrote (it has no fingerprint to give).
+          expect(after.marks.filter(mark => mark.subject !== "focus")).toEqual(before.rows.marks.filter(mark => mark.subject !== "focus"))
+          expect(after.marks.some(mark => mark.subject === "ledger" && Number(mark.subject_id) > highWater)).toBe(false)
+        } else {
+          expect(objects(db)).toEqual([]) // The control stays without any private object.
+        }
+        outcomes[label] = { transcript, state: publicState(db) }
+      } finally { db.close(true) }
+      // The current build reopens what the published writer wrote: intact, the same key, and the old marks still its own.
+      const current = openAt(s.dir, label === "marked" ? INSTALL : undefined)
+      try {
+        expect(current.store.sessionMarkInstall().status).toBe(label === "marked" ? "installed" : "not-requested")
+        if (label === "marked") {
+          expect(inspectSessionMarkSchema(current.connection)).toBe("intact")
+          expect(keyRows(current.db).length).toBe(1)
+        }
+        expect(current.store.record(actor("P"), undefined, { kind: "claim", statement: "written after the published writer" }).kind).toBe("claim")
+      } finally { current.close() }
+    } finally { s.done() }
+  }
+  // The private tables change nothing the published writer does or sees: same results, same Store content.
+  expect(outcomes.marked).toEqual(outcomes.control)
+  expect((outcomes.marked as { transcript: unknown[] }).transcript).toEqual(["claim", "written by the published writer", "By the published writer", 1, true, undefined, true])
+})
+
+test("the published writer fixture is the frozen 168b104d closure: every file matches its manifest and none of them knows a private mark object", () => {
+  const dir = join(import.meta.dir, "fixtures", "published-168b104d")
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { source_revision: string; files: { fixture_path: string; sha256: string; bytes: number }[] }
+  expect(manifest.source_revision).toBe("168b104d2ae716069cbcf61f6b7ac8a883184aaa")
+  expect(manifest.files.map(file => file.fixture_path).sort()).toEqual(readdirSync(dir).filter(name => name.endsWith(".ts")).sort())
+  for (const file of manifest.files) {
+    const bytes = readFileSync(join(dir, file.fixture_path))
+    expect([file.fixture_path, bytes.length, createHash("sha256").update(bytes).digest("hex")]).toEqual([file.fixture_path, file.bytes, file.sha256])
+    expect([file.fixture_path, /session_lifetime_mark|session_fingerprint_key|sessionMarks|session-lifetime-marks/.test(bytes.toString("utf8"))]).toEqual([file.fixture_path, false])
+  }
+})
+
+test("a Store that carries the private objects is still refused by the published writer when its version is genuinely incompatible, and nothing is modified", () => {
+  const s = scratch()
+  try {
+    const { path } = writeWithCurrentBuild(s.dir, true)
+    const raw = new Database(path)
+    try { raw.exec("PRAGMA user_version=4") } finally { raw.close(true) }
+    const db = new Database(path)
+    try {
+      const before = { objects: objects(db), rows: privateRows(db), state: publicState(db), generation: generation(db) }
+      expect(String(thrown(() => new Published(db)))).toMatch(/Unsupported Loom Action database version; existing data was not modified/)
+      expect(String(thrown(() => new Store(sqliteConnection(db), "", false, INSTALL)))).toMatch(/Unsupported Loom Action database version; existing data was not modified/) // The opt-in does not widen what a constructor accepts.
+      expect(version(db)).toBe(4)
+      expect({ objects: objects(db), rows: privateRows(db), state: publicState(db), generation: generation(db) }).toEqual(before)
+    } finally { db.close(true) }
   } finally { s.done() }
 })
 
