@@ -14,11 +14,17 @@ import type { RetirableSQL, SQL } from "./store.js"
  * lifetime and hands its two functions to the two consumers below. It adds no route, gate, scope or wire change.
  *
  * What it is made of, and nothing else (no SQL of placement or of the F2 lookup is written here):
- *   snapshot    the shared reader's `readLookup` (ARS-024 section 8; `src/placement-reader.ts`): ONE ADR-011 placement snapshot of exactly the
- *               records given, with the F2 ordinary lookup inside it. Placement is judged by `placement-admission.ts`, the one predicate
- *               `createPlacementCheck` also applies, over the rows that snapshot returned. The F2 results are released by the reader only for
- *               IDs that the in-snapshot decision and that after-close decision both admit (rule 8, R8): if the two differ it releases none,
- *               and every admitted ID then reads as `absent`. Evidence is `captureFingerprint` (section 13) with the key the caller supplies.
+ *   snapshot    ONE ADR-011 placement snapshot of exactly the records given, from the owner's one shared reader (`src/placement-reader.ts`).
+ *               Placement is judged by `placement-admission.ts`, the one predicate `createPlacementCheck` also applies, over the rows that
+ *               snapshot returned. WHICH reader operation runs is decided once per snapshot by the key the caller lends (ARS-025 section 12.3):
+ *                 key lent      `readLookup` (ARS-024 section 8): the F2 ordinary lookup runs inside the same snapshot. Its results are released
+ *                               by the reader only for IDs that the in-snapshot decision and that after-close decision both admit (rule 8, R8):
+ *                               if the two differ it releases none, and every admitted ID then reads as `absent`. Evidence is
+ *                               `captureFingerprint` (section 13) with the lent key.
+ *                 no key        the reader's placement-only `read(ids)`: the slug statement never runs, every admitted ID reads as
+ *                               `{ lookup: "absent", cur: null }` (section 8 rule 8: unread is absent), and no lookup failure can make the
+ *                               snapshot unavailable. Placement alone decides admission, exactly as it does for the placement check.
+ *               The key is lent only while a mark owner is on (`SessionMarkOwner.lend`), so with tracking off no fingerprint statement exists.
  *   decide      ONE actual synchronous Store snapshot for hPost, every `marksSince` and the registry's decision (ARS-024 section 3, "read from the
  *               answer's Store snapshot"). `decide(run)` is the neutral owned-read core (`ownedReadTransaction`, ADR-016) bound to this bridge: it opens
  *               `SAVEPOINT loom_owner_txn_<n>` on the Store connection, takes hPost as its FIRST read (that read is what fixes the snapshot), runs
@@ -56,8 +62,8 @@ import type { RetirableSQL, SQL } from "./store.js"
  *   - Unavailable: no verdict at all (`placement.available` false), whatever the cause. A refused read, a latched or unbound reader, a
  *     contradiction between records, an unusable snapshot row, an unavailable lookup and more IDs than one snapshot may hold (`SNAPSHOT_IDS`)
  *     are all the same answer. No stale verdict is kept: every call reads the reader, and nothing is remembered between calls.
- *   - A lookup entry exists for every admitted ID. `slug` carries the evidence (null when the key is off or the input cannot be fingerprinted),
- *     `mismatch` carries none (private: it only ever makes the registry answer T7), and an ID the lookup found nothing for is `absent`.
+ *   - A lookup entry exists for every admitted ID. `slug` carries the evidence (null when the input cannot be fingerprinted), `mismatch` carries none
+ *     (private: it only ever makes the registry answer T7), and an ID the lookup found nothing for is `absent`, as is every admitted ID when no key is lent.
  *   - `marksSince` (inside `decide`, during that call only; at any other time it throws a `RangeError` and runs no statement): `contrary` only when every qualifying mark in the range is well formed and one of them, under the baseline's key, has
  *     another fingerprint; `unknown` for a read failure, a missing mark table or a malformed or ambiguous qualifying mark in the range (even if
  *     a valid contrary mark is also there: the stored order is not trustworthy, `directHistory` says so, and a fingerprint is never guessed);
@@ -68,7 +74,7 @@ import type { RetirableSQL, SQL } from "./store.js"
  *
  * Handoff for the other owners (the family journal owner and the statistics owner) that need the same evidence:
  *   - the caller supplies `reader` (the owner's bound `SharedReader`, or undefined while it is not bound or after it is disposed), `projectID`,
- *     `key` (K, or null when the key is off; read per snapshot, never kept) and `store` (the Loom Store connection, read-only use);
+ *     `key` (K, or null when no mark owner lends one: it selects the reader operation, see "snapshot"; read once per snapshot, never kept) and `store` (the Loom Store connection, read-only use);
  *   - `ledgerBoundary` is what `createSessionRegistry({ ledgerBoundary })` takes, and `source` is what `createRootsCatalog({ source })` takes;
  *   - an owner with another answer shape calls `source.decide(({ hPost, marksSince }) => registry.issueAnswer({ ..., hPost, marksSince }))`, and `snapshot` is an ordinary lookup
  *     of one native page: a caller whose answer has another shape (a reported child, a family) uses the same reader operation with its own
@@ -78,7 +84,7 @@ import type { RetirableSQL, SQL } from "./store.js"
 
 export type RootsSourceBridgeDeps = Readonly<{
   /** The owner's bound shared reader, or undefined while unbound or after disposal. Read at every snapshot and never kept. */
-  reader(): Pick<SharedReader, "readLookup" | "state"> | undefined
+  reader(): Pick<SharedReader, "read" | "readLookup" | "state"> | undefined
   /** The owner's project (ADR-011 section 6). */
   projectID: string
   /**
@@ -88,7 +94,10 @@ export type RootsSourceBridgeDeps = Readonly<{
    * never calls `retire` itself, never retries and never closes anything.
    */
   contain(): "ended" | "retired"
-  /** K (ADR-014 section 1), or null when fingerprints are off. Read at every snapshot, never kept or modified. */
+  /**
+   * K (ADR-014 section 1), or null when no mark owner is on: `() => markOwner?.lend()?.key ?? null`. Read ONCE per snapshot, never kept or modified. A key is what
+   * allows the F2 lookup (`readLookup`); without one the snapshot is the placement-only `read` and no fingerprint statement runs (ARS-025 section 12.3).
+   */
   key(): Uint8Array | null
   /** The Loom Store connection. Only two `SELECT` statements are run on it. */
   store: SQL
@@ -231,12 +240,21 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
       sessions.push(record)
       if (!firstOf.has(record.id)) firstOf.set(record.id, record)
     }
+    // The one decision of this snapshot, taken before any statement: a lent key allows the lookup, otherwise the snapshot is placement-only.
+    const key = deps.key()
+    const lookups = new Map<string, RootsLookup>()
+    if (key === null) {
+      const taken = reader.read([...facts.keys()])
+      if (!taken.available) return UNAVAILABLE
+      const verdict = admitSnapshot(taken.rows, facts, projectID)
+      if (!verdict.ok) return UNAVAILABLE
+      for (const id of verdict.admitted) lookups.set(id, { lookup: "absent", cur: null })
+      return { placement: { available: true, admitted: verdict.admitted }, lookups }
+    }
     const taken = reader.readLookup({ kind: "ordinary", sessions }, projectID)
     if (!taken.placement.available || !taken.lookup.available) return UNAVAILABLE
     const verdict = admitSnapshot(taken.placement.rows, facts, projectID)
     if (!verdict.ok) return UNAVAILABLE
-    const key = deps.key()
-    const lookups = new Map<string, RootsLookup>()
     for (const id of verdict.admitted) {
       const state = taken.lookup.results.get(id)
       if (state === undefined) { lookups.set(id, { lookup: "absent", cur: null }); continue }

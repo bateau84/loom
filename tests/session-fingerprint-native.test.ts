@@ -4,10 +4,11 @@
 import { test, expect, describe } from "bun:test"
 import { createHmac } from "node:crypto"
 import {
-  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory, issuedCount, ledgerChangePoint, ledgerLowerBound,
+  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory, issuedCount, ledgerChangePoint, ledgerLowerBound, sessionKeyId,
   type FingerprintResult, type HistoryEntry, type SessionFingerprint, type SessionFingerprintInput,
 } from "../src/session-fingerprint.js"
 import { uid } from "../src/model.js"
+import { sessionKeyId as storeKeyId } from "../src/session-lifetime-marks.js"
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i)
 const OTHER_KEY = Uint8Array.from({ length: 32 }, (_, i) => 255 - i)
@@ -63,6 +64,20 @@ describe("canonical encoding and keyed fingerprint", () => {
     expect(actual).toBe(withTag(raw))
     expect(actual).not.toBe(withTag(Buffer.concat([Buffer.from([0, 0, 0, raw.length]), raw])))
     expect(actual).not.toBe(withTag(Buffer.concat([raw, Buffer.from([0])])))
+  })
+
+  test("sessionKeyId is the one key_id derivation: the same bytes every fingerprint carries and the Store's own, a fresh copy each time, and nothing for what is not a 32-byte key", () => {
+    const keyIdOf = (key: Uint8Array) => createHmac("sha256", key).update("loom.key-id.v1").digest().subarray(0, 8).toString("hex")
+    for (const key of [KEY, OTHER_KEY, new Uint8Array(32)]) {
+      expect(hex(sessionKeyId(key)!)).toBe(keyIdOf(key))
+      expect(hex(sessionKeyId(key)!)).toBe(hex(fingerprintOf(key, ROW).keyId)) // exported, not copied: the fingerprints use this very function
+      expect(hex(sessionKeyId(key)!)).toBe(hex(storeKeyId(key))) // and the Store's pre-existing derivation (src/session-lifetime-marks.ts) cannot drift from it
+    }
+    const first = sessionKeyId(KEY)!
+    first.fill(0xaa)
+    expect(hex(sessionKeyId(KEY)!)).toBe(keyIdOf(KEY))
+    expect(Buffer.from(KEY).equals(Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i)))).toBe(true) // the key is not changed
+    for (const bad of [undefined, null, "key", 5, {}, new Uint8Array(31), new Uint8Array(33), [...KEY]]) expect(sessionKeyId(bad)).toBeUndefined()
   })
 
   test("is deterministic and returns copies the caller may mutate", () => {

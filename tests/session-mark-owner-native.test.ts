@@ -173,6 +173,7 @@ for (const version of HOST_VERSIONS) {
         expect(owner.record(A, nativeOf(A), "implicit")).toBeUndefined()
         expect(owner.finish()).toBeUndefined()
         expect(owner.origin()).toBeUndefined()
+        expect(owner.lend()).toBeNull() // ARS-025 12.3: an owner that is off lends no key and no key ID, for every reason
         expect(reader.snapshots).toBe(0) // No capture is built, so the reader is never asked.
       }
       // A Store that never opted in: no private object exists, and none is created for it.
@@ -435,8 +436,9 @@ for (const version of HOST_VERSIONS) {
       owner.finish(); owner.origin(); owner.state()
       expect(w.reader.snapshots).toBe(2)
       // The owner is functions only: no record, slug, fingerprint, result or receipt hangs off it.
-      // F5 (ARS-024 section 14.1 and 14.3 rule 4) adds three functions: `authored` and `recorded` build the capture arguments from evidence the capture took in its own one snapshot, and `key` lends K per snapshot.
-      expect(Object.keys(owner).sort()).toEqual(["author", "authored", "close", "finish", "key", "origin", "record", "recorded", "state"])
+      // F5 (ARS-024 section 14.1 and 14.3 rule 4) adds `authored` and `recorded`, which build the capture arguments from evidence the capture took in its own one snapshot.
+      // F4 (ARS-025 section 12.3) replaces the bare `key` with `lend`: K and its key ID, lent per snapshot through the one door the key leaves the owner by.
+      expect(Object.keys(owner).sort()).toEqual(["author", "authored", "close", "finish", "lend", "origin", "record", "recorded", "state"])
       expect(JSON.stringify(owner)).toBe("{}")
     })
 
@@ -473,6 +475,46 @@ for (const version of HOST_VERSIONS) {
         second.close()
         expect(second.state()).toEqual({ status: "off", reason: "closed" })
         expect(keys[0]!.every(byte => byte === 0)).toBe(true)
+      } finally { other.db.close(true) }
+    })
+
+    test(`lend (ARS-025 12.3): the owner's own K and its F1 key ID while on, each call a fresh frozen pair with a fresh key ID, and nothing once it is closed or aborted${TAG}`, async () => {
+      const w = await world({ bindOwner: false })
+      const loaded: Uint8Array[] = []
+      const original = w.store.loadSessionFingerprintKey.bind(w.store)
+      spyOn(w.store, "loadSessionFingerprintKey").mockImplementation(() => { const result = original(); if (result.status === "ready") loaded.push(result.key); return result })
+      const lifetime = new AbortController()
+      const owner = bind({ store: w.store, reader: w.reader, lifetime: lifetime.signal })
+      const snapshots = w.reader.snapshots
+      const first = owner.lend()!
+      const second = owner.lend()!
+      expect(first).not.toBeNull()
+      expect(Object.keys(first)).toEqual(["key", "keyId"])
+      expect(Object.isFrozen(first)).toBe(true)
+      // The key is the owner's own array (the one the Store handed over), not a copy: lending creates no second holder, and the owner's close zeroes it.
+      expect(first.key).toBe(loaded[0])
+      expect(second.key).toBe(first.key)
+      expect(Buffer.from(first.key).equals(w.key())).toBe(true)
+      // The key ID is the written rule (HMAC of the raw tag alone, first 8 bytes) over that key, and is the very value the Store's row and every fingerprint carry.
+      const oracle = createHmac("sha256", w.key()).update("loom.key-id.v1", "utf8").digest().subarray(0, 8)
+      expect(Buffer.from(first.keyId).equals(oracle)).toBe(true)
+      expect(Buffer.from(w.rows("SELECT key_id FROM session_fingerprint_key")[0]!.key_id as Uint8Array).equals(oracle)).toBe(true)
+      expect(Buffer.from(owner.author(A, nativeOf(A))!.author!.keyId).equals(oracle)).toBe(true)
+      // A borrower that changes its key ID changes nobody else's, and the next call is the right one again.
+      first.keyId.fill(0xff)
+      expect(Buffer.from(second.keyId).equals(oracle)).toBe(true)
+      expect(Buffer.from(owner.lend()!.keyId).equals(oracle)).toBe(true)
+      expect(w.reader.snapshots).toBe(snapshots + 1) // lending reads nothing: the one snapshot is the author capture above
+      lifetime.abort()
+      expect(owner.lend()).toBeNull()
+      expect(first.key.every(byte => byte === 0)).toBe(true) // what was lent is zeroed with the owner: no copy of K outlives it
+      // An explicit close does the same.
+      const other = open(w.path)
+      try {
+        const closing = bind({ store: other.store, reader: w.reader })
+        expect(closing.lend()).not.toBeNull()
+        closing.close()
+        expect(closing.lend()).toBeNull()
       } finally { other.db.close(true) }
     })
 

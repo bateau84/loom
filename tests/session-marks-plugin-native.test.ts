@@ -17,14 +17,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { placementAdmissionOver, type PlacementStarter } from "../src/dashboard-placement.js"
 import { createLoomCore } from "../src/plugin.js"
-import type { PlacementBinding, SharedReader } from "../src/placement-reader.js"
+import { LOOKUP_SQL } from "../src/placement-lookup.js"
+import { placementRowsSql, type PlacementBinding, type SharedReader } from "../src/placement-reader.js"
 import { admitAllPlacement } from "./helpers/placement.js"
 import { DEFAULT_ROWS, rebuildSessions, type SessionRow } from "./helpers/placement-lookup-probe.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import type { RootsSourceBridge } from "../src/roots-source-bridge.js"
 import type { SessionRegistry } from "../src/session-registry.js"
 import type { SessionWitness } from "../src/session-witness.js"
-import { createFixture, disposeAllFixtures, evaluateGate, useHostVersion, type Fixture } from "./helpers/placement-wal-fixture.js"
+import { createFixture, disposeAllFixtures, evaluateGate, recorder, useHostVersion, type Fixture } from "./helpers/placement-wal-fixture.js"
 
 const gate = evaluateGate()
 const TAG = gate.mode === "evidence" ? "" : gate.mode === "rehearsal" ? " [REHEARSAL, NOT EVIDENCE]" : " [NOT RUN: evidence gate failed]"
@@ -204,10 +205,11 @@ const scanProduct = (envelope: unknown, secrets: readonly string[], where: strin
 // ---- always runs: the release gate and the shape of the seams ----------------------------------------------------------------------
 
 describe("the packaged composition is off, and the seams exist only for a qualified composition", () => {
-  test("the release gate is the unlisted capability: no profile lists it, so a packaged core installs nothing and offers the placement source no callback", async () => {
+  test("the release gate is the unlisted capability: no profile lists it, so a packaged core installs nothing; its callback (ARS-025 12.1, deliberate update at F4) only fills the reader slot", async () => {
     const w = await build({ gate: false, neverBind: true })
     expect(w.owners).toHaveLength(1)
-    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "lifetime", "projectID", "report", "workspaceID"]) // no `bound`: exactly what it was
+    // F4 (ARS-025 section 12.1): the callback is passed whatever the gate says, because it fills the bridge's reader slot. It is NOT the owner binding: the gate still decides that.
+    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "projectID", "report", "workspaceID"])
     expect(w.rows("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'")).toEqual([])
   })
 
@@ -768,6 +770,117 @@ describe("C9 the leak scanner fails on a generation alone and on a binding alone
   })
 })
 
+suite(`F4 seam through the real core: ONE reader slot filled whatever the gate says, one lend, and the bridge's placement-only path (ARS-025 12.1 to 12.3)${TAG}`, () => {
+  type Seam = { sessionRegistry: SessionRegistry; rootsSourceBridge: RootsSourceBridge }
+  const bridgeOf = (w: World) => (w.f.cleanup as unknown as Seam).rootsSourceBridge
+  const asked = (w: World) => [nativeOf("ses_x", w.directory)]
+  /** Every operation of the shared reader the composition's bridge or capture takes, counted at the reader, and every placement statement at SQLite (the recorder). */
+  const instrument = () => {
+    const n = { read: 0, readLookup: 0 }
+    const rec = recorder(gate)
+    const wrap = (reader: SharedReader, engine?: SharedReader["engine"]): SharedReader => ({ ...reader, ...(engine ? { engine } : {}),
+      read: ids => { n.read++; return reader.read(ids) }, readLookup: (request, project) => { n.readLookup++; return reader.readLookup(request, project) } })
+    const bound = (engine?: SharedReader["engine"]) => async (fixture: Fixture) => ({ bound: true, reader: wrap(await fixture.bind({ sqlite: rec.sqlite }), engine) }) as PlacementBinding
+    return { n, rec, bound }
+  }
+  const slugStatements = (rec: ReturnType<typeof recorder>) => rec.statements.filter(sql => sql === LOOKUP_SQL).length
+  const unavailable = { placement: { available: false as const }, lookups: new Map() }
+  const absent = { lookup: "absent" as const, cur: null }
+
+  test("the gate off (the release shape): the callback fills the slot and runs nothing; the bridge then answers the placement-only read with no lookup statement, and no key, object or mark exists", async () => {
+    const o = instrument()
+    const w = await build({ gate: false, bind: o.bound() })
+    expect(w.offered).toHaveLength(1) // the callback of ARS-025 12.1 ran, with the ONE reader the source bound
+    expect(o.n).toEqual({ read: 0, readLookup: 0 }) // offering the reader ran no reader operation
+    const before = o.rec.statements.length
+    const snapshot = bridgeOf(w).source.snapshot(asked(w))
+    expect(snapshot.placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
+    expect(snapshot.lookups.get("ses_x")).toEqual(absent)
+    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    expect(slugStatements(o.rec)).toBe(0) // zero fingerprint SQL
+    expect(o.rec.statements.slice(before).filter(sql => sql === placementRowsSql(1))).toHaveLength(1) // exactly one placement snapshot of the one record
+    // Capture parity (7411801): with the gate off the capture never reaches the bridge, so the reader sees nothing more however many writes follow.
+    w.native()
+    await startFinish(w, call("ses_x", "c1"))
+    await w.f.invoke("record", { operation: "add", kind: "result", statement: "r" }, "ses_x")
+    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    expect(w.rows("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'")).toEqual([])
+    expect(observations(w, "finished")).toHaveLength(1)
+  })
+
+  test("ENABLED CONTROL, the gate on and the owner on: the same bridge lends the key to the lookup, whose evidence is the oracle's, and takes the placement-only read never", async () => {
+    const o = instrument()
+    const w = await build({ bind: o.bound() })
+    const snapshot = bridgeOf(w).source.snapshot(asked(w))
+    expect(snapshot.placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
+    expect(snapshot.lookups.get("ses_x")?.lookup).toBe("slug")
+    expect(o.n).toEqual({ read: 0, readLookup: 1 })
+    expect(slugStatements(o.rec)).toBe(1)
+    const key = w.key()!
+    const cur = snapshot.lookups.get("ses_x")!.cur!
+    expect(Buffer.from(cur.fp).toString("hex").toUpperCase()).toBe(expected(key, "ses_x"))
+    expect(Buffer.from(cur.keyId).toString("hex")).toBe(createHmac("sha256", key).update("loom.key-id.v1", "utf8").digest().subarray(0, 8).toString("hex"))
+  })
+
+  test("the gate on but the owner's binding failed (an engine the qualification does not name): the slot is still filled, no key row exists, and the bridge is placement-only with no lookup statement", async () => {
+    const o = instrument()
+    const w = await build({ bind: o.bound({ sqliteVersion: "0.0.0" }) })
+    expect(w.offered).toHaveLength(1)
+    expect(w.rows("SELECT count(*) AS n FROM session_fingerprint_key")[0]!.n).toBe(0) // the refused binding created no key
+    const snapshot = bridgeOf(w).source.snapshot(asked(w))
+    expect(snapshot.placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
+    expect(snapshot.lookups.get("ses_x")).toEqual(absent)
+    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    expect(slugStatements(o.rec)).toBe(0)
+    w.native()
+    await startFinish(w, call("ses_x", "c1")) // an off owner: capture is off, so the reader is not asked again and no mark is written
+    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    expect(w.rows("SELECT 1 FROM session_lifetime_mark")).toEqual([])
+  })
+
+  for (const gateOn of [false, true]) {
+    test(`pending, then bound (gate ${gateOn ? "on" : "off"}): until the binding settles the slot is empty and every F4 read is unavailable with no reader statement; once bound it is served`, async () => {
+      const o = instrument()
+      let release!: () => void
+      const settled = new Promise<void>(resolve => { release = resolve })
+      const bind = o.bound()
+      const w = await build({ gate: gateOn, bind: async fixture => { await settled; return bind(fixture) } })
+      expect(w.offered).toHaveLength(0)
+      expect(bridgeOf(w).source.snapshot(asked(w))).toEqual(unavailable)
+      expect(bridgeOf(w).source.snapshot([])).toEqual(unavailable) // not even "nothing to place" is answered by a source that has not bound
+      expect([o.n, o.rec.statements]).toEqual([{ read: 0, readLookup: 0 }, []])
+      release()
+      await new Promise<void>(resolve => setTimeout(resolve, 30))
+      expect(w.offered).toHaveLength(1)
+      const snapshot = bridgeOf(w).source.snapshot(asked(w))
+      expect(snapshot.placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
+      expect(snapshot.lookups.get("ses_x")?.lookup).toBe(gateOn ? "slug" : "absent")
+      expect(o.n).toEqual(gateOn ? { read: 0, readLookup: 1 } : { read: 1, readLookup: 0 })
+    })
+
+    test(`not supported or never bound (gate ${gateOn ? "on" : "off"}): the slot stays empty for the lifetime and every F4 read is unavailable, with no reader statement and no key`, async () => {
+      for (const options of [{ neverBind: true }, { bind: async () => ({ bound: false, reason: "unsupported-launch" }) as PlacementBinding }]) {
+        const w = await build({ gate: gateOn, ...options })
+        expect(w.offered).toHaveLength(0)
+        expect(bridgeOf(w).source.snapshot(asked(w))).toEqual(unavailable)
+        expect(w.rows("SELECT name FROM sqlite_schema WHERE name='session_fingerprint_key'").length ? w.rows("SELECT 1 FROM session_fingerprint_key") : []).toEqual([])
+      }
+    })
+  }
+
+  test("disposal and abort: when the lifetime ends the slot reads as empty, so the bridge answers unavailable without asking the reader again, with the gate on or off", async () => {
+    for (const gateOn of [false, true]) {
+      const o = instrument()
+      const w = await build({ gate: gateOn, bind: o.bound() })
+      expect(bridgeOf(w).source.snapshot(asked(w)).placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
+      const calls = { ...o.n }, statements = o.rec.statements.length
+      await w.f.close()
+      expect(bridgeOf(w).source.snapshot(asked(w))).toEqual(unavailable)
+      expect([o.n, o.rec.statements.length]).toEqual([calls, statements]) // nothing was asked of the disposed reader
+    }
+  })
+})
+
 // ---- always runs: static constraints ---------------------------------------------------------------------------------------------------
 
 describe("static constraints", () => {
@@ -786,7 +899,14 @@ describe("static constraints", () => {
     expect(plugin.match(/from "\.\/placement-reader\.js"/g)).toHaveLength(1) // The type of the reader the callback receives, nothing else.
     expect(plugin).toContain('import type { SharedReader } from "./placement-reader.js"')
     expect(plugin.match(/bindSessionMarkOwner\(/g)).toHaveLength(1)
-    expect(plugin.match(/bound: bindMarkOwner/g)).toHaveLength(1)
+    // F4 (ARS-025 section 12.1, deliberate update): the source's callback is ALWAYS passed and fills the reader slot; only the mark gate forwards the same reader to the one owner binding.
+    expect(plugin.match(/bound: offerReader/g)).toHaveLength(1)
+    expect(plugin.match(/bound: bindMarkOwner/g)).toBeNull()
+    expect(plugin).toMatch(/const offerReader = \(reader: SharedReader\) => \{\s*placementReader = reader\s*if \(marksGate\) bindMarkOwner\(reader\)\s*\}/)
+    expect(plugin.match(/placementReader = /g)).toHaveLength(1) // ONE slot, ONE assignment
+    expect(plugin.match(/\.lend\(\)/g)).toHaveLength(1) // ONE lender call: the bridge's key, and nothing else of the composition borrows the key or its ID
+    expect(plugin).toContain("key: () => markOwner?.lend()?.key ?? null")
+    expect(plugin).not.toMatch(/\.keyId|markOwner\??\.key\(/)
     expect(plugin.match(/new Store\(/g)).toHaveLength(1)
   })
 

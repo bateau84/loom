@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Observer } from "../src/context.js"
-import type { LookupRead, PlacementRow, SharedReader } from "../src/placement-reader.js"
+import type { LookupRead, PlacementResult, PlacementRow, SharedReader } from "../src/placement-reader.js"
 import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
 import { createSessionCapture, type CaptureEntry } from "../src/session-capture.js"
 import { bindSessionMarkOwner, type SessionMarkOwner } from "../src/session-mark-owner.js"
@@ -61,7 +61,7 @@ class World {
   readonly owner: SessionMarkOwner
   readonly capture
   /** What the shared reader and the registry were asked, in total. */
-  readonly calls = { lookups: 0, observe: 0, snapshot: 0, decide: 0, issue: 0 }
+  readonly calls = { lookups: 0, reads: 0, observe: 0, snapshot: 0, decide: 0, issue: 0 }
   /** Native creation time per id, the placement's `slug` lookup and what the scripted reader says. */
   readonly created = new Map<string, number>([[X, T(1)], [Y, T(2)]])
   readonly lookupAs = new Map<string, "absent" | "mismatch" | string>()
@@ -106,7 +106,7 @@ class World {
     faults.prepare = undefined
     if (mode === "closed") owner.close()
     this.owner = owner
-    const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, store: this.conn, contain: () => this.store.containUnclosedTransaction(), key: () => owner.key() })
+    const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, store: this.conn, contain: () => this.store.containUnclosedTransaction(), key: () => owner.lend()?.key ?? null })
     let minted = 0
     const real = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: bridge.ledgerBoundary, mint: () => handleOf(++minted) })
     this.registry = { ...real,
@@ -120,23 +120,30 @@ class World {
   readonly real: SessionRegistry
   readonly bridge: ReturnType<typeof createRootsSourceBridge>
 
-  private reader(): Pick<SharedReader, "readLookup" | "state"> & { engine: { sqliteVersion: string } } {
+  private placementOf(ids: readonly string[]): PlacementResult {
+    if (this.down) return { available: false, reason: "busy", latched: false, evidence: {} }
+    const rows: PlacementRow[] = ids.filter(id => !this.unplaced.has(id)).map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.updated(id) }))
+    return { available: true, rows, evidence: {} }
+  }
+  private reader(): Pick<SharedReader, "read" | "readLookup" | "state"> & { engine: { sqliteVersion: string } } {
     return {
       engine: { sqliteVersion: "3.53.4" },
       state: () => this.readerState as "ready",
+      // The placement-only operation (ARS-025 section 12.3): a capture never takes it while the owner is on, so every case below pins `calls.reads` at zero.
+      read: ids => { this.calls.reads++; return this.placementOf(ids) },
       readLookup: (request): LookupRead => {
         if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
         this.calls.lookups++
         const ids = request.sessions.map(session => session.id as string)
-        if (this.down) return { placement: { available: false, reason: "busy", latched: false, evidence: {} }, lookup: { available: false, reason: "placement-unavailable" } }
-        const rows: PlacementRow[] = ids.filter(id => !this.unplaced.has(id)).map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.updated(id) }))
+        const placement = this.placementOf(ids)
+        if (!placement.available) return { placement, lookup: { available: false, reason: "placement-unavailable" } }
         const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>()
         for (const id of ids) {
           const mode = this.lookupAs.get(id)
           if (mode === "absent") continue
           results.set(id, mode === "mismatch" ? { state: "mismatch" } : { state: "slug", slug: mode ?? SLUG[id]! })
         }
-        return { placement: { available: true, rows, evidence: {} }, lookup: { available: true, results } }
+        return { placement, lookup: { available: true, results } }
       },
     }
   }
@@ -178,7 +185,7 @@ describe("C2 binding by outcome, with the real registry, bridge, Store and witne
     const c = w.write(w.capture.enter())
     expect(w.bindings(X)).toEqual([0, 0, 1])
     expect(w.real.size()).toEqual({ ids: 1, generations: 2 })
-    expect(w.calls).toMatchObject({ lookups: 3, snapshot: 3, decide: 3, issue: 3, observe: 3 }) // C3: exactly one reader lookup per witness-bound write
+    expect(w.calls).toMatchObject({ lookups: 3, reads: 0, snapshot: 3, decide: 3, issue: 3, observe: 3 }) // C3: exactly one reader lookup per witness-bound write
     expect(w.authorMark(a)!.fp).toBe(expected(w.key()!, X, T(1)))
     expect(w.authorMark(b)!.fp).toBe(expected(w.key()!, X, T(1)))
     expect(w.authorMark(c)!.fp).toBe(expected(w.key()!, X, T(9)))
@@ -409,7 +416,7 @@ describe("C6 every off state of ARS-024 14.6: no observe, snapshot, decide, issu
       expect(entry.direct(X, w.native(X)).author()).toBeUndefined()
       const c = w.write(w.capture.enter(), Y, w.native(Y))
       plain(baseline, X); plain(baseline, X); plain(baseline, Y)
-      expect(w.calls).toEqual({ lookups: 0, observe: 0, snapshot: 0, decide: 0, issue: 0 }) // not one call, of any kind, on the registry, the bridge or the reader
+      expect(w.calls).toEqual({ lookups: 0, reads: 0, observe: 0, snapshot: 0, decide: 0, issue: 0 }) // not one call, of any kind, on the registry, the bridge or the reader
       expect([w.bindings(X), w.bindings(Y)]).toEqual([[null, null], [null]])
       expect([a, b, c].map(id => w.ro("SELECT count(*) AS n FROM ledger WHERE id=?", id)[0]!.n)).toEqual([1, 1, 1]) // every record is written
       expect(marks(w)).toBe(0) // no author mark and no private row of any kind

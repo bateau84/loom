@@ -17,8 +17,8 @@
  *    before any capture). Otherwise it is off with a fixed reason and every capture below is `undefined`, so the caller passes nothing and
  *    the Store records exactly as before. A refused binding creates no key row.
  *  - Key lifetime. K is held only here, in memory, as the owner's own copy. `close()`, or the abort of the lifetime it was bound with, zeroes
- *    it and turns the owner off for good. It is never read from the Store again and never rotated here. `key()` lends it for one snapshot to the
- *    roots source bridge (ARS-024 section 14.1); the bridge never copies or keeps it, and `key()` is null once the owner is off.
+ *    it and turns the owner off for good. It is never read from the Store again and never rotated here. `lend()` lends it, with its key ID, for one
+ *    snapshot (ARS-024 section 14.1 "Key", ARS-025 section 12.3); a borrower never copies or keeps it, and `lend()` is null once the owner is off.
  *  - The event-time author fingerprint (rules 3.1 and 3.5). For the actor of one write, from the native facts the caller has just read for
  *    that very Session: one `readLookup` snapshot of the shared reader, which admits the Session by the same predicate as placement before
  *    any slug is projected; then F1's HMAC over id, slug and creation time. Nothing is cached: every capture reads again, so a replacement
@@ -36,7 +36,7 @@
  * Private handling (OC-003). `state()`, every capture and every error carry no key, fingerprint, Session ID, slug or creation time beyond
  * the fingerprint bytes the Store must store. Nothing is logged. The owner holds no per-event state.
  */
-import { computeSessionFingerprint, type SessionFingerprint } from "./session-fingerprint.js"
+import { computeSessionFingerprint, sessionKeyId, type SessionFingerprint } from "./session-fingerprint.js"
 import type { FinishMarkCapture, OriginMarkCapture, RecordMarkCapture, SessionMarkAuthor, SessionMarkCapture } from "./session-mark-capture.js"
 import type { Store } from "./store.js"
 
@@ -115,10 +115,12 @@ export type SessionMarkOwner = Readonly<{
   authored(author: SessionMarkAuthor | undefined): SessionMarkCapture | undefined
   recorded(author: SessionMarkAuthor | undefined, provenance: RecordMarkCapture["provenance"]): RecordMarkCapture | undefined
   /**
-   * K, lent for one snapshot (ARS-024 section 14.1, "Key"): the roots source bridge calls this at every snapshot and never copies or keeps it.
-   * This owner remains the only holder; null once it is off, so the key is gone with the owner's close or the lifetime's abort.
+   * K and its key ID, lent for one snapshot (ARS-024 section 14.1 "Key"; ARS-025 section 12.3): the one door the key leaves this owner by. Non-null only while the
+   * owner is on, so a consumer that needs tracking reads this and nothing else, and "no owner" and "owner off" are the same answer (null). `key` is this owner's own
+   * array: a borrower reads it during the snapshot and never copies, keeps or changes it. `keyId` is F1's derivation (`sessionKeyId`), a fresh copy at every call, so
+   * nothing a borrower does to it reaches another borrower. The owner remains the only holder; the pair is gone with the owner's close or the lifetime's abort.
    */
-  key(): Uint8Array | null
+  lend(): Readonly<{ key: Uint8Array; keyId: Uint8Array }> | null
   /** For a record with no actor (`bindRespondent`, `annotateAnswerHandoff`): only the permitted copies of the origins it names. */
   origin(): OriginMarkCapture | undefined
   /** Zeroes the key and turns the owner off for good. Idempotent. */
@@ -218,7 +220,11 @@ export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionM
     },
     authored: author => (on() ? (author ? { author } : {}) : undefined),
     recorded: (author, provenance) => (on() ? (author ? { author, provenance } : { provenance }) : undefined),
-    key: () => (on() && key ? key : null),
+    lend() {
+      const held = key
+      const keyId = on() && held ? sessionKeyId(held) : undefined
+      return held && keyId ? Object.freeze({ key: held, keyId }) : null
+    },
     finish(reported) {
       if (!on()) return undefined
       const reportedChild = reported ? reportedChildAtFinish(reported.parent, reported.child) : undefined
