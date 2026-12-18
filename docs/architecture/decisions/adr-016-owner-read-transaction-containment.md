@@ -11,7 +11,16 @@ timestamp: 2026-12-18T00:00:00Z
 `377f1ee8`. It extends the containment ruling `6deb66de` (decision
 `156cf669`) from the transactions the roots source bridge begins to the
 outermost read every isolated owner answer takes. Documentation only: not
-implemented, not reviewed after writing, not activated. The SQLite behavior it
+implemented, not reviewed after writing, not activated.
+
+**Implementation status.** `Store.ownerRead` (the Store primitive only) is
+implemented on a local, unpublished branch, with its Confirmation cases 1 to 6
+and mutants 1 to 5 and 7 exercised at the Store (`tests/store-owner-read-native.test.ts`),
+not reviewed, not integrated, not activated. No owner uses it yet: the Timeline,
+O2, O3 and statistics modules still take their outermost read through
+`withOwnerSnapshots`, so Confirmation cases 7 and 8 over the owners, the
+owner-level parts of case 2, and mutant 6 (reading the Store when the owner is
+not admitted) remain open until the owners are rewired. The SQLite behavior it
 relies on was checked on a synthetic in-memory database (Bun 1.4.5, SQLite
 3.54.1); no host or live data was used.
 

@@ -8,6 +8,7 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Recorded the implementation status of [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md): the Store primitive `Store.ownerRead` exists on a local, unpublished branch with its Store-level Confirmation cases and mutants, not reviewed or activated. No owner is rewired, so the owner-level cases stay open. No decision text changed.
 - Added [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) for findings `9bd623d4`, `ecb52c39` and `377f1ee8`, extending ruling `6deb66de`. Every isolated owner answer takes its outermost Loom Store read through one Store method:
   - it refuses, with no statement, a connection that is in a transaction or cannot say, and an adapter that cannot be contained;
   - it opens a savepoint named uniquely for the call;
