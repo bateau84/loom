@@ -687,10 +687,11 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       expect(runtime).toEqual(['import { releasedTitle, type EntryHandles } from "./session-catalog.js"'])
     })
 
-    test("nothing imports it: no route, listener, plugin entry point or page is switched to it", () => {
-      for (const file of readdirSync(join(import.meta.dir, "..", "src")).filter(name => name.endsWith(".ts"))) {
-        expect(readFileSync(join(import.meta.dir, "..", "src", file), "utf8"), file).not.toContain("entry-route-owner")
-      }
+    test("the one importer is the route composition: no listener, plugin, page or entry point names it (ARS-025 section 12)", () => {
+      const src = join(import.meta.dir, "..", "src")
+      const importers = readdirSync(src).filter(file => file.endsWith(".ts") && readFileSync(join(src, file), "utf8").includes("entry-route-owner")).sort()
+      expect(importers).toEqual(["dashboard-routes.ts"])
+      for (const entry of ["dashboard-listener.ts", "dashboard-page.ts", "plugin.ts"]) expect(readFileSync(join(src, entry), "utf8"), entry).not.toContain("entry-route-owner")
       expect(readFileSync(join(import.meta.dir, "..", "server.ts"), "utf8")).not.toContain("entry-route-owner")
     })
   })

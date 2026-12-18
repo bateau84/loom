@@ -483,10 +483,11 @@ describe("what this module is", () => {
     expect(runtime).toEqual(['import { createRootsCatalog, type RootsCatalog } from "./session-roots-catalog.js"'])
   })
 
-  test("nothing imports it: no route, listener, plugin entry point or page is switched to it", () => {
-    for (const file of readdirSync(join(import.meta.dir, "..", "src")).filter(name => name.endsWith(".ts"))) {
-      expect(readFileSync(join(import.meta.dir, "..", "src", file), "utf8"), file).not.toContain("roots-route-owner")
-    }
+  test("the one importer is the route composition: no listener, plugin, page or entry point names it (ARS-025 section 12)", () => {
+    const src = join(import.meta.dir, "..", "src")
+    const importers = readdirSync(src).filter(file => file.endsWith(".ts") && readFileSync(join(src, file), "utf8").includes("roots-route-owner")).sort()
+    expect(importers).toEqual(["dashboard-routes.ts"])
+    for (const entry of ["dashboard-listener.ts", "dashboard-page.ts", "plugin.ts"]) expect(readFileSync(join(src, entry), "utf8"), entry).not.toContain("roots-route-owner")
     expect(readFileSync(join(import.meta.dir, "..", "server.ts"), "utf8")).not.toContain("roots-route-owner")
   })
 })

@@ -1046,7 +1046,7 @@ describe("what is decided once, and what is reported", () => {
 })
 
 describe("no second eligibility, classification or fallback implementation", () => {
-  test("the owner imports no mark, fingerprint, classification, journal fallback or witness module, and no source imports the owner", () => {
+  test("the owner imports no mark, fingerprint, classification, journal fallback or witness module, and the route composition and the O3 owner import it", () => {
     const root = join(import.meta.dir, "..")
     const text = readFileSync(join(root, "src", "session-timeline-owner.ts"), "utf8")
     const imported = [...text.matchAll(/from "\.\/([a-z-]+)\.js"/g)].map(m => m[1]).sort()
@@ -1059,11 +1059,11 @@ describe("no second eligibility, classification or fallback implementation", () 
     expect(code).not.toMatch(/dispatch-recipient-lookup|DISPATCH_BATCH_SIZE|readReportedRecipients|bindPlacementReader|placement-qualification/)
     expect(code).not.toMatch(/session_lifetime_mark|\.retire\(|createHmac|classifyFresh|classifyRecipientLifetime|session-witness|JournalRule|O3 body/)
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
-    // The one importer is the O3 witness owner, and it takes the refusal record's TYPE only (ARS-025 12.5): no value of this owner is reachable from it.
-    const importers = sources.filter(file => /from "\.\/session-timeline-owner\.js"/.test(readFileSync(file, "utf8")))
-    expect(importers.map(file => file.slice(file.indexOf("src/")))).toEqual(["src/session-witness-access.ts"])
-    expect(readFileSync(importers[0]!, "utf8").match(/^import .* from "\.\/session-timeline-owner\.js"$/gm)).toEqual(['import type { RefusedRecord } from "./session-timeline-owner.js"'])
-    // Not activated: no shipping entry point builds one.
+    // The importers are the O3 witness owner, which takes the refusal record's TYPE only (ARS-025 12.5), and the route composition (12.1), which builds this owner once.
+    const importers = sources.filter(file => /from "\.\/session-timeline-owner\.js"/.test(readFileSync(file, "utf8"))).sort()
+    expect(importers.map(file => file.slice(file.indexOf("src/")))).toEqual(["src/dashboard-routes.ts", "src/session-witness-access.ts"])
+    expect(readFileSync(importers[1]!, "utf8").match(/^import .* from "\.\/session-timeline-owner\.js"$/gm)).toEqual(['import type { RefusedRecord } from "./session-timeline-owner.js"'])
+    // Only the route composition builds one: no listener, plugin or journal names it.
     for (const entry of ["plugin.ts", "dashboard-listener.ts", "session-journal.ts"]) expect(readFileSync(join(root, "src", entry), "utf8")).not.toContain("session-timeline-owner")
     expect(readFileSync(join(root, "server.ts"), "utf8")).not.toContain("session-timeline-owner")
   })
