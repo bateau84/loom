@@ -6,6 +6,7 @@ import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, u
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
 import { agentLabel, canonicalTime, FALLBACK_AGENT_LABEL } from "./record-labels.js"
+import { RetainedTimeline, type TimelineAnswer, type TimelineInput } from "./retained-timeline.js"
 import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type PlanRoster, type QuestionAdmission, type SkillStatisticsRead, type TaskReport } from "./retained-journal.js"
 
 export type EngineeringHistoryScope = { action_id: string } | { session_id: string } | { objective_id: string }
@@ -428,9 +429,23 @@ export class HistoryContributorRequired extends Error {
  * that same resource union before disclosure. This class is not an authority. */
 export class EngineeringHistory {
   private readonly retained: RetainedJournal
+  private readonly retainedTimeline: RetainedTimeline
   constructor(private store: Store, private db: SQL) {
     this.retained = new RetainedJournal(store, db, { rows: ENGINEERING_HISTORY_LIMITS.records, page: SESSION_TIMELINE_LIMITS.page })
+    this.retainedTimeline = new RetainedTimeline(this.retained, db, { page: SESSION_TIMELINE_LIMITS.page })
   }
+
+  /**
+   * Owner-only, isolated (ARS-025 section 3; ARS-023 B1 base read L0): the provisional candidates of a Session's retained dispatch calls at
+   * `boundary`, by row-local conditions only. NOT ACTIVATED: no route calls it. See `RetainedTimeline.candidates`.
+   */
+  sessionTimelineCandidates(input: { session: string; boundary: number; tracking: boolean }) { return this.retainedTimeline.candidates(input) }
+  /**
+   * Owner-only, isolated (ARS-025 sections 3 and 4.1): one merged fact and note page of a Session's retained Timeline, with its dispatch
+   * outcomes, reported recipients and continuation, over one Store snapshot. NOT ACTIVATED: no route calls it; the owner supplies the
+   * admission, family, lookup and generation inputs. See `RetainedTimeline.page`.
+   */
+  sessionRetainedTimeline(input: TimelineInput): TimelineAnswer { return this.retainedTimeline.page(input) }
 
   /** The Store's largest ledger sequence: the read boundary a retained read takes BEFORE its asynchronous admission read (ADR-007). */
   ledgerBoundary(): number { return this.retained.ledgerBoundary() }

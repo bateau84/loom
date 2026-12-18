@@ -3,7 +3,7 @@
  * generation, per-item classification under a reference (O2), per-row classification of witness rows (O3), fresh classification against the
  * current fingerprint, and the evidence side of a cross-Session control and of a same-Session link.
  *
- * ISOLATED PRODUCTION MODULE. Nothing imports it yet: no route, journal, Plan body, capture, release check, Store read or dashboard uses it, and
+ * ISOLATED PRODUCTION MODULE. Only the isolated `src/retained-timeline.ts` imports it, and nothing calls that: no route, journal, Plan body, capture, release check or dashboard uses it, and
  * `src/session-registry.ts` is unchanged. It is pure: every function is a computation over values the caller read. It stores nothing, reads no
  * Store, takes no observation, issues no handle and never changes the registry. Integration stays held (ARS-024 Confirmation).
  *
@@ -330,6 +330,29 @@ export function classifyFresh(snapshot: SessionSnapshot, item: Item): Fresh {
   const position = numericPosition(effectivePosition(item))
   const downgraded = downgrades && position !== undefined && position <= (last.openHw ?? 0)
   return classifyAttribution(cur, effectiveMark(item), context, downgraded)
+}
+
+/**
+ * `recipientLifetime` (ADR-014 section 7 at d6bf809, ARS-023 B9 U3 and D27 R1-R10 at 18d1d54). The class of a reported-child mark against the
+ * child's own admission, with NO position: the mark's subject is the finish row, and where that row sits against `openHw` is not an input.
+ * ARS-024 section 7.3's positional downgrade replaces only section 4's author-mark condition and is never consulted here.
+ *
+ * - Unknown current fingerprint, an unusable or other-key mark: unestablished.
+ * - Comparable and unequal: different, whatever the history and whatever the veto below.
+ * - Comparable and equal: matched only when the ID's direct history is established with no conflict AND the veto does not hold; otherwise
+ *   unestablished.
+ * - The veto holds for a generation G with g >= 1 that is not `sep(G)` (G's own fingerprint unknown, or an earlier generation's unknown,
+ *   under another key, or equal). It is read from the registry's issuance records alone, never from the fresh `cur`, and it is independent of
+ *   the history, so an unestablished history or a conflict cannot lift or hide it.
+ * - g = 0 and `sep(G)` keep their match.
+ *
+ * Whether the snapshot is this answer's own issuance of the child is the owner's (R7); nothing here can prove it.
+ */
+export function classifyRecipientLifetime(snapshot: SessionSnapshot, mark: unknown): Fresh {
+  const { cur, context, G, generations } = stateOf(snapshot)
+  // `cur` null (no fresh read) compares as unestablished inside `classifyAttribution`, for an equal and an unequal mark alike.
+  const vetoed = G.g >= 1 && !separable(generations, G)
+  return classifyAttribution(cur, mark, context ?? { kind: "unestablished" }, vetoed)
 }
 
 // ---- links and controls (section 9, rules 1 and 2) ----------------------------------------------------------------------------------
