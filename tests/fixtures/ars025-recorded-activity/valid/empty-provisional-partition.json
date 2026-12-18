@@ -1,0 +1,49 @@
+{
+  "session": {
+    "handle": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "title": "Release preparation"
+  },
+  "scope": "inclusive",
+  "tracking": true,
+  "tools": {
+    "state": "counted",
+    "attributed": {
+      "tool_calls_recorded": 1,
+      "skill_tool_calls": {
+        "completed": 0,
+        "error": 0
+      },
+      "skill_loads": 0,
+      "by_skill": [],
+      "by_agent": [],
+      "by_work": []
+    },
+    "provisional": {
+      "tool_calls_recorded": 0,
+      "skill_tool_calls": {
+        "completed": 0,
+        "error": 0
+      },
+      "skill_loads": 0,
+      "by_skill": [],
+      "by_agent": [],
+      "by_work": []
+    }
+  },
+  "team": {
+    "state": "counted",
+    "attributed": {
+      "entries": 2,
+      "by_agent": [
+        {
+          "agent": "lead",
+          "entries": 2
+        }
+      ]
+    },
+    "provisional": {
+      "entries": 0,
+      "by_agent": []
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "session": {
+    "handle": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "title": null
+  },
+  "scope": "inclusive",
+  "tracking": true,
+  "tools": {
+    "state": "not-counted"
+  },
+  "team": {
+    "state": "not-counted"
+  }
+}
