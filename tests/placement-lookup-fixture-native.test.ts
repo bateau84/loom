@@ -1,27 +1,29 @@
-// F2 groundwork (Action e3d57090). Contract: ADR-014 at a136c15 (rule 3.1, section 7 and "F2 Isolated P1 reader fixture", R1-R8), which supersedes 02ffa95 and folds
-// the corrections 13a45bcb (validated native comparison inputs; the ACTUAL existing admission predicate inside the same transaction before any optional
-// fingerprint access; guarded child positives need `parent_id` and `fork_session_id`) and b1750ffb / 1cf29c30 (the native `time.created` is BOUND IN THE SQL
-// PREDICATE, so a slug whose creation time differs is never projected; parent AND child admitted independently). FIXTURE ONLY: no production capability, capture or
-// route, no native database, no live host, profile or credential. The optional statements are added by a test-only wrapper around the real reader's SQLite seam
-// (`tests/helpers/placement-lookup-probe.ts`); `src/` is unchanged, so the reader's own allowlist still refuses them and a test pins that. Admission is
-// `createPlacementCheck` itself, driven inside the transaction with a stub reader that serves the snapshot's own rows (production would share one pure function);
-// no admission rule is re-implemented. R8 compares that in-snapshot decision with the existing after-close decision on every fixture of this file.
+// F2 groundwork (Action e3d57090). Contract: ARS-024 at 58b3f0b section 8 "F2 production lookup interface" (rules 1-8, T7, V28 and its F2 conformance list), which settles
+// the disagreement between ADR-014 rule 3.1 and section 6 at 79c8f60 and follows ad0f76b; ADR-014 R1-R8 (a136c15, unchanged at 79c8f60) stay in force. Earlier corrections kept:
+// 13a45bcb (validated native comparison inputs; the ACTUAL existing admission predicate inside the same transaction before any optional access; parent AND child admitted
+// independently), b1750ffb / 1cf29c30 (the native `time.created` is BOUND IN THE SQL PREDICATE, so no slug is projected before coherence) and ad0f76b (a reported-child read
+// issues no ordinary statement). FIXTURE ONLY: no production capability, capture or route, no native database, no live host, profile or credential. The optional statements
+// are added by a test-only wrapper around the real reader's SQLite seam (`tests/helpers/placement-lookup-probe.ts`); `src/` is unchanged, so the reader's own allowlist
+// still refuses them and a test pins that. Admission is `createPlacementCheck` itself, driven inside the transaction with a stub reader that serves the snapshot's own rows
+// (production would share one pure function); no admission rule is re-implemented. R8 compares that in-snapshot decision with the existing after-close decision on every
+// fixture of this file.
+//
+// RESULT MODEL (section 8): per ID a lookup is `slug`, or the private `mismatch` (stored creation time non-null and DIFFERENT from the native one), or ABSENCE, which has no entry.
+// Absence covers a NULL stored time, no row, an invalid slug (including a lone surrogate), an invalid ID or native time, a requested-but-absent Session and an unread one:
+// production does not tell them apart (rule 8), so neither do the entries. Only this probe's raw engine rows and bound calls can, and the tests assert them.
 //
 // EVIDENCE CLASS: "fixture", under the SAME gate as ADR-011's K1-K12 (`evaluateGate`): evidence only on Bun 1.4.4 / SQLite 3.53.4, Linux, a filesystem where
 // /proc/locks and stat agree on the device, with the pinned candidate reader. Elsewhere the real-engine cases skip (or, with LOOM_ADR011_K_REHEARSAL=1, run as a
 // REHEARSAL whose titles say "NOT EVIDENCE"). The pure cases always run. Every real-engine case runs once per host profile (2.5.1 and 2.6.1). Nothing here
 // satisfies a native, W3 or W3.8 item. The table is built with ARS-023 H2's declarations (`slug TEXT NOT NULL`, `time_created INTEGER NOT NULL`, `parent_id TEXT`,
 // `fork_session_id TEXT`); the real DDL's column order and any other constraint are not in the repository and are not reproduced.
-//
-// What this does NOT settle (the shared F2 contract is not implemented): the result shape, how the shared predicate reaches the reader in production (today an inline
-// closure that runs after close; here a stub reader feeds it), and what a contradiction must do. Each fixture choice is tested as a choice.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
 import { HOST_PROFILES } from "../src/host-version.js"
 import { isPlacementSql, PLACEMENT_SQL, placementRowsSql, realPlacementHost, type PlacementHost, type PlacementReader, type PlacementResult, type PlacementUnavailable } from "../src/placement-reader.js"
 import {
   CHILD_DECLARATIONS, CHILD_SQL, createLookupProbe, DEFAULT_ROWS, declares, disposeAllProbes, FINGERPRINT_DECLARATIONS, interpretChild, interpretLookup, isLookupSql, LOOKUP_MAX_IDS,
-  LOOKUP_SLUG_MAX_UNITS, LOOKUP_SQL, planLookup, rebuildSessions, runnable, sameAdmission, validLookupId, validSlug, validTimeCreated,
+  LOOKUP_SLUG_MAX_UNITS, LOOKUP_SQL, planLookup, rebuildSessions, sameAdmission, validLookupId, validSlug, validTimeCreated,
   type ArmedLookup, type LookupEntry, type LookupObservation, type LookupProbe, type SessionRow, type SessionTable, type WorldFaults,
 } from "./helpers/placement-lookup-probe.js"
 import {
@@ -40,33 +42,32 @@ afterEach(() => { disposeAllProbes(); disposeAllFixtures() })
 // Pure contract (always runs; no SQLite)
 
 describe("F2 optional statements, pure contract (no database; always runs)", () => {
-  test("the optional statements are exactly the two fixed texts of ADR-014 (the native creation time is a bound predicate, the fork filter explicit); nothing else is accepted as them and the reader's allowlist refuses both", () => {
-    expect(LOOKUP_SQL).toBe("SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?")
-    expect(CHILD_SQL).toBe("SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NULL")
+  test("the optional statements are exactly the two fixed texts of ARS-024 section 8 rule 1: the native creation time is a bound predicate, the child shape binds the parent's time and the explicit fork filter; nothing else is accepted as them and the reader's allowlist refuses both", () => {
+    expect(LOOKUP_SQL).toBe("SELECT CASE WHEN time_created = ?2 THEN slug END, time_created IS NOT NULL AND time_created <> ?2 FROM session_v2 WHERE id = ?1")
+    expect(CHILD_SQL).toBe("SELECT CASE WHEN c.time_created = ?2 THEN c.slug END, c.time_created IS NOT NULL AND c.time_created <> ?2 FROM session_v2 c WHERE c.id = ?1 AND c.parent_id = ?3 AND c.fork_session_id IS NULL AND EXISTS (SELECT 1 FROM session_v2 p WHERE p.id = ?3 AND p.time_created = ?4)")
     for (const sql of [LOOKUP_SQL, CHILD_SQL]) {
       expect(isLookupSql(sql)).toBe(true)
       expect(isPlacementSql(sql)).toBe(false)
-      expect(sql).not.toMatch(/time_created\s*(?:,|FROM)/) // the creation time is compared in SQL and never projected
+      expect(sql).toMatch(/CASE WHEN (?:c\.)?time_created = \?2 THEN (?:c\.)?slug END/) // a slug is selected only under the bound creation time
+      expect(sql).not.toMatch(/\bp\.slug\b/) // the parent's slug is never projected
     }
     expect(LOOKUP_MAX_IDS).toBe(50)
     for (const variant of [
-      "SELECT slug FROM session_v2 WHERE id = ?", // no creation time in the predicate: the previous 02ffa95 shape of projection-then-filter
-      "SELECT slug, time_created FROM session_v2 WHERE id = ? AND time_created = ?",
-      "SELECT id, slug, time_created FROM session_v2 WHERE id IN (?)",
-      "SELECT id, slug, time_created FROM session_v2 WHERE id IN (?, ?)",
-      "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?;",
-      "select slug from session_v2 where id = ? and time_created = ?",
-      "SELECT * FROM session_v2 WHERE id = ? AND time_created = ?",
-      "SELECT slug FROM session_v2 WHERE id = ? OR time_created = ?",
-      "SELECT slug FROM session_v2 WHERE time_created = ? AND id = ?",
-      "SELECT slug FROM session WHERE id = ? AND time_created = ?",
+      "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?", // the ad0f76b / ADR-014 3.1 shape: no mismatch signal
+      "SELECT time_created = ?, CASE WHEN time_created = ? THEN slug END FROM session_v2 WHERE id = ?", // the 79c8f60 section 6 shape, superseded
+      "SELECT slug, time_created FROM session_v2 WHERE id = ?1", // an unguarded projection
+      "SELECT CASE WHEN time_created = ?2 THEN slug END FROM session_v2 WHERE id = ?1",
+      LOOKUP_SQL.replace("THEN slug END", "THEN slug ELSE slug END"),
+      LOOKUP_SQL.replace("<>", "="),
+      LOOKUP_SQL.replace("IS NOT NULL AND ", ""), // a NULL stored time must not be a mismatch
+      LOOKUP_SQL + ";",
       LOOKUP_SQL + " ",
-      LOOKUP_SQL.replace("= ?", "= 'x'"),
-      "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ?", // the child text without the explicit fork filter
-      "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NOT NULL",
-      "SELECT slug FROM session_v2 WHERE id = ? AND parent_id = ? AND fork_session_id IS NULL", // child without the creation time
-      "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? OR parent_id = ? AND fork_session_id IS NULL",
-      "SELECT slug, parent_id FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NULL",
+      LOOKUP_SQL.toLowerCase(),
+      CHILD_SQL.replace(" AND c.fork_session_id IS NULL", ""),
+      CHILD_SQL.replace("p.time_created = ?4", "p.id = ?3"), // the parent's creation time not bound
+      CHILD_SQL.replace("EXISTS (SELECT 1", "EXISTS (SELECT p.slug"),
+      CHILD_SQL.replace("c.parent_id = ?3", "c.parent_id IS NOT NULL"),
+      CHILD_SQL.replace(" AND EXISTS (SELECT 1 FROM session_v2 p WHERE p.id = ?3 AND p.time_created = ?4)", ""),
     ]) expect(isLookupSql(variant), variant).toBe(false)
   })
 
@@ -74,7 +75,7 @@ describe("F2 optional statements, pure contract (no database; always runs)", () 
     expect(LOOKUP_SLUG_MAX_UNITS).toBe(256)
     const ids: [unknown, boolean][] = [["a", true], ["ses_0123456789", true], ["a".repeat(120), true], ["a".repeat(121), false], ["", false], ["a\u0000b", false], ["_a", false], ["a b", false], ["x') OR 1=1 --", false], [1, false], [null, false], [new Uint8Array(1), false]]
     for (const [value, ok] of ids) expect(validLookupId(value), String(value)).toBe(ok)
-    const slugs: [unknown, boolean][] = [["a", true], ["s".repeat(256), true], ["s".repeat(257), false], ["", false], ["\u0000", false], ["a\u0000b", false], ["😀".repeat(128), true], ["😀".repeat(129), false], [5, false], [1.5, false], [null, false], [new Uint8Array([97]), false], [" ", true]]
+    const slugs: [unknown, boolean][] = [["a", true], ["s".repeat(256), true], ["s".repeat(257), false], ["", false], ["\u0000", false], ["a\u0000b", false], ["😀".repeat(128), true], ["😀".repeat(129), false], [5, false], [1.5, false], [null, false], [new Uint8Array([97]), false], [" ", true], ["\ud800", false], ["a\udc00b", false], ["\udbff\ud800", false], ["\ud83d\ude00", true], ["x\ud83d", false]]
     for (const [value, ok] of slugs) expect(validSlug(value)).toBe(ok)
     const times: [unknown, boolean][] = [[0, true], [1, true], [Number.MAX_SAFE_INTEGER, true], [Number.MAX_SAFE_INTEGER + 1, false], [-1, false], [1.5, false], [Number.NaN, false], [Number.POSITIVE_INFINITY, false], ["5", false], [5n, false], [null, false], [new Uint8Array(1), false]]
     for (const [value, ok] of times) expect(validTimeCreated(value)).toBe(ok)
@@ -98,74 +99,71 @@ describe("F2 optional statements, pure contract (no database; always runs)", () 
 
   const created = (entries: Record<string, unknown>) => new Map(Object.entries(entries))
   const rowsOf = (entries: Record<string, readonly unknown[]>) => new Map(Object.entries(entries))
-  const entriesOf = (observation: LookupObservation): readonly LookupEntry[] => {
+  const entriesOf = (observation: LookupObservation | ReturnType<typeof interpretChild>): readonly LookupEntry[] => {
     if (observation.status !== "released") throw new Error(`expected a released lookup, got ${JSON.stringify(observation)}`)
     return observation.entries
   }
 
-  test("narrow input: the admitted IDs only, de-duplicated in order; an invalid ID, or an ID whose native creation time is not a valid creation time, is decided without SQL and keeps its place", () => {
+  test("narrow input: the admitted IDs only, de-duplicated in order; an invalid ID, or an ID whose native creation time is not a valid creation time, is absent and never bound", () => {
     const times = created({ b: 2, a: 1, c: 3, bad: "7", neg: -1, frac: 1.5, unsafe: Number.MAX_SAFE_INTEGER + 1, zero: 0 })
     expect(planLookup(["b", "a", "b", "c"], times)).toEqual([{ id: "b", created: 2 }, { id: "a", created: 1 }, { id: "c", created: 3 }])
-    expect(planLookup(["a", "a\u0000", "x".repeat(121), "_x"], times)).toEqual([{ id: "a", created: 1 }, { id: "a\u0000", absent: "id-invalid" }, { id: "x".repeat(121), absent: "id-invalid" }, { id: "_x", absent: "id-invalid" }])
-    expect(planLookup(["bad", "neg", "frac", "unsafe", "missing", "zero"], times)).toEqual([
-      { id: "bad", absent: "native-time-invalid" }, { id: "neg", absent: "native-time-invalid" }, { id: "frac", absent: "native-time-invalid" },
-      { id: "unsafe", absent: "native-time-invalid" }, { id: "missing", absent: "native-time-invalid" }, { id: "zero", created: 0 },
-    ])
-    expect(runnable(planLookup(["a", "bad", "zero"], times))).toEqual([{ id: "a", created: 1 }, { id: "zero", created: 0 }])
+    expect(planLookup(["a", "a\u0000", "x".repeat(121), "_x"], times)).toEqual([{ id: "a", created: 1 }])
+    expect(planLookup(["bad", "neg", "frac", "unsafe", "missing", "zero"], times)).toEqual([{ id: "zero", created: 0 }])
     expect(planLookup([], times)).toEqual([])
   })
 
-  test("a row exists only for a coherent time, so the only judgement left is the slug: a missing or invalid slug has a fixed code, a valid one is released with the BOUND creation time, no row is no-row", () => {
-    const ids = ["ok", "gone", "slug_null", "slug_empty", "slug_long", "slug_nul", "zero"]
-    const plan = planLookup(ids, created({ ok: 5, gone: 5, slug_null: 5, slug_empty: 5, slug_long: 5, slug_nul: 5, zero: 0 }))
-    const observation = interpretLookup(plan, rowsOf({ ok: [["calm-heron"]], gone: [], slug_null: [[null]], slug_empty: [[""]], slug_long: [["s".repeat(257)]], slug_nul: [["a\u0000b"]], zero: [["a"]] }))
+  test("a row is judged by two columns only: a mismatch flag of 1 is the private mismatch (and carries no slug); a flag of 0 is a slug if valid, else absence; no row is absence", () => {
+    const ids = ["ok", "gone", "mismatch", "null_time", "slug_null", "slug_empty", "slug_long", "slug_nul", "slug_lone", "astral", "zero"]
+    const plan = planLookup(ids, created(Object.fromEntries(ids.map(id => [id, 5]))))
+    const observation = interpretLookup(plan, rowsOf({
+      ok: [["calm-heron", 0]], gone: [], mismatch: [[null, 1]], null_time: [[null, 0]], slug_null: [[null, 0]], slug_empty: [["", 0]], slug_long: [["s".repeat(257), 0]],
+      slug_nul: [["a\u0000b", 0]], slug_lone: [["a\ud800b", 0]], astral: [["\ud83d\ude00".repeat(128), 0]], zero: [["a", 0]],
+    }))
     expect(entriesOf(observation)).toEqual([
-      { id: "ok", inputs: { slug: "calm-heron", timeCreated: 5 } },
-      { id: "gone", absent: "no-row" },
-      { id: "slug_null", absent: "slug-null" },
-      { id: "slug_empty", absent: "slug-invalid" },
-      { id: "slug_long", absent: "slug-invalid" },
-      { id: "slug_nul", absent: "slug-invalid" },
-      { id: "zero", inputs: { slug: "a", timeCreated: 0 } },
+      { id: "ok", state: "slug", slug: "calm-heron" },
+      { id: "mismatch", state: "mismatch" },
+      { id: "astral", state: "slug", slug: "\ud83d\ude00".repeat(128) },
+      { id: "zero", state: "slug", slug: "a" },
     ])
-    // An ID with no execution recorded is no-row too (its statement returned nothing).
-    expect(entriesOf(interpretLookup(planLookup(["ok"], created({ ok: 5 })), new Map()))).toEqual([{ id: "ok", absent: "no-row" }])
+    // An ID with no execution recorded is absent too (its statement returned nothing).
+    expect(entriesOf(interpretLookup(planLookup(["ok"], created({ ok: 5 })), new Map()))).toEqual([])
   })
 
-  test("the creation time is never an output of SQL: the released time is the caller's own bound native value, whatever the row says", () => {
+  test("no creation time and no mismatching slug is ever an output: a result carries the slug or the bare mismatch state, and a row that projects a slug WITH a mismatch is a contradiction", () => {
     const secret = "slug-that-must-not-be-projected"
-    const observation = interpretLookup(planLookup(["a"], created({ a: 7 })), rowsOf({ a: [[secret]] }))
-    expect(entriesOf(observation)).toEqual([{ id: "a", inputs: { slug: secret, timeCreated: 7 } }])
-    // A statement that selected anything but the slug is a shape contradiction, not a value to use.
-    expect(interpretLookup(planLookup(["a"], created({ a: 7 })), rowsOf({ a: [[secret, 8]] }))).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
+    const plan = planLookup(["a"], created({ a: 7 }))
+    expect(JSON.stringify(entriesOf(interpretLookup(plan, rowsOf({ a: [[null, 1]] }))))).toBe('[{"id":"a","state":"mismatch"}]')
+    expect(interpretLookup(plan, rowsOf({ a: [[secret, 1]] }))).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
+    expect(interpretChild("a", [[secret, 1]])).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
+    expect(JSON.stringify(interpretLookup(plan, rowsOf({ a: [[secret, 1]] })))).not.toContain(secret)
   })
 
-  test("an invalid admitted ID keeps its place with id-invalid and is not looked up; the other IDs are unaffected", () => {
-    const observation = interpretLookup(planLookup(["a", "a\u0000"], created({ a: 1 })), rowsOf({ a: [["s"]] }))
-    expect(entriesOf(observation)).toEqual([{ id: "a", inputs: { slug: "s", timeCreated: 1 } }, { id: "a\u0000", absent: "id-invalid" }])
-  })
-
-  test("a contradiction releases nothing for any ID: a repeated row (the ID is a primary key), a row of another shape, or a non-array row", () => {
+  test("a contradiction makes every result of the read absent: a repeated row (the ID is a primary key), a row of another shape, a non-array row, or a flag that is not 0 or 1", () => {
     const plan = planLookup(["a", "b"], created({ a: 1, b: 2 }))
     const cases: [string, Record<string, readonly unknown[]>, string][] = [
-      ["a repeated row, identical", { a: [["s"], ["s"]], b: [["t"]] }, "duplicate-row"],
-      ["a repeated row, different values", { a: [["s"], ["u"]], b: [["t"]] }, "duplicate-row"],
-      ["an empty row", { a: [[]], b: [["t"]] }, "row-shape"],
-      ["a long row", { a: [["s", 1]], b: [["t"]] }, "row-shape"],
-      ["a non-array row", { a: [{ slug: "s" }], b: [["t"]] }, "row-shape"],
-      ["the second ID's row is bad", { a: [["s"]], b: [["t", "x"]] }, "row-shape"],
+      ["a repeated row, identical", { a: [["s", 0], ["s", 0]], b: [["t", 0]] }, "duplicate-row"],
+      ["a repeated row, different values", { a: [["s", 0], [null, 1]], b: [["t", 0]] }, "duplicate-row"],
+      ["an empty row", { a: [[]], b: [["t", 0]] }, "row-shape"],
+      ["a one-column row (the superseded shape)", { a: [["s"]], b: [["t", 0]] }, "row-shape"],
+      ["a three-column row", { a: [["s", 0, 1]], b: [["t", 0]] }, "row-shape"],
+      ["a non-array row", { a: [{ slug: "s" }], b: [["t", 0]] }, "row-shape"],
+      ["a flag of 2", { a: [["s", 2]], b: [["t", 0]] }, "row-shape"],
+      ["a flag of null", { a: [["s", null]], b: [["t", 0]] }, "row-shape"],
+      ["a flag of true", { a: [["s", true]], b: [["t", 0]] }, "row-shape"],
+      ["the second ID's row is bad", { a: [["s", 0]], b: [["t", "x"]] }, "row-shape"],
     ]
     for (const [name, rows, code] of cases) expect(interpretLookup(plan, rowsOf(rows)), name).toEqual({ status: "none", reason: "contradiction", contradiction: code as never })
   })
 
-  test("the child statement returns at most one row: none is no-row (a non-child, a fork, another parent and an incoherent time are indistinguishable), two is a contradiction, a malformed one too", () => {
-    expect(interpretChild("c", 5, [])).toEqual({ status: "released", entry: { id: "c", absent: "no-row" } })
-    expect(interpretChild("c", 5, [["s"]])).toEqual({ status: "released", entry: { id: "c", inputs: { slug: "s", timeCreated: 5 } } })
-    expect(interpretChild("c", 5, [[null]])).toEqual({ status: "released", entry: { id: "c", absent: "slug-null" } })
-    expect(interpretChild("c", 5, [[""]])).toEqual({ status: "released", entry: { id: "c", absent: "slug-invalid" } })
-    expect(interpretChild("c", 5, [["s"], ["s"]])).toEqual({ status: "none", reason: "contradiction", contradiction: "duplicate-row" })
-    expect(interpretChild("c", 5, [["s", 5]])).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
-    expect(interpretChild("c", 5, [[]])).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
+  test("the child statement returns at most one row: none is absence (a non-child, a fork, another parent, a parent whose time differs), a mismatch is the private state, two rows is a contradiction", () => {
+    expect(interpretChild("c", [])).toEqual({ status: "released", entries: [] })
+    expect(interpretChild("c", [["s", 0]])).toEqual({ status: "released", entries: [{ id: "c", state: "slug", slug: "s" }] })
+    expect(interpretChild("c", [[null, 1]])).toEqual({ status: "released", entries: [{ id: "c", state: "mismatch" }] })
+    expect(interpretChild("c", [[null, 0]])).toEqual({ status: "released", entries: [] })
+    expect(interpretChild("c", [["", 0]])).toEqual({ status: "released", entries: [] }) // an invalid slug is absence
+    expect(interpretChild("c", [["s", 0], ["s", 0]])).toEqual({ status: "none", reason: "contradiction", contradiction: "duplicate-row" })
+    expect(interpretChild("c", [["s"]])).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
+    expect(interpretChild("c", [[]])).toEqual({ status: "none", reason: "contradiction", contradiction: "row-shape" })
   })
 
   test("R8 reconciliation: both decisions must admit exactly the same IDs; one unavailable and the other not, or any difference, is a disagreement; two unavailable agree", () => {
@@ -178,11 +176,11 @@ describe("F2 optional statements, pure contract (no database; always runs)", () 
     }
   })
 
-  test("observations carry fixed codes and the IDs the caller supplied, never an invalid value", () => {
+  test("observations carry the IDs the caller supplied and a slug or the bare mismatch state, never an invalid value", () => {
     const secret = "slug-with-secret-material"
-    const observation = interpretLookup(planLookup(["a", "b"], created({ a: 1, b: "x" })), rowsOf({ a: [[secret.repeat(20)]] }))
+    const observation = interpretLookup(planLookup(["a", "b", "c"], created({ a: 1, b: 1, c: "x" })), rowsOf({ a: [[secret.repeat(20), 0]], b: [[null, 1]] }))
     expect(JSON.stringify(observation)).not.toContain(secret)
-    expect(entriesOf(observation)).toEqual([{ id: "a", absent: "slug-invalid" }, { id: "b", absent: "native-time-invalid" }])
+    expect(entriesOf(observation)).toEqual([{ id: "b", state: "mismatch" }])
   })
 })
 
@@ -254,8 +252,8 @@ for (const version of HOST_VERSIONS) {
         expect(lookup).toEqual({
           status: "released",
           entries: [
-            { id: "ses_ok", inputs: { slug: "brave-otter", timeCreated: 1_700_000_000_000 } },
-            { id: "ses_new", inputs: { slug: "calm-heron", timeCreated: 1_700_000_100_000 } },
+            { id: "ses_ok", state: "slug", slug: "brave-otter" },
+            { id: "ses_new", state: "slug", slug: "calm-heron" },
           ],
         })
         expect(child).toEqual({ status: "none", reason: "not-requested" })
@@ -264,7 +262,7 @@ for (const version of HOST_VERSIONS) {
         expect(placement).toMatchObject({ available: true, evidence: { sqliteVersion: PIN.sqlite, persistWal: { setStatus: 0, queryStatus: 0, flag: 1 }, journalSizeLimit: -1 } })
         // One prepared statement, run once per admitted ID, each time bound with that ID's own native creation time.
         expect(probe.stats()).toEqual({ prepared: 1, finalized: 1, bound: [["ses_ok", 1_700_000_000_000], ["ses_new", 1_700_000_100_000]], sql: [LOOKUP_SQL] })
-        expect(probe.engineRows()).toEqual([[["brave-otter"]], [["calm-heron"]]]) // the engine projected the slug only; the creation time never left SQL
+        expect(probe.engineRows()).toEqual([[["brave-otter", 0]], [["calm-heron", 0]]]) // the engine projected the slug and the mismatch flag only; the creation time never left SQL
         expect(rec.statements).toEqual([...COMMON_STATEMENTS(ASKED.length), LOOKUP_SQL, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit])
         expect(sortedAdmission(probe)).toEqual({ inSnapshot: [...ADMITTED].sort(), afterClose: [...ADMITTED].sort() }) // R8 on the baseline fixture
         // The rows the admission was fed are the rows the reader returned: nothing in between changed them.
@@ -314,21 +312,21 @@ for (const version of HOST_VERSIONS) {
         const first = probe.read(reader, asked, arm({ native: natives(asked) }))
         expect(committed).toBe(true)
         expect(entriesOf(first.lookup)).toEqual([
-          { id: "ses_ok", inputs: { slug: "brave-otter", timeCreated: 1_700_000_000_000 } }, // not 'changed-slug'
-          { id: "ses_new", inputs: { slug: "calm-heron", timeCreated: 1_700_000_100_000 } }, // still admitted: its placement is judged in the snapshot
+          { id: "ses_ok", state: "slug", slug: "brave-otter" }, // not 'changed-slug'
+          { id: "ses_new", state: "slug", slug: "calm-heron" }, // still admitted: its placement is judged in the snapshot
         ]) // ses_late did not exist in that snapshot: no row, not admitted, no entry
         expect(expectAvailable(first.placement).rows.map(row => row.id).sort()).toEqual(["ses_foreign", "ses_moved", "ses_new", "ses_ok", "ses_placed"])
         rec.hooks.afterValues = undefined
-        // The native side still holds the old creation time of ses_ok and none for ses_late: the snapshot now says 7 and 9, so the predicate selects nothing and no
-        // slug is projected out of SQL.
+        // The native side still holds the old creation time of ses_ok and a default one for ses_late: the snapshot now says 7 and 9, so the CASE yields no slug and the
+        // mismatch flag is set: the private `mismatch` result, and no slug out of SQL.
         const stale = probe.read(reader, asked, arm({ native: natives(asked) }))
-        expect(stale.lookup).toEqual({ status: "released", entries: [{ id: "ses_ok", absent: "no-row" }, { id: "ses_late", absent: "no-row" }] })
-        expect(JSON.stringify(probe.engineRows().slice(-2))).toBe("[[],[]]")
+        expect(stale.lookup).toEqual({ status: "released", entries: [{ id: "ses_ok", state: "mismatch" }, { id: "ses_late", state: "mismatch" }] }) // stored and non-null, so a positive mismatch, not absence
+        expect(probe.engineRows().slice(-2)).toEqual([[[null, 1]], [[null, 1]]]) // the engine itself projected no slug
         CREATED.set("ses_ok", 7); CREATED.set("ses_late", 9)
         const second = probe.read(reader, asked, arm({ native: natives(asked) }))
         expect(entriesOf(second.lookup)).toEqual([
-          { id: "ses_ok", inputs: { slug: "changed-slug", timeCreated: 7 } },
-          { id: "ses_late", inputs: { slug: "late-owl", timeCreated: 9 } }, // ses_new is now placed in a workspace: refused, so no entry and no read
+          { id: "ses_ok", state: "slug", slug: "changed-slug" },
+          { id: "ses_late", state: "slug", slug: "late-owl" }, // ses_new is now placed in a workspace: refused, so no entry and no read
         ])
       })
     })
@@ -604,49 +602,48 @@ for (const version of HOST_VERSIONS) {
         const { probe, reader } = await bindProbe(fixture)
         const ids = rows.map(row => row.id)
         const { lookup } = probe.read(reader, ids, arm({ native: ids.map(id => native(id)) }))
-        expect(entriesOf(lookup)).toEqual([{ id: "ses_a", inputs: { slug: "a-slug", timeCreated: 1 } }, { id: "ses_e", inputs: { slug: "e-slug", timeCreated: 5 } }])
+        expect(entriesOf(lookup)).toEqual([{ id: "ses_a", state: "slug", slug: "a-slug" }, { id: "ses_e", state: "slug", slug: "e-slug" }])
         expect(probe.stats().bound).toEqual([["ses_a", 1], ["ses_e", 5]])
       })
 
-      test(`an incoherent creation time projects no slug: the native value is bound in the predicate, so a stale, off-by-one, swapped, absent or invalid native time makes SQL select nothing and the slug never leaves the engine${TAG}`, async () => {
+      test(`an incoherent creation time projects no slug, and a POSITIVE mismatch is told from absence: the native value is bound in the predicate, so the engine's own rows carry a slug only for a coherent Session${TAG}`, async () => {
         const fixture = build()
         const { probe, reader } = await bindProbe(fixture)
         const OK = 1_700_000_000_000, NEW = 1_700_000_100_000
-        const slugs = ["brave-otter", "calm-heron"]
-        const variants: [string, Record<string, unknown>, [LookupEntry, LookupEntry]][] = [
-          ["both coherent", { ses_ok: OK, ses_new: NEW }, [{ id: "ses_ok", inputs: { slug: slugs[0]!, timeCreated: OK } }, { id: "ses_new", inputs: { slug: slugs[1]!, timeCreated: NEW } }]],
-          ["stale", { ses_ok: OK - 1, ses_new: NEW }, [{ id: "ses_ok", absent: "no-row" }, { id: "ses_new", inputs: { slug: slugs[1]!, timeCreated: NEW } }]],
-          ["off by one", { ses_ok: OK + 1, ses_new: NEW + 1 }, [{ id: "ses_ok", absent: "no-row" }, { id: "ses_new", absent: "no-row" }]],
-          ["swapped between the two Sessions", { ses_ok: NEW, ses_new: OK }, [{ id: "ses_ok", absent: "no-row" }, { id: "ses_new", absent: "no-row" }]],
-          ["zero", { ses_ok: 0, ses_new: NEW }, [{ id: "ses_ok", absent: "no-row" }, { id: "ses_new", inputs: { slug: slugs[1]!, timeCreated: NEW } }]],
-          ["not a number", { ses_ok: String(OK), ses_new: NEW }, [{ id: "ses_ok", absent: "native-time-invalid" }, { id: "ses_new", inputs: { slug: slugs[1]!, timeCreated: NEW } }]],
-          ["negative or fractional", { ses_ok: -OK, ses_new: NEW + 0.5 }, [{ id: "ses_ok", absent: "native-time-invalid" }, { id: "ses_new", absent: "native-time-invalid" }]],
-          ["missing", { ses_ok: undefined, ses_new: NEW }, [{ id: "ses_ok", absent: "native-time-invalid" }, { id: "ses_new", inputs: { slug: slugs[1]!, timeCreated: NEW } }]],
+        const ok = (id: string, slug: string): LookupEntry => ({ id, state: "slug", slug })
+        const mismatch = (id: string): LookupEntry => ({ id, state: "mismatch" })
+        type Variant = [name: string, times: Record<string, unknown>, entries: LookupEntry[], bound: unknown[][], raw: unknown[][][]]
+        const variants: Variant[] = [
+          ["both coherent", { ses_ok: OK, ses_new: NEW }, [ok("ses_ok", "brave-otter"), ok("ses_new", "calm-heron")], [["ses_ok", OK], ["ses_new", NEW]], [[["brave-otter", 0]], [["calm-heron", 0]]]],
+          ["stale native time for one", { ses_ok: OK - 1, ses_new: NEW }, [mismatch("ses_ok"), ok("ses_new", "calm-heron")], [["ses_ok", OK - 1], ["ses_new", NEW]], [[[null, 1]], [["calm-heron", 0]]]],
+          ["off by one for both", { ses_ok: OK + 1, ses_new: NEW + 1 }, [mismatch("ses_ok"), mismatch("ses_new")], [["ses_ok", OK + 1], ["ses_new", NEW + 1]], [[[null, 1]], [[null, 1]]]],
+          ["swapped between the two Sessions", { ses_ok: NEW, ses_new: OK }, [mismatch("ses_ok"), mismatch("ses_new")], [["ses_ok", NEW], ["ses_new", OK]], [[[null, 1]], [[null, 1]]]],
+          ["zero is a valid native time, and it differs", { ses_ok: 0, ses_new: NEW }, [mismatch("ses_ok"), ok("ses_new", "calm-heron")], [["ses_ok", 0], ["ses_new", NEW]], [[[null, 1]], [["calm-heron", 0]]]],
+          ["a native time that is not a number: absent, nothing bound", { ses_ok: String(OK), ses_new: NEW }, [ok("ses_new", "calm-heron")], [["ses_new", NEW]], [[["calm-heron", 0]]]],
+          ["negative or fractional native times: both absent, no statement", { ses_ok: -OK, ses_new: NEW + 0.5 }, [], [], []],
+          ["a missing native time: absent, nothing bound", { ses_ok: undefined, ses_new: NEW }, [ok("ses_new", "calm-heron")], [["ses_new", NEW]], [[["calm-heron", 0]]]],
         ]
-        for (const [name, times, expected] of variants) {
+        for (const [name, times, entries, bound, raw] of variants) {
           const records = natives().map(record => (record.id in times ? native(record.id, { time: { created: times[record.id], updated: NATIVE_UPDATED[record.id] ?? 100 } }) : record))
-          const before = probe.engineRows().length
+          const calls = probe.stats().bound.length, seen = probe.engineRows().length
           const { lookup } = probe.read(reader, ASKED, arm({ native: records }))
-          expect(lookup, name).toEqual({ status: "released", entries: expected })
-          // What actually crossed out of SQL: a slug only for a coherent entry. Nothing else, not even an empty-handed copy of the mismatching one.
-          const crossed = probe.engineRows().slice(before).flat(2)
-          const coherent = expected.flatMap(entry => ("inputs" in entry ? [entry.inputs.slug] : []))
-          expect(crossed, name).toEqual(coherent)
-          for (const slug of slugs.filter(slug => !coherent.includes(slug))) {
-            expect(JSON.stringify(probe.engineRows().slice(before)), name).not.toContain(slug)
-            expect(text(lookup), name).not.toContain(slug)
-          }
+          expect(lookup, name).toEqual({ status: "released", entries })
+          expect(probe.stats().bound.slice(calls), `${name}: bound`).toEqual(bound)
+          expect(probe.engineRows().slice(seen), `${name}: raw engine rows`).toEqual(raw)
+          // A slug only for a coherent entry: the mismatching and absent Sessions' slugs never left the engine, and no creation time did either.
+          for (const slug of ["brave-otter", "calm-heron"]) if (!entries.some(entry => entry.state === "slug" && entry.slug === slug)) expect(JSON.stringify(probe.engineRows().slice(seen)), `${name}: ${slug}`).not.toContain(slug)
+          expect(JSON.stringify(lookup), name).not.toMatch(/time|created|1700000/)
         }
       })
 
-      test(`an admitted ID that is not a valid lookup ID is never bound and keeps its place with id-invalid; hostile IDs are only parameters of the placement read${TAG}`, async () => {
+      test(`an admitted ID that is not a valid lookup ID is never bound and is absent (no entry); hostile IDs are only parameters of the placement read${TAG}`, async () => {
         const hostile = "x') OR 1=1 --"
         const rows: SessionRow[] = [{ id: "ses_a", updated: 100, slug: "a-slug", time: 1 }, { id: hostile, updated: 100, slug: "h-slug", time: 2 }, { id: "ses_nul\u0000x", updated: 100, slug: "n-slug", time: 3 }]
         const fixture = build(rows)
         const { probe, reader, rec } = await bindProbe(fixture)
         const ids = rows.map(row => row.id)
         const { lookup, placement } = probe.read(reader, ids, arm({ native: ids.map(id => native(id)) }))
-        expect(entriesOf(lookup)).toEqual([{ id: "ses_a", inputs: { slug: "a-slug", timeCreated: 1 } }, { id: hostile, absent: "id-invalid" }, { id: "ses_nul\u0000x", absent: "id-invalid" }])
+        expect(entriesOf(lookup)).toEqual([{ id: "ses_a", state: "slug", slug: "a-slug" }]) // the other two are absent: no entry, nothing bound
         expect(probe.stats().bound).toEqual([["ses_a", 1]])
         expect(expectAvailable(placement).rows).toHaveLength(3)
         expect(rec.statements.filter(isOptionalStatement)).toEqual([LOOKUP_SQL])
@@ -666,7 +663,7 @@ for (const version of HOST_VERSIONS) {
         const named = rec.statements.join("\n").match(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)/g)!.map(match => match.replace(/^(?:FROM|JOIN)\s+/, ""))
         expect([...new Set(named)].sort()).toEqual(["migration", "pragma_table_info('session_v2')", "session_v2"])
         expect(rec.statements.join("\n")).not.toMatch(/\b(?:credential|env_secret|account|machine|permission|message|part|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|ATTACH|wal_checkpoint)\b/i)
-        expect(probe.stats().bound).toEqual([["ses_ok", 1_700_000_000_000], ["ses_new", 1_700_000_100_000], ["ses_kid", 5], ["ses_kid", 5, "ses_ok"]])
+        expect(probe.stats().bound).toEqual([["ses_ok", 1_700_000_000_000], ["ses_new", 1_700_000_100_000], ["ses_kid", 5], ["ses_kid", 5, "ses_ok", 1_700_000_000_000]])
       })
     })
 
@@ -693,11 +690,11 @@ for (const version of HOST_VERSIONS) {
         const fixture = build(rows)
         const { probe, reader, rec } = await bindProbe(fixture)
         const { placement, lookup, child } = probe.read(reader, ids, none("ses_child"))
-        expect(child).toEqual({ status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } })
+        expect(child).toEqual({ status: "released", entries: [{ id: "ses_child", state: "slug", slug: "child-slug" }] })
         expect(lookup).toEqual({ status: "none", reason: "child-only-request" }) // the ordinary fingerprint statement did not run, so r's slug was projected once, guarded
         expect(probe.stats().sql).toEqual([CHILD_SQL])
-        expect(probe.stats().bound).toEqual([["ses_child", 11, X]]) // r, r's own native creation time, X
-        expect(probe.engineRows()).toEqual([[["child-slug"]]])
+        expect(probe.stats().bound).toEqual([["ses_child", 11, X, 10]]) // r, r's own native creation time, X, X's own native creation time (V28): both times bound
+        expect(probe.engineRows()).toEqual([[["child-slug", 0]]]) // the slug is r's alone; the parent's slug is never projected
         expect(rec.statements.filter(isOptionalStatement)).toEqual([CHILD_SQL])
         const plain = await bindPlain(fixture)
         expect(text(placement)).toBe(text(expectAvailable(plain.reader.read(ids))))
@@ -706,19 +703,23 @@ for (const version of HOST_VERSIONS) {
       test(`R4 table: for the positive control and EVERY negative, the bound calls and the engine's raw rows show that only the guarded statement ran and no slug but the eligible child's ever left SQL${TAG}`, async () => {
         const fixture = build(rows)
         const { probe, reader } = await bindProbe(fixture)
-        type Case = Readonly<{ name: string; id: string; parent: string; created?: unknown; child: unknown; bound: readonly (readonly unknown[])[]; raw: readonly unknown[] }>
-        const noRow = (id: string) => ({ status: "released", entry: { id, absent: "no-row" } })
+        type Case = Readonly<{ name: string; id: string; parent: string; created?: unknown; parentCreated?: unknown; child: unknown; bound: readonly (readonly unknown[])[]; raw: readonly unknown[] }>
+        const absent = { status: "released", entries: [] } // no row, a non-child, a fork, a NULL time, an invalid native time: all absence, no entry
+        const mismatch = (id: string) => ({ status: "released", entries: [{ id, state: "mismatch" }] })
+        const slugOf = (id: string, slug: string) => ({ status: "released", entries: [{ id, state: "slug", slug }] })
         const none = (reason: string) => ({ status: "none", reason })
-        const ran = (id: string, created: number, parent = X) => [[id, created, parent]]
+        const ran = (id: string, created: number, parent = X, parentCreated = 10) => [[id, created, parent, parentCreated]]
         const cases: readonly Case[] = [
-          { name: "POSITIVE CONTROL: an eligible child", id: "ses_child", parent: X, child: { status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } }, bound: ran("ses_child", 11), raw: [[["child-slug"]]] },
-          { name: "a child of another parent", id: "ses_other_child", parent: X, child: noRow("ses_other_child"), bound: ran("ses_other_child", 14), raw: [[]] },
-          { name: "a fork (parent_id null, fork_session_id set)", id: "ses_fork", parent: X, child: noRow("ses_fork"), bound: ran("ses_fork", 15), raw: [[]] },
-          { name: "a HYBRID fork (parent_id X and fork_session_id set): only the explicit fork guard excludes it", id: "ses_hybrid", parent: X, child: noRow("ses_hybrid"), bound: ran("ses_hybrid", 16), raw: [[]] },
-          { name: "a non-child", id: "ses_nonchild", parent: X, child: noRow("ses_nonchild"), bound: ran("ses_nonchild", 17), raw: [[]] },
-          { name: "the parent itself as r", id: X, parent: X, child: noRow(X), bound: ran(X, 10), raw: [[]] },
-          { name: "an admitted Session with no relation to X", id: "ses_elsewhere", parent: X, child: noRow("ses_elsewhere"), bound: ran("ses_elsewhere", 18), raw: [[]] },
-          { name: "an eligible child with a stale native creation time", id: "ses_child", parent: X, created: 12, child: noRow("ses_child"), bound: ran("ses_child", 12), raw: [[]] },
+          { name: "POSITIVE CONTROL: an eligible child", id: "ses_child", parent: X, child: slugOf("ses_child", "child-slug"), bound: ran("ses_child", 11), raw: [[["child-slug", 0]]] },
+          { name: "a child of another parent", id: "ses_other_child", parent: X, child: absent, bound: ran("ses_other_child", 14), raw: [[]] },
+          { name: "a fork (parent_id null, fork_session_id set)", id: "ses_fork", parent: X, child: absent, bound: ran("ses_fork", 15), raw: [[]] },
+          { name: "a HYBRID fork (parent_id X and fork_session_id set): only the explicit fork guard excludes it", id: "ses_hybrid", parent: X, child: absent, bound: ran("ses_hybrid", 16), raw: [[]] },
+          { name: "a non-child", id: "ses_nonchild", parent: X, child: absent, bound: ran("ses_nonchild", 17), raw: [[]] },
+          { name: "the parent itself as r", id: X, parent: X, child: absent, bound: ran(X, 10), raw: [[]] },
+          { name: "an admitted Session with no relation to X", id: "ses_elsewhere", parent: X, child: absent, bound: ran("ses_elsewhere", 18), raw: [[]] },
+          { name: "an eligible child with a stale native creation time: a positive mismatch, told from absence, and no slug", id: "ses_child", parent: X, created: 12, child: mismatch("ses_child"), bound: ran("ses_child", 12), raw: [[[null, 1]]] },
+          { name: "an eligible child whose PARENT's native creation time is stale: the guard selects no row, so absence (no parent slug, no mismatch)", id: "ses_child", parent: X, parentCreated: 11, child: absent, bound: ran("ses_child", 11, X, 11), raw: [[]] },
+          { name: "an eligible child whose parent's native creation time is invalid: nothing is run", id: "ses_child", parent: X, parentCreated: "10", child: absent, bound: [], raw: [] },
           { name: "an unadmitted child (placed in a workspace)", id: "ses_child_placed", parent: X, child: none("not-admitted"), bound: [], raw: [] },
           { name: "an unadmitted child (another project)", id: "ses_child_other_project", parent: X, child: none("not-admitted"), bound: [], raw: [] },
           { name: "an ID that was not read", id: "ses_unread", parent: X, child: none("not-admitted"), bound: [], raw: [] },
@@ -727,13 +728,13 @@ for (const version of HOST_VERSIONS) {
           { name: "an eligible child asked under a parent that was not read", id: "ses_child", parent: "ses_unread", child: none("parent-not-admitted"), bound: [], raw: [] },
           { name: "an invalid child ID", id: "x') OR 1=1 --", parent: X, child: none("invalid-ids"), bound: [], raw: [] },
           { name: "an invalid parent ID", id: "ses_child", parent: "a\u0000b", child: none("invalid-ids"), bound: [], raw: [] },
-          { name: "an eligible child with a missing native creation time", id: "ses_child", parent: X, created: undefined, child: { status: "released", entry: { id: "ses_child", absent: "native-time-invalid" } }, bound: [], raw: [] },
-          { name: "POSITIVE CONTROL AGAIN, on the same reader after every negative", id: "ses_child", parent: X, child: { status: "released", entry: { id: "ses_child", inputs: { slug: "child-slug", timeCreated: 11 } } }, bound: ran("ses_child", 11), raw: [[["child-slug"]]] },
+          { name: "an eligible child with a missing native creation time", id: "ses_child", parent: X, created: undefined, child: absent, bound: [], raw: [] },
+          { name: "POSITIVE CONTROL AGAIN, on the same reader after every negative", id: "ses_child", parent: X, child: slugOf("ses_child", "child-slug"), bound: ran("ses_child", 11), raw: [[["child-slug", 0]]] },
         ]
         const everySlug = rows.map(row => String(row.slug))
         for (const c of cases) {
           const calls = probe.stats().bound.length, sqls = probe.stats().sql.length, seen = probe.engineRows().length
-          const records = ids.map(i => ("created" in c && i === c.id ? native(i, { time: { created: c.created, updated: 100 } }) : native(i)))
+          const records = ids.map(i => ("created" in c && i === c.id ? native(i, { time: { created: c.created, updated: 100 } }) : "parentCreated" in c && i === c.parent ? native(i, { time: { created: c.parentCreated, updated: 100 } }) : native(i)))
           const { child, lookup, placement } = probe.read(reader, ids, arm({ native: records, child: { id: c.id, parent: c.parent } }))
           const bound = probe.stats().bound.slice(calls), raw = probe.engineRows().slice(seen)
           expect(child, c.name).toEqual(c.child as never)
@@ -774,12 +775,12 @@ for (const version of HOST_VERSIONS) {
         const { probe, reader } = await bindProbe(fixture)
         for (const id of ["ses_other_child", "ses_fork", "ses_hybrid", "ses_nonchild", X, "ses_elsewhere"]) {
           const { child } = probe.read(reader, ids, none(id))
-          expect(child, id).toEqual({ status: "released", entry: { id, absent: "no-row" } })
+          expect(child, id).toEqual({ status: "released", entries: [] })
           expect(text(child), id).not.toMatch(/slug|-slug/)
         }
         // A child of another parent is only reachable with that parent: asking as X gets nothing, asking as its own parent gets it.
         expect(probe.read(reader, ids, arm({ native: ids.map(i => native(i)), child: { id: "ses_other_child", parent: "ses_elsewhere" } })).child)
-          .toEqual({ status: "released", entry: { id: "ses_other_child", inputs: { slug: "other-parent-slug", timeCreated: 14 } } })
+          .toEqual({ status: "released", entries: [{ id: "ses_other_child", state: "slug", slug: "other-parent-slug" }] })
       })
 
       test(`both the child and its parent are admitted independently in this snapshot: a child of a Session placement refuses gets no statement, and neither does a refused child of an admitted parent${TAG}`, async () => {
@@ -791,24 +792,40 @@ for (const version of HOST_VERSIONS) {
         expect(probe.read(reader, ids, asChild("ses_child_placed", X)).child).toEqual({ status: "none", reason: "not-admitted" })
         expect(probe.read(reader, ids, asChild("ses_child", "ses_unread")).child).toEqual({ status: "none", reason: "parent-not-admitted" }) // a parent that was not read at all
         expect(probe.stats().sql.filter(sql => sql === CHILD_SQL).length).toBe(before)
-        expect(probe.read(reader, ids, asChild("ses_child", X)).child).toMatchObject({ status: "released", entry: { inputs: { slug: "child-slug" } } }) // both admitted: read
+        expect(probe.read(reader, ids, asChild("ses_child", X)).child).toEqual({ status: "released", entries: [{ id: "ses_child", state: "slug", slug: "child-slug" }] }) // both admitted: read
       })
 
-      test(`the child's time_created is bound in the SQL predicate with the validated native time.created of r: a stale native time selects no row, a missing or invalid one runs no statement, and no mismatching slug crosses out of SQL${TAG}`, async () => {
+      test(`BOTH creation times are bound for the child shape: a stale child time is the private mismatch, a stale parent time is absence with no parent slug, an invalid native time of either runs nothing, and no mismatching slug leaves SQL${TAG}`, async () => {
         const fixture = build(rows)
         const { probe, reader } = await bindProbe(fixture)
-        const withCreated = (created: unknown) => arm({ native: ids.map(i => (i === "ses_child" ? native(i, { time: { created, updated: 100 } }) : native(i))), child: { id: "ses_child", parent: X } })
-        for (const [name, value, absent, runs] of [["stale", 12, "no-row", true], ["off by one", 10, "no-row", true], ["text", "11", "native-time-invalid", false], ["fraction", 11.5, "native-time-invalid", false], ["negative", -11, "native-time-invalid", false], ["missing", undefined, "native-time-invalid", false]] as const) {
-          const before = probe.stats().sql.filter(sql => sql === CHILD_SQL).length
-          const seen = probe.engineRows().length
-          const { child, lookup } = probe.read(reader, ids, withCreated(value))
-          expect(child, name).toEqual({ status: "released", entry: { id: "ses_child", absent } })
+        const withTimes = (childTime: unknown, parentTime: unknown) => arm({
+          native: ids.map(i => (i === "ses_child" ? native(i, { time: { created: childTime, updated: 100 } }) : i === X ? native(i, { time: { created: parentTime, updated: 100 } }) : native(i))),
+          child: { id: "ses_child", parent: X },
+        })
+        const MISMATCH = { status: "released", entries: [{ id: "ses_child", state: "mismatch" }] }, ABSENT = { status: "released", entries: [] }
+        type Row = [name: string, childTime: unknown, parentTime: unknown, child: unknown, bound: unknown[][], raw: unknown[][][]]
+        const variants: Row[] = [
+          ["child stale", 12, 10, MISMATCH, [["ses_child", 12, X, 10]], [[[null, 1]]]],
+          ["child off by one below", 10, 10, MISMATCH, [["ses_child", 10, X, 10]], [[[null, 1]]]],
+          ["child zero", 0, 10, MISMATCH, [["ses_child", 0, X, 10]], [[[null, 1]]]],
+          ["parent stale: the EXISTS selects nothing, so the child row is not returned at all (absence, not mismatch)", 11, 9, ABSENT, [["ses_child", 11, X, 9]], [[]]],
+          ["parent equal to the child's time", 11, 11, ABSENT, [["ses_child", 11, X, 11]], [[]]],
+          ["both stale: absence, because the parent guard fails first in the predicate", 12, 9, ABSENT, [["ses_child", 12, X, 9]], [[]]],
+          ["child text", "11", 10, ABSENT, [], []], ["child fraction", 11.5, 10, ABSENT, [], []], ["child negative", -11, 10, ABSENT, [], []], ["child missing", undefined, 10, ABSENT, [], []],
+          ["parent text", 11, "10", ABSENT, [], []], ["parent fraction", 11, 10.5, ABSENT, [], []], ["parent negative", 11, -10, ABSENT, [], []], ["parent missing", 11, undefined, ABSENT, [], []],
+          ["both coherent", 11, 10, { status: "released", entries: [{ id: "ses_child", state: "slug", slug: "child-slug" }] }, [["ses_child", 11, X, 10]], [[["child-slug", 0]]]],
+        ]
+        for (const [name, childTime, parentTime, expected, bound, raw] of variants) {
+          const calls = probe.stats().bound.length, seen = probe.engineRows().length
+          const { child, lookup } = probe.read(reader, ids, withTimes(childTime, parentTime))
+          expect(child, name).toEqual(expected as never)
           expect(lookup, name).toEqual({ status: "none", reason: "child-only-request" })
-          expect(probe.stats().sql.filter(sql => sql === CHILD_SQL).length - before, name).toBe(runs ? 1 : 0)
-          expect(JSON.stringify(probe.engineRows().slice(seen)), name).not.toContain('"child-slug"') // the mismatching slug never left the engine
-          expect(text([child, lookup]), name).not.toContain('"slug":"child-slug"')
+          expect(probe.stats().bound.slice(calls), `${name}: bound`).toEqual(bound)
+          expect(probe.engineRows().slice(seen), `${name}: raw`).toEqual(raw)
+          const out = JSON.stringify([probe.engineRows().slice(seen), child])
+          expect(out, name).not.toContain("parent-slug") // the parent's slug is never projected, matching or not
+          if (JSON.stringify(expected).includes("mismatch") || JSON.stringify(expected) === JSON.stringify(ABSENT)) expect(out, name).not.toContain("child-slug") // the mismatching slug never left the engine
         }
-        expect(probe.read(reader, ids, withCreated(11)).child).toMatchObject({ status: "released", entry: { inputs: { slug: "child-slug", timeCreated: 11 } } })
       })
 
       test(`an unadmitted ID gets nothing and no statement: placed in a workspace, owned by another project, absent from the read, or absent from the database${TAG}`, async () => {
@@ -840,21 +857,32 @@ for (const version of HOST_VERSIONS) {
         }
       })
 
-      test(`a child with a missing or invalid slug, or a stored creation time no native time can equal, is released as that fixed absence code, never as inputs${TAG}`, async () => {
+      test(`a child with a missing or invalid slug is absence, a stored NULL time is absence (not a mismatch), and a stored non-null time that differs is the private mismatch${TAG}`, async () => {
         const relaxed: SessionRow[] = [
           { id: X, updated: 100, slug: "p", time: 1 },
+          { id: "kid_ok", updated: 100, parent: X, slug: "s", time: 2 },
           { id: "kid_null", updated: 100, parent: X, slug: null, time: 2 },
           { id: "kid_empty", updated: 100, parent: X, slug: "", time: 2 },
+          { id: "kid_lone", updated: 100, parent: X, slug: { sql: "char(55357)" }, time: 2 }, // an ill-formed encoding of a lone surrogate
           { id: "kid_neg", updated: 100, parent: X, slug: "s", time: -1 },
           { id: "kid_time_null", updated: 100, parent: X, slug: "s", time: null },
+          { id: "kid_time_text", updated: 100, parent: X, slug: "s", time: "abc" },
         ]
         const fixture = build(relaxed, { strict: false })
         const { probe, reader } = await bindProbe(fixture)
         const relaxedIds = relaxed.map(row => row.id)
-        // A stored creation time that is negative or null can equal no valid native time: the predicate selects nothing, so there is no row and no slug.
-        const expected: Record<string, string> = { kid_null: "slug-null", kid_empty: "slug-invalid", kid_neg: "no-row", kid_time_null: "no-row" }
-        for (const [id, absent] of Object.entries(expected)) {
-          expect(probe.read(reader, relaxedIds, arm({ native: relaxedIds.map(i => native(i)), child: { id, parent: X } })).child, id).toEqual({ status: "released", entry: { id, absent: absent as never } })
+        const records = relaxedIds.map(i => native(i, i === X || i === "kid_ok" || i === "kid_null" || i === "kid_empty" || i === "kid_lone" ? {} : { time: { created: 2, updated: 100 } }))
+        const expected: Record<string, [entries: unknown[], raw: unknown[]]> = {
+          kid_ok: [[{ id: "kid_ok", state: "slug", slug: "s" }], [["s", 0]]],
+          kid_null: [[], [[null, 0]]], kid_empty: [[], [["", 0]]], kid_lone: [[{ id: "kid_lone", state: "slug", slug: "\ufffd\ufffd\ufffd" }], [["\ufffd\ufffd\ufffd", 0]]], // SQLite cannot return a lone surrogate: the driver decodes the ill-formed bytes to U+FFFD, a valid slug; the lone-surrogate rule is a pure-contract case
+          kid_neg: [[{ id: "kid_neg", state: "mismatch" }], [[null, 1]]],       // stored -1 is non-null and differs from the native 2
+          kid_time_null: [[], [[null, 0]]],                                     // stored NULL is neither coherent nor a mismatch: absence
+          kid_time_text: [[{ id: "kid_time_text", state: "mismatch" }], [[null, 1]]],
+        }
+        for (const [id, [entries, raw]] of Object.entries(expected)) {
+          const seen = probe.engineRows().length
+          expect(probe.read(reader, relaxedIds, arm({ native: records, child: { id, parent: X } })).child, id).toEqual({ status: "released", entries } as never)
+          expect(probe.engineRows().slice(seen), id).toEqual([raw] as never)
         }
       })
 
@@ -1067,56 +1095,99 @@ for (const version of HOST_VERSIONS) {
 
     // -----------------------------------------------------------------------------------------------------------------------------
     describe("values on a real engine (declared TEXT / INTEGER; the missing-value rows need nullable columns)", () => {
-      test(`each missing or invalid column value gives its fixed code; the placement answer is unchanged by every one${TAG}`, async () => {
-        const rows: [string, SessionRow, LookupEntry | "inputs"][] = [
-          ["v_ok", { id: "v_ok", slug: "a", time: 0 }, "inputs"],
-          ["v_slug256", { id: "v_slug256", slug: "s".repeat(256), time: 1 }, "inputs"],
-          ["v_slug257", { id: "v_slug257", slug: "s".repeat(257), time: 1 }, { id: "v_slug257", absent: "slug-invalid" }],
-          ["v_astral128", { id: "v_astral128", slug: "😀".repeat(128), time: 1 }, "inputs"],
-          ["v_astral129", { id: "v_astral129", slug: "😀".repeat(129), time: 1 }, { id: "v_astral129", absent: "slug-invalid" }],
-          ["v_slug_empty", { id: "v_slug_empty", slug: "", time: 1 }, { id: "v_slug_empty", absent: "slug-invalid" }],
-          ["v_slug_nul", { id: "v_slug_nul", slug: { sql: "'a' || char(0) || 'b'" }, time: 1 }, { id: "v_slug_nul", absent: "slug-invalid" }],
-          ["v_slug_null", { id: "v_slug_null", slug: null, time: 1 }, { id: "v_slug_null", absent: "slug-null" }],
-          ["v_slug_blob", { id: "v_slug_blob", slug: new Uint8Array([97, 98]), time: 1 }, { id: "v_slug_blob", absent: "slug-invalid" }],
-          ["v_time_null", { id: "v_time_null", slug: "a", time: null }, { id: "v_time_null", absent: "no-row" }],
-          ["v_time_neg", { id: "v_time_neg", slug: "a", time: -1 }, { id: "v_time_neg", absent: "no-row" }],
-          ["v_time_real", { id: "v_time_real", slug: "a", time: { sql: "1.5" } }, { id: "v_time_real", absent: "no-row" }],
-          ["v_time_text", { id: "v_time_text", slug: "a", time: "abc" }, { id: "v_time_text", absent: "no-row" }],
-          ["v_time_blob", { id: "v_time_blob", slug: "a", time: new Uint8Array([1]) }, { id: "v_time_blob", absent: "no-row" }],
-          ["v_time_max_safe", { id: "v_time_max_safe", slug: "a", time: { sql: "9007199254740991" } }, "inputs"],
-          ["v_time_2p53", { id: "v_time_2p53", slug: "a", time: { sql: "9007199254740992" } }, { id: "v_time_2p53", absent: "no-row" }],
-          ["v_time_2p53p1", { id: "v_time_2p53p1", slug: "a", time: { sql: "9007199254740993" } }, { id: "v_time_2p53p1", absent: "no-row" }],
-          ["v_time_int64max", { id: "v_time_int64max", slug: "a", time: { sql: "9223372036854775807" } }, { id: "v_time_int64max", absent: "no-row" }],
-          ["v_both_null_neg", { id: "v_both_null_neg", slug: null, time: -1 }, { id: "v_both_null_neg", absent: "no-row" }],
-          ["v_both_empty_null", { id: "v_both_empty_null", slug: "", time: null }, { id: "v_both_empty_null", absent: "no-row" }],
-          ["v_hostile_slug", { id: "v_hostile_slug", slug: "x'; DROP TABLE session_v2;--", time: 3 }, "inputs"],
-          // Affinity at work: TEXT keeps an integer as text, INTEGER converts numeric text and an exactly integral real. Both inputs are then valid.
-          ["v_slug_int", { id: "v_slug_int", slug: { sql: "5" }, time: 1 }, { id: "v_slug_int", inputs: { slug: "5", timeCreated: 1 } }],
-          ["v_time_numeric_text", { id: "v_time_numeric_text", slug: "a", time: "17" }, { id: "v_time_numeric_text", inputs: { slug: "a", timeCreated: 17 } }],
-          ["v_time_integral_real", { id: "v_time_integral_real", slug: "a", time: { sql: "2.0" } }, { id: "v_time_integral_real", inputs: { slug: "a", timeCreated: 2 } }],
+      test(`every stored value is judged against the native creation time in SQL: a coherent valid slug is released, a positive mismatch is the private state, and a NULL time, no row, an invalid slug or an invalid native time is absence; the placement answer is unchanged by every one${TAG}`, async () => {
+        type Expect = ["slug", string] | ["mismatch"] | ["absent"]
+        // [id, stored row, the native creation time the caller holds (undefined: the engine-stored value as the registry knows it), expected result, raw engine row or null when no statement runs]
+        const rows: [string, SessionRow, unknown, Expect, unknown[] | null][] = [
+          ["v_ok", { id: "v_ok", slug: "a", time: 0 }, 0, ["slug", "a"], ["a", 0]],
+          ["v_slug256", { id: "v_slug256", slug: "s".repeat(256), time: 1 }, 1, ["slug", "s".repeat(256)], ["s".repeat(256), 0]],
+          ["v_slug257", { id: "v_slug257", slug: "s".repeat(257), time: 1 }, 1, ["absent"], ["s".repeat(257), 0]],
+          ["v_astral128", { id: "v_astral128", slug: "😀".repeat(128), time: 1 }, 1, ["slug", "😀".repeat(128)], ["😀".repeat(128), 0]],
+          ["v_astral129", { id: "v_astral129", slug: "😀".repeat(129), time: 1 }, 1, ["absent"], ["😀".repeat(129), 0]],
+          ["v_slug_empty", { id: "v_slug_empty", slug: "", time: 1 }, 1, ["absent"], ["", 0]],
+          ["v_slug_nul", { id: "v_slug_nul", slug: { sql: "'a' || char(0) || 'b'" }, time: 1 }, 1, ["absent"], ["a\u0000b", 0]],
+          ["v_slug_null", { id: "v_slug_null", slug: null, time: 1 }, 1, ["absent"], [null, 0]],
+          ["v_slug_blob", { id: "v_slug_blob", slug: new Uint8Array([97, 98]), time: 1 }, 1, ["absent"], [new Uint8Array([97, 98]), 0]],
+          // A NULL stored time is ABSENCE, never a mismatch (T7: mismatch needs a non-null stored time).
+          ["v_time_null", { id: "v_time_null", slug: "a", time: null }, 1, ["absent"], [null, 0]],
+          // A stored value that is non-null and differs from the native 1 is the private mismatch, whatever its type or range.
+          ["v_time_neg", { id: "v_time_neg", slug: "a", time: -1 }, 1, ["mismatch"], [null, 1]],
+          ["v_time_real", { id: "v_time_real", slug: "a", time: { sql: "1.5" } }, 1, ["mismatch"], [null, 1]],
+          ["v_time_text", { id: "v_time_text", slug: "a", time: "abc" }, 1, ["mismatch"], [null, 1]],
+          ["v_time_blob", { id: "v_time_blob", slug: "a", time: new Uint8Array([1]) }, 1, ["mismatch"], [null, 1]],
+          ["v_time_2p53", { id: "v_time_2p53", slug: "a", time: { sql: "9007199254740992" } }, 1, ["mismatch"], [null, 1]],
+          ["v_time_int64max", { id: "v_time_int64max", slug: "a", time: { sql: "9223372036854775807" } }, 1, ["mismatch"], [null, 1]],
+          ["v_both_null_neg", { id: "v_both_null_neg", slug: null, time: -1 }, 1, ["mismatch"], [null, 1]], // a NULL slug does not hide a positive mismatch
+          ["v_both_empty_null", { id: "v_both_empty_null", slug: "", time: null }, 1, ["absent"], [null, 0]],
+          // The caller's native time is itself invalid: nothing is bound and nothing is read, whatever is stored.
+          ["v_native_2p53", { id: "v_native_2p53", slug: "a", time: { sql: "9007199254740992" } }, 9007199254740992, ["absent"], null],
+          ["v_native_int64", { id: "v_native_int64", slug: "a", time: { sql: "9223372036854775807" } }, 9223372036854775807, ["absent"], null],
+          ["v_native_neg", { id: "v_native_neg", slug: "a", time: -1 }, -1, ["absent"], null],
+          ["v_native_text", { id: "v_native_text", slug: "a", time: 5 }, "5", ["absent"], null],
+          ["v_time_max_safe", { id: "v_time_max_safe", slug: "a", time: { sql: "9007199254740991" } }, 9007199254740991, ["slug", "a"], ["a", 0]],
+          ["v_hostile_slug", { id: "v_hostile_slug", slug: "x'; DROP TABLE session_v2;--", time: 3 }, 3, ["slug", "x'; DROP TABLE session_v2;--"], ["x'; DROP TABLE session_v2;--", 0]], // slug text is data, never interpreted
+          // Affinity at work: TEXT keeps an integer as text, INTEGER converts numeric text and an exactly integral real. Both inputs are then valid and coherent.
+          ["v_slug_int", { id: "v_slug_int", slug: { sql: "5" }, time: 1 }, 1, ["slug", "5"], ["5", 0]],
+          ["v_time_numeric_text", { id: "v_time_numeric_text", slug: "a", time: "17" }, 17, ["slug", "a"], ["a", 0]],
+          ["v_time_integral_real", { id: "v_time_integral_real", slug: "a", time: { sql: "2.0" } }, 2, ["slug", "a"], ["a", 0]],
         ]
         const ids = rows.map(([id]) => id)
         const fixture = build(rows.map(([, seed]) => ({ ...seed, updated: 100 })), { strict: false })
         const plain = await bindPlain(fixture)
         const { probe, reader } = await bindProbe(fixture)
         const asked = [...ids, "v_no_row"]
+        const nativeOf = new Map(rows.map(([id, , time]) => [id, time]))
+        const records = asked.map(id => native(id, nativeOf.has(id) ? { time: { created: nativeOf.get(id), updated: 100 } } : {}))
         const baseline = text(expectAvailable(plain.reader.read(asked)))
-        const { placement, lookup } = probe.read(reader, asked, arm({ native: asked.map(id => native(id)) }))
+        const seen = probe.engineRows().length
+        const { placement, lookup } = probe.read(reader, asked, arm({ native: records }))
         expect(text(placement)).toBe(baseline)
         const byId = new Map(entriesOf(lookup).map(entry => [entry.id, entry]))
-        for (const [id, seed, expected] of rows) {
-          if (expected !== "inputs") expect(byId.get(id), `${id} ${JSON.stringify(seed)}`).toEqual(expected)
-          else {
-            const entry = byId.get(id)!
-            expect("inputs" in entry, id).toBe(true)
-            if (id === "v_ok") expect(entry).toEqual({ id, inputs: { slug: "a", timeCreated: 0 } })
-            if (id === "v_time_max_safe") expect(entry).toEqual({ id, inputs: { slug: "a", timeCreated: Number.MAX_SAFE_INTEGER } })
-            if (id === "v_hostile_slug") expect(entry).toEqual({ id, inputs: { slug: "x'; DROP TABLE session_v2;--", timeCreated: 3 } }) // slug text is data, never interpreted
-            if (id === "v_slug256") expect((entry as { inputs: { slug: string } }).inputs.slug).toHaveLength(256)
-          }
+        for (const [id, seed, , expected] of rows) {
+          const entry = byId.get(id)
+          if (expected[0] === "absent") expect(entry, `${id} ${JSON.stringify(seed)}`).toBeUndefined() // absence has no entry
+          else if (expected[0] === "mismatch") expect(entry, `${id} ${JSON.stringify(seed)}`).toEqual({ id, state: "mismatch" })
+          else expect(entry, `${id} ${JSON.stringify(seed)}`).toEqual({ id, state: "slug", slug: expected[1] })
         }
+        // The engine's own raw rows tell the cases apart that production cannot: executed IDs only, in supplied order.
+        const executed = rows.filter(([, , , , raw]) => raw !== null)
+        expect(probe.engineRows().slice(seen).map(rowsOfOne => rowsOfOne[0]), "raw engine rows").toEqual(executed.map(([, , , , raw]) => raw) as never)
+        expect(probe.stats().bound.slice(-executed.length).map(call => call[0])).toEqual(executed.map(([id]) => id))
         expect(byId.has("v_no_row")).toBe(false) // asked, supplied, no row: not admitted, so no entry at all
         expect((fixture.holder().query("SELECT count(*) FROM session_v2").values()[0]![0])).toBe(ids.length) // the hostile slug never ran as SQL
+      })
+
+      test(`requested-but-absent and unread are ONE result to every consumer (no entry, rule 8); only this probe's bound calls and raw rows tell them apart, and a mismatch is never mistaken for either${TAG}`, async () => {
+        const fixture = build([
+          { id: "u_gap", updated: 100, slug: "gap", time: null },    // stored time NULL
+          { id: "u_stale", updated: 100, slug: "stale", time: 4 },   // stored 4, native 9: private mismatch
+          { id: "u_ok", updated: 100, slug: "fine", time: 6 },       // coherent
+        ], { strict: false })
+        const { probe, reader } = await bindProbe(fixture)
+        const records = new Map([["u_gap", native("u_gap", { time: { created: 3, updated: 100 } })], ["u_stale", native("u_stale", { time: { created: 9, updated: 100 } })], ["u_ok", native("u_ok")]])
+        // A call supplies native records for exactly the Sessions it asks about.
+        const read = (asked: string[]) => {
+          const calls = probe.stats().bound.length, seen = probe.engineRows().length
+          const { lookup } = probe.read(reader, asked, arm({ native: asked.map(id => records.get(id)!) }))
+          return { entries: entriesOf(lookup), bound: probe.stats().bound.slice(calls), raw: probe.engineRows().slice(seen) }
+        }
+        const ofGap = (entries: readonly LookupEntry[]) => entries.find(entry => entry.id === "u_gap")
+        const requestedButAbsent = read(["u_gap", "u_ok"]) // u_gap is requested; its stored time is NULL
+        const unread = read(["u_ok"]) // u_gap is not asked about at all
+        expect(ofGap(requestedButAbsent.entries)).toBeUndefined() // no entry in either case: a consumer cannot tell them apart
+        expect(ofGap(unread.entries)).toBeUndefined()
+        expect(requestedButAbsent.entries).toEqual(unread.entries)
+        // The probe can: the statement ran for u_gap with its native time bound, and the engine returned a row with no slug and NO mismatch flag. For the unread one nothing ran.
+        expect(requestedButAbsent.bound).toEqual([["u_gap", 3], ["u_ok", 6]])
+        expect(requestedButAbsent.raw).toEqual([[[null, 0]], [["fine", 0]]])
+        expect(unread.bound).toEqual([["u_ok", 6]])
+        expect(unread.raw).toEqual([[["fine", 0]]])
+        // A mismatch is the only non-slug entry. It carries no slug, and the engine never returned the stored one.
+        const mismatch = read(["u_stale", "u_ok"])
+        expect(mismatch.entries).toEqual([{ id: "u_stale", state: "mismatch" }, { id: "u_ok", state: "slug", slug: "fine" }])
+        expect(mismatch.raw).toEqual([[[null, 1]], [["fine", 0]]])
+        expect(JSON.stringify(mismatch)).not.toContain("stale-slug")
+        expect(JSON.stringify(mismatch.raw)).not.toContain('"stale"')
       })
 
       test(`the strict (NOT NULL) pinned table cannot hold a missing value at all: a NULL slug or time_created is refused by the engine before any reader sees it${TAG}`, async () => {
