@@ -8,6 +8,18 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `f596b8f0`, concern `7d649ff1` (named by reference correction `1bd0456c`), at `4416f5e`.
+  - Section 14.4 decides the binding by transition alone. An admitted read with lookup `absent`, or `slug` with a null `cur`, is issued: T1 or T4 binds with no author mark, as in the approved model (`1455dc5` `tests/ars024/model.ts:299–301`). This keeps O3 qualification for a generation whose `fp` is null.
+  - T3 (issued, keeps the generation, unbound) and a refused read (no registry change, unbound) are separate rows.
+  - Section 14.5 step 4 makes the unmatched finish follow the existing recording policy. With capture disabled after the start, an unpaired finish, for example one with a changed input digest, writes no row (`4bf5b1a` `src/store.ts:597`).
+  - Read counts are unchanged.
+  - C2, C5, C7 and section 14.7 are aligned, and so is [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.1's witness-binding bullet.
+
+  The gate table records two reviews within their stated scope:
+  - `9281a028`: static recheck pass of `2afa6a2`, tests only, runtime unproven;
+  - `a100535b`: mechanical-only pass of the composition `4bf5b1a`.
+
+  A reviewed combined base and hold 1's reopen proof are still owed. F5 stays **Blocked**. Documentation only.
 - Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `24d63d34`, concern `927e6628`, at `3a61d56`.
   - Section 14.4 sorts capture outcomes into four classes:
     - optional misses, which leave the Store writable and write the record unbound;
