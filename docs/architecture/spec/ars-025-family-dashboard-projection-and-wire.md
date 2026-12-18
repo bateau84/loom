@@ -528,7 +528,7 @@ type ToolCounts = {
   by_skill: { skill: string; count: number; content_check: ContentCheck }[]
   by_agent: { agent: string; count: number; content_check: ContentCheck }[]
   by_work:  { skill: string; agent: string; work: { action: string; task: string | null } | null;
-              count: number; content_check: ContentCheck }[]   // one row per finest group
+              count: number; content_check: ContentCheck }[]   // one row per finest group; task: the recorded task node ID
 }
 type ContentCheck = { included: number; not_included: number; not_checked: number }
 type TeamCounts = { entries: number; by_agent: { agent: string; entries: number }[] }
@@ -589,7 +589,27 @@ attribution answer different questions").
   - Two groups with the same visible `work` text stay two rows. Rows are
     never merged by label (DS-004 "Preserve distinct lookalike groups").
   - The component's own `by_work` rollup (`WorkRollup`) is **not** sent.
-- Internal Action and task IDs are never sent.
+- **IDs in `work`.** The recorded **Action ID** is never sent. The
+  recorded **task node ID** is sent, verbatim, as `work.task`, exactly as
+  today's statistics and entry routes send it. This is not a new release:
+  ADR-007's class table shows "Work (Action and task)" as "Action title
+  (current, as in Plan view) and task node ID" from the row's `node_id`,
+  and ARS-020 ("Seam", "Wire") uses that derivation (`src/retained-journal.ts:345`
+  and `:662`; the page shows it as "· task" in `src/dashboard-page.ts:1568–1569`,
+  both at `168b104`). Precisely:
+  - `work` is non-null only when the recorded Action's title may be shown.
+    Then `work.task` is the receipt's recorded `node_id` string, or `null`
+    when the receipt recorded no task ("no task selected");
+  - when `work` is `null` ("No work shown"), neither ID is sent, even when
+    one was recorded;
+  - no task title, Plan revision or other node field is sent in
+    statistics.
+- **Grouping is by the recorded IDs, never by the wire values.** Two groups
+  with equal `work`, for example `{"action":"Cache","task":"t1"}` under two
+  different recorded Actions with one title, stay two rows, as do groups
+  with `work: null` for different reasons. The page never merges or
+  compares rows by `work` (BR-012; DS-004 "Preserve distinct lookalike
+  groups"). Shared fixtures include such a pair.
 
 **Page validation.** Within each partition:
 - each `by_skill`, `by_agent` and `by_work` sums to `skill_loads`;
