@@ -14,7 +14,9 @@ operator's decision `9d6784a9` (Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`):
 - **Identity B** is accepted and realized by
   [ADR-014](adr-014-session-generations.md).
 
-Remaining blocker: ADR-014's Decision R, which does not block slice I-1.
+Remaining blocker: Session identity. ADR-014 is held after critic QA
+`b5a704d3` (fail), so every use of a generation below waits on the identity
+decision boundary. Without it, dispatch chains stay `unsupported` (ARS-023).
 Nothing is implemented, reviewed after this revision, installed or published.
 
 **Authorities.**

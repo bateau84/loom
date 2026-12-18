@@ -6,16 +6,30 @@ tags: [architecture, history, identity, sessions, store, dashboard]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed. Realizes [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
-at `93e7d77c` (record `a60fe245`) and the operator's **Identity B**
-(`9d6784a9`, Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`). Not implemented,
-reviewed or activated.
+**Status:** **Held; not to be implemented.** Critic QA `b5a704d3` (fail,
+rethink) with concerns `cd679ffe` and `6eb794cf`, and W8 evidence `04b34a51`
+and concern `ffc9166e`, show that the rules below are unsafe:
+- A deletion event carries only the Session ID and can arrive after the
+  replacement exists, so it cannot end a particular generation (E1).
+- A native read can be stale by the time its result is applied (E2, E3),
+  and a unique index does not establish order.
+- Equal creation fields with no recorded end is not evidence of continuity.
+- Copying an origin's stamp conflates the author, the referenced Session and
+  the continuation origin (`src/collaboration.ts:351–398`;
+  `src/store.ts:418–430,477–516`).
+- Opening a generation on a child's first fact misses an empty child and an
+  ordinary first dispatch.
+- Failing closed would drop explicit records.
 
-- **Ready now:** slice I-1, the stamping and lifetime-end recording, which
-  does not depend on any release.
-- **Owner decision R:** BR-013's verification of a replacement that Loom
-  never observed (section 4).
-- **Behind release:** slices I-2 and I-3, which change what pages show.
+Slice I-1 (`T0`, stamps, capture gating, lookup columns) is **held
+entirely**. The rest of this document is kept as the record of the rejected
+approach. The open question is a decision boundary: either a durable native
+lifetime discriminator under an explicit new read grant, or an explicit
+scoped revision of BR-013 by its owner. Independent native-signal research is
+underway. Realizes nothing yet of [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
+at `93e7d77c` or Identity B (`9d6784a9`, Action
+`e3d57090-6332-4e77-9edf-b81ef452a3a5`). Note: the dispatch branch
+(`6399a1c`) also uses the number ADR-014; integration renumbers one of them.
 
 # Keep recreated Sessions apart with generation records
 
