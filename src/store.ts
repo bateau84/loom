@@ -129,6 +129,15 @@ const nonempty = (s: unknown, label: string, max = 16000): string => {
  * a test pins that. Omitted, the constructor runs exactly the statements it ran before.
  */
 export type StoreOptions = Readonly<{ sessionMarks?: "install" }>
+/** What `Store.ownerRead` throws when it refuses or cannot release a value (ADR-016, OC-003): fixed message, no cause, no SQLite text, ID or value. */
+export class OwnerReadUnavailable extends Error {
+  constructor() {
+    super("The Loom Store cannot isolate this read")
+    this.name = "OwnerReadUnavailable"
+  }
+}
+/** Names the savepoint of each `Store.ownerRead` call; never reset or reused in the process. */
+let ownerReadSequence = 0
 export class Store {
   readonly collaboration: Collaboration
   readonly history: FullHistory
@@ -249,6 +258,48 @@ export class Store {
    */
   containUnclosedTransaction(): TransactionContainment {
     return containUnclosedTransaction(this.db, reason => this.ledgerObserver?.invalidate(reason))
+  }
+  /**
+   * ADR-016: the one outermost read transaction of an isolated owner answer over this Store's connection. Owner-only; the owner receives it
+   * bound to the same Store, as the bridge receives `containUnclosedTransaction`. `read` runs synchronously inside one snapshot.
+   *
+   *  - Refused with no statement, as `OwnerReadUnavailable`, when the adapter cannot be retired (an unclosed transaction could not be
+   *    contained) or `inTransaction` is not exactly `false` (true: another transaction is open; `undefined` or a throwing getter, a retired
+   *    adapter included: the connection cannot say). So it is outermost-only and never joins, ends or contains a transaction it did not begin.
+   *  - Opens `SAVEPOINT loom_owner_txn_<n>`, `n` from a per-process counter that never repeats. The connection had no transaction, so this
+   *    begins it. The value is returned only if `RELEASE` of that exact name succeeded and the connection then reports no transaction. The
+   *    exact name is what makes a nested `withOwnerSnapshots` that swallowed a failed cleanup harmless (its leftover savepoint is released
+   *    with ours) and a transaction lost inside `read` fatal (the name is gone, so `RELEASE` fails).
+   *  - Any other end rolls back, once more if the state is still not `false`, and only if it still is not `false` hands the connection to
+   *    `containUnclosedTransaction()` once. A thenable result is a failure and is never returned. When `read` threw, that error is rethrown
+   *    after the end; every other failure is the fixed `OwnerReadUnavailable`.
+   */
+  ownerRead<T>(read: () => T): T {
+    let state: unknown
+    try { state = this.db.inTransaction } catch { /* A connection that cannot say is not free. */ }
+    if (!markCaptureAvailable(this.db) || state !== false) throw new OwnerReadUnavailable()
+    const name = `loom_owner_txn_${++ownerReadSequence}`
+    let thrown: { error: unknown } | undefined
+    try {
+      this.db.exec(`SAVEPOINT ${name}`)
+      let value: T
+      try { value = read() } catch (error) { thrown = { error }; throw error }
+      if (typeof (value as { then?: unknown } | null | undefined)?.then === "function") throw new OwnerReadUnavailable()
+      this.db.exec(`RELEASE ${name}`)
+      if (this.db.inTransaction === false) return value
+    } catch { /* Every failure takes the one end below. */ }
+    this.endFailedOwnerRead()
+    if (thrown) throw thrown.error
+    throw new OwnerReadUnavailable()
+  }
+  /** The failure end of `ownerRead`, equivalent to the roots source bridge's `end` (ADR-016): ROLLBACK, one more if the state is not `false`, then containment. */
+  private endFailedOwnerRead(): void {
+    const closed = (): boolean => { try { return this.db.inTransaction === false } catch { return false } }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { this.db.exec("ROLLBACK") } catch { /* The state is read next. */ }
+      if (closed()) return
+    }
+    this.containUnclosedTransaction()
   }
   /**
    * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,
