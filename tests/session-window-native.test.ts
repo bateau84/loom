@@ -1,0 +1,589 @@
+// ARS-024 (a0d6cb6) sections 7 and 9 and ADR-014 (1851ccd) rules 3.5 and section 4, isolated production module `src/session-window.ts`: real code on
+// supplied inputs only. References come from the REAL `createSessionRegistry`, fingerprints from the real `captureFingerprint` over fixed keys and
+// made-up (id, slug, created) rows, and marks are stored-row shaped (`SessionMark`). No Store, route, journal, release check or key source exists.
+// The expectations restate the specification's vectors (V1-V43); the pure model at 1455dc5 was read as a test oracle and is not imported.
+import { describe, expect, test } from "bun:test"
+import {
+  captureFingerprint, createSessionRegistry,
+  type Evidence, type IssueOutcome, type MarksProbe, type MarksSince, type Observation, type Reference, type SessionRegistry,
+} from "../src/session-registry.js"
+import {
+  classifyFresh, classifyUnderReference, classifyWitnessRow, decideControl, releaseControl, sameSessionLink, windowOf,
+  type ControlRecord, type ControlWithheld, type Item, type Position, type WitnessRow,
+} from "../src/session-window.js"
+
+const K1 = Uint8Array.from({ length: 32 }, (_, i) => i)
+const K2 = Uint8Array.from({ length: 32 }, (_, i) => 255 - i)
+const ID = "ses_i"
+const T = "ses_t"
+
+/** A real fingerprint of the lifetime (id, slug, created): a label names one tuple, as section 10 requires. */
+function ev(slug: string, created = 100, key: Uint8Array = K1, id = ID): NonNullable<Evidence> {
+  const evidence = captureFingerprint(key, "slug", { id, slug, timeCreated: created })
+  if (evidence === null) throw new Error("fixture: no fingerprint")
+  return evidence
+}
+const A = ev("A")
+const B = ev("B", 200)
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
+
+// ---- stored rows ----------------------------------------------------------------------------------------------------------------------
+
+type Row = Record<string, unknown>
+/** A direct ledger author mark of `id` at `seq` (ADR-014 section 2). `basis`: explicit marks a tie that names its Action. */
+const author = (evidence: NonNullable<Evidence>, seq: number, basis: "explicit" | "implicit" | "none" = "none", id = ID): Row =>
+  ({ subject: "ledger", subjectId: seq, role: "author", sessionId: id, kind: "direct", fp: evidence.fp, keyId: evidence.keyId, basis, ledgerHw: null })
+/** Rows that are NOT Session history: they must never move a window or a history, whatever fingerprint they carry. */
+const copiedAuthor = (evidence: NonNullable<Evidence>, seq: number, id = ID): Row => ({ ...author(evidence, seq, "none", id), kind: "copied" })
+const refMark = (evidence: NonNullable<Evidence>, seq: number, id = ID): Row => ({ ...author(evidence, seq, null as never, id), role: "ref:question_id", kind: "copied", basis: null })
+const selectionMark = (evidence: NonNullable<Evidence>, seq: number, id = ID): Row => ({ ...author(evidence, seq, null as never, id), role: "selection", kind: "copied", basis: null })
+const planMark = (evidence: NonNullable<Evidence>, hw: number, id = ID): Row =>
+  ({ subject: "plan", subjectId: "1:act", role: "author", sessionId: id, kind: "direct", fp: evidence.fp, keyId: evidence.keyId, basis: null, ledgerHw: hw })
+
+const at = (seq: number): Position => ({ kind: "ledger", seq })
+const item = (seq: number, mark: Row | null, extra: Partial<Item> = {}): Item => ({ eligible: true, position: at(seq), mark, ...extra })
+const tie = (evidence: NonNullable<Evidence>, seq: number): Item => item(seq, author(evidence, seq, "explicit"))
+const plan = (hw: number, evidence: NonNullable<Evidence> | null): Item => ({ eligible: true, position: { kind: "hw", hw }, mark: evidence === null ? null : planMark(evidence, hw) })
+const legacy: Item = { eligible: true, position: { kind: "none" }, mark: null }
+const finish = (seq: number, start: Row | null, matched = true): Item =>
+  ({ eligible: true, position: at(seq), mark: start === null ? null : { ...start, subjectId: seq, kind: "copied" }, ...(matched ? { matchedStart: { seq: start === null ? 0 : (start.subjectId as number), mark: start } } : {}) })
+
+// ---- one owner lifetime ---------------------------------------------------------------------------------------------------------------
+
+/** The Store probe of section 3, restated over the test's own mark list: a contrary mark under the baseline's key in (baseline.hw, hPre]. */
+function world() {
+  let hw = 0
+  let counter = 0
+  const abort = new AbortController()
+  const marks: Row[] = []
+  const marksSince: MarksSince = (id, baseline, hPre): MarksProbe =>
+    marks.some((m) => m.subject === "ledger" && m.role === "author" && m.kind === "direct" && m.sessionId === id && (m.subjectId as number) > baseline.hw && (m.subjectId as number) <= hPre &&
+      hex(m.keyId as Uint8Array) === hex(baseline.keyId) && hex(m.fp as Uint8Array) !== hex(baseline.fp)) ? "contrary" : "clear"
+  const reg: SessionRegistry = createSessionRegistry({ signal: abort.signal, ledgerBoundary: () => hw, mint: () => (++counter).toString(16).padStart(64, "0") })
+  const take = (at: number): Observation => { hw = at; return reg.observe() }
+  /** One answer reading one ID with an observation that was already taken (so a test can finish answers out of order). */
+  const issueWith = (observation: Observation, id: string, created: number, cur: Evidence, hPost = observation.hPre): IssueOutcome => {
+    const out = reg.issueAnswer({ reads: [{ id, created, cur, lookup: cur === null ? "absent" : "slug", observation }], hPost, marksSince })
+    if (out.kind !== "issued") throw new Error(`fixture: answer ${out.kind}`)
+    return out.byId.get(id)!
+  }
+  const iss = (created: number, cur: Evidence, hPre: number, hPost = hPre, id = ID): IssueOutcome => issueWith(take(hPre), id, created, cur, hPost)
+  const handle = (outcome: IssueOutcome): string => {
+    if (outcome.kind !== "issued") throw new Error(`fixture: ${outcome.transition}`)
+    return outcome.handle
+  }
+  const ref = (outcome: IssueOutcome): Reference => {
+    const reference = reg.resolve(handle(outcome))
+    if (reference === undefined) throw new Error("fixture: unknown handle")
+    return reference
+  }
+  return { reg, abort, marks, iss, take, issueWith, handle, ref, setHw: (v: number) => { hw = v } }
+}
+
+const o2 = (reference: Reference, marks: readonly unknown[], item: Item) => classifyUnderReference(reference, windowOf(reference, marks), item)
+const o3 = (reference: Reference, marks: readonly unknown[], row: WitnessRow) => classifyWitnessRow(reference, windowOf(reference, marks), row)
+const row = (seq: number, binding: WitnessRow["binding"], extra: Partial<WitnessRow> = {}): WitnessRow => ({ eligible: true, position: at(seq), binding, ...extra })
+const windowBounds = (reference: Reference, marks: readonly unknown[]) => {
+  const w = windowOf(reference, marks)
+  if (w.kind !== "window") throw new Error("fixture: unestablished")
+  return { loM: w.loM, upM: w.upM, lo: w.lo, up: w.up }
+}
+
+describe("windowOf: W(G) (ARS-024 section 7.1)", () => {
+  test("V1 E1': B@1 after a handle issued at 0 bounds H0 above at 1; the explicit A tie at 2 is outside", () => {
+    const w = world()
+    const h0 = w.ref(w.iss(100, A, 0))
+    const marks = [author(B, 1)]
+    expect(windowBounds(h0, marks)).toEqual({ loM: null, upM: 1, lo: null, up: null })
+    expect(o2(h0, marks, tie(A, 2))).toEqual({ verdict: "excluded", why: "outside" })
+  })
+
+  test("V3 refresh after peer history: B@1 in (0, 2] is a changed read, T4; H0 keeps its window, H1 shows the A tie at 2 only qualified (F2), and fresh never attributes it", () => {
+    const w = world()
+    const h0 = w.handle(w.iss(100, A, 0))
+    w.marks.push(author(B, 1))
+    const second = w.iss(100, A, 2, 2)
+    expect(second).toMatchObject({ kind: "issued", transition: "T4", g: 1 })
+    const old = w.reg.resolve(h0)!
+    expect(old.state).toBe("superseded")
+    expect(o2(old, w.marks, tie(A, 2))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(windowBounds(old, w.marks)).toEqual({ loM: null, upM: 1, lo: null, up: 2 })
+    const current = w.ref(second)
+    expect(windowBounds(current, w.marks)).toEqual({ loM: 1, upM: null, lo: 2, up: null })
+    expect(o2(current, w.marks, tie(A, 2))).toEqual({ verdict: "qualified", why: "explicit-tie-below-lo" })
+    expect(classifyFresh(current, A, w.marks, tie(A, 2))).toBe("unestablished")
+  })
+
+  test("V3b a refresh with no intervening mark is T2: nothing in W(G) moves", () => {
+    const w = world()
+    w.marks.push(author(A, 1))
+    const first = w.ref(w.iss(100, A, 0))
+    const before = windowBounds(first, w.marks)
+    expect(w.iss(100, A, 2)).toMatchObject({ transition: "T2" })
+    expect(windowBounds(w.reg.resolve(first.generations[0]!.handle)!, w.marks)).toEqual(before)
+  })
+
+  test("V4 E1 a delayed finish matched exactly to its start keeps the start's position and class: the start and its finish are attributed, the recurrence at 7 is not", () => {
+    const w = world()
+    const start = author(A, 5)
+    const h0 = w.ref(w.iss(100, A, 5))
+    const marks = [start, author(B, 6), author(A, 7, "explicit")]
+    expect(windowBounds(h0, marks)).toEqual({ loM: null, upM: 6, lo: null, up: null })
+    expect(o2(h0, marks, item(5, start))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(h0, marks, tie(A, 7))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(h0, marks, finish(8, start))).toEqual({ verdict: "attributed", why: "matched" })
+    // V6: the same finish with no matching start has no position of its own below the bound: it is outside, and only listed under its Action.
+    expect(o2(h0, marks, finish(8, author(A, 8), false))).toEqual({ verdict: "excluded", why: "outside" })
+  })
+
+  test("a matched finish takes its start's mark and class, not its own: with no mark of its own it is attributed, and a start without a mark leaves it qualified", () => {
+    const w = world()
+    const start = author(A, 5)
+    const h0 = w.ref(w.iss(100, A, 5))
+    const marks = [start]
+    expect(o2(h0, marks, { eligible: true, position: at(8), matchedStart: { seq: 5, mark: start } })).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(h0, marks, { eligible: true, position: at(8), mark: start, matchedStart: { seq: 5, mark: null } })).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(classifyFresh(h0, A, marks, { eligible: true, position: at(8), matchedStart: { seq: 5, mark: start } })).toBe("matched")
+  })
+
+  test("V5 the same history on a fresh route: the recurrence [A, B, A] leaves the start, the tie and the finish unestablished", () => {
+    const w = world()
+    const start = author(A, 5)
+    const h0 = w.ref(w.iss(100, A, 5))
+    const marks = [start, author(B, 6), author(A, 7, "explicit")]
+    for (const candidate of [item(5, start), tie(A, 7), finish(8, start)]) expect(classifyFresh(h0, A, marks, candidate)).toBe("unestablished")
+  })
+
+  test("V7/V8 live A->B->A: H0 serves up to the detection mark (20 kept, 21 not); H2 is not separable, so only an explicit A tie at or below 31 is qualified and 35 is matched", () => {
+    const w = world()
+    const h0 = w.handle(w.iss(100, A, 10))
+    expect(w.iss(200, B, 20, 21)).toMatchObject({ transition: "T4", g: 1 })
+    const h2 = w.ref(w.iss(100, A, 30, 31))
+    expect(h2).toMatchObject({ g: 2, state: "current" })
+    const old = w.reg.resolve(h0)!
+    expect(o2(old, [], tie(A, 20))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(old, [], tie(A, 21))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(windowBounds(h2, [])).toEqual({ loM: null, upM: null, lo: 31, up: null })
+    expect(o2(h2, [], tie(A, 25))).toEqual({ verdict: "qualified", why: "explicit-tie-below-lo" })
+    expect(o2(h2, [], item(25, author(A, 25)))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(h2, [], item(35, author(A, 35)))).toEqual({ verdict: "attributed", why: "matched" })
+    const marks = [author(A, 15), author(A, 35)]
+    expect(classifyFresh(h2, A, marks, item(15, marks[0]!))).toBe("unestablished") // the positional live downgrade
+    expect(classifyFresh(h2, A, marks, item(35, marks[1]!))).toBe("matched")
+  })
+
+  test("V11 an optional miss at first issuance: no mark is contrary (F1), so eligible items are qualified and none is attributed", () => {
+    const w = world()
+    const h0 = w.ref(w.iss(100, null, 5))
+    w.iss(100, A, 9)
+    const marks = [author(A, 3), author(A, 7), author(B, 9)]
+    expect(w.iss(100, B, 12)).toMatchObject({ transition: "T4" })
+    const old = w.reg.resolve(h0.generations[0]!.handle)!
+    expect(windowBounds(old, marks)).toEqual({ loM: null, upM: null, lo: null, up: 12 })
+    for (const seq of [3, 7, 9]) expect(o2(old, marks, item(seq, marks[[3, 7, 9].indexOf(seq)]!))).toEqual({ verdict: "qualified", why: "uncertain" })
+  })
+
+  test("V30 F1: a missing fingerprint, or marks under another key, are never contrary: nothing is excluded and nothing attributed", () => {
+    for (const cur of [null, ev("A", 100, K2)] as const) {
+      const w = world()
+      const r = w.ref(w.iss(100, cur, 25))
+      const marks = [3, 5, 10, 40].map((seq) => author(A, seq))
+      expect(windowBounds(r, marks)).toEqual({ loM: null, upM: null, lo: null, up: null })
+      for (const m of marks) expect(o2(r, marks, item(m.subjectId as number, m))).toEqual({ verdict: "qualified", why: "uncertain" })
+      expect(o2(r, marks, plan(12, A))).toEqual({ verdict: "qualified", why: "uncertain" })
+    }
+  })
+
+  test("V13 E2: an unmarked row is qualified under both lifetimes when marks separate them; with G0 unmarked G1 is not separable and u is excluded while B's own tie is qualified", () => {
+    const w = world()
+    const marks = [author(A, 1), author(B, 3, "explicit")]
+    const ha = w.ref(w.iss(100, A, 1))
+    const hb = w.ref((w.iss(200, B, 3, 3)))
+    const old = w.reg.resolve(ha.generations[0]!.handle)!
+    expect(o2(old, marks, item(2, null))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o2(old, marks, item(3, marks[1]!))).toEqual({ verdict: "excluded", why: "outside" }) // upM 3
+    expect(windowOf(hb, marks)).toMatchObject({ kind: "window", loM: 1, lo: null, separable: true })
+    expect(o2(hb, marks, item(2, null))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o2(hb, marks, item(3, marks[1]!))).toEqual({ verdict: "attributed", why: "matched" })
+    // Variant: G0 = (100, null) is not separable from G1.
+    const v = world()
+    v.iss(100, null, 1)
+    const g1 = v.ref(v.iss(200, B, 3, 3))
+    expect(windowOf(g1, marks)).toMatchObject({ kind: "window", loM: 1, lo: 3, separable: false })
+    expect(o2(g1, marks, item(2, null))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(g1, marks, item(3, marks[1]!))).toEqual({ verdict: "qualified", why: "explicit-tie-below-lo" })
+  })
+
+  test("sep(G) needs every earlier generation known, under G's key and different: an earlier fingerprint under another key leaves G unseparable", () => {
+    const w = world()
+    w.iss(100, ev("A", 100, K2), 1)
+    const g1 = w.ref(w.iss(200, B, 3, 3))
+    expect(windowOf(g1, [])).toMatchObject({ kind: "window", separable: false, lo: 3 })
+  })
+
+  test("V14 E3: a B mark before the issue and one after bound A on both sides", () => {
+    const w = world()
+    const h = w.ref(w.iss(100, A, 1))
+    expect(windowBounds(h, [author(B, 1), author(A, 2), author(B, 4)])).toEqual({ loM: 1, upM: 4, lo: null, up: null })
+  })
+
+  test("V15 Plan and focus ledger_hw: with G0 unmarked only `up` applies; under G1 the three bounds apply and a legacy Plan is excluded", () => {
+    const w = world()
+    const x = ev("X", 100)
+    const g0 = w.ref(w.iss(100, null, 10))
+    const g1 = w.ref(w.iss(200, A, 20, 21))
+    const marks = [author(x, 5), author(x, 40)]
+    const old = w.reg.resolve(g0.generations[0]!.handle)!
+    expect(windowBounds(old, marks)).toEqual({ loM: null, upM: null, lo: null, up: 20 })
+    expect(o2(old, marks, plan(19, A))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o2(old, marks, plan(20, A))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(windowBounds(g1, marks)).toEqual({ loM: 5, upM: 40, lo: 21, up: null })
+    expect(o2(g1, marks, plan(21, A))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(g1, marks, plan(22, A))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(g1, marks, plan(40, A))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(g1, marks, legacy)).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(old, marks, legacy)).toEqual({ verdict: "excluded", why: "outside" })
+  })
+
+  test("a contrary mark's own record, and a Plan saved at its high-water, sit on the loM edge: the record is outside, the Plan is inside", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 10))
+    const marks = [author(B, 5)]
+    expect(windowBounds(r, marks)).toEqual({ loM: 5, upM: null, lo: null, up: null })
+    expect(o2(r, marks, item(5, marks[0]!))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(r, marks, item(6, author(A, 6)))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(r, marks, plan(5, A))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(r, marks, plan(4, A))).toEqual({ verdict: "excluded", why: "outside" })
+  })
+
+  test("V15b no bound is not 0: with every bound none, a Plan at 0 and a legacy Plan are both inside", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    expect(windowBounds(r, [])).toEqual({ loM: null, upM: null, lo: null, up: null })
+    expect(o2(r, [], plan(0, A))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o2(r, [], legacy)).toEqual({ verdict: "qualified", why: "uncertain" })
+  })
+
+  test("V16 an unestablished history (one seq under two keys): W is empty on O2 and O3; fresh equal is unestablished, unequal stays different; a link is refused only for different", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 5))
+    const marks = [author(A, 7), author(ev("B", 200, K2), 7), author(ev("Z", 100), 2)]
+    expect(windowOf(r, marks)).toEqual({ kind: "unestablished" })
+    expect(o2(r, marks, item(7, marks[0]!))).toEqual({ verdict: "excluded", why: "no-window" })
+    expect(o3(r, marks, row(6, { id: ID, g: 0 }))).toEqual({ verdict: "excluded", why: "no-window" })
+    const items = { equal: item(7, marks[0]!), unequal: item(2, marks[2]!), unmarked: item(2, null) }
+    expect(Object.fromEntries(Object.entries(items).map(([k, i]) => [k, classifyFresh(r, A, marks, i)]))).toEqual({ equal: "unestablished", unequal: "different", unmarked: "unestablished" })
+    expect(Object.fromEntries(Object.entries(items).map(([k, i]) => [k, sameSessionLink(r, A, marks, i)]))).toEqual({ equal: "link", unequal: "withheld", unmarked: "link" })
+  })
+
+  test("only a direct ledger author row of the Session is history: copied, ref, selection and Plan rows, and another Session's marks, never move a window or a classification", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 5))
+    const noise = [copiedAuthor(B, 1), refMark(B, 2), selectionMark(B, 3), planMark(B, 4), author(B, 6, "none", "ses_other"), { ...author(B, 8), role: "selection" }, { ...author(B, 9), role: "ref:question_id" }]
+    expect(windowBounds(r, noise)).toEqual({ loM: null, upM: null, lo: null, up: null })
+    const real = [...noise, author(A, 7)]
+    expect(classifyFresh(r, A, real, item(7, author(A, 7)))).toBe("matched")
+    // A malformed qualifying row makes the history unestablished; a malformed row that does not qualify is only ignored.
+    expect(windowOf(r, [...noise, { ...author(A, 9), fp: new Uint8Array(3) }])).toEqual({ kind: "unestablished" })
+    expect(windowOf(r, [...noise, { ...copiedAuthor(A, 9), fp: new Uint8Array(3) }])).toMatchObject({ kind: "window" })
+  })
+
+  test("ineligible items are excluded first, whatever their position and mark", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    expect(o2(r, [], { ...item(1, author(A, 1)), eligible: false })).toEqual({ verdict: "excluded", why: "ineligible" })
+    expect(o3(r, [], row(1, { id: ID, g: 0 }, { eligible: false }))).toEqual({ verdict: "excluded", why: "ineligible" })
+  })
+
+  test("a comparable mark that differs, inside the window, excludes a Plan item; another key is only qualified (O2 steps 3 and 5)", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    expect(o2(r, [], plan(3, B))).toEqual({ verdict: "excluded", why: "different" })
+    expect(o2(r, [], plan(3, ev("A", 100, K2)))).toEqual({ verdict: "qualified", why: "uncertain" })
+  })
+
+  test("the F2 exception needs the item's own DIRECT author mark with basis explicit: a copied, implicit, Plan or unmarked item below lo stays excluded", () => {
+    const w = world()
+    w.iss(100, null, 1)
+    const r = w.ref(w.iss(200, B, 5, 5)) // G1 unmarked G0: not separable, lo = 5
+    const own = ev("B", 200)
+    const attempt = (candidate: Item) => o2(r, [], candidate)
+    expect(attempt(tie(own, 3))).toEqual({ verdict: "qualified", why: "explicit-tie-below-lo" })
+    expect(attempt(item(3, author(own, 3, "implicit")))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(attempt(item(3, copiedAuthor(own, 3)))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(attempt(item(3, { ...author(own, 3, "explicit"), kind: "copied" }))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(attempt(item(3, { ...author(own, 3, "explicit"), role: "selection" }))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(attempt(item(3, author(A, 3, "explicit")))).toEqual({ verdict: "excluded", why: "outside" }) // an explicit tie of another lifetime
+    expect(attempt(item(3, null))).toEqual({ verdict: "excluded", why: "outside" })
+    expect(attempt(item(3, author(ev("B", 200, K2), 3, "explicit")))).toEqual({ verdict: "excluded", why: "outside" }) // comparable to nothing: another key
+    expect(attempt({ eligible: true, position: { kind: "hw", hw: 3 }, mark: planMark(own, 3) })).toEqual({ verdict: "excluded", why: "outside" })
+  })
+
+  test("a failure of any other bound as well, even with an explicit tie, is excluded (the exception covers `lo` alone)", () => {
+    const w = world()
+    w.iss(100, null, 1)
+    const r = w.ref(w.iss(200, B, 5, 5))
+    const marks = [author(A, 4)] // A@4 is contrary to B at or below issuedHw 5: loM 4
+    expect(windowBounds(r, marks)).toMatchObject({ loM: 4, lo: 5 })
+    expect(o2(r, marks, tie(B, 3))).toEqual({ verdict: "excluded", why: "outside" }) // fails loM and lo
+  })
+})
+
+describe("classifyWitnessRow: O3 (section 7.2, owner rulings F4 and V17b)", () => {
+  test("V17 rows bound to {i,0}@3 and {i,1}@4 and an unbound row @5 under W = (0, 6): shown, excluded, qualified", () => {
+    const w = world()
+    const h0 = w.ref(w.iss(100, A, 0))
+    w.iss(200, B, 6, 6)
+    const old = w.reg.resolve(h0.generations[0]!.handle)!
+    const marks = [author(B, 6)]
+    expect(windowBounds(old, marks)).toEqual({ loM: null, upM: 6, lo: null, up: 6 })
+    expect(o3(old, marks, row(3, { id: ID, g: 0 }))).toEqual({ verdict: "attributed", why: "matched" })
+    expect(o3(old, marks, row(4, { id: ID, g: 1 }))).toEqual({ verdict: "excluded", why: "different" })
+    expect(o3(old, marks, row(5, null))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o3(old, marks, row(7, { id: ID, g: 0 }))).toEqual({ verdict: "excluded", why: "outside" }) // a binding never moves a row inside
+    expect(o3(old, marks, row(4, { id: "ses_other", g: 0 }))).toEqual({ verdict: "excluded", why: "different" })
+    expect(o3(old, marks, row(9, { id: ID, g: 0 }, { matchedStartSeq: 3 }))).toEqual({ verdict: "attributed", why: "matched" }) // a finish uses its start's position
+  })
+
+  test("V17b/V31 with G's fingerprint null a bound row is qualified, with or without a mark of its own, and an unbound row is excluded", () => {
+    const w = world()
+    const h0 = w.ref(w.iss(100, null, 5))
+    expect(w.iss(100, A, 7)).toMatchObject({ transition: "T3" })
+    const marks = [author(ev("X"), 9)]
+    expect(o3(h0, marks, row(9, { id: ID, g: 0 }))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o3(h0, [], row(9, { id: ID, g: 0 }))).toEqual({ verdict: "qualified", why: "uncertain" })
+    expect(o3(h0, marks, row(9, null))).toEqual({ verdict: "excluded", why: "unbound" })
+  })
+})
+
+describe("classifyFresh (section 7.3)", () => {
+  test("a missing current fingerprint is unestablished, and an item without a mark is unestablished", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    expect(classifyFresh(r, null, [author(A, 1)], item(1, author(A, 1)))).toBe("unestablished")
+    expect(classifyFresh(r, A, [], item(1, null))).toBe("unestablished")
+    expect(classifyFresh(r, A, [author(A, 1)], item(1, author(A, 1)))).toBe("matched")
+    expect(classifyFresh(r, A, [author(B, 1)], item(1, author(B, 1)))).toBe("different")
+  })
+
+  test("V25 reporter after a real replacement: fresh does not downgrade a separable generation, and O2 attributes the report; with G0 unmarked fresh is unestablished and O2 is qualified only for an explicit tie", () => {
+    const P = ev("P", 300, K1, T)
+    const R = ev("R", 400, K1, T)
+    const w = world()
+    w.iss(300, P, 10, 10, T)
+    const g1 = w.ref(w.iss(400, R, 20, 22, T))
+    const marks = [author(P, 10, "none", T), author(R, 18, "none", T)]
+    const report = item(18, marks[1]!)
+    expect(classifyFresh(g1, R, marks, report)).toBe("matched")
+    expect(windowBounds(g1, marks)).toEqual({ loM: 10, upM: null, lo: null, up: null })
+    expect(o2(g1, marks, report)).toEqual({ verdict: "attributed", why: "matched" })
+    const v = world()
+    v.iss(300, null, 10, 10, T)
+    const unmarked = v.ref(v.iss(400, R, 20, 22, T))
+    expect(classifyFresh(unmarked, R, [marks[1]!], report)).toBe("unestablished")
+    expect(o2(unmarked, [marks[1]!], report)).toEqual({ verdict: "excluded", why: "outside" })
+    expect(o2(unmarked, [marks[1]!], item(18, author(R, 18, "explicit", T)))).toEqual({ verdict: "qualified", why: "explicit-tie-below-lo" })
+  })
+})
+
+describe("controls and links (section 9 rules 1 and 2)", () => {
+  const Q = ev("Q", 300, K1, T)
+  const direct = (seq = 12): Row => author(Q, seq, "explicit", T)
+  const record = (seq = 12, authorMark: unknown = direct(seq), extra: Partial<ControlRecord> = {}): ControlRecord => ({ eligible: true, position: at(seq), authorMark, ...extra })
+  /** t's admission in this answer: `issue` then `resolve`, as an integration would. */
+  function admit(w: ReturnType<typeof world>, cur: Evidence = Q, created = 300, hPre = 12) {
+    const issued = w.iss(created, cur, hPre, hPre, T)
+    return { issued, reference: issued.kind === "issued" ? w.reg.resolve(issued.handle) : undefined }
+  }
+
+  test("V22 first sight: T1 creates the generation and the control carries its handle; the final guard releases it", () => {
+    const w = world()
+    const marks = [direct()]
+    const { issued, reference } = admit(w)
+    const decision = decideControl({ issued, reference, cur: Q, marks, record: record() })
+    expect(decision).toMatchObject({ kind: "decided", id: T, g: 0, handle: reference!.generations[0]!.handle })
+    expect(releaseControl(decision, (h) => w.reg.current(h))).toBe("released")
+  })
+
+  test("V23 without support the decision is computed from the inputs and withheld; the same inputs with support are released", () => {
+    const marks = [direct()]
+    const cases: [string, ControlRecord, readonly unknown[], Evidence, ControlWithheld][] = [
+      ["ineligible", record(12, direct(), { eligible: false }), marks, Q, "record-ineligible"],
+      ["K off", record(), marks, null, "no-current-fingerprint"],
+      ["no mark at r", record(13, null), marks, Q, "no-direct-author-mark"],
+      ["not a ledger record", { eligible: true, position: { kind: "hw", hw: 12 }, authorMark: direct() }, marks, Q, "not-a-ledger-record"],
+    ]
+    for (const [name, rec, m, cur, reason] of cases) {
+      const w = world()
+      const { issued, reference } = admit(w)
+      expect({ name, decision: decideControl({ issued, reference, cur, marks: m, record: rec }) }).toEqual({ name, decision: { kind: "withheld", reason } })
+    }
+    const w = world()
+    const { issued, reference } = admit(w)
+    expect(decideControl({ issued, reference, cur: Q, marks, record: record() }).kind).toBe("decided")
+  })
+
+  test("per role, original versus copied: only a direct `author` row naming t supports a control; a copied author, ref, selection, Plan or another Session's row never does", () => {
+    const unsupported: [string, Row][] = [
+      ["copied author", { ...direct(), kind: "copied" }],
+      ["ref:question_id", { ...direct(), role: "ref:question_id", kind: "copied", basis: null }],
+      ["selection", { ...direct(), role: "selection", kind: "copied", basis: null }],
+      ["Plan subject", planMark(Q, 12, T)],
+      ["another Session's author mark", author(ev("Q", 300, K1, "ses_x"), 12, "explicit", "ses_x")],
+    ]
+    for (const [name, mark] of unsupported) {
+      const w = world()
+      const { issued, reference } = admit(w)
+      // M(t) holds none at seq 12 for these (the direct history of t has no mark there), as the Store's primary key makes it.
+      expect({ name, decision: decideControl({ issued, reference, cur: Q, marks: [author(Q, 5, "explicit", T)], record: record(12, mark) }) })
+        .toEqual({ name, decision: { kind: "withheld", reason: "no-direct-author-mark" } })
+    }
+  })
+
+  test("V24 a conflict withholds: history [Q@3, P@8] with cur Q, r = Q@3 (recurrence) or r = P@8 (different)", () => {
+    const P = ev("P", 300, K1, T)
+    const marks = [author(Q, 3, "explicit", T), author(P, 8, "explicit", T)]
+    for (const seq of [3, 8]) {
+      const w = world()
+      const { issued, reference } = admit(w)
+      expect(decideControl({ issued, reference, cur: Q, marks, record: record(seq, marks[seq === 3 ? 0 : 1]) })).toEqual({ kind: "withheld", reason: "not-matched" })
+    }
+  })
+
+  test("T3 withholds (a known cur on a generation whose first fingerprint was missing is unverified), as do T6 and T7", () => {
+    const w = world()
+    w.iss(300, null, 5, 5, T)
+    const t3 = w.iss(300, Q, 8, 8, T)
+    expect(t3).toMatchObject({ transition: "T3" })
+    const reference = w.reg.resolve((t3 as { handle: string }).handle)
+    expect(decideControl({ issued: t3, reference, cur: Q, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+    const stale: IssueOutcome = { kind: "stale", transition: "T7" }
+    expect(decideControl({ issued: stale, reference: undefined, cur: Q, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+  })
+
+  test("V42 a stale observation (T6) of a target that was replaced and replaced back withholds the control", () => {
+    const w = world()
+    const A2 = ev("A", 100, K1, T)
+    w.iss(100, A2, 5, 5, T)
+    const p = w.take(5)
+    w.iss(200, ev("B", 200, K1, T), 5, 5, T)
+    w.iss(100, A2, 5, 5, T)
+    const stale = w.issueWith(p, T, 100, A2)
+    expect(stale).toEqual({ kind: "stale", transition: "T6" })
+    expect(decideControl({ issued: stale, reference: undefined, cur: A2, marks: [author(A2, 7, "explicit", T)], record: record(7, author(A2, 7, "explicit", T)) })).toEqual({ kind: "withheld", reason: "issue-not-T1-T2-T4" })
+  })
+
+  test("V27 no inherited control: each answer decides on its own admission and an earlier release is never an input", () => {
+    const w = world()
+    const marks = [direct()]
+    const first = admit(w)
+    const again = admit(w)
+    expect(again.issued).toMatchObject({ transition: "T2" })
+    for (const { issued, reference } of [first, again]) expect(decideControl({ issued, reference, cur: Q, marks, record: record() }).kind).toBe("decided")
+    // The function takes no earlier decision, and a target that this answer did not admit has no `issued` to decide on.
+    expect(decideControl.length).toBe(1)
+  })
+
+  test("V27 input consistency: r's mark must be the one M(t) holds at its seq, and a record without one must find none; a disagreement throws", () => {
+    const w = world()
+    const { issued, reference } = admit(w)
+    const marks = [direct()]
+    const throwsConsistency = (rec: ControlRecord) => expect(() => decideControl({ issued, reference, cur: Q, marks, record: rec })).toThrow(/disagrees with the marks/)
+    throwsConsistency(record(12, null)) // r unmarked, M(t) holds Q@12
+    throwsConsistency(record(12, author(ev("P", 300, K1, T), 12, "explicit", T))) // r carries P, M(t) holds Q
+    throwsConsistency(record(12, { ...direct(), kind: "copied" })) // r's mark is copied, M(t) holds a direct one at the same seq
+    // An unestablished M(t) cannot be checked, and nothing classifies as matched.
+    const duplicate = [author(Q, 12, "explicit", T), author(ev("Z", 300, K2, T), 12, "none", T)]
+    expect(decideControl({ issued, reference, cur: Q, marks: duplicate, record: record() })).toEqual({ kind: "withheld", reason: "not-matched" })
+  })
+
+  test("the error names the broken rule and never a value", () => {
+    const w = world()
+    const { issued, reference } = admit(w)
+    let message = ""
+    try { decideControl({ issued, reference, cur: Q, marks: [direct()], record: record(12, null) }) } catch (error) { message = (error as Error).message }
+    expect(message).not.toContain(hex(Q.fp))
+    expect(message).not.toContain(T)
+  })
+
+  test("V27b final supersession guard: another answer gives t T4 between this answer's issue and its release", () => {
+    const w = world()
+    const { issued, reference } = admit(w)
+    const decision = decideControl({ issued, reference, cur: Q, marks: [direct()], record: record() })
+    expect(decision.kind).toBe("decided")
+    w.iss(400, ev("R", 400, K1, T), 14, 14, T)
+    expect(releaseControl(decision, (h) => w.reg.current(h))).toBe("withheld")
+    expect(releaseControl({ kind: "withheld", reason: "not-matched" }, () => true)).toBe("withheld")
+  })
+
+  test("a target superseded by the time the evidence is decided is withheld without reading the guard; a reference that is not the issued one throws", () => {
+    const w = world()
+    const { issued } = admit(w)
+    w.iss(400, ev("R", 400, K1, T), 14, 14, T)
+    const reference = w.reg.resolve((issued as { handle: string }).handle)
+    expect(decideControl({ issued, reference, cur: Q, marks: [direct()], record: record() })).toEqual({ kind: "withheld", reason: "superseded" })
+    expect(() => decideControl({ issued, reference: undefined, cur: Q, marks: [direct()], record: record() })).toThrow(/not the one issued/)
+    const stranger = { ...reference!, generations: [{ ...reference!.generations[0]!, handle: "f".repeat(64) }, ...reference!.generations.slice(1)] }
+    expect(() => decideControl({ issued, reference: stranger, cur: Q, marks: [direct()], record: record() })).toThrow(/not the one issued/)
+  })
+
+  test("V43 a later mark for t as a NEW mark: the same fingerprint leaves r matched; a different one makes a conflict that withholds; r's own mark decides", () => {
+    const w = world()
+    const { issued, reference } = admit(w)
+    const same = [direct(12), author(Q, 14, "none", T)]
+    expect(decideControl({ issued, reference, cur: Q, marks: same, record: record(12, same[0]) }).kind).toBe("decided")
+    const different = [direct(12), author(ev("Q2", 300, K1, T), 14, "none", T)]
+    expect(decideControl({ issued, reference, cur: Q, marks: different, record: record(12, different[0]) })).toEqual({ kind: "withheld", reason: "not-matched" })
+    // a Plan-position item carrying Q@12 is withheld whatever M(t) holds
+    expect(decideControl({ issued, reference, cur: Q, marks: [author(Q, 5, "none", T)], record: { eligible: true, position: { kind: "hw", hw: 12 }, authorMark: planMark(Q, 12, T) } }))
+      .toEqual({ kind: "withheld", reason: "not-a-ledger-record" })
+  })
+
+  test("V26 a same-Session link needs an eligible r whose class against the viewed cur is not different: an earlier lifetime's record with the same ID gets none", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    const marks = [author(A, 3), author(B, 2)]
+    expect(sameSessionLink(r, A, marks, item(3, marks[0]!))).toBe("link")
+    expect(sameSessionLink(r, A, marks, item(2, marks[1]!))).toBe("withheld")
+    expect(sameSessionLink(r, A, marks, { ...item(3, marks[0]!), eligible: false })).toBe("withheld")
+  })
+})
+
+describe("purity and input checks", () => {
+  test("no function changes the registry, the reference or the marks", () => {
+    const w = world()
+    w.marks.push(author(B, 1))
+    const h0 = w.handle(w.iss(100, A, 0))
+    w.iss(100, A, 2, 2)
+    const reference = w.reg.resolve(h0)!
+    const marks = [author(B, 1), author(A, 3, "explicit")]
+    const snapshot = JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))
+    const size = w.reg.size()
+    const window = windowOf(reference, marks)
+    classifyUnderReference(reference, window, tie(A, 3))
+    classifyWitnessRow(reference, window, row(1, { id: ID, g: 0 }))
+    classifyFresh(reference, A, marks, tie(A, 3))
+    sameSessionLink(reference, A, marks, tie(A, 3))
+    expect(JSON.stringify([reference, marks], (_, v) => (v instanceof Uint8Array ? hex(v) : v))).toBe(snapshot)
+    expect(w.reg.size()).toEqual(size)
+    expect(w.reg.resolve(h0)).toEqual(reference)
+  })
+
+  test("a reference that is not the registry's coherent output is refused rather than classified against", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    expect(() => windowOf({ ...r, generations: [] }, [])).toThrow(/no generation/)
+    expect(() => windowOf({ ...r, g: 1 }, [])).toThrow(/no generation/)
+    expect(() => windowOf({ ...r, generations: [{ ...r.generations[0]!, g: 1 }] }, [])).toThrow(/indexes/)
+    const g1 = { ...r.generations[0]!, g: 1, openHw: null }
+    expect(() => classifyFresh({ ...r, g: 1, generations: [r.generations[0]!, g1] }, A, [], item(1, null))).toThrow(/openHw/)
+  })
+
+  test("an empty window for an unestablished history is never turned into one by the caller's items", () => {
+    const w = world()
+    const r = w.ref(w.iss(100, A, 0))
+    const dup = [author(A, 2), author(A, 2)]
+    expect(windowOf(r, dup)).toEqual({ kind: "unestablished" })
+    expect(windowOf(r, [{ ...author(A, 0) }])).toEqual({ kind: "unestablished" }) // seq below 1
+  })
+})
