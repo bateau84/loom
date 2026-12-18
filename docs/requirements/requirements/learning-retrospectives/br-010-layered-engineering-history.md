@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -57,8 +57,75 @@ satisfy a bounded subset only when the remaining owner dependencies are named.
 
 On the read-only localhost [website](br-011-local-history-startup.md), let the
 operator choose a participating local OpenCode project and find current or
-past Sessions without record IDs, including archived, child and unplanned
-Sessions. From a Session, show the operator what the work aimed to
+past Sessions without record IDs. The project’s Session list shows only
+independently admitted Sessions established as top-level, including archived
+and unplanned Sessions that meet that rule. A fork is not a child of the
+Session it was forked from; list it independently if it qualifies as
+top-level. A missing or unreadable parent is not evidence that a Session is
+top-level.
+
+An eligible native child is discoverable through its immediate parent’s
+Timeline, never a header list, project-list row or shortcut from a more distant
+ancestor. This applies again on each child’s page. Use OpenCode’s established
+creation-time family relationship, not a fork, matching title, Action,
+nearby event or inferred assignment. Preserve the existing B1 rule: the
+relationship must be established and both journals must independently be
+eligible under the applicable read. An empty but eligible journal remains
+browsable; the existing journal eligibility ceiling still applies. An eligible
+link does not depend on whether its target contributes to a statistics
+subtotal. Discovery through a branch can stop at a missing, out-of-scope or
+otherwise ineligible ancestor; neither promote its descendants nor bridge
+around it or disclose the gap’s protected details. Where browsing is bounded
+or unavailable, do not present an unestablished list as exhaustive or claim
+that there are no children. Preserve separately admitted reads.
+
+**Immediate family limit (Family A).** Count raw immediate child rows in the
+project before eligibility filtering. Up to and including 2,000, offer all
+eligible children on a successful read, across pages as needed. Above 2,000,
+withhold that parent's child links and family notes as a whole, not just
+the excess. Entire branches can become unreachable. Do not restore them via
+dispatch links, the menu or a distant ancestor. Keep independently eligible
+events and own figures. Combined figures (BR-012)
+depending on this read become unavailable. Hidden rows may affect availability
+at this limit, but never disclose their identities, counts, the reason for
+withholding or a distinct threshold signal.
+
+**Dispatch in the Timeline.** Show each evidenced dispatch among the caller's
+other tool calls at its evidenced call time. Preserve uncertain order; a
+finish time alone dates only the finish. Matching tool entries, receipts and
+later outcomes do not add calls. Repeated calls to one Session remain
+distinct, including failed attempts. Reuse does not change the creation parent. Keep child
+journals separate from the caller's events.
+
+**Reported recipient (Dispatch A, amended).** For historical and new
+persisted subagent calls, link the exact eligible retained call to its
+**Reported recipient** only on a reliable match to the native report and
+an independently eligible immediate creation child under B1 and Family A.
+Keep the read-only, in-engine check of that persisted report (`session_part`)
+and the parent and fork evidence. No prompt or result text may pass to
+Loom through this check.
+
+At dispatch finish, retain the reported child's private fingerprint for
+that call when supported, under OC-003. On a later read, use a compatible
+match with the exact report and current eligible child to offer the link,
+subject to BR-013's best-effort qualification. Do not substitute the
+current holder of a reported identifier for the child at finish. Without
+reliable occurrence evidence, including for older calls lacking a fingerprint,
+keep the tool activity and independently supported family navigation only.
+Never manufacture a historical finish observation. A known mismatch bars
+the recipient link even if the identifier, parent and title still match.
+This label reports what the call named, not actual delivery, execution,
+completion, assignment text or return. Missing, ambiguous, conflicting or
+ineligible evidence leaves the call unbound without disclosing the reason.
+An exact match for one call cannot bind another.
+
+**Specification choice:** For each independently browsable immediate child without such a
+link, provide one family-only link within the Timeline. Place it by proven
+creation time as creation, otherwise mark its placement unknown apart from
+dated events. Never infer dispatch or target from title, agent, nearby call,
+first activity or last update. This applies after restart as well as live.
+
+From a Session, show the operator what the work aimed to
 accomplish, any associated Plans and tasks, what was assigned and to whom,
 and how work was carried out: who acted, the tools, calls and methods they
 used, decisions, failed attempts, corrections and verification. Make eligible
@@ -75,9 +142,11 @@ or launch receipt is not proof of delivery, effective instructions, execution
 or completion. Show eligible methods and evidence without borrowing another
 caller's permissions. Where a source is missing, restricted, changed or
 cannot establish attribution, qualify coverage without exposing protected
-contents or their existence. Do not imply that unrecorded or unavailable work
-did not occur. History reading neither changes source access nor authorizes
-new capture, retention or external disclosure. Make the sequence readable
+contents or their existence, subject only to Family A's accepted effect
+on availability. Do not imply that unrecorded or unavailable work
+did not occur. Beyond the reported-recipient check and OC-003's private
+fingerprint exception, no new access, capture, retention or disclosure is
+authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
 Proximity alone establishes neither overlap nor causation. Preserve native
@@ -160,6 +229,40 @@ eligible Timeline remains usable. Where an applicable source decision
 independently identifies a value as a restricted copy, verify that reusing
 the value in a Plan or Action does not make it readable.
 
+Verify exactly 2,000 versus 2,001 raw children, including a hidden row
+crossing the limit. Compare against other unavailable reads for revealing
+differences. Verify no partial child list, substitute route or lost parent
+events above the limit. On both historical and new calls, verify the exact
+reported link, then vary the call, fork, parent or generation. Check for
+unbound calls and independent family notes, no prompt or result text crossing
+the lookup boundary and no new retained receipt beyond the permitted
+fingerprint. Verify a supported future link after restart, an older
+unbound call with family navigation, missing finish evidence and a delayed
+response after a detected replacement. A reported link does not
+meet the separate exact assignment proof.
+
+Compare current and retained Timelines with permitted history: two calls to
+one child separated by another tool, a failed call, an unbound call and a
+family-only child with unknown creation time. Check order across pages and
+return to the exact invoking entry. With more than 50 eligible children,
+check every page for menu or header links and silent cutoff. A qualified
+bounded view cannot prove full discovery or an exact call binding.
+
+Verify family browsing separately from exact assignment evidence. From the
+project list, open an eligible top-level Session, follow two immediate-child
+links in succession, then return through the named controls and with browser
+Back. Each return restores the invoking context and visible keyboard focus;
+if a fresh read no longer offers the link, focus a visible surviving control
+in that context rather than redisplaying the link. Check that an eligible
+archived root and an eligible fork are independently reachable, and that a
+child does not appear in the project list. In controlled cases, make one child
+empty but eligible, another browsable but uncounted, and another ineligible
+under the journal ceiling with a descendant of its own. The first two remain
+browsable; the last branch is not bridged or promoted. Check the same
+no-bridge rule for missing and cross-scope parents. Inspect visible and
+serialized results for protected hints, including through coverage and
+continuations. A family link does not satisfy the exact assignment check.
+
 In the ordinary installed browser and on the shared permitted read, follow a
 genuine operator-selected past Session produced through normal OpenCode work
 before the serving instance started (or ended in a previous process; a fresh
@@ -231,10 +334,27 @@ by the site.
 
 ## Depends on
 
+- [Best-effort Session attribution (BR-013)](br-013-separate-session-generations.md).
+
 - [BR-011 — Local read-only access](br-011-local-history-startup.md): the title
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` on the same
+  Action permits the reported child's private fingerprint at finish and
+  best-effort attribution. Family A is unchanged.
+
+- Operator acceptance of Family A and Dispatch A on 2026-12-18, recorded
+  by General as `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8` on the Action below.
+  These are behavioral targets, not evidence of host support.
+
+- Operator feedback after testing `168b104d` (2026-12-18, Action
+  `e3d57090-6332-4e77-9edf-b81ef452a3a5`): children belong in the parent
+  Timeline, not the menu or header; dispatch belongs among tool calls.
+  This refines the 2026-12-17 parent-only direction and preserves
+  [B1 family eligibility](../../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md#family-links-b1)
+  (`6f9cb905-1ac4-4529-8bc1-7b56a01acc9a`).
 
 - Operator's 2026-12-17 choice to release exact current OpenCode titles to the
   existing unpaired loopback audience (“Titles B”), recorded by General on

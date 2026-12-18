@@ -1,5 +1,21 @@
 # Automatic AOS learning — behavioral requirements
 
+## Where do I find child Sessions and what counts toward the parent?
+
+Follow the [parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+Two calls to one child remain two calls, but its work counts once in
+[family statistics (BR-012)](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md).
+Family alone cannot identify a call. These are accepted targets under
+[progressive navigation (QS-006)](../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
+Above 2,000 raw immediate children, a branch can become unreachable;
+above 20,000 raw traversal rows, only that combined answer is lost.
+A reported recipient is not proof of delivery. [Attribution is best effort
+(BR-013)](../requirements/learning-retrospectives/br-013-separate-session-generations.md):
+detected replacements stay separate, but a match cannot prove uniqueness.
+An old call without reliable recipient evidence stays unbound. A separate
+family link can still lead to the child. [Private metadata limits (OC-003)](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)
+apply even after restart.
+
 **Status:** Draft requirements authored against the user-accepted architecture in [PR #233](https://github.com/bateau84/loom/pull/233), for independent requirements assessment. No requirements are claimed implemented. The concept's independent architecture GO does not constitute implementation or requirements acceptance.
 
 **Later authority:** The accepted [native evidence specification](../../architecture/spec/ars-001-learning-native-evidence-spec.md) records acceptance of the original BR/QS/OC baseline; earlier proposed labels remain historical. The operator's 2026-11-26 #227 assignment adds BR-010 and QS-006 for shared layered engineering history. These are accepted product targets, not a claim that every layer or original-source boundary is implemented. See the [bounded architecture and delivery mapping](../../architecture/design/ard-008-learning-engineering-history.md).
@@ -40,6 +56,8 @@ There is **no automatic skill/agent/directive mutation**, no built-in directive 
 - [BR-008 — Persist revisable evaluation history](../requirements/learning-retrospectives/br-008-persist-revisable-evaluation-history.md)
 - [BR-009 — Present controlled system-improvement recommendations](../requirements/learning-retrospectives/br-009-present-controlled-system-improvements.md)
 - [BR-010 — Navigate layered engineering history](../requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+- [BR-012 — Consolidate recorded Session statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+- [BR-013 — Separate detected Session replacements](../requirements/learning-retrospectives/br-013-separate-session-generations.md)
 
 ## Quality Scenarios
 

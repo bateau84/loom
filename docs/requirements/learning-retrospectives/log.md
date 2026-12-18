@@ -9,6 +9,27 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+**Update**: Operator adjustment `b5ac80ef` replaces absolute Identity B with
+[best-effort tracking](../requirements/learning-retrospectives/br-013-separate-session-generations.md).
+The [private fingerprint grant](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)
+qualifies the prior no-receipt rule only for the reported child at finish.
+Updated [recipient links](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+[statistics attribution](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+and the three indexes. Family A and existing access restrictions stand.
+
+**Update**: Operator decision `9d6784a9` replaces the investigation-only
+family direction (`caeaf386`, not its title rule) with [bounded child
+navigation and reported recipients](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+[qualified inclusive statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
+and [forward generation separation](../requirements/learning-retrospectives/br-013-separate-session-generations.md).
+Updated both indexes. No historical identity backfill or delivery claim.
+
+**Update**: After testing `168b104d`, the operator moved child discovery
+from menu and header into the [parent Timeline](../requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+and required [combined statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md),
+including the team. Adapted the hierarchy and measure definitions from draft
+`bb17caf`, not its separate-only presentation. Updated both indexes.
+
 **Update**: [BR-011 and its index entries](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) now cover the operator's installation-independent 2.6.1 and 2.5.1 target without relaxing workspace or database safeguards.
 
 ## 2026-12-17

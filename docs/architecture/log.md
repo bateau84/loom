@@ -8,6 +8,172 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Brought the family composition to its final inputs: design `5b89006` (after `5922dc8a`) and ARS-025 `2c8703d` (after `c48e37a`, which it supersedes for the combined documents: the directed witness return key and DS-004's O3 placement, handoff `61333a48` as corrected by `616cefe8`). Updated the model-gate wording, keeping every active hold:
+  - [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) status and Confirmation, [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s F4 row, [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 9 and the indexes: the pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`) and approves the model only. Integration stays held by ADR-014's holds and until ARS-024 is accepted for integration; nothing approves activation or release;
+  - ADR-014's F6 row and ARS-025 section 3: the isolated projection `cd34e81` passed targeted static review `88bfa069`, and still needs the owner's ARS-023 D27 R7 proof and the completed-only status and consumer integration (`f520b4c`). The F6 hold is unchanged.
+
+  Documentation only; no new grant.
+- Composed the family documentation for integration (Action `e3d57090`) on branch `compose/family-integration-e3d57090`: generation owner `e6be130` (including the I8 settlement), design `5922dc8a` and Dispatch A `e23a403`, all from base `168b104d`. Added [ADR-015](/docs/architecture/decisions/adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md) and [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) to the decision and specification indexes, and noted ADR-015's proposed amendments on the ADR-008, ADR-011 and ADR-012 entries. Reconciled cross-references without changing any rule:
+  - ARS-023 and ADR-015 record I8 as settled by ADR-014 at `e6be130`, and their "Depends on" sections link ADR-013, ADR-014, ARS-024 and ARS-025 at their current state;
+  - ADR-012 section 6 points to ADR-014 as revised through `e6be130`;
+  - ADR-014 section 7 cites ARS-023 H15 with its approved scope (inspected stock package sources, no claim about binary bytes), and its S-C1e entry defers to ARS-023's at `e23a403`.
+
+  Documentation only; no new grant.
+- Recorded Dispatch A, which had no entry here: [ADR-015](/docs/architecture/decisions/adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md) and [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md), revisions 4–7 (`ff08c93`, `edb479a`, `915d301`, `6269c6e`) with amendments to [ADR-008](/docs/architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md), [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md) and [ADR-012](/docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md) section 6. Revision 7's amendments:
+  - 1 (`ed15467`): exact keys and child IDs;
+  - 2 (`2b1d7dc`): the raw U+0000 guards, dense rows and release after the shared close;
+  - 3 and 4 (`6a6d824`, `18d1d54`): the reported-child mark's subject, exact issuance and the equal-tag veto;
+  - 5 (`ee077e9`): failed calls never bind (host fact H15), stock proof S-C1e, and `sep(G)`;
+  - the qualification closure (`e23a403`): H15 scoped to the inspected package sources, the U+0000 fixture instructions aligned with the recipient guard, and ADR-012 section 6's references.
+
+  Each revision's reasons are in the documents' status sections.
+- Aligned [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) with DS-004 at `5b89006` (designer concern `dd8f1501`). Section 6 adds the witness return key `{origin, control: "witness", direction, target, hint}`, matched only in the O3 first page by direction and destination. Retained notes, recipients and witness controls never substitute for one another. The search keeps progress and retries the same continuation on `interrupted`. An answer in the other scope is "This view changed", and only an unavailable origin offers Back to Sessions. Section 4.2 points to DS-004's placement of the O3 links. Documentation only.
+- Corrected [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) for the wire points of assessment `c56632f0` on `e6be130`. The 200 subject-unavailable reply on select, Timeline, entry and statistics stays a null title observation, as ARS-022 P3 and DS-004 state; an unavailable rail page, actions and Plan replies, `changed` and `interrupted` are title-neutral. Rail, retained Timeline and O3 continuations are exactly 64 lowercase hexadecimal characters, as issued, and the examples are shortened accordingly. The O3 witness-only links are not a header-grid exception; the designer owns their placement. Documentation only.
+- Applied ARS-023 I8 (amendment 5 at `ee077e9`) to [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) section 7: only a completed `subagent` finish's `result.metadata.sessionID` can give a reported-child mark on the pinned stock builds. An `error` finish has no failure-metadata lookup and no mark, and keeps its finish, outcome `error` and family navigation. The revisit trigger is a positive S-C1e on a new pin. The Confirmation's dispatch item and S-C1 now cover the success field only, and S-C1e is the failure proof. [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 3 gains the error-finish row. Documentation only.
+- Aligned the `recipientLifetime` scope with the critic's ruling (session `ses_d772a4144ffe4sbhpKSTjQ9VC1`): ADR-014 section 7's equal-tag veto prevails regardless of the finish's `seq`, because a delayed observation of an earlier generation can commit after `openHw`. The section 4 author-mark positional rule is unchanged. c's fingerprint and generation must come from this answer's own coherent issuance (ARS-023 D27 R7). Updated [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) section 7, [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.3 and [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 3. No new permission. Documentation only.
+- Ruled on question `0ac746f9` (dispatcher answer `9e277aed`): [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.3's positional downgrade applies to author marks only. It does not replace [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) section 7's "no equal-tag live generations" condition on `recipientLifetime` (ARS-023 B9 U3). That condition means a child whose current generation has g ≥ 1 and is not separable (`sep(G)`); such a child is never matched, before or after `openHw`. Only the fresh retained Timeline read classifies a reported-child mark. [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 3 gives the class table and the expected unestablished result for the post-`openHw` case at `19b344a`. Documentation only.
+- Clarified recorded task IDs in statistics (concern `3f523957`, question `8e187e4a`): [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 7 replaces "Internal Action and task IDs are never sent" with the existing release of ADR-007's class table, which [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md) already uses. The recorded Action ID is never sent. The recorded task node ID is sent verbatim as `work.task` only inside a non-null `work`, and neither is sent when `work` is null. Groups are keyed by recorded IDs and never merged by wire values. ARS-020's Wire sentence now says the same. No new disclosure. Documentation only.
+- Clarified [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 2 against `168b104` and owner candidate `ab2ff62`: a rail response is whole native pages, `ROW_TARGET` 20 is a stopping threshold, and a response holds at most 69 rows (19 + 50); the page accepts up to its existing `MAX_ROWS` 200. Added section 2.1, the select bodies, including `{"status":"changed"}` from ARS-024 section 6. Documentation only.
+- Corrected [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 4.1 for reviewer findings `18bfeee3` and `b665e537` on `000aa8d`: on a retained continuation, step 5b (`interrupted`) applies only while the request handle's generation is current at the final release; otherwise step 6's established loss decides under any module status (ARS-024 section 9 row 1). Narrowed the journal-rule note and added the failed-and-superseded fixture with traces. Documentation only.
+- Corrected [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 4.1 for reviewer findings `ef35d1aa` and `6cb3610b` on `9c8914c`: step 5 splits into 5a (a completed refusal is an established loss: the journal rule, the chain ends) and 5b (a failed admission read on a retained continuation is `interrupted` with Retry; the first-page rule is unchanged; an O3 continuation stays O3). An O3 body replaces only a retained chain; an O3 page after an O3 continuation is appended. Added the outcome-case fixtures to section 10. Documentation only.
+- Revised [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`: the return identity is the sealed `fact.entry` plus the child handle (notes: parent, relationship, child handle), with the ordinal as a hint only; one ordered precedence of ARS-024 section 6 then section 9; the O3 body gains `tracking` and per-row `attribution`, with null titles and family links only without a continuation; an O3 continuation versus a fresh fallback; recorded zero versus not counted; `by_work` from the component's finest groups in its order; example bodies. ARS-024 release row 1 now points to section 6 for an admitted, superseded X. Documentation only.
+- Added [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md), the family dashboard projection and wire contract for parallel page and owner work (against `1851ccd`, ADR-013, ARS-024, ARS-023 `2b1d7dc`, DS-004 `5922dc8a`, requirements `ed95113b`, components at `f2743208`). It adds no route, gate or scope; the one component change is attribution partitions in `consolidateStatistics`. ADR-013 points to it.
+- Qualified the V16 shorthand in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (concern `017336b1`): neither class gives a cross-Session control; a same-Session link is refused for different and allowed for an eligible unestablished record. Documentation only.
+
+- Ruled in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.5 on F3a `e4abd2b` (over `f2743208`):
+  - actor versus origin: only the actor gets a direct `author` mark; `system` records have none;
+  - the closed `ref:` list: `ref:question_id` on answers and respondent bindings, and `ref:answer_id` and `ref:question_id` on answer-resume annotations, each copied only from the source's author mark;
+  - copies with no author mark;
+  - `basis` for linked records, and `create` as an explicit selection write;
+  - a selection that is no longer current applies as today, without a check or a copy;
+  - who proves a genuine mismatch, and who checks the stored key.
+
+  The F3a integration holds now also state where installation runs, the installation-failure policy, the older-writer tests and the schema-generation revalidation obligations. Documentation only.
+
+- Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for the executed model `c698c11` and critic QA `993df373` (concerns `702f6c94`, `3eb1c94e`); the verified release guard `95b6b3c` is not reopened:
+  - I3: one registry per owner lifetime, never cleared and reused; an aborted answer is abandoned; checks compare handles, not `(id, g)`.
+  - I3b: conflicts across every pair of reads, then T7, then the newest read with a known fingerprint as the one representative.
+  - T6 before T2: a `same` read that began before a non-separable generation was created is stale (stale-equal A→B→A).
+  - Section 7.3: a comparable unequal mark stays different under an unestablished history (V16).
+  - Control rule 2: r eligible in this answer and a direct mark; vector input consistency rules.
+  - Section 9: family-scan coverage of consumed recipients confirmed for `95b6b3c`; statuses the module cannot return fail closed.
+  - New section 13: stable production interface for the registry and fingerprint capture.
+  - Vectors V16, V17b, V23, V27 and V28 corrected; V37–V43 added; gate V1–V43; conversion table for the model red cases `eb6b26d`.
+- Aligned [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) to ARS-024 as operative: the sealed Session wire, evidence and instance keys are withdrawn; ARS-022 8.6 pinning stays for title states.
+
+  Documentation only.
+
+- Ruled in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 on the precedence of the release checks against ARS-023 B8 (`2b1d7dc`), for integrating `41f7a62`:
+  - caller loss at release first, even over a module `changed`;
+  - then a known difference (`changed`);
+  - then interruption;
+  - a release stop on an otherwise continuing answer is Interrupted on a later page, and on a first page the plain unavailable body, with no fallback and nothing stored;
+  - a stop is never a changed read by itself.
+
+  Vectors V36a–V36g; gate V1–V36. Documentation only.
+
+- Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for model `5242b5d` and the requirements owner's ruling on it (`ses_d77b995adffeGs6zx0rkGMS02e`):
+  - F1: no contrary mark under a null fingerprint or another key.
+  - F2: a qualified explicit tie below a non-separable lower bound.
+  - F3: T3 raises `lastObs` and sets the baseline only as the newest observation.
+  - F4 and V17b: O3 binding rules under a null fingerprint.
+  - One (`startObs`, `hPre`) pair per native read, and one observation per ID per answer.
+  - F2 fixture `9e56b59`: U+FFFD slugs are absence, and a parent time mismatch is absence.
+  - Vectors V3, V7, V11, V13, V15, V17b and V25 corrected; V29–V35 added; the model gate is now V1–V35.
+
+  Documentation only.
+
+- Applied a narrow delta to [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for critic QA `e3bcc96b` and `235c2e8b` (concerns `0e731254`, `1e95c2f4`, `046d8226`, `69ea74f1`):
+  - a separate continuity baseline with an intervening-mark check;
+  - stale-observation rules using `lastObs` (T6) and the private F2 `mismatch` (T7), with the parent's time bound in the child shape;
+  - separable generations, and bounds that are none rather than 0;
+  - the V7 ruling: ADR-014's table now points to the positional downgrade;
+  - witness rows bound only on T1, T2 or T4;
+  - no stale recipient fallback;
+  - control guards, the same-lifetime rule for same-Session links, and no inherited control;
+  - vectors V3, V7, V11, V13, V15, V16, V20, V21, V23 and V25–V27 corrected, and V3b, V15b, V17b, V21b, V21c, V27b and V28 added.
+
+  The model gate is now V1–V28. F3a is unchanged. Documentation only.
+
+- Reconciled [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 with the BR owner's ruling on Q1 (`ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`):
+  - Cross-Session question links and Plan task reporters are already admitted in the same answer, so the earlier premise was wrong.
+  - A cross-Session control now needs the target's current independent admission, the linked record's own direct author mark equal to the current fingerprint, and no known conflict. No previously issued handle is required.
+  - Otherwise the existing no-handle path withholds only the link object.
+  - Same-Session record links are unchanged. T5 and generations without a creation time are withdrawn. O2 and O3 never borrow a control's authority.
+  - The live downgrade now applies only when marks cannot separate the generations.
+  - Added model input facts and vectors V22–V27. The model gate is now V1–V27.
+
+  Documentation only.
+
+- Added [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (proposed) for critic QA `d8db8b65` (concerns `1b356114`, `eb77a495`). Changes:
+  - It shows that a stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need.
+  - It replaces client-carried evidence with an in-memory, uncapped registry of Session generations, with set-once baselines and today's 64-hex handles.
+  - It specifies an executable transition table (T1–T6; same, changed and unverified), route behavior for old and new references, per-item windows, caller and recipient release checks, the single F2 lookup semantics, and vectors V1–V21.
+  - Journal-link and Plan-reporter mentions are routed to the BR owner (Q1).
+
+  Pointer and status edits:
+  - [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md): sections 4–6 superseded in part, pending review; time mismatch is an ordinary absence; N1 release check; E1 delayed finish needs exact pairing; codec draft `5995831` obsolete; F4 and F5 blocked.
+  - [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) A1: pinning kept; minimum length corrected to 67.
+  - [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md): note identity by handle; K4 and rule 6 put established loss before interruption.
+
+  Documentation only.
+
+- Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 for critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`). Changes:
+  - the Session handle holds only the live generation, creation-time tag and ID; strength class, issued count, slug tag and O2 match tag move to separate optional evidence;
+  - four failure classes: permanent absence, optional failure (null evidence, handle and Session kept), positive incoherence, mandatory ADR-011 latch;
+  - live generations per ID with a once-set `retiredHw`, so live A→B→A rejects the old handle and accepts the fresh one;
+  - per-item lower and upper bounds for O2 and O3, with interleaving examples E1–E5, `ledger_hw` on Plan and focus marks, and unestablished bounds when the issued count exceeds the history;
+  - F1 rulings on `dedc9ccf` (duplicate `seq` before the key filter) and `6fb52eeb` (forward comparison of `m`, no HMAC inversion);
+  - answers N1–N4 for ARS-023 `6269c6e`; ADR-013 rule 5 accepts the C_seq/C_bind split;
+  - every mounted title and evidence state pinned, whatever the count;
+  - slice F3a (keys, marks, triggers, author, selection and Plan writes) isolated from handle resolution, with its integration holds;
+  - the obsolete backup wording removed.
+
+  Documentation only.
+
+- Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 in one change. It applies the BR owner's rulings on selection, citations and the O2 boundary (`ses_d77b995adffeGs6zx0rkGMS02e`) and critic follow-up `1cf29c30` (concerns `f42b854d`, `b1750ffb`), and reconciles the F1 candidate `dedc9ccf`. Changes:
+  - canonical encoding;
+  - coherent creation time before any slug, with a strict fork filter;
+  - focus triggers, with a selection block resting only on the current focus mark and the author fingerprint;
+  - membership-preserving history;
+  - change points per evidence basis, with the remaining ambiguity stated rather than ordered;
+  - fixed token strength classes;
+  - backup verifiers that suppress private tables by name;
+  - live-mismatch precedence for `recipientLifetime`;
+  - DS-004 outcome terms.
+
+  Supersedes the uncommitted draft of handoff `b67078be`. Documentation only.
+
+- Folded the BR owner's X1–X3 resolutions (`ses_d77b995adffeGs6zx0rkGMS02e`) and critic follow-up `fb647e69` (concerns `13a45bcb`, `30fb03e9`) into one amendment of [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) and [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md), and added proposed amendment A1 to [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md):
+  - X1: live mismatches held in memory until restart, no fifth persistent role. X2: stateless sealed Session tokens, deterministic per lifetime and epoch, 68–270 characters, no capacity cutoff, no issuance watermark. X3: selection and historical ties preserved, qualified; an established conflict blocks inheritance before validation.
+  - Admission inside the snapshot before any fingerprint; ledger-only direct history with the current fingerprint separate; author-mark basis; focus digests against older writers; per-row witness bindings; O2 and O3 bounded by the change point; no catalog truncation; backup verifiers never print private tables; success field `result.metadata.sessionID`.
+  - ADR-013 occurrence identity gains outcome, tie class, destination epoch, and note epoch and conflict.
+
+  Only F1 and F2 may proceed. Documentation only.
+
+- Amended [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) and revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its seventh revision. Inputs: critic QA `18e692cf` (concerns `3d046491`, `043814e4`), ARS-023 `cfe81ad` B9 (C1 covered, C2 rejected, I1–I5 resolved), feasibility `45ed49c7` and `8c58142c`, DS-004 `5922dc8a`, and the scoped F cost evidence `bab2809e`. ADR-014 changes:
+  - Selection: focus marks are mutable and replaced atomically; implicit selection applies only on matched evidence, and ties come from three separate bases.
+  - Marks: direct marks only for Sessions admitted in the same snapshot; copied marks for references; conflict and epoch from direct marks only.
+  - Keys and handles: the singleton key is created in its own transaction; owner-only HMAC-SHA256 tokens from a native lifetime tag, with no AES-SIV and the ARS-022 wire unchanged.
+  - O2 and O3: O2 shows matched ties only; O3 uses the witness's own tag.
+  - Failures: capture authority is guarded, optional and mandatory failures are tabulated, and ADR-011 latches are kept.
+
+  ADR-013 now keeps family independent of dispatch, has a note yield only to a usable link, treats C and R_max as fixed, and adopts the tokens. Open: X1 (reader-only replacements) and X2 (handle capacity). Only F1 and F2 may proceed. Documentation only.
+
+- Replaced the held design of [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) with best-effort Session attribution under requirements `ed95113b` and operator adjustment `b5ac80ef`. It defines per-role keyed private fingerprints of `slug` and `time_created`, marks written at the event or copied from the origin, and no lost writes. Readers classify each attribution as matched, different or unestablished, with a conflict downgrade. There are no lifetime ends. The fingerprint read is separate from ADR-011 placement. Sealed lifetime-bound handles are adopted, and `recipientLifetime` is the dispatch interface replacing ARS-023's Q-B0. Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its sixth revision: lifetime-bound occurrence identity, the tie-group continuation check, sealed handles, and attribution partitions in statistics. Merged `ed95113b` into the branch. Documentation only.
+
+- Held [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) after critic QA `b5a704d3` (fail) with concerns `cd679ffe` and `6eb794cf`, and W8 evidence `04b34a51` with concern `ffc9166e`. Its lifetime-end rules (E1–E3), origin-copied stamps and fail-closed capture are unsafe, and slice I-1 is held entirely. The document is kept as the record of the rejected approach. ADR-013's status now says that generation-dependent behavior waits on the identity decision. Documentation only.
+
+- Proposed [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) for BR-013 at `93e7d77c` (record `a60fe245`) and the operator's Identity B (`9d6784a9`): Loom-owned generation tables, lifetime ends recorded only on positive evidence (E1 observed deletion, E2 absence on a writer's native read, E3 different creation fields), origin-bound stamping for records that continue earlier records, per-route rules that keep O2 and O3 bound to the issuing or admitting generation until restart, qualified or withheld history from before tracking, family membership by recorded parent generation, and the generation checks handed to the dispatch owner. No stronger supported immutable signal exists for plugins at `d98c6c18`. Residual R (an unobserved replacement with identical creation fields) is raised as owner Decision R. Slice I-1 is release-independent groundwork. Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its fifth revision: Family A as written at `93e7d77c` (notes and reported-recipient links withheld together, indistinguishable from other unavailable reads, over-limit mid-chain treated as interruption, ancestor combined figures unavailable with own figures kept), identity moved to ADR-014, rail creation-order threshold not adopted, K4, K5, K10 and K11 updated. Documentation only.
+
+- Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its fourth revision after Critic QA `6abec105` and concerns `2142d30f` and `0a43c444`. Withdrew revision 3's sealed incarnation handles, the per-read incarnation re-admission and the attribution limit by recorded time. Recorded the cross-route evidence that every Loom route keys a Session by native ID while OpenCode can reuse a deleted ID, and that no supported signal proves which generation a record belongs to; this is surfaced as operator decision I. Bound tie boundaries and qualifications in the continuation, separated interruption from known loss, made exact-bound reads give no omission, kept ARS-022's 64-hex handle wire with larger bounds and pinned mounted title states, and placed the rail's creation-order threshold (designer `2e97ff52`) inside Family A as a signal. Documentation only.
+
+- Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its third revision after Critic QA `633a3ce4`, concerns `b46d4a08`, `dbcc014c`, `ea893694` and `5e23af2e`, and Q-W `955b4a80`. Continuations now bind the ordered occurrence prefix, and family mode is fixed for a chain, with interrupted versus changed failure rules. Session handles are sealed to the incarnation (amending ADR-004's capped table). The C, R_max and eligible-only effects are separated; K1 becomes a controlled-equivalence test and K5 is split. Omission evidence is fixed at N_max, and the entry budget now covers team counts. Inclusive figures are subtotal only (U2 settled by the caller). An attribution limit and a table of safety limits for deletion and recreation are added. The rail gets an interim coverage correction and a stable-order fix that awaits the designer. Family A and Dispatch A stay pending with the operator. Documentation only.
+
+- Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) against DS-004 at exactly `8cb7dcb7` (not `3fec195`), alongside `6cae1e8b`. The scope is narrowed to family membership, creation time and inclusive statistics; dispatch identity and binding are left to a separate decision. Family notes are now paged together with the parent's events and placed over the whole read, and a continuation whose consumed range gains or loses an eligible child starts fresh. Coverage follows DS-004's read states, separately for team and for tools and loads. The research result that historical tool facts carry no child ID is recorded, and Q1 and QA `e96de78c` are stated as still governing cursor paging. Documentation only.
+
+- Proposed [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) on the requirements amendment `6cae1e8b` (BR-010 Timeline child links, BR-012 consolidated statistics with team counts): a Session's children are enumerated by one unpaged native list call per request (pinned OpenCode source: `limit` has no maximum and one call is one SQLite statement), then admitted by real path, ADR-011 placement and B1 before anything is counted or shown. It supersedes the child paging and walk bounds of the unmerged ADR-009 drafts and recommends closing the Option D investigation (`caeaf386`). One owner decision (U1, the per-family ceiling bit) and one requirements question (U2, the meaning of "complete") are open. Documentation only; no runtime, test or accepted decision changed.
+
 - Corrected the W3 and H4 rows of the [2.6.1 record](/docs/architecture/qualification/opencode-2.6.1.md) after review concern `b2354857` and assessment `e099477b` (fail: the W3 summary): H4 is three clean launches over one disposable database (`d887b025`), not one launch; W3 is 100 counted quiet windows plus two recovery windows, with the whole-process descriptor sets compared only there, and, separately, 1,000 concurrent checks during 12,000 writer updates under the database-descriptor gate only (`e17c74f0`). Reconciled the former requirement question in [ADR-012](/docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md) (hard stop 4 and "Open questions"; the same qualification record's A4 row and closing paragraph) with the clarification of the BR-011 owner (session `ses_d79b71a3cffeQSnnndSxx08zkC`, as given in the assignment; no Loom record of it was found): an actual unsupported launch form and unreviewed rebuilt bytes may be refused, never for a name or path, and there is no P-1 fallback, which stays pending. Replaced the rollback row's "not established" with the single H4 observation. Documentation only; no accepted decision, requirement or qualification result changed, no new claim, and no runtime, test or gate change.
 
 - Added the later installed, fixture and static results to the [2.6.1 record](/docs/architecture/qualification/opencode-2.6.1.md) and removed the statements that H4, W4/W5, the browser smoke, W8 and the "catalog unavailable" display were unproven; documentation only, no runtime or test change, no accepted decision changed. Installed (the one admitted launch form, runtime `1d8421ee`): H2 UI `47275885`, H4 native upgrade and rollback `d887b025`, H5 W4 and W5 controlled snapshots, a browser route smoke and bounded W8 reader cost `4ce1026b` (which supersedes the incomplete run `52d4c505` only for its missing close receipt), with H1 and positive H3 `7601ad09`, H2 native decisions `28b07d3d` and W3 `e17c74f0` carried unchanged. Fixture, static and component: the pinned WAL fixture receipt `e8b30f40` (83 pass, 0 fail, none skipped, at `a89cb166`; H3 K10 and K12, K1–K7 for both inventories), H6 static `a25bf8ba`, the G1 missing-Session component test and C1–C7. The browser result is stated as a smoke check, not every route; the G1 and G2 component results are stated as not host runs; no result is a release qualification. [ADR-012](/docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md) hard stops 1 and 2, the [decisions index](/docs/architecture/decisions/index.md), the [qualification index](/docs/architecture/qualification/index.md), [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md), the [2.5.1 record](/docs/architecture/qualification/opencode-2.5.1.md) and the README were aligned. The earlier entries below are kept as history.

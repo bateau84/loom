@@ -83,6 +83,38 @@ evidence recorded here was gathered on the 2.5.1 host under the baseline; it is
 not evidence for the 2.6.1 profile, whose own results are in the
 [2.6.1 record](../qualification/opencode-2.6.1.md).
 
+**Amendment (ADR-015; proposed, not implemented).**
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
+realizes operator grant `9d6784a9` (Dispatch A). It adds one reader
+operation, `recipients` (ADR-015 Part B), specified in
+[ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md).
+
+**How `recipients` runs.**
+- Each **batch** of at most 50 keys is one snapshot under this document's
+  per-read order, sections 3 to 5, finalization and latches, unchanged.
+- Between section 4 steps 5 and 7, a batch runs three schema guard
+  statements and one fixed lookup statement. They read `session_part` and
+  the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
+- An answer may take ⌈N / 50⌉ snapshots, yielding between them.
+- Loom receives only integers and, for unique keys only, the ID of an
+  existing non-fork child Session of the caller.
+
+`slug` and `time_created` are never read by `recipients`. They are read
+only by ADR-014's separate fingerprint statement, under its own capability
+and amendment.
+
+**Virtual tables.** The only ones used are the built-in
+`pragma_table_info` and `pragma_index_info`, from the same `pragma.c` module
+that section 4's finalization argument already covers. No table-valued
+function is used.
+
+**Compound latches.** A latch raised during a `recipients` batch latches
+this shared reader for every route. The dispatch lookup is optional, but its
+host-safety failures are not.
+
+Sections 7 and 8 below carry the changes. Placement admission itself is
+unchanged.
+
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
 ## Decision
@@ -570,7 +602,7 @@ busy, contradiction). "Refused" means a row failed section 6.
 | --- | --- | --- | --- |
 | Catalog page (`src/session-catalog.ts` `page`) | Every row `isLocal` passed, one snapshot per native page | **Whole request unavailable**, so the page shows **Catalog unavailable**. Rows already scanned are dropped. | Row omitted. A page with zero admitted rows keeps today's empty wording, which stays distinct from unavailable. A native page with no `isLocal` row asks for no snapshot (the reader refuses a read of zero IDs), but still needs a source that can answer: an unbound, latched or disposed source makes the request unavailable, never an empty list. A row's title is from the record of the native page whose snapshot admitted it (ARS-022 section 4). |
 | Catalog select (`select`) | The selected Session | Unavailable | Unavailable |
-| Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. | Same as unavailable |
+| Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch). *ADR-015 Part A* (A0 and optional A1) adds no host statement. *ADR-015 Part B:* plus `recipients` batches of at most 50 keys for every provisional candidate pair of the selected Session (ARS-023 B1–B2) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. *ADR-015:* an unavailable batch is an optional failure. On a first page with family links, the chain runs outcomes-only (notes, no links). On a later page it is a transient failure: interrupted, rows already shown kept, Retry in the same modes, no automatic restart. Precedence (ARS-023 B8, after ADR-013 rule 6) is: an established loss of the selected Session ends the chain even with any other failure; then a completed changed read restarts; then interruption. A latch raised during a batch latches the reader for every route (section 4). | Same as unavailable |
 | Entry (`entry`) | Selected Session; the answer's question Session if different | Selected: unavailable (no fallback, as today). Question Session: not admitted, so no question link. | Same |
 | Statistics (`statistics`, ARS-020) | Selected Session and child-list rows | **Unavailable**, not a smaller count | Child omitted from the count |
 | Plan reporter links (`src/session-actions.ts` `plan`) | Each reporting Session, admitted before the block | Reporter not admitted, so no link for its tasks | Same |
@@ -592,6 +624,42 @@ fixed strings, one prepare site. Data read: `migration.id`, the five
 `session_v2` columns and `pragma_table_info('session_v2')`. No other table: in
 particular none of `credential`, `env_secret`, `account`, `machine`,
 permission, message or part.
+
+*ADR-015 (proposed).* The `recipients` operation adds exactly ARS-023 R1–R4,
+and nothing else:
+- `pragma_table_info('session_part')`;
+- `pragma_index_info('session_part_session_message_idx')`;
+- the `session_v2` family-column check;
+- the fixed lookup statement.
+
+The lookup reads, inside the engine only:
+- the `session_part` columns `session_id`, `message_id`, `ordinal`,
+  `call_id` and `type`. `ordinal` is used only to group and to look up by
+  the full key, and is never returned;
+- `data`, examined whole only by `typeof`, a byte test for U+0000 and
+  strict `json_valid(…, 1)`,
+  inside `CASE` guards, and read only at the four JSON paths `$.id`,
+  `$.name`, `$.state.status` and `$.state.metadata.sessionID`. A malformed,
+  BLOB or JSON5 part, or one with a raw U+0000 byte, gives `NULL` for its own
+  key and never an engine error
+  (ARS-023 B4);
+- the `session_v2` columns `id` (also by a byte test for U+0000), `parent_id`
+  and `fork_session_id`.
+
+Keys are bound as a fixed `VALUES` list of 50 parameter triples.
+
+**Result columns:**
+- an integer index;
+- an integer count;
+- a `session_v2` primary key or `NULL`. A returned key longer than 200
+  code units, containing U+0000, or not exact (a lone surrogate or U+FFFD;
+  ARS-023 B4), makes that key unbound, not the batch
+  a `dispatch-result`.
+
+The key is `NULL` in-engine unless exactly one part has the key. Every
+other part field, every message row and all prompt and result content stay
+unread by Loom code and unreturned. The
+`message` table and the rest of the list above are still never read.
 
 **Environment, complete.** Only these five are read, from `process.env` at
 owner setup: `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`,

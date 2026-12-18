@@ -8,6 +8,12 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+**Update**: [Best-effort Session attribution and private recipient tracking](learning-retrospectives/log.md#2026-12-18) amend BR-010, BR-012, BR-013 and OC-003.
+
+**Update**: [Family limits, reported recipients and generation separation](learning-retrospectives/log.md#2026-12-18) qualify BR-010 and BR-012 and add BR-013.
+
+**Update**: [Parent Timeline and consolidated Session statistics](learning-retrospectives/log.md#2026-12-18) replace flat child discovery and separate-only figures as targets.
+
 **Update**: Recorded [OpenCode compatibility in BR-011](requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) and updated the [learning requirements indexes](learning-retrospectives/log.md#2026-12-18).
 
 ## 2026-12-17

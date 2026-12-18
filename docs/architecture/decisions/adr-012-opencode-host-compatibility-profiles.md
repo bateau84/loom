@@ -290,6 +290,34 @@ Added: `ctx.app.version` and `ctx.app.channel`. Unchanged: `/proc/self/exe`
 Reason codes: `unsupported-host` is added; `artifact` now also covers a channel
 that disagrees with the matched build.
 
+### 6. Dispatch A amendment (ADR-015; proposed, not implemented)
+
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
+adds one profile field and one capability. Both are frozen constants under
+the rules of section 1. This section follows ARS-023 revision 7 through
+amendment 5 and its qualification closure. **Qualification** (the stock
+proof, including S-C1 and S-C1e) and **release** (listing the capability)
+stay separate: passed qualification evidence is a release precondition,
+never a release.
+
+| Field | Meaning | 2.5.1 | 2.6.1 |
+| --- | --- | --- | --- |
+| `dispatchRecipient` | The ARS-023 R1–R3 expectations (the `session_part` columns and primary-key positions, the `session_part_session_message_idx` columns, the `session_v2` `parent_id` and `fork_session_id` columns) and the four JSON paths of R4, with the native tool name `subagent` and the statuses `completed` and `error` (only `completed` finishes are looked up: ARS-023 B1 condition 2) | As ARS-023, read at `d98c6c18`; the `session_part` DDL (a rowid table, `call_id` in no index) and its write-only search triggers also checked in the published 2.5.1 build (ARS-023 B3) | Same: the `session_part` definition, `partRow`, the success and failure states, the failure snapshot, and the subagent metadata and progress are source-identical in the cited respects at `a16cfc23`, and the published 2.6.1 build has the same `session_part` DDL text (ARS-023 B3) (ARS-023 H1–H14). ARS-023 H15, that no stock subagent failure sets `error.metadata`, was read in the published 2.5.1 and 2.6.1 package builds only. It makes no claim about the reviewed binaries' bytes |
+| capability `dashboard-dispatch-recipient` | Gates `recipients` and every reported recipient (ARS-023 Part B). Part A needs no capability. ADR-014's marks are gated by its own `session-fingerprint-read` | **Qualification candidate:** may be listed, unreleased and not activated, solely to run the stock proof. **Release:** listed only together with the record IDs of this build's passed D1–D27, S1–S6, S-C1e and S-D evidence and ADR-014's evidence named in ARS-023 B9 (including S-C1 for the success field at Loom's shipped hook, as scoped by ARS-023 amendment 5), with `session-fingerprint-read` listed for the same build, and only after ADR-014's `02ffa95` amendment, as revised through `e6be130` (which settles ARS-023 I8), is reviewed and its held slices exist (ARS-023 B9 "Release dependency") | Same rule |
+
+Without the capability, ARS-023 runs Part A only: dispatch occurrences, no
+recipient, every family note kept. Placement and family are not affected.
+
+**Section 4 addition.** When adding a version, the source comparison must
+also re-read ARS-023 H1–H15, with H15 re-read in the new version's
+published package build. A change to any of them goes back to the
+architect before the capability is listed in a release. A new version
+whose stock subagent failures set `metadata.sessionID` is H15's revisit
+trigger (ARS-023 H8 "Result").
+
+**Section 5 addition.** No new host input. The data read by the `recipients`
+statements is listed in ADR-011 section 8 (ADR-015 amendment).
+
 ## Open questions
 
 - **P-1 — anything without a reviewed entry (pending; no broadening assumed).**
