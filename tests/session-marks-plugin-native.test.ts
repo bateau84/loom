@@ -198,6 +198,23 @@ suite(`startup binding and actor capture through the real core${TAG}`, () => {
     ])
   })
 
+  test("a question and its answer by another Session: each author is the actor, and the answer copies the question's author as its origin", async () => {
+    const w = await build()
+    w.native()
+    const asked = await w.f.invoke("record", { operation: "ask", question: "Which cache policy?", to_agent: "researcher", blocking: false }, "ses_x") as { result: { id: string } }
+    await w.f.invoke("record", { operation: "answer", question_id: asked.result.id, answer: "LRU" }, "ses_o2")
+    const stored = w.rows("SELECT m.role,m.kind,hex(m.fp) AS fp,m.session_id FROM session_lifetime_mark m JOIN ledger l ON m.subject='ledger' AND m.subject_id=l.seq ORDER BY m.rowid")
+      .map(m => `${m.role}:${m.kind}:${labelOf(w, String(m.fp))}:${m.session_id}`)
+    expect(stored).toEqual(["author:direct:ses_x:ses_x", "author:direct:ses_o2:ses_o2", "ref:question_id:copied:ses_x:ses_x"])
+  })
+
+  test("a Session-only record (no Action) keeps its author mark and takes no selection copy", async () => {
+    const w = await build()
+    w.native()
+    await w.f.invoke("record", { operation: "add", kind: "result", statement: "no action", session_only: true }, "ses_x")
+    expect(w.rows("SELECT role,kind,basis FROM session_lifetime_mark")).toEqual([{ role: "author", kind: "direct", basis: "none" }])
+  })
+
   test("the hook start and its finish: the start has the actor's author mark, the finish a copy of it", async () => {
     const w = await build()
     w.native()
