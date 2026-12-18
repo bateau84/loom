@@ -1158,12 +1158,14 @@ test("the Store constructor creates no private object by default and no producti
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
+  // F3b adds exactly one more importer of both: the reported-child writer, which only the Store reaches (tests/reported-child-mark-native.test.ts pins that).
+  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "reported-child-mark.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
   expect(importers("session-mark-owner")).toEqual([])
   // Two readers of the private rows exist, both isolated and read-only: the retained Timeline projection (ARS-025) and the family statistics owner
   // (ADR-013 rule 7). Neither holds a writer, key access or a schema installer. Nothing but `EngineeringHistory` (which no route calls) imports the
-  // Timeline, and nothing at all imports the statistics owner (no route, listener or plugin). A third reader or any writer fails here.
-  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts")])
+  // Timeline, and nothing at all imports the statistics owner (no route, listener or plugin). Any other reader or writer fails here; the only
+  // writer is the reported-child module above.
+  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "reported-child-mark.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts")])
   for (const reader of ["retained-timeline.ts", "family-statistics.ts"]) {
     expect(readFileSync(join(root, "src", reader), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "), reader)
       .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
