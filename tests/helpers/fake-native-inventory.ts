@@ -1,7 +1,8 @@
 import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../../src/session-catalog.js"
 import { fakePlacement } from "./placement.js"
 
-export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean; directory?: string }
+/** `created` is the native `time.created` (epoch ms, default 1); `null` is a row the host gives no creation time. */
+export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean; directory?: string; created?: number | null }
 
 /**
  * A native Session inventory with the pinned host's list semantics
@@ -32,7 +33,7 @@ export function nativeInventory(rows: NativeRow[]) {
   const toNative = (row: NativeRow) => ({
     id: row.id, title: "title" in row ? row.title : defaults.get(row.id) ?? row.id, parentID: row.parentID,
     ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
-    time: { created: 1, ...(row.archived ? { archived: 2 } : {}) }, local: row.local !== false,
+    time: { ...(row.created === null ? {} : { created: row.created ?? 1 }), ...(row.archived ? { archived: 2 } : {}) }, local: row.local !== false,
     ...(row.directory ? { location: { directory: row.directory } } : {}),
   })
   const get = async (id: string) => {
