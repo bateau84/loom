@@ -125,17 +125,24 @@ class World {
     const record = this.record(this.getAs.get(id) ?? id)
     return this.noCreated.has(id) ? { ...record, time: { updated: 1 } } : record
   }
-  private readonly reader: Pick<SharedReader, "readLookup" | "state"> = {
+  /** The placement snapshot of `ids`, the one both reads below take: the bridge reads it alone when no key is lent (ARS-025 section 12.3) and with the lookup otherwise. */
+  private placement(ids: readonly string[]): LookupRead["placement"] {
+    if (this.placementDown) return { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }
+    const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
+      id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+    return { available: true, rows, evidence: NO_EVIDENCE }
+  }
+  private readonly reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => "ready",
+    read: ids => this.placement(ids),
     readLookup: (request): LookupRead => {
       if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
       const ids = request.sessions.map(session => session.id as string)
-      if (this.placementDown) return { placement: { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }, lookup: { available: false, reason: "placement-unavailable" } }
-      const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
-        id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+      const placement = this.placement(ids)
+      if (!placement.available) return { placement, lookup: { available: false, reason: "placement-unavailable" } }
       const results = new Map<string, { state: "slug"; slug: string }>()
       for (const id of ids) if (this.rows.has(id)) results.set(id, { state: "slug", slug: this.rows.get(id)!.slug })
-      return { placement: { available: true, rows, evidence: NO_EVIDENCE }, lookup: { available: true, results } }
+      return { placement, lookup: { available: true, results } }
     },
   }
 
