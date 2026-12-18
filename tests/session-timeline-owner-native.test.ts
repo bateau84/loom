@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import type { TimelinePage } from "../src/session-timeline-owner.js"
+import type { TimelineAnswer, TimelinePage } from "../src/session-timeline-owner.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
 import { HOST_PROFILES } from "../src/host-version.js"
 import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
 import type { RetirableSQL } from "../src/store.js"
-import { KEY_ID, X, World, ms, pad } from "./helpers/timeline-owner-world.js"
+import { atReadPoint, committedActions, hookedAdapter, injected, readPoints, SECRET, spyContainment, type Hooked } from "./helpers/owner-read-faults.js"
+import { actor } from "./helpers/retained-owner.js"
+import { KEY_ID, X, World, at, ms, pad } from "./helpers/timeline-owner-world.js"
 
 // The retained parent Timeline OWNER (`src/session-timeline-owner.ts`) over the real Store with its real marks, the real registry, the real roots-source
 // bridge (a real Store read snapshot for `decide`), the real native family inventory, the real entry codec and the real retained projection. Only the host is
@@ -1003,4 +1005,151 @@ describe("no second eligibility, classification or fallback implementation", () 
     for (const entry of ["plugin.ts", "dashboard-listener.ts", "session-journal.ts"]) expect(readFileSync(join(root, "src", entry), "utf8")).not.toContain("session-timeline-owner")
     expect(readFileSync(join(root, "server.ts"), "utf8")).not.toContain("session-timeline-owner")
   })
+})
+
+// ---- ADR-016 at the owner: the Timeline's three owned reads on the real Store, with a second connection as the independent writer ---------
+
+describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refused by a connection that is not free", () => {
+  const BOUNDARY = "SELECT seq FROM sqlite_sequence WHERE name = 'ledger'"
+  /** A world on the fault-injecting adapter, with the Store's containment counted. */
+  function hooked() {
+    let h!: Hooked
+    const w = new World({ adapter: raw => { h = hookedAdapter(raw); return h.shared } }); worlds.push(w)
+    return { w, h, containment: spyContainment(w.store), file: join(w.dir, "ledger.sqlite") }
+  }
+  /** Every owner path that can meet a connection that is not free: the first page, a retained continuation, an O3 continuation, a superseded and an unknown handle and continuation. */
+  async function everyPath(w: World, hx: string, continuation: string) {
+    return [
+      await w.ask(hx), await w.ask(hx, continuation), await w.owner.page({ handle: hx, instanceContinuation: true }),
+      await w.ask("0".repeat(64)), await w.ask(hx, "not-a-continuation"),
+    ]
+  }
+  const REFUSED: TimelineAnswer[] = [{ status: "journal-rule" }, { status: "interrupted" }, { status: "journal-rule" }, { status: "unavailable" }, { status: "unavailable" }]
+
+  const conditions: Array<[string, (f: ReturnType<typeof hooked>) => void, undo?: (f: ReturnType<typeof hooked>) => void]> = [
+    ["BEGIN IMMEDIATE with an uncommitted INSERT", f => { f.h.real.exec("BEGIN IMMEDIATE"); f.h.real.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}") }, f => f.h.real.exec("ROLLBACK")],
+    ["inTransaction undefined", f => { f.h.hooks.state = () => undefined }, f => { f.h.hooks.state = undefined }],
+    ["a throwing inTransaction getter", f => { f.h.hooks.state = () => { throw injected() } }, f => { f.h.hooks.state = undefined }],
+    ["a retired adapter", f => f.h.shared.retire()],
+  ]
+  for (const [kind, apply, undo] of conditions) {
+    test(`${kind}: every path is the owner's refusal with no Store statement at all (hPre included), no containment, and nothing of the other transaction is in an answer`, async () => {
+      const f = hooked(), hx = paged(f.w)
+      const first = await f.w.page(hx)
+      expect(first.continuation).not.toBeNull()
+      const committed = committedActions(f.file)
+      apply(f)
+      f.h.trace.length = 0
+      const retired = f.h.retires()
+      expect(await everyPath(f.w, hx, first.continuation!)).toEqual(REFUSED)
+      expect(f.h.trace, "no Store statement of any kind").toEqual([])
+      expect(f.containment.calls).toBe(0)
+      expect(f.h.retires()).toBe(retired) // the owner never retires: the refusal is not a fault of the connection
+      expect(f.w.bridge.retired()).toBe(false)
+      expect(JSON.stringify(f.w.reported)).not.toMatch(/CANARY|ses_|uncommitted/)
+      expect(committedActions(f.file)).toBe(committed) // an uncommitted row is still uncommitted for everyone else
+      if (undo === undefined) return // a retired connection stays retired
+      if (kind.startsWith("BEGIN")) expect(f.h.shared.inTransaction).toBe(true) // the other transaction is still open, and ended only by its owner
+      undo(f)
+      expect(committedActions(f.file)).toBe(committed) // and its row was never committed by anybody
+      expect((await f.w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0) // the connection was not damaged: the same chain pages on
+      expect(f.h.retires()).toBe(retired)
+    })
+  }
+
+  test("a free adapter that cannot be retired: no SAVEPOINT, RELEASE, ROLLBACK or BEGIN, only the bridge's hPre read, no containment; every answer is the refusal", async () => {
+    const f = hooked(), hx = paged(f.w)
+    const first = await f.w.page(hx)
+    delete (f.h.shared as { retire?: unknown }).retire
+    f.h.trace.length = 0
+    expect(await everyPath(f.w, hx, first.continuation!)).toEqual(REFUSED)
+    expect(f.h.trace.length, "the answers that reach the registry do read hPre").toBeGreaterThan(0)
+    expect(f.h.trace.filter(sql => sql !== BOUNDARY), "nothing but the boundary read").toEqual([])
+    expect(f.containment.calls).toBe(0)
+    expect(f.h.shared.inTransaction).toBe(false)
+    expect(JSON.stringify(f.w.reported)).not.toMatch(/CANARY|ses_/)
+  })
+
+  test("the issuance's own end fails after the registry was written: the effects survive, no handle or body of the dropped answer is published, and the next answer finds the same generations", async () => {
+    const f = hooked(), hx = normal(f.w)
+    expect(f.w.registry.size()).toEqual({ ids: 1, generations: 1 }) // only X: the children are issued by the answer
+    const issued = f.w.calls.issued.length, unread = f.w.unread.length, releases = f.w.calls.releases
+    f.h.hooks.exec = sql => { if (/^RELEASE loom_owner_txn_\d+$/.test(sql) && f.w.calls.issued.length > issued) throw injected() }
+    const dropped = await f.w.ask(hx)
+    f.h.hooks.exec = undefined
+    expect(f.w.calls.issued.length).toBe(issued + 1) // the issuance ran, inside the owned read whose end then failed
+    expect(dropped).toEqual({ status: "journal-rule" }) // the failed decision is a stopped answer, decided with no projection read
+    expect(JSON.stringify(dropped)).not.toMatch(/[0-9a-f]{20,}|ses_/)
+    expect(f.w.calls.releases).toBe(releases) // the projection never saw the dropped issuance's references
+    expect(f.w.unread.length).toBe(unread + 1)
+    expect(f.w.registry.size(), "the issuance stays: the registry is the owner's and is not reverted").toEqual({ ids: 4, generations: 4 })
+    expect(f.containment.calls).toBe(0) // the fallback ROLLBACK confirmed the end
+    expect(f.h.retires()).toBe(0)
+    expect(JSON.stringify(f.w.reported)).not.toContain(SECRET)
+    // The next answer re-issues nothing new and shows the handles that issuance created.
+    const again = await f.w.page(hx)
+    expect(f.w.registry.size()).toEqual({ ids: 4, generations: 4 })
+    const handles = notes(again).map(n => n.child.handle).concat(starts(again).map(o => dispatchOf({ ...again, occurrences: [o] }).reported_recipient!.handle))
+    expect(handles.length).toBeGreaterThan(0)
+    for (const handle of handles) expect(f.w.registry.resolve(handle)).toBeDefined()
+  })
+})
+
+describe("ADR-016: a second writer at EVERY read point of the Timeline's final read L_f changes nothing of this answer", () => {
+  /** X with a call whose finish has no reported-child mark and a few claims; the writer's mark makes that finish a reported one. */
+  const scene = (w: World) => {
+    w.session("ses_a", X, ms(10.5), "Run tests")
+    const { finished } = w.call(10, "one", "ses_a", null)
+    for (let i = 0; i < 4; i++) w.claim(100 + i, `Claim ${i}`)
+    // A row of X with no author mark yet: its attribution is whatever the marks say when the final read reads them.
+    const unmarked = at(104, () => w.store.record(actor(X), undefined, { kind: "claim", statement: "Unmarked row" }, { provenance: "explicit" }))
+    return { finished, unmarked, hx: w.issue(X) }
+  }
+  /** What the answer says, without the random tokens it mints (entry handles and continuations differ between two answers to one question). */
+  const said = (answer: unknown) => JSON.stringify(answer).replace(/[0-9A-Za-z_-]{40,}/g, "H")
+  /** `changes`: whether the write can change what L_f says if its snapshot sees it (the candidate set and the boundary are frozen by L0, so a later mark of a finish or a later row cannot). */
+  const peers: Array<[string, boolean, (w: World, scene: { finished: { id: string }; unmarked: { id: string } }) => void]> = [
+    ["X's author mark of a row that had none", true, (w, { unmarked }) => {
+      const { db } = w.writer()
+      const seq = (db.query("SELECT seq FROM ledger WHERE id=?").get(unmarked.id) as { seq: number }).seq
+      db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'author',?,?,?,'direct','none',NULL)").run(seq, X, w.ev(X).fp, KEY_ID)
+    }],
+    ["a reported-child mark of the finish", false, (w, { finished }) => w.markElsewhere(finished.id, "ses_a")],
+    ["a late claim of X", false, w => { w.writeClaimElsewhere(50, "Late row that sorts early") }],
+  ]
+  /** One answer; the writer, when given, commits before the `point`-th statement of the final read. */
+  async function run(peer: ((w: World, scene: { finished: { id: string }; unmarked: { id: string } }) => void) | undefined, point: number) {
+    let h!: Hooked
+    const w = new World({ adapter: raw => { h = hookedAdapter(raw); return h.shared } }); worlds.push(w)
+    const made = scene(w), hx = made.hx
+    h.trace.length = 0
+    const armed = peer === undefined ? undefined : atReadPoint(h, 3, point, () => peer(w, made))
+    const first = await w.page(hx)
+    return { first: said(first), points: readPoints(h.trace), fired: armed?.fired() ?? false, w }
+  }
+  for (const [name, changes, peer] of peers) {
+    test(`${name}: at every point the answer is the one snapshot before it or the one after it, never a mix, and the write is committed`, async () => {
+      const base = await run(undefined, 0)
+      expect(base.points.length, "L0, the issuance and L_f").toBe(3)
+      const total = base.points[2]!
+      expect(total).toBeGreaterThan(1)
+      const answers: string[] = []
+      for (let point = 1; point <= total; point++) {
+        const result = await run(peer, point)
+        expect(result.fired, `point ${point} of ${total} is reached`).toBe(true)
+        answers.push(result.first)
+        // The writer's row is committed whatever the read saw: a fresh connection reads it.
+        const seen = result.w.writer().db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }
+        expect(seen.n).toBeGreaterThan(0)
+      }
+      const A = base.first
+      const kinds = answers.map(a => a === A ? "A" : "B")
+      // Two outcomes only, B (the write was in the snapshot) and A (it was not), and once the snapshot is fixed the write can only be A: B..B A..A.
+      expect(new Set(answers).size, "the answers are A and at most one other").toBeLessThanOrEqual(2)
+      expect(kinds.join("")).toMatch(/^B*A*$/)
+      expect(kinds.at(-1), "the last read point is after the snapshot was fixed").toBe("A")
+      // The control: a write that can change the answer does change it when it lands before the snapshot, so "always A" is not a fixture that cannot see the write.
+      if (changes) expect(kinds[0], "before the first read the write is in the snapshot").toBe("B"); else expect(new Set(answers).size).toBe(1)
+    })
+  }
 })

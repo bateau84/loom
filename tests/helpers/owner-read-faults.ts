@@ -72,6 +72,35 @@ export function whileReading(h: Hooked, action: () => void) {
   return { fired: () => fired }
 }
 
+/** For each owned read of a trace, in order, how many statements (prepared or executed, nested snapshots' included) run strictly inside it: its read points. */
+export function readPoints(trace: readonly string[]): number[] {
+  const points: number[] = []
+  let open: string | undefined
+  for (const sql of trace) {
+    const begun = OWNER_SAVEPOINT.exec(sql)
+    if (begun) { open = begun[1]; points.push(0); continue }
+    if (open !== undefined && sql === `RELEASE loom_owner_txn_${open}`) { open = undefined; continue }
+    if (open !== undefined) points[points.length - 1]!++
+  }
+  return points
+}
+
+/**
+ * Runs `action` once, immediately before the `point`-th statement (1-based, as `readPoints` counts) inside the `read`-th owned read (1-based) that
+ * follows: a second writer committing at exactly that read point. Counting starts when this is called.
+ */
+export function atReadPoint(h: Pick<Hooked, "hooks">, read: number, point: number, action: () => void) {
+  let opens = 0, inside = false, seen = 0, fired = false
+  const onStatement = (sql: string) => {
+    if (OWNER_SAVEPOINT.test(sql)) { opens++; inside = opens === read; seen = 0; return }
+    if (OWNER_RELEASE.test(sql)) { inside = false; return }
+    if (inside && ++seen === point && !fired) { fired = true; action() }
+  }
+  h.hooks.exec = onStatement
+  h.hooks.prepare = onStatement
+  return { fired: () => fired }
+}
+
 /** Every owned read in a trace is outermost, closed by its own exact name, never reuses a name; and no `loom_owner_read` savepoint is the outermost one. */
 export function ownedReads(trace: readonly string[]): string[] {
   const names: string[] = []

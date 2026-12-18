@@ -14,6 +14,7 @@ import { Store } from "../src/store.js"
 import { nativeSession, type NativeRow } from "./helpers/fake-native-inventory.js"
 import { childRows, FAMILY, familyRows, fanOut, TRAVERSAL_ROOT, traversalRows } from "./helpers/family-fixtures.js"
 import { familyHost, PROJECT, WORK } from "./helpers/family-host.js"
+import { atReadPoint, readPoints, type Hooks } from "./helpers/owner-read-faults.js"
 import { actor, at, iso, ledgerFile } from "./helpers/retained-owner.js"
 
 // ARS-025 section 7 end to end through the statistics OWNER method (`createSessionStatisticsOwner`): one request, from a handle to the wire body, over the
@@ -69,24 +70,33 @@ function world(options: Options) {
   // The statistics' own snapshots are `Store.ownerRead` (ADR-016): each opens `SAVEPOINT loom_owner_txn_<n>` on the Store's connection, so the Store is built over
   // a seam that counts exactly those: the walk's pre-check levels and the one final snapshot. Nested `loom_owner_read` savepoints are the journal's own and are not counted.
   const spy = { decide: 0, snapshots: [] as string[][], rows: [] as Array<{ boundary: number; rows: number }>, boundaries: 0, journalDecide: [] as number[], savepoints: 0 }
-  /** While true every owned read's `RELEASE` fails, as an external SQLite failure at the end of the snapshot would. */
-  const fault = { release: false }
+  /**
+   * What the external connection does, chosen per test. `release`: while true the `RELEASE` of every owned read that has read figures fails, as an external SQLite failure at the end of the snapshot would.
+   * `state`: what `inTransaction` says. `noRetire`: the adapter cannot be retired. `trace`: every statement of every reader of the shared connection (a state read is not one).
+   * `hooks`: run before a statement reaches SQLite, so a second writer can commit at an exact read point.
+   */
+  const fault = { release: false, state: undefined as (() => boolean | undefined) | undefined, noRetire: false, trace: [] as string[], hooks: {} as Hooks }
   const seam = new Proxy(owner, {
     get(target, prop) {
+      if (prop === "inTransaction" && fault.state) return fault.state()
+      if (prop === "retire" && fault.noRetire) return undefined
       const value = Reflect.get(target, prop)
       if (typeof value !== "function") return value
       if (prop === "exec") return (sql: string) => {
+        fault.trace.push(sql); fault.hooks.exec?.(sql)
         if (/^SAVEPOINT loom_owner_txn_\d+$/.test(sql)) spy.savepoints++
-        if (fault.release && /^RELEASE loom_owner_txn_\d+$/.test(sql)) throw new Error(CANARY)
+        if (fault.release && spy.rows.length > 0 && /^RELEASE loom_owner_txn_\d+$/.test(sql)) throw new Error(CANARY)
         return value.call(target, sql)
       }
+      if (prop === "prepare") return (sql: string) => { fault.trace.push(sql); fault.hooks.prepare?.(sql); return value.call(target, sql) }
       return value.bind(target)
     },
   })
   const store = new Store(seam)
   expect(installSessionMarkSchema(owner)).toBe("intact")
   assertClassification(owner)
-  const journal = new RetainedJournal(store, owner, { rows: options.journalRows ?? 100_000, page: STATISTICS_PAGE })
+  assertClassification(seam) // The admission is per connection object, and every reader below goes through the seam.
+  const journal = new RetainedJournal(store, seam, { rows: options.journalRows ?? 100_000, page: STATISTICS_PAGE })
   const abort = new AbortController()
 
   // The placement reader's rows, scripted per Session. A refused Session has a workspace; an absent one has no row for the lookup to find.
@@ -122,7 +132,7 @@ function world(options: Options) {
       return { placement: { available: true, rows, evidence: {} }, lookup: { available: true, results } }
     },
   }
-  const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (tracking ? KEY : null), store: owner, contain: () => store.containUnclosedTransaction() })
+  const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (tracking ? KEY : null), store: seam, contain: () => store.containUnclosedTransaction() })
   const source: RootsSource = {
     snapshot: records => { spy.snapshots.push(records.map(record => record.id as string)); return bridge.source.snapshot(records) },
     decide: run => { spy.decide++; return (options.decide ? options.decide(bridge.source.decide) : bridge.source.decide)(run) },
@@ -871,5 +881,89 @@ describe("ADR-016: the statistics' reads are Store.ownerRead on the shared conne
     w.fault.release = false
     expect(counted(await w.read(handle)).tools).toEqual(first.tools) // the same figures, and nothing was retired
     expect(w.issued.handles).toEqual(handles) // a repeated visit finds the same generations: nothing new was allocated for the dropped answer
+  })
+})
+
+describe("ADR-016: the statistics owner meets a connection that is not free, and a second writer at every read point", () => {
+  const BOUNDARY = "SELECT seq FROM sqlite_sequence WHERE name = 'ledger'"
+  const fresh = () => { const w = world({ rows: familyRows() }); w.load(FAMILY.root, 2); w.load(FAMILY.kid, 1); return w }
+
+  const conditions: Array<[string, (w: World) => void, boolean]> = [
+    ["inTransaction undefined", w => { w.fault.state = () => undefined }, true],
+    ["a throwing inTransaction getter", w => { w.fault.state = () => { throw new Error(CANARY) } }, true],
+    ["a retired adapter", w => { (w.owner as unknown as { retire(): void }).retire() }, false],
+  ]
+  for (const [kind, apply, recovers] of conditions) {
+    test(`${kind}: no Store statement at all (hPre included), no containment, the unavailable answer and nothing private`, async () => {
+      const w = fresh(), handle = w.handleOf(FAMILY.root)
+      const contained = spyOn(w.store, "containUnclosedTransaction")
+      apply(w)
+      w.fault.trace.length = 0
+      expect(await w.read(handle)).toEqual(UNAVAILABLE)
+      expect(w.fault.trace).toEqual([])
+      expect(contained).not.toHaveBeenCalled()
+      expect(w.reports.join()).not.toMatch(/SECRET|CANARY|ses_/)
+      if (recovers) { w.fault.state = undefined; expect((await w.read(handle)).status).toBe("ok") }
+    })
+  }
+
+  test("a free adapter that cannot be retired: no SAVEPOINT, RELEASE, ROLLBACK or BEGIN, only the hPre read, no containment, and the unavailable answer", async () => {
+    const w = fresh(), handle = w.handleOf(FAMILY.root)
+    const contained = spyOn(w.store, "containUnclosedTransaction")
+    w.fault.noRetire = true
+    w.fault.trace.length = 0
+    expect(await w.read(handle)).toEqual(UNAVAILABLE)
+    expect(w.fault.trace.length).toBeGreaterThan(0) // the observation does read hPre
+    expect(w.fault.trace.filter(sql => sql !== BOUNDARY), "nothing but the boundary read").toEqual([])
+    expect(contained).not.toHaveBeenCalled()
+    expect(w.owner.inTransaction).toBe(false)
+    w.fault.noRetire = false
+    expect((await w.read(handle)).status).toBe("ok") // nothing was latched or retired
+  })
+
+  /** The answer without the handle it names: every world issues its own. */
+  const said = (answer: unknown) => JSON.stringify(answer).replace(/"handle":"[0-9a-f]{64}"/g, '"handle":"H"')
+  /** The baseline answer with no writer, and how many statements (read points) each owned read of it runs. */
+  async function baseline() {
+    const w = fresh(), handle = w.handleOf(FAMILY.root)
+    w.fault.trace.length = 0
+    const answer = said(await w.read(handle))
+    return { answer, reads: readPoints(w.fault.trace) }
+  }
+  /** One answer per read point: a second writer commits 3 more skill loads of the root immediately before that statement of that owned read. "B" is the answer that includes them, "A" the one that does not. */
+  async function sweep(A: string, read: number, points: number[]) {
+    const kinds: string[] = []
+    for (const point of points) {
+      const w = fresh(), handle = w.handleOf(FAMILY.root)
+      const armed = atReadPoint(w.fault, read, point, () => w.load(FAMILY.root, 3, { by: w.writer }))
+      const answer = said(await w.read(handle))
+      expect(armed.fired(), `read ${read} point ${point} is reached`).toBe(true)
+      expect((w.db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n, "the write is committed whatever the answer saw").toBeGreaterThan(3)
+      kinds.push(answer === A ? "A" : "B")
+    }
+    return kinds.join("")
+  }
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+  test("a writer committing at every statement of every owned read BEFORE the final one: that write is in the final read's snapshot, so the answer is always the one that includes it", async () => {
+    const { answer, reads } = await baseline()
+    expect(reads.length, "the walk's reads and the final read").toBeGreaterThanOrEqual(2)
+    for (let read = 1; read < reads.length; read++) expect(await sweep(answer, read, range(1, reads[read - 1]!)), `owned read ${read} of ${reads.length}`).toMatch(/^B+$/)
+  })
+
+  test("a writer committing at the first half of the statements of the FINAL read: the snapshot is fixed by the first read, so the figures are those of one snapshot, B..B A..A, and the control point is outcome-changing", async () => {
+    const { answer, reads } = await baseline()
+    const last = reads.length, total = reads[last - 1]!
+    expect(total).toBeGreaterThan(4)
+    const kinds = await sweep(answer, last, range(1, Math.ceil(total / 2)))
+    expect(kinds).toMatch(/^B*A*$/)
+    expect(kinds[0], "before the first read the write is in the snapshot: the control").toBe("B")
+    expect(kinds.at(-1), "after the snapshot is fixed it is not").toBe("A")
+  })
+
+  test("a writer committing at the second half of the statements of the FINAL read: never in the answer", async () => {
+    const { answer, reads } = await baseline()
+    const last = reads.length, total = reads[last - 1]!
+    expect(await sweep(answer, last, range(Math.ceil(total / 2) + 1, total))).toMatch(/^A+$/)
   })
 })
