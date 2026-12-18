@@ -1,46 +1,53 @@
-// ARS-023 r3 (cfe81ad1) Part B, "D" proof, SYNTHETIC SQLite FIXTURE LEVEL ONLY: the schema guard R1-R3 and the fixed lookup statement R4 run as
-// written in the spec against throwaway in-memory databases built from scratch on the pinned engine. Companion: tests/helpers/ars023-recipient-lookup-fixture.ts.
+// ARS-023 r6 (915d301) Part B, "D" proof, SYNTHETIC SQLite FIXTURE LEVEL ONLY: the schema guard R1-R3 and the fixed lookup statement R4 run as written in
+// the spec against throwaway in-memory databases built from scratch on the pinned engine. Companions: tests/helpers/ars023-recipient-lookup-fixture.ts and
+// the generated host SQL text in tests/helpers/ars023-host-ddl.ts. This revises the third-revision fixture a74473d as the spec's "Fixture handoff" asks.
 //
-// EVIDENCE CLASS: "fixture" (ADR-011 fixture rules). Evidence only on Bun 1.4.4 with sqlite_version() 3.53.4 on Linux; on any other engine the suites
-// are skipped, or with LOOM_ARS023_D_REHEARSAL=1 run as a REHEARSAL whose titles say "NOT EVIDENCE". No production capability, reader, wiring or native
-// database access exists here, and nothing in this file stands in for a production, generation, placement or lifecycle guarantee.
+// EVIDENCE CLASS: "fixture" (ADR-011 fixture rules). Evidence only on Bun 1.4.4 with sqlite_version() 3.53.4 on Linux; on any other engine the suites are
+// skipped, or with LOOM_ARS023_D_REHEARSAL=1 run as a REHEARSAL whose titles say "NOT EVIDENCE". The evidence layout is the host's rowid table, run once per
+// published profile (2.5.1 and 2.6.1; their session_part DDL is byte-identical). WITHOUT ROWID runs are rehearsals and never evidence. No production
+// capability, reader, wiring or native database access exists here, and nothing in this file stands in for a production, generation, placement or
+// lifecycle guarantee.
 //
-// COVERED (spec case): R1-R3 exact output and drift (D11 schema half); R4 column set, ordinal used internally and never returned (B4); uniqueness (D5);
-// exact key and child filtering (D8 relation matrix, D3 status, D6 shape); hostile and malformed metadata as inert data (D6/D7 data half);
-// prompt/result canary exclusion (D7 raw-result half); query plans on concentrated messages (D17, S-D(c) shape; plan only, no performance claim);
-// R1-R4 under the reader's pragma posture (D11 `trusted_schema = 0`, query-only); a seeded differential run against an independent JS oracle.
+// WHAT CHANGED SINCE a74473d (the handoff's nine items):
+//   1 R1-R4 are B3/B4 of r6 byte for byte (checked against the spec text by a script outside the repository).
+//   2 DEF-1 is a pass: a malformed, BLOB or JSONB part leaves only its own call unbound; uniqueness counts every part first ("bad duplicate" cases).
+//   3 AMB-5 is a pass: R4 accepts strict RFC-8259 text only; JSON5 and over-deep text give NULL.
+//   4 AMB-4: R1-R3 are ordered (R3: fork_session_id, parent_id). Raw R4 returns an over-long or NUL-bearing child ID unchanged; the per-call rejection is
+//     asserted against a reader DOUBLE of B4's acceptance rule (the double restates the rule; the production owner must implement it).
+//   5 AMB-3 stays a characterization (raw part_rows 1 versus 0); D9's wire equivalence stays an integration case.
+//   6 AMB-1/AMB-2: verbatim rowid DDL; D17's plan lines are asserted before and after ANALYZE; "r uses the primary key" is retired.
+//   7 The differential oracle parses strictly (JSON.parse on text only; BLOB, JSON5 and depth over 1000 give NULL); duplicate member names are outside it.
+//   8 Mutations that must be killed are run by a script outside the repository (typeof guard, flag 6, json_* hoisted out of the innermost CASE, g filtered
+//     by json_valid, R3 without ORDER BY), in addition to the earlier fifteen.
+//   9 The todo cases stay deferred; D12's "DEF-1 decides" note is settled (part content is never a source failure).
 //
-// CONTRACT DEFECTS FOUND (pinned below as characterizations, titled "DEFECT" or "AMBIGUITY"; they are findings for the architect, not passes):
-//   DEF-1  A malformed or BLOB `data` in the one part that carries a requested key makes R4 throw "malformed JSON" for the WHOLE 50-key batch
-//          (-> `dispatch-error`, a source failure), not "that call unbound" (B8). A poison part also persists across answers.
-//   AMB-1  D17 says `r` "uses the primary key" and `g` "uses session_part_session_message_idx". Measured: a rowid table plans `r` on the secondary
-//          index, and a WITHOUT ROWID table after ANALYZE plans `g` on the primary key (message_id=?). The host layout is not stated (H1).
-//   AMB-2  B4 "Cost" says call_id filtering "reads only the leading columns": call_id is not in the index, so every part row of each distinct message
-//          costs a table-row fetch (consistent with the per-message scan, not with an index-only range scan).
-//   AMB-3  D9 "bytes identical to a missing part" cannot hold for raw R4 rows (ineligible child: part_rows 1; missing part: part_rows 0), only at the wire.
-//   AMB-4  R3 has no ORDER BY, so "exactly" can only mean a set; B1.4 forbids NUL in keys but B4's recipient acceptance does not mention NUL.
-//   AMB-5  SQLite's JSON reader is JSON5-tolerant (single quotes, unquoted keys, comments, trailing commas), so R4 binds text that JSON.parse rejects.
-//          Inert while the host writes JSON.stringify output; it matters only if "persisted part" is meant to be strict JSON.
-// CHECKED AND CLEARED: declared-type case. R1 says "exactly TEXT/INTEGER"; the pinned engine canonicalises the case of standard type names, so a
-// lower-case (drizzle-style) host DDL still passes R1/R3 (custom names such as `json` stay verbatim and are refused).
-//
-// NOT COVERED (deferred integration cases; see the todo list at the bottom): everything that needs ADR-014 marks, recipientLifetime, sealed handles,
-// ADR-013 E(X), the production reader/prepare site/latches, revalidation, wire shapes, the verbatim host DDL per profile, stock proof S1-S6 and S-D.
+// NOT COVERED (deferred integration cases; see the todo list at the bottom): ADR-014 marks, recipientLifetime, sealed handles, ADR-013 E(X), the production
+// reader/prepare site/latches, revalidation, wire shapes, the full 75-migration host schema, stock proof S1-S6 and S-D.
+import { createHash } from "node:crypto"
 import { afterEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import {
-  accessLines, BATCH_SIZE, buildLookupSql, createFixture, enterReaderMode, evaluateGate, FAMILY, guardVerdict, key, LAYOUTS, lookup, LOOKUP_SQL, PART_COLUMNS,
-  PIN, planOf, prng, R1_EXPECTED, R2_EXPECTED, R3_EXPECTED, readSchemaGuard, referenceLookup, REPORT_ENV, SCHEMA_GUARD_SQL, seedFamily, seedPart, seedSession,
-  SESSION_COLUMNS, snapshot, subagentData, type DdlOptions, type Key, type Layout, type LookupRow,
+  SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_INDEXED_TYPES, SEARCH_SOURCE_VIEW, SESSION_PART_SEARCH_TRIGGERS, SESSION_PART_STATEMENTS,
+} from "./helpers/ars023-host-ddl.js"
+import {
+  acceptLookup, accessLines, asWithoutRowid, BATCH_SIZE, buildLookupSql, createFixture, edit, enterReaderMode, evaluateGate, FAMILY, guardVerdict, Jsonb, key,
+  LOOKUP_SQL, lookup, planOf, PROFILES, prng, R1_EXPECTED, R2_EXPECTED, R3_EXPECTED, readSchemaGuard, referenceLookup, REPORT_ENV, SCHEMA_GUARD_SQL, seedFamily, seedPart,
+  seedSession, SESSION_V2_COLUMNS, snapshot, subagentData, totalChanges, verbatimPartStatements, type DdlOptions, type Key, type Layout, type LookupRow, type ProfileId,
 } from "./helpers/ars023-recipient-lookup-fixture.js"
 
 const gate = evaluateGate()
-const TAG = gate.mode === "evidence" ? "" : gate.mode === "rehearsal" ? " [REHEARSAL, NOT EVIDENCE]" : " [NOT RUN: evidence gate failed]"
 const suite = gate.mode === "off" ? describe.skip : describe
 const report = (line: string) => { if (process.env[REPORT_ENV] === "1") console.info(`[ARS023-D] ${line}`) }
 
+type Variant = Readonly<{ name: string; profile: ProfileId; layout: Layout; evidence: boolean }>
+const VARIANTS: readonly Variant[] = [
+  ...PROFILES.map((profile): Variant => ({ name: `profile ${profile}, verbatim rowid DDL`, profile, layout: "rowid", evidence: true })),
+  { name: "REHEARSAL, NOT EVIDENCE: WITHOUT ROWID", profile: "2.5.1", layout: "without-rowid", evidence: false },
+]
+const tagOf = (variant: Variant) => (variant.evidence ? (gate.mode === "evidence" ? "" : gate.mode === "rehearsal" ? " [REHEARSAL, NOT EVIDENCE]" : " [NOT RUN: evidence gate failed]") : gate.mode === "off" ? " [NOT RUN: evidence gate failed]" : "")
+
 const open: Database[] = []
-const fixture = (options: DdlOptions = {}) => { const db = createFixture(options); open.push(db); return db }
+const track = (db: Database) => { open.push(db); return db }
 afterEach(() => { for (let db = open.pop(); db; db = open.pop()) db.close() })
 
 const X = FAMILY.x
@@ -48,9 +55,16 @@ const C1 = FAMILY.child1
 const C2 = FAMILY.child2
 const CONTROL = key("m_ctl", "call_ctl")
 const bound = (recipient: string, i = 0): LookupRow => ({ i, part_rows: 1, recipient })
+const unbound = (i: number, partRows = 1): LookupRow => ({ i, part_rows: partRows, recipient: null })
+const nest = (n: number) => "[".repeat(n) + "]".repeat(n)
 
-/** A valid control part in the same database: every negative case below must run beside a positive that binds, so it cannot pass for an unrelated reason. */
+/** A valid control part in the same database: every negative case must run beside a positive that binds, so it cannot pass for an unrelated reason. */
 function seedControl(db: Database) { seedPart(db, { message: "m_ctl", session: X, ordinal: 0, call: "call_ctl", data: subagentData("call_ctl", C1) }) }
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
+/** Tamper tripwire for the embedded host SQL text; regenerate ars023-host-ddl.ts and these two values together, after re-checking the staged packages. */
+const PART_SQL_SHA256 = "a4f86bb91ba875dc170e4836405da626185c899d80b6e2a0fed9ffbb2a8f95d8"
+const SEARCH_SQL_SHA256 = "c61c85c05fc106ae2dab0275c88748e135fad5f72c483c2a740e44af805e48b0"
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Always run: the gate and facts about the transcribed text that need no engine.
@@ -58,7 +72,7 @@ function seedControl(db: Database) { seedPart(db, { message: "m_ctl", session: X
 describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
   test(`engine gate: ${gate.mode} (Bun ${gate.bun}, SQLite ${gate.sqlite}); ${gate.why}`, () => {
     expect(["evidence", "rehearsal", "off"]).toContain(gate.mode)
-    if (gate.mode === "evidence") { expect(gate.bun).toBe(PIN.bun); expect(gate.sqlite).toBe(PIN.sqlite) }
+    if (gate.mode === "evidence") { expect(gate.bun).toBe("1.4.4"); expect(gate.sqlite).toBe("3.53.4") }
   })
 
   test("R4 is one statement with 1 + 3 x 50 numbered parameters, ?1..?151", () => {
@@ -70,55 +84,101 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     expect(buildLookupSql(BATCH_SIZE)).toBe(LOOKUP_SQL)
   })
 
-  test("D18 (text only): R4 reads exactly the four JSON paths and no slug, time, content, error or output field, and no json_each", () => {
+  test("D18 (text only): R4 reads exactly B4's column list and four JSON paths, and every json_type/json_extract sits inside the innermost CASE", () => {
     const paths = new Set([...LOOKUP_SQL.matchAll(/'(\$\.[^']+)'/g)].map(m => m[1]))
     expect([...paths].sort()).toEqual(["$.id", "$.name", "$.state.metadata.sessionID", "$.state.status"])
     for (const forbidden of ["json_each", "json_tree", "slug", "time_created", "time_updated", "native", "content", "output", "input", "error"]) expect(LOOKUP_SQL.toLowerCase()).not.toContain(forbidden)
-    expect([...LOOKUP_SQL.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/g)].map(m => m[1]).sort()).toEqual(["g", "k", "k", "k", "r", "session_part", "session_part", "session_v2"])
-    // The ordinal is selected inside `g` and consumed by the point lookup in `r`; it is not in the final select list.
-    expect(LOOKUP_SQL).toContain("min(p.ordinal) AS ord")
+    expect([...LOOKUP_SQL.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/g)].map(m => m[1]).sort()).toEqual(["g", "k", "k", "k", "session_part", "session_part", "session_v2", "u"])
+    const columns = (alias: string) => [...new Set([...LOOKUP_SQL.matchAll(new RegExp(`\\b${alias}\\.(\\w+)`, "g"))].map(m => m[1]!))].sort()
+    expect(columns("p")).toEqual(["call_id", "message_id", "ordinal", "session_id"])
+    expect(columns("q")).toEqual(["data", "message_id", "ordinal", "session_id", "type"])
+    expect(columns("s")).toEqual(["fork_session_id", "id", "parent_id"])
+    // The only whole-value functions on `data` are typeof and json_valid(..., 1); `g` never touches `data`.
+    const uses = [...LOOKUP_SQL.matchAll(/(\w+)\(q\.data/g)].map(m => m[1])
+    expect([...new Set(uses)].sort()).toEqual(["json_extract", "json_type", "json_valid", "typeof"])
+    expect([...LOOKUP_SQL.matchAll(/json_valid\(q\.data[^)]*\)/g)].map(m => m[0])).toEqual(["json_valid(q.data, 1)"])
+    const innermost = LOOKUP_SQL.indexOf("CASE WHEN json_valid(q.data, 1) = 1 THEN")
+    const firstPath = Math.min(LOOKUP_SQL.indexOf("json_type(q.data"), LOOKUP_SQL.indexOf("json_extract(q.data"))
+    expect(innermost).toBeGreaterThan(LOOKUP_SQL.indexOf("CASE WHEN typeof(q.data) = 'text' THEN"))
+    expect(firstPath).toBeGreaterThan(innermost)
+    const g = LOOKUP_SQL.slice(LOOKUP_SQL.indexOf("g AS ("), LOOKUP_SQL.indexOf("u AS ("))
+    expect(g).not.toMatch(/json|data/)
+    // The ordinal is selected inside `g` and consumed by the full-key probe in `u`; it is not in the final select list.
+    expect(g).toContain("min(p.ordinal) AS ord")
     expect(LOOKUP_SQL).toContain("q.ordinal = g.ord")
-    expect(LOOKUP_SQL.slice(LOOKUP_SQL.lastIndexOf("SELECT r.i"))).toBe("SELECT r.i AS i, r.part_rows AS part_rows, r.recipient AS recipient\nFROM r\nORDER BY r.i")
+    expect(LOOKUP_SQL.slice(LOOKUP_SQL.lastIndexOf("SELECT u.i"))).toBe("SELECT u.i AS i, u.part_rows AS part_rows,\n  (SELECT s.id FROM session_v2 AS s\n   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient\nFROM u\nORDER BY u.i")
   })
 
-  test("the guards are exactly three pragma reads that name no part row or JSON path", () => {
-    for (const sql of Object.values(SCHEMA_GUARD_SQL)) { expect(sql).toMatch(/FROM pragma_(table|index)_info\(/); expect(sql).not.toContain("json") }
+  test("R1-R3 are three ordered pragma reads that name no part row or JSON path", () => {
+    for (const sql of Object.values(SCHEMA_GUARD_SQL)) { expect(sql).toMatch(/FROM pragma_(table|index)_info\(/); expect(sql).toMatch(/ORDER BY (cid|seqno|name)$/); expect(sql).not.toContain("json") }
+  })
+
+  test("the embedded host SQL is the verbatim text: both profiles share one session_part migration, lower-case host types, a rowid table, call_id in no index", () => {
+    expect(verbatimPartStatements("2.5.1")).toEqual(verbatimPartStatements("2.6.1"))
+    const [table, index] = SESSION_PART_STATEMENTS
+    expect(table).toContain("`message_id` text NOT NULL")
+    expect(table).toContain("`data` text NOT NULL")
+    expect(table).toContain("`call_id` text,")
+    expect(table).toContain("PRIMARY KEY(`message_id`, `ordinal`)")
+    expect(table).not.toContain("WITHOUT ROWID")
+    expect(index).toBe("CREATE INDEX `session_part_session_message_idx` ON `session_part` (`session_id`,`message_id`,`ordinal`);")
+    expect(sha256(SESSION_PART_STATEMENTS.join("\u0000"))).toBe(PART_SQL_SHA256)
+    expect(sha256([SEARCH_INDEXED_TYPES, SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_SOURCE_VIEW, ...Object.entries(SESSION_PART_SEARCH_TRIGGERS).flat()].join("\u0000"))).toBe(SEARCH_SQL_SHA256)
+    expect(Object.keys(SESSION_PART_SEARCH_TRIGGERS)).toEqual(["session_search_part_insert", "session_search_part_update", "session_search_part_delete"])
+  })
+
+  test("B4 acceptance double: its batch-level and per-call rules, on injected rows (no engine)", () => {
+    const ok = (over: Record<string, unknown> = {}) => ({ i: 0, part_rows: 1, recipient: "ses_a", ...over })
+    expect(acceptLookup([ok()], [0])).toEqual({ kind: "ok", rows: [{ i: 0, part_rows: 1, recipient: "ses_a" }], unbound: [] })
+    for (const [name, rows, indices] of [
+      ["a missing i", [{ part_rows: 1, recipient: null }], [0]], ["a non-integer part_rows", [ok({ part_rows: 1.5 })], [0]], ["a negative part_rows", [ok({ part_rows: -1, recipient: null })], [0]],
+      ["a numeric recipient", [ok({ recipient: 7 })], [0]], ["a recipient with part_rows 2", [ok({ part_rows: 2 })], [0]], ["a recipient with part_rows 0", [ok({ part_rows: 0 })], [0]],
+      ["a repeated i", [ok(), ok()], [0, 1]], ["rows out of order", [ok({ i: 1 }), ok({ i: 0 })], [0, 1]], ["a missing row", [ok()], [0, 1]], ["an extra row", [ok(), ok({ i: 1 })], [0]],
+    ] as [string, Record<string, unknown>[], number[]][]) expect([name, acceptLookup(rows, indices).kind]).toEqual([name, "dispatch-result"])
+    const units = (n: number) => "x".repeat(n)
+    expect(acceptLookup([ok({ recipient: units(200) }), ok({ i: 1, recipient: units(201) }), ok({ i: 2, recipient: "" }), ok({ i: 3, recipient: "a\u0000b" }), ok({ i: 4, recipient: "x" })], [0, 1, 2, 3, 4])).toEqual({
+      kind: "ok", rows: [{ i: 0, part_rows: 1, recipient: units(200) }, { i: 1, part_rows: 1, recipient: null }, { i: 2, part_rows: 1, recipient: null }, { i: 3, part_rows: 1, recipient: null }, { i: 4, part_rows: 1, recipient: "x" }], unbound: [1, 2, 3],
+    })
   })
 })
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Per-layout suites: the host's table layout is not stated by H1, so every semantic case runs on both.
+// Per-variant suites: both published profiles on the verbatim rowid DDL, plus the WITHOUT ROWID rehearsal.
 
-for (const layout of LAYOUTS) {
-  suite(`ARS-023 D fixture [${layout}]${TAG}`, () => {
-    const make = (extra: DdlOptions = {}) => fixture({ layout, ...extra })
+for (const variant of VARIANTS) {
+  const make = (extra: DdlOptions = {}) => track(createFixture({ profile: variant.profile, layout: variant.layout, ...extra }))
+  const [partTable, partIndex] = verbatimPartStatements(variant.profile)
+  const withParts = (table: string, index: string | null = partIndex) => ({ partStatements: index === null ? [table] : [table, index] })
 
+  suite(`ARS-023 D fixture [${variant.name}]${tagOf(variant)}`, () => {
     // -------------------------------------------------------------------------------------------------------------------------
     describe("R1-R3 schema guard (D11, schema half)", () => {
-      test("the reconstructed H1/H2 schema returns exactly the spec's rows", () => {
+      test("the verbatim host DDL (lower-case text/integer) returns exactly the spec's rows in the spec's order", () => {
         const db = make()
-        expect(readSchemaGuard(db)).toEqual({ r1: [...R1_EXPECTED], r2: [...R2_EXPECTED], r3: expect.arrayContaining([...R3_EXPECTED]) })
+        expect(readSchemaGuard(db)).toEqual({ r1: [...R1_EXPECTED], r2: [...R2_EXPECTED], r3: [...R3_EXPECTED] })
         expect(guardVerdict(db)).toEqual({ r1: true, r2: true, r3: true })
+        expect(db.query("SELECT sql FROM sqlite_master WHERE name = 'session_part'").get()).toEqual({ sql: expect.stringContaining("`data` text NOT NULL") }) // lower-case is what the host declares
       })
 
-      const swapped = [...PART_COLUMNS]; [swapped[3], swapped[4]] = [swapped[4]!, swapped[3]!]
-      // Each drift differs from the positive in ONE property; the verdict says which guard notices it and that the other two still pass.
+      const swapped = edit(partTable, "          `type` text NOT NULL,\n          `call_id` text,\n", "          `call_id` text,\n          `type` text NOT NULL,\n")
+      // Each drift differs from the verbatim positive in ONE property; the verdict says which guard notices it and that the other two still pass.
       const drifts: [string, DdlOptions, { r1: boolean; r2: boolean; r3: boolean }][] = [
-        ["data declared BLOB", { partColumns: PART_COLUMNS.map(c => c.replace("data TEXT", "data BLOB")) }, { r1: false, r2: true, r3: true }],
-        ["ordinal declared TEXT", { partColumns: PART_COLUMNS.map(c => c.replace("ordinal INTEGER", "ordinal TEXT")) }, { r1: false, r2: true, r3: true }],
-        ["call_id column missing", { partColumns: PART_COLUMNS.filter(c => !c.startsWith("call_id")) }, { r1: false, r2: true, r3: true }],
-        ["an extra column", { partColumns: [...PART_COLUMNS, "extra TEXT"] }, { r1: false, r2: true, r3: true }],
-        ["type and call_id swapped (column order)", { partColumns: swapped }, { r1: false, r2: true, r3: true }],
-        ["primary key is message_id only (ordinal not in the key)", { primaryKey: "message_id" }, { r1: false, r2: true, r3: true }],
-        ["primary key order is (ordinal, message_id)", { primaryKey: "ordinal, message_id" }, { r1: false, r2: true, r3: true }],
-        ["index missing", { partIndex: null }, { r1: true, r2: false, r3: true }],
-        ["index columns reordered", { partIndex: "CREATE INDEX session_part_session_message_idx ON session_part (message_id, session_id, ordinal)" }, { r1: true, r2: false, r3: true }],
-        ["index has a fourth column", { partIndex: "CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal, call_id)" }, { r1: true, r2: false, r3: true }],
-        ["index has two columns", { partIndex: "CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id)" }, { r1: true, r2: false, r3: true }],
-        ["index has another name", { partIndex: "CREATE INDEX session_part_other_idx ON session_part (session_id, message_id, ordinal)" }, { r1: true, r2: false, r3: true }],
-        ["session_v2.parent_id declared INTEGER", { sessionColumns: SESSION_COLUMNS.map(c => c.replace("parent_id TEXT", "parent_id INTEGER")) }, { r1: true, r2: true, r3: false }],
-        ["session_v2.fork_session_id missing", { sessionColumns: SESSION_COLUMNS.filter(c => !c.startsWith("fork_session_id")) }, { r1: true, r2: true, r3: false }],
-        ["session_v2 has neither parent_id nor fork_session_id", { sessionColumns: SESSION_COLUMNS.filter(c => !c.startsWith("parent_id") && !c.startsWith("fork_session_id")) }, { r1: true, r2: true, r3: false }],
+        ["data declared blob", withParts(edit(partTable, "`data` text NOT NULL", "`data` blob NOT NULL")), { r1: false, r2: true, r3: true }],
+        ["data declared with a custom type name (json is not canonicalised)", withParts(edit(partTable, "`data` text NOT NULL", "`data` json NOT NULL")), { r1: false, r2: true, r3: true }],
+        ["ordinal declared text", withParts(edit(partTable, "`ordinal` integer NOT NULL", "`ordinal` text NOT NULL")), { r1: false, r2: true, r3: true }],
+        ["call_id column missing", withParts(edit(partTable, "          `call_id` text,\n", "")), { r1: false, r2: true, r3: true }],
+        ["an extra column", withParts(edit(partTable, "          `data` text NOT NULL,\n", "          `data` text NOT NULL,\n          `extra` text,\n")), { r1: false, r2: true, r3: true }],
+        ["type and call_id swapped (column order)", withParts(swapped), { r1: false, r2: true, r3: true }],
+        ["primary key is message_id only (ordinal not in the key)", withParts(edit(partTable, "PRIMARY KEY(`message_id`, `ordinal`)", "PRIMARY KEY(`message_id`)")), { r1: false, r2: true, r3: true }],
+        ["primary key order is (ordinal, message_id)", withParts(edit(partTable, "PRIMARY KEY(`message_id`, `ordinal`)", "PRIMARY KEY(`ordinal`, `message_id`)")), { r1: false, r2: true, r3: true }],
+        ["index missing", withParts(partTable, null), { r1: true, r2: false, r3: true }],
+        ["index columns reordered", withParts(partTable, edit(partIndex, "(`session_id`,`message_id`,`ordinal`)", "(`message_id`,`session_id`,`ordinal`)")), { r1: true, r2: false, r3: true }],
+        ["index has a fourth column", withParts(partTable, edit(partIndex, "`ordinal`)", "`ordinal`,`call_id`)")), { r1: true, r2: false, r3: true }],
+        ["index has two columns", withParts(partTable, edit(partIndex, ",`ordinal`)", ")")), { r1: true, r2: false, r3: true }],
+        ["index has another name", withParts(partTable, edit(partIndex, "`session_part_session_message_idx`", "`session_part_other_idx`")), { r1: true, r2: false, r3: true }],
+        ["session_v2.parent_id declared integer", { sessionColumns: SESSION_V2_COLUMNS.map(c => c.replace("`parent_id` text", "`parent_id` integer")) }, { r1: true, r2: true, r3: false }],
+        ["session_v2.fork_session_id missing", { sessionColumns: SESSION_V2_COLUMNS.filter(c => !c.startsWith("`fork_session_id`")) }, { r1: true, r2: true, r3: false }],
+        ["session_v2 has neither parent_id nor fork_session_id", { sessionColumns: SESSION_V2_COLUMNS.filter(c => !c.startsWith("`parent_id`") && !c.startsWith("`fork_session_id`")) }, { r1: true, r2: true, r3: false }],
       ]
       for (const [name, options, expected] of drifts) {
         test(`drift: ${name} -> ${JSON.stringify(expected)}`, () => {
@@ -127,25 +187,19 @@ for (const layout of LAYOUTS) {
         })
       }
 
-      test("CHECKED, not a defect: the engine canonicalises the case of declared TEXT/INTEGER, so lower-case (drizzle-style) DDL still passes R1 and R3 exactly; custom type names stay verbatim", () => {
-        const lower = (c: string) => c.replace(" TEXT", " text").replace(" INTEGER", " integer")
-        const db = make({ partColumns: PART_COLUMNS.map(lower), sessionColumns: SESSION_COLUMNS.map(lower) })
+      test("CHECKED, not a defect: the engine canonicalises the case of declared text/integer, so the host's lower-case DDL passes R1 and R3 exactly", () => {
+        const db = make()
         expect(readSchemaGuard(db).r1.map(r => r.type)).toEqual(R1_EXPECTED.map(r => r.type))
-        expect(guardVerdict(db)).toEqual({ r1: true, r2: true, r3: true })
-        seedFamily(db); seedControl(db)
-        expect(lookup(db, X, [CONTROL])).toEqual([bound(C1)])
-        const custom = make({ partColumns: PART_COLUMNS.map(c => c.replace("data TEXT", "data json")) })
-        expect(readSchemaGuard(custom).r1.at(-1)!.type).toBe("json")
-        expect(guardVerdict(custom).r1).toBe(false)
+        expect(readSchemaGuard(db).r3.map(r => r.type)).toEqual(["TEXT", "TEXT"])
       })
 
-      test("AMBIGUITY AMB-4: R3 returns its two rows in table order, so only a set comparison is meaningful", () => {
-        const reordered = [...SESSION_COLUMNS.filter(c => !c.startsWith("parent_id") && !c.startsWith("fork_session_id")), "fork_session_id TEXT", "parent_id TEXT"]
-        const names = (db: Database) => readSchemaGuard(db).r3.map(r => r.name)
-        expect(names(make())).toEqual(["parent_id", "fork_session_id"])
+      test("AMB-4 resolved: R3's rows arrive as fork_session_id then parent_id whatever the table's column order; R1 follows cid order", () => {
+        const reordered = [...SESSION_V2_COLUMNS.filter(c => !c.startsWith("`parent_id`") && !c.startsWith("`fork_session_id`")), "`parent_id` text", "`fork_session_id` text"]
         const db = make({ sessionColumns: reordered })
-        expect(names(db)).toEqual(["fork_session_id", "parent_id"])
+        expect(readSchemaGuard(db).r3.map(r => r.name)).toEqual(["fork_session_id", "parent_id"])
         expect(guardVerdict(db)).toEqual({ r1: true, r2: true, r3: true })
+        // The same rows without ORDER BY come back in table order: the ORDER BY is what the guard relies on.
+        expect((db.query("SELECT name FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id')").all() as { name: string }[]).map(r => r.name)).toEqual(["parent_id", "fork_session_id"])
       })
     })
 
@@ -170,10 +224,10 @@ for (const layout of LAYOUTS) {
       test("ordinal selects the one part: keys at ordinals 0, 7 and 9 of one message resolve to their own parts, beside decoys at other ordinals", () => {
         const db = make(); seedFamily(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: null, type: "text", data: { type: "text", text: "hello" } })
-        seedPart(db, { message: "m1", session: X, ordinal: 3, call: "decoy", data: subagentData("decoy", FAMILY.child2) })
+        seedPart(db, { message: "m1", session: X, ordinal: 3, call: "decoy", data: subagentData("decoy", C2) })
         seedPart(db, { message: "m1", session: X, ordinal: 7, call: "callB", data: subagentData("callB", C2) })
         seedPart(db, { message: "m1", session: X, ordinal: 9, call: "callC", data: subagentData("callC", C1) })
-        expect(lookup(db, X, [key("m1", "callC"), key("m1", "callB"), key("m1", "nope")])).toEqual([bound(C1, 0), bound(C2, 1), { i: 2, part_rows: 0, recipient: null }])
+        expect(lookup(db, X, [key("m1", "callC"), key("m1", "callB"), key("m1", "nope")])).toEqual([bound(C1, 0), bound(C2, 1), unbound(2, 0)])
       })
 
       test("the same call id at the same ordinal in two messages resolves per message", () => {
@@ -185,19 +239,37 @@ for (const layout of LAYOUTS) {
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("uniqueness (D5)", () => {
+    describe("uniqueness before validity (D5)", () => {
       test("two part rows of X with the same message and call id give part_rows 2 and no recipient, even when both are valid", () => {
         const db = make(); seedFamily(db); seedControl(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
         seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_k", data: subagentData("call_k", C1) })
-        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])).toEqual([bound(C1, 0), { i: 1, part_rows: 2, recipient: null }])
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])).toEqual([bound(C1, 0), unbound(1, 2)])
       })
 
-      test("uniqueness counts rows, not validity: a valid part beside an invalid one with the same key is still not unique", () => {
+      test("bad duplicate: one valid and one malformed part with the same key give part_rows 2 and NULL, never the valid one's recipient", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
+        seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_k", data: "{oops" })
+        seedPart(db, { message: "m2", session: X, ordinal: 0, call: "call_b", data: new Uint8Array([1, 2, 3]) }) // BLOB twin
+        seedPart(db, { message: "m2", session: X, ordinal: 1, call: "call_b", data: subagentData("call_b", C2) })
+        seedPart(db, { message: "m3", session: X, ordinal: 0, call: "call_j", data: `{id:'call_j',name:'subagent',state:{status:'completed',metadata:{sessionID:'${C1}'}}}` }) // JSON5 twin
+        seedPart(db, { message: "m3", session: X, ordinal: 1, call: "call_j", data: subagentData("call_j", C1) })
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k"), key("m2", "call_b"), key("m3", "call_j")])).toEqual([bound(C1, 0), unbound(1, 2), unbound(2, 2), unbound(3, 2)])
+      })
+
+      test("two malformed parts with one key give part_rows 2 and NULL with no error, in a batch whose control still binds", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_k", data: "{oops" })
+        seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_k", data: "[1,2" })
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])).toEqual([bound(C1, 0), unbound(1, 2)])
+      })
+
+      test("uniqueness counts rows of any type: a valid part beside a text part with the same key is still not unique", () => {
         const db = make(); seedFamily(db); seedControl(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
         seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_k", type: "text", data: { type: "text" } })
-        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])[1]).toEqual({ i: 1, part_rows: 2, recipient: null })
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])[1]).toEqual(unbound(1, 2))
       })
 
       test("rows of other Sessions with the same message and call id are not counted for X (fork copy, H11), and X's own row is still unique", () => {
@@ -205,19 +277,17 @@ for (const layout of LAYOUTS) {
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
         seedPart(db, { message: "m1", session: FAMILY.sibling, ordinal: 1, call: "call_k", data: subagentData("call_k", C1) })
         seedPart(db, { message: "m_copy", session: FAMILY.fork, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
-        expect(lookup(db, X, [CONTROL, key("m1", "call_k"), key("m_copy", "call_k")])).toEqual([bound(C1, 0), bound(C1, 1), { i: 2, part_rows: 0, recipient: null }])
-        // The other Session's own lookup sees only its own row; its parent relation to the named child is what refuses it.
-        expect(lookup(db, FAMILY.sibling, [key("m1", "call_k")])).toEqual([{ i: 0, part_rows: 1, recipient: null }])
-        expect(lookup(db, FAMILY.fork, [key("m_copy", "call_k")])).toEqual([{ i: 0, part_rows: 1, recipient: null }])
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k"), key("m_copy", "call_k")])).toEqual([bound(C1, 0), bound(C1, 1), unbound(2, 0)])
+        // The other Session's own lookup sees only its own row; its relation to the named child is what refuses it.
+        expect(lookup(db, FAMILY.sibling, [key("m1", "call_k")])).toEqual([unbound(0)])
+        expect(lookup(db, FAMILY.fork, [key("m_copy", "call_k")])).toEqual([unbound(0)])
       })
 
       test("keys are matched as (message, call) pairs: a pair that exists only as a cross product of the batch's messages and calls finds nothing", () => {
         const db = make(); seedFamily(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_a", data: subagentData("call_a", C1) })
         seedPart(db, { message: "m2", session: X, ordinal: 0, call: "call_b", data: subagentData("call_b", C2) })
-        // (m1, call_b) and (m2, call_a) do not exist although both messages and both calls are in the batch.
-        expect(lookup(db, X, [key("m1", "call_a"), key("m2", "call_b"), key("m1", "call_b"), key("m2", "call_a")])).toEqual([
-          bound(C1, 0), bound(C2, 1), { i: 2, part_rows: 0, recipient: null }, { i: 3, part_rows: 0, recipient: null }])
+        expect(lookup(db, X, [key("m1", "call_a"), key("m2", "call_b"), key("m1", "call_b"), key("m2", "call_a")])).toEqual([bound(C1, 0), bound(C2, 1), unbound(2, 0), unbound(3, 0)])
       })
 
       test("one message with many keys, and one call id in many messages, stay separate; repeated keys in a batch each answer under their own i", () => {
@@ -228,15 +298,15 @@ for (const layout of LAYOUTS) {
         expect(lookup(db, X, keys)).toEqual([bound(C1, 0), bound(C2, 1), bound(C2, 2), bound(C1, 3), bound(C1, 4)])
       })
 
-      test("AMBIGUITY AMB-3: an ineligible child and a missing part differ in raw part_rows (1 versus 0); only the wire can make them indistinguishable (D9)", () => {
+      test("AMB-3 stays a characterization: an ineligible child and a missing part differ in raw part_rows (1 versus 0); only the wire can make them equivalent (D9)", () => {
         const db = make(); seedFamily(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_sib", data: subagentData("call_sib", FAMILY.sibling) })
-        expect(lookup(db, X, [key("m1", "call_sib"), key("m1", "call_missing")])).toEqual([{ i: 0, part_rows: 1, recipient: null }, { i: 1, part_rows: 0, recipient: null }])
+        expect(lookup(db, X, [key("m1", "call_sib"), key("m1", "call_missing")])).toEqual([unbound(0, 1), unbound(1, 0)])
       })
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("exact key and child filtering (D8, D3, D6)", () => {
+    describe("exact key and child filtering (D8, D3)", () => {
       const relations: [string, string, string | null][] = [
         ["a non-fork child of X", C1, C1],
         ["another non-fork child of X (hook before Loom's may redirect to it; the label limits the claim)", C2, C2],
@@ -262,7 +332,7 @@ for (const layout of LAYOUTS) {
       test("a part that is not X's is never read for X: the key finds no part, and X's lookup is not redirected by another Session's report", () => {
         const db = make(); seedFamily(db); seedControl(db)
         seedPart(db, { message: "m1", session: FAMILY.sibling, ordinal: 0, call: "call_k", data: subagentData("call_k", C1) })
-        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])).toEqual([bound(C1, 0), { i: 1, part_rows: 0, recipient: null }])
+        expect(lookup(db, X, [CONTROL, key("m1", "call_k")])).toEqual([bound(C1, 0), unbound(1, 0)])
       })
 
       test("status is part of the key: a Loom finish status that differs from the persisted one leaves part_rows 1 and no recipient (D3)", () => {
@@ -297,6 +367,7 @@ for (const layout of LAYOUTS) {
       const shapes: Shape[] = [
         { name: "positive: error status matched by the key", data: call => subagentData(call, C2, "error"), status: "error", recipient: C2 },
         { name: "positive: unrelated extra fields, unicode and pretty-printed JSON", data: call => `{\n  "id": "${call}", "name": "subagent", "emoji": "💥", "state": { "status": "completed", "metadata": { "sessionID": "${C2}", "n": [1, {"a": null}] } }, "z": 1\n}`, recipient: C2 },
+        { name: "positive: leading and trailing whitespace around strict JSON", data: call => ` \n\t${JSON.stringify(subagentData(call, C2))}\r\n `, recipient: C2 },
         { name: "column type 'text' with otherwise valid data", type: "text", data: call => subagentData(call, C1), recipient: null },
         { name: "column type 'TOOL'", type: "TOOL", data: call => subagentData(call, C1), recipient: null },
         { name: "column type empty", type: "", data: call => subagentData(call, C1), recipient: null },
@@ -346,7 +417,6 @@ for (const layout of LAYOUTS) {
         { name: "root is a JSON string", data: () => '"subagent"', recipient: null },
         { name: "root is a JSON number", data: () => "42", recipient: null },
         { name: "root is an empty object", data: () => ({}), recipient: null },
-        { name: "data is SQL NULL", data: () => null, recipient: null },
       ]
       for (const shape of shapes) {
         test(`${shape.name} -> ${shape.recipient ?? "unbound (part_rows 1)"}`, () => {
@@ -356,10 +426,139 @@ for (const layout of LAYOUTS) {
           expect(lookup(db, X, [CONTROL, key("m_case", "call_case", shape.status ?? "completed")])).toEqual([bound(C1, 0), { i: 1, part_rows: shape.partRows ?? 1, recipient: shape.recipient }])
         })
       }
+
+      test("the host schema cannot hold a part with NULL data (data is text NOT NULL), so that case never reaches R4", () => {
+        const db = make(); seedFamily(db)
+        expect(() => seedPart(db, { message: "m1", session: X, ordinal: 0, call: "c", data: null })).toThrow(/NOT NULL/)
+      })
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("hostile and malformed metadata is inert synthetic data", () => {
+    describe("strict JSON and malformed parts are per call, never per batch (DEF-1, AMB-5 resolved)", () => {
+      const strict = (call: string) => JSON.stringify(subagentData(call, C1))
+      const malformed: [string, string | Uint8Array][] = [
+        ["empty text", ""], ["an unterminated object", "{"], ["a truncated member", '{"id":'], ["an unterminated array", "[1,2"], ["a bare word", "nul"],
+        ["trailing garbage after an object", "{} trailing"], ["a BLOB that is not JSONB", new Uint8Array([1, 2, 3])], ["a truncated copy of a valid part", strict("call_bad").slice(0, 30)],
+        ["a BOM before otherwise valid JSON", "﻿" + strict("call_bad")], ["a raw control character inside a string", strict("call_bad").replace('"subagent"', '"sub\tagent"')],
+      ]
+      for (const [name, data] of malformed) {
+        test(`malformed: ${name} -> no throw, part_rows 1, NULL; the control in the same batch still binds`, () => {
+          const db = make(); seedFamily(db); seedControl(db)
+          seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data })
+          expect(lookup(db, X, [CONTROL, key("m_bad", "call_bad")])).toEqual([bound(C1, 0), unbound(1)])
+          expect(lookup(db, X, [key("m_bad", "call_bad"), CONTROL])).toEqual([unbound(0), bound(C1, 1)]) // order in the batch is irrelevant
+        })
+      }
+
+      test("one batch of 50 with a poison part in the middle: the other 49 keys keep their answers", () => {
+        const db = make(); seedFamily(db)
+        for (let n = 0; n < BATCH_SIZE; n++) seedPart(db, { message: "m1", session: X, ordinal: n, call: `c${n}`, data: n === 25 ? "{oops" : subagentData(`c${n}`, n % 2 ? C2 : C1) })
+        const rows = lookup(db, X, Array.from({ length: BATCH_SIZE }, (_, n) => key("m1", `c${n}`)))
+        expect(rows.length).toBe(BATCH_SIZE)
+        rows.forEach((row, n) => expect(row).toEqual(n === 25 ? unbound(25) : bound(n % 2 ? C2 : C1, n)))
+      })
+
+      test("a poison part never throws on any later read either: it is the same answer each time, with no repair by reading", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data: "{oops" })
+        const before = snapshot(db)
+        for (let n = 0; n < 3; n++) expect(lookup(db, X, [CONTROL, key("m_bad", "call_bad")])).toEqual([bound(C1, 0), unbound(1)])
+        expect(snapshot(db)).toBe(before)
+      })
+
+      const json5: [string, (call: string) => string][] = [
+        ["single-quoted strings and keys", call => `{'id':'${call}','name':'subagent','state':{'status':'completed','metadata':{'sessionID':'${C1}'}}}`],
+        ["unquoted keys", call => `{id:"${call}",name:"subagent",state:{status:"completed",metadata:{sessionID:"${C1}"}}}`],
+        ["a block comment", call => `{"id":"${call}",/*c*/"name":"subagent","state":{"status":"completed","metadata":{"sessionID":"${C1}"}}}`],
+        ["a line comment", call => `{"id":"${call}",\n// c\n"name":"subagent","state":{"status":"completed","metadata":{"sessionID":"${C1}"}}}`],
+        ["a trailing comma", call => `{"id":"${call}","name":"subagent","state":{"status":"completed","metadata":{"sessionID":"${C1}",}}}`],
+        ["a hexadecimal number elsewhere", call => `{"id":"${call}","name":"subagent","n":0x10,"state":{"status":"completed","metadata":{"sessionID":"${C1}"}}}`],
+      ]
+      for (const [name, text] of json5) {
+        test(`JSON5: ${name} -> NULL even though every path would match; the strict twin binds`, () => {
+          const db = make(); seedFamily(db); seedControl(db)
+          seedPart(db, { message: "m_j5", session: X, ordinal: 0, call: "call_j5", data: text("call_j5") })
+          seedPart(db, { message: "m_j5", session: X, ordinal: 1, call: "call_strict", data: strict("call_strict") })
+          expect(JSON.stringify(JSON.parse(strict("call_strict")))).toBe(strict("call_strict")) // the twin is strict JSON
+          expect(() => JSON.parse(text("call_j5"))).toThrow()
+          expect(lookup(db, X, [CONTROL, key("m_j5", "call_j5"), key("m_j5", "call_strict")])).toEqual([bound(C1, 0), unbound(1), bound(C1, 2)])
+        })
+      }
+
+      test("a valid JSONB BLOB gives NULL (typeof is not text) and a text part is the only accepted form", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        seedPart(db, { message: "m_b", session: X, ordinal: 0, call: "call_jsonb", data: new Jsonb(strict("call_jsonb")) })
+        expect(db.query("SELECT typeof(data) AS t, json_valid(data, 8) AS jsonb_valid FROM session_part WHERE call_id = 'call_jsonb'").get()).toEqual({ t: "blob", jsonb_valid: 1 }) // it IS valid JSONB
+        expect(lookup(db, X, [CONTROL, key("m_b", "call_jsonb")])).toEqual([bound(C1, 0), unbound(1)])
+      })
+
+      test("a BLOB holding the UTF-8 bytes of valid strict JSON gives NULL: json_valid(x, 1) alone accepts it, so only the typeof guard keeps a non-text value from binding", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        seedPart(db, { message: "m_b", session: X, ordinal: 0, call: "call_bytes", data: new TextEncoder().encode(strict("call_bytes")) })
+        expect(db.query("SELECT typeof(data) AS t, json_valid(data, 1) AS strict_valid FROM session_part WHERE call_id = 'call_bytes'").get()).toEqual({ t: "blob", strict_valid: 1 }) // the trap is real on this engine
+        expect(lookup(db, X, [CONTROL, key("m_b", "call_bytes")])).toEqual([bound(C1, 0), unbound(1)])
+      })
+
+      test("depth: valid RFC-8259 text nested to SQLite's limit (1000) binds, one level deeper is NULL with no error; the earlier 500-deep and 2 MB cases still bind", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        const withOutput = (n: number) => JSON.stringify(subagentData("c", C1, "completed", { state: { output: JSON.parse(nest(n)) } }))
+        const depth = (n: number, call: string) => withOutput(n).replace('"id":"c"', `"id":"${call}"`)
+        // root object (1) + state (2) + metadata is a sibling at depth 3; output's array adds n levels below state: total depth = 2 + n
+        seedPart(db, { message: "m_d", session: X, ordinal: 0, call: "c998", data: depth(998, "c998") })
+        seedPart(db, { message: "m_d", session: X, ordinal: 1, call: "c999", data: depth(999, "c999") })
+        seedPart(db, { message: "m_d", session: X, ordinal: 2, call: "c2000", data: depth(2000, "c2000") })
+        seedPart(db, { message: "m_d", session: X, ordinal: 3, call: "c500", data: depth(500, "c500") })
+        seedPart(db, { message: "m_d", session: X, ordinal: 4, call: "cbig", data: JSON.stringify(subagentData("cbig", C1, "completed", { state: { output: "z".repeat(2_000_000) } })) })
+        expect(lookup(db, X, [CONTROL, key("m_d", "c998"), key("m_d", "c999"), key("m_d", "c2000"), key("m_d", "c500"), key("m_d", "cbig")])).toEqual([bound(C1, 0), bound(C1, 1), unbound(2), unbound(3), bound(C1, 4), bound(C1, 5)])
+      })
+
+      test("strict-JSON parity: json_valid(x, 1) agrees with JSON.parse on 30 forms; the only disagreement is nesting beyond 1000, which the spec makes NULL", () => {
+        const db = make()
+        const forms: [string, string][] = [
+          ["object", '{"a":1}'], ["whitespace", ' \n\t{"a":1}\r\n '], ["BOM", "﻿{}"], ["empty", ""], ["whitespace only", "  "], ["lone surrogate escape", '{"a":"\\ud800"}'],
+          ["raw control char", '{"a":"x\ty"}'], ["escaped NUL", '{"a":"\\u0000"}'], ["raw NUL", '{"a":"x\u0000y"}'], ["leading zero", '{"a":01}'], ["minus zero", '{"a":-0}'],
+          ["big exponent", '{"a":1e999}'], ["plus sign", '{"a":+1}'], ["leading dot", '{"a":.5}'], ["hex", '{"a":0x1}'], ["NaN", '{"a":NaN}'], ["Infinity", '{"a":Infinity}'],
+          ["trailing comma", '{"a":1,}'], ["single quote", "{'a':1}"], ["unquoted key", "{a:1}"], ["comment", '{"a":1/*c*/}'], ["duplicate keys", '{"a":1,"a":2}'],
+          ["scalar string", '"x"'], ["scalar null", "null"], ["number", "42"], ["unicode escape", '{"a":"\\u00e9"}'], ["bad escape", '{"a":"\\x"}'], ["truncated", '{"a":'],
+          ["depth 100", nest(100)], ["depth 1000", nest(1000)],
+        ]
+        for (const [name, text] of forms) {
+          const sqlite = (db.query("SELECT json_valid(?1, 1) AS v").get(text) as { v: number }).v === 1
+          let js = true
+          try { JSON.parse(text) } catch { js = false }
+          expect([name, sqlite]).toEqual([name, js])
+        }
+        for (const [n, valid] of [[1000, true], [1001, false], [2000, false]] as const) {
+          expect([n, (db.query("SELECT json_valid(?1, 1) AS v").get(nest(n)) as { v: number }).v === 1]).toEqual([n, valid])
+          expect(() => JSON.parse(nest(n))).not.toThrow() // JSON.parse alone would accept it: the limit is SQLite's
+        }
+      })
+
+      test("duplicate member names at a path: SQLite takes the FIRST (pinned characterization; JSON.parse takes the last; the host writes none), and only an eligible ID can come out", () => {
+        const db = make(); seedFamily(db)
+        const dup = (call: string, a: string, b: string) => `{"id":"${call}","name":"subagent","state":{"status":"completed","metadata":{"sessionID":"${a}","sessionID":"${b}"}}}`
+        seedPart(db, { message: "m1", session: X, ordinal: 0, call: "c0", data: dup("c0", C1, FAMILY.sibling) })
+        seedPart(db, { message: "m1", session: X, ordinal: 1, call: "c1", data: dup("c1", FAMILY.sibling, C1) })
+        expect(JSON.parse(dup("c1", FAMILY.sibling, C1)).state.metadata.sessionID).toBe(C1) // JSON.parse would read the last one
+        const rows = lookup(db, X, [key("m1", "c0"), key("m1", "c1")])
+        expect(rows.every(r => r.recipient === null || ([C1, C2] as string[]).includes(r.recipient))).toBe(true)
+        expect(rows.map(r => r.recipient)).toEqual([C1, null])
+      })
+
+      test("the engine raises no error for any of these (a dispatch-error would need an injected engine or source fault, never part content)", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        malformed.forEach(([, data], n) => seedPart(db, { message: "m_all", session: X, ordinal: n, call: `bad${n}`, data }))
+        json5.forEach(([, text], n) => seedPart(db, { message: "m_all", session: X, ordinal: 100 + n, call: `j5${n}`, data: text(`j5${n}`) }))
+        const keys = [CONTROL, ...malformed.map((_, n) => key("m_all", `bad${n}`)), ...json5.map((_, n) => key("m_all", `j5${n}`))].slice(0, BATCH_SIZE)
+        const rows = lookup(db, X, keys)
+        expect(rows.length).toBe(keys.length)
+        expect(rows[0]).toEqual(bound(C1, 0))
+        expect(rows.slice(1).every(r => r.recipient === null && r.part_rows === 1)).toBe(true)
+      })
+    })
+
+    // -------------------------------------------------------------------------------------------------------------------------
+    describe("hostile metadata is inert synthetic data", () => {
       const hostile = ["'; DROP TABLE session_part; --", '" OR 1=1 --', "') UNION SELECT sql FROM sqlite_master --", "$.state.metadata.sessionID", "%", "_", "\\", "a\u0000b", "💥",
         "\r\n", "x".repeat(10_000), "{{7*7}}", "<script>alert(1)</script>", "../../etc/passwd", "ses_C1\u0000junk", "');ATTACH DATABASE ':memory:' AS pwn;--"]
 
@@ -367,23 +566,24 @@ for (const layout of LAYOUTS) {
         const db = make(); seedFamily(db); seedControl(db)
         db.run("CREATE TABLE victim (k INTEGER PRIMARY KEY, v TEXT)"); db.run("INSERT INTO victim VALUES (1, 'CANARY_VICTIM')")
         hostile.forEach((s, n) => {
-          seedSession(db, { id: `ses_h${n}`, parent: "ses_NOT_X", slug: s })
+          seedSession(db, { id: `ses_h${n}`, parent: "ses_NOT_X", slug: s, title: s })
           seedPart(db, { message: `mh${n}`, session: X, ordinal: 0, call: `ch${n}`, data: subagentData(`ch${n}`, s, "completed", { top: { x: s }, state: { input: s, output: s, error: s }, metadata: { other: s } }) })
           seedPart(db, { message: s, session: X, ordinal: 0, call: s, data: subagentData(s, C1, s) })
         })
-        const before = snapshot(db) // the database is writable here: query-only mode would hide a write
+        const before = { snap: snapshot(db), changes: totalChanges(db) } // the database is writable here: query-only mode would hide a write
         for (const [n, s] of hostile.entries()) {
-          expect(lookup(db, X, [CONTROL, key(`mh${n}`, `ch${n}`)])).toEqual([bound(C1, 0), { i: 1, part_rows: 1, recipient: null }])
+          expect(lookup(db, X, [CONTROL, key(`mh${n}`, `ch${n}`)])).toEqual([bound(C1, 0), unbound(1)])
           expect(lookup(db, X, [key(s, s, s)])).toEqual([bound(C1)]) // parameters bind as text: the hostile id round-trips as a key and nothing else
-          expect(lookup(db, X, [key(s, s, "completed")])).toEqual([{ i: 0, part_rows: 1, recipient: null }]) // same part, status mismatch
-          expect(lookup(db, s, [CONTROL])).toEqual([{ i: 0, part_rows: 0, recipient: null }]) // hostile X: no such Session, no part
+          expect(lookup(db, X, [key(s, s, "completed")])).toEqual([unbound(0)]) // same part, status mismatch
+          expect(lookup(db, s, [CONTROL])).toEqual([unbound(0, 0)]) // hostile X: no such Session, no part
         }
-        expect(snapshot(db)).toBe(before)
+        expect(snapshot(db)).toBe(before.snap)
+        expect(totalChanges(db)).toBe(before.changes)
         expect(db.query("SELECT v FROM victim").all()).toEqual([{ v: "CANARY_VICTIM" }])
         expect(db.query("SELECT count(*) AS n FROM pragma_database_list").get()).toEqual({ n: 1 }) // nothing was ATTACHed
       })
 
-      test("a Session whose own ID is hostile text round-trips exactly as the recipient (data, not syntax)", () => {
+      test("a Session whose own ID is hostile text round-trips exactly as the raw recipient (data, not syntax)", () => {
         const db = make(); seedFamily(db)
         const ids = ["ses_'\"; DROP TABLE x;--", "ses_%_\\", "ses_💥", "ses_a\u0000b", "ses_" + "y".repeat(190)]
         ids.forEach((id, n) => { seedSession(db, { id, parent: X }); seedPart(db, { message: "m1", session: X, ordinal: n, call: `c${n}`, data: subagentData(`c${n}`, id) }) })
@@ -391,81 +591,37 @@ for (const layout of LAYOUTS) {
         expect(rows.map(r => r.recipient)).toEqual(ids)
         expect(rows[3]!.recipient!.length).toBe("ses_a\u0000b".length) // the NUL is preserved, not truncated
       })
+    })
 
-      test("duplicate JSON keys do not select a non-child: the engine takes the first one (3.53.4), and only an eligible ID can be returned", () => {
-        const db = make(); seedFamily(db)
-        const dup = (a: string, b: string) => `{"id":"c","name":"subagent","state":{"status":"completed","metadata":{"sessionID":"${a}","sessionID":"${b}"}}}`
-        seedPart(db, { message: "m1", session: X, ordinal: 0, call: "c0", data: dup(C1, FAMILY.sibling).replace('"id":"c"', '"id":"c0"') })
-        seedPart(db, { message: "m1", session: X, ordinal: 1, call: "c1", data: dup(FAMILY.sibling, C1).replace('"id":"c"', '"id":"c1"') })
-        const rows = lookup(db, X, [key("m1", "c0"), key("m1", "c1")])
-        expect(rows.every(r => r.recipient === null || ([C1, C2] as string[]).includes(r.recipient))).toBe(true)
-        expect(rows.map(r => r.recipient)).toEqual([C1, null]) // characterization on the pinned engine: first key wins
-      })
-
-      test("very large but valid metadata and deep valid nesting are read without error and bind only when the four paths say so", () => {
-        const db = make(); seedFamily(db); seedControl(db)
-        const huge = "z".repeat(2_000_000)
-        seedPart(db, { message: "m1", session: X, ordinal: 0, call: "c_big", data: subagentData("c_big", C1, "completed", { state: { output: huge } }) })
-        seedPart(db, { message: "m1", session: X, ordinal: 1, call: "c_deep", data: subagentData("c_deep", C1, "completed", { state: { output: JSON.parse("[".repeat(500) + "]".repeat(500)) } }) })
-        expect(lookup(db, X, [CONTROL, key("m1", "c_big"), key("m1", "c_deep")])).toEqual([bound(C1, 0), bound(C1, 1), bound(C1, 2)])
-      })
-
-      // -----------------------------------------------------------------------------------------------------------------------
-      const malformed: [string, string | Uint8Array][] = [
-        ["empty text", ""], ["an unterminated object", "{"], ["a truncated member", '{"id":'], ["an unterminated array", "[1,2"],
-        ["a bare word", "nul"], ["trailing garbage after an object", "{} trailing"], ["a BLOB that is not JSONB", new Uint8Array([1, 2, 3])],
-        ["a truncated copy of a valid part", JSON.stringify(subagentData("call_bad", C1)).slice(0, 30)],
+    // -------------------------------------------------------------------------------------------------------------------------
+    describe("NUL and length of the returned ID (AMB-4 resolved): raw R4 returns it unchanged, Loom's per-call acceptance unbinds it", () => {
+      const units = (n: number) => "ses_" + "y".repeat(n - 4)
+      const cases: [string, string, boolean][] = [
+        ["1 code unit", "a", true], ["200 code units (the maximum)", units(200), true], ["201 code units", units(201), false], ["a much longer ID", units(5000), false],
+        ["100 astral characters (200 UTF-16 units)", "😀".repeat(100), true], ["101 astral characters (202 UTF-16 units, 101 code points)", "😀".repeat(101), false],
+        ["an embedded NUL", "ses_a\u0000b", false], ["a trailing NUL", "ses_a\u0000", false], ["a leading NUL", "\u0000ses_a", false], ["the empty string", "", false],
       ]
-      for (const [name, data] of malformed) {
-        test(`DEFECT DEF-1 (contract as written): ${name} in the key's one part makes the WHOLE batch throw, losing the valid control's answer`, () => {
-          const db = make(); seedFamily(db); seedControl(db)
-          seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data })
-          expect(lookup(db, X, [CONTROL])).toEqual([bound(C1)]) // the control binds on its own...
-          expect(() => lookup(db, X, [CONTROL, key("m_bad", "call_bad")])).toThrow(/malformed JSON/) // ...and is lost when the poison key joins its batch
-          expect(() => lookup(db, X, [key("m_bad", "call_bad")])).toThrow(/malformed JSON/)
-        })
-      }
-
-      test("DEFECT DEF-1 scope: the throw needs the poison part to be the ONE part of a requested key; unrequested, duplicated or NULL-data parts are harmless", () => {
+      test("each ID is a real child of X named by an otherwise valid part: raw R4 returns it unchanged; the acceptance double keeps or unbinds only that call; the rest of the batch stays bound", () => {
         const db = make(); seedFamily(db); seedControl(db)
-        seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data: "{oops" })
-        seedPart(db, { message: "m_bad", session: X, ordinal: 1, call: "call_dup", data: "{oops" })
-        seedPart(db, { message: "m_bad", session: X, ordinal: 2, call: "call_dup", data: "{oops too" })
-        seedPart(db, { message: "m_bad", session: X, ordinal: 3, call: "call_null", data: null })
-        seedPart(db, { message: "m_bad", session: FAMILY.sibling, ordinal: 4, call: "call_other", data: "{oops" })
-        expect(lookup(db, X, [CONTROL, key("m_bad", "call_dup"), key("m_bad", "call_null"), key("m_bad", "call_other"), key("m_bad", "call_unrequested_neighbour")])).toEqual([
-          bound(C1, 0), { i: 1, part_rows: 2, recipient: null }, { i: 2, part_rows: 1, recipient: null }, { i: 3, part_rows: 0, recipient: null }, { i: 4, part_rows: 0, recipient: null }])
-        expect(lookup(db, X, [CONTROL])).toEqual([bound(C1)]) // the poison part sits in the same message and is not named
-        // It persists: every later batch that names the key throws again (the part is never repaired by reading).
-        expect(() => lookup(db, X, [key("m_bad", "call_bad")])).toThrow(/malformed JSON/)
-        expect(() => lookup(db, X, [key("m_bad", "call_bad")])).toThrow(/malformed JSON/)
+        cases.forEach(([, id], n) => { seedSession(db, { id, parent: X }); seedPart(db, { message: "m_len", session: X, ordinal: n, call: `c${n}`, data: subagentData(`c${n}`, id) }) })
+        const keys = [CONTROL, ...cases.map((_, n) => key("m_len", `c${n}`))]
+        const rows = lookup(db, X, keys)
+        expect(rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id]) => id)]) // raw SQL: unchanged, never truncated, never nulled
+        expect(rows.every(r => r.part_rows === 1)).toBe(true)
+        const accepted = acceptLookup(rows, keys.map((_, i) => i))
+        expect(accepted.kind).toBe("ok") // a bad ID is never a dispatch-result
+        if (accepted.kind !== "ok") return
+        expect(accepted.rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id, ok]) => (ok ? id : null))])
+        expect(accepted.unbound).toEqual(cases.flatMap(([, , ok], n) => (ok ? [] : [n + 1])))
       })
 
-      test("AMBIGUITY AMB-5: SQLite's JSON reader accepts JSON5, so R4 binds a part that JSON.parse rejects (inert: the host writes strict JSON)", () => {
+      test("a structural violation is a dispatch-result for the whole batch: injected into otherwise real rows", () => {
         const db = make(); seedFamily(db); seedControl(db)
-        const json5 = `{id:'call_j5', /* comment */ name:'subagent', state:{status:'completed', metadata:{sessionID:'${C1}',},},}`
-        expect(() => JSON.parse(json5)).toThrow()
-        seedPart(db, { message: "m_j5", session: X, ordinal: 0, call: "call_j5", data: json5 })
-        seedPart(db, { message: "m_j5", session: X, ordinal: 1, call: "call_sq", data: "{'id':1}" })
-        expect(lookup(db, X, [CONTROL, key("m_j5", "call_j5"), key("m_j5", "call_sq")])).toEqual([bound(C1, 0), bound(C1, 1), { i: 2, part_rows: 1, recipient: null }])
-      })
-
-      test("the engine error text carries no part content (so the defect is an availability problem, not a leak)", () => {
-        const db = make(); seedFamily(db)
-        seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data: '{"CANARY_MALFORMED_CONTENT":' })
-        let thrown: unknown
-        try { lookup(db, X, [key("m_bad", "call_bad")]) } catch (error) { thrown = error }
-        expect(String(thrown)).toBe("SQLiteError: malformed JSON")
-      })
-
-      // The guarded variant is NOT ARS-023 text: it is a witness that the defect has a small fix. `json_valid` is folded into a derived table so SQLite's
-      // free choice of expression order cannot evaluate a JSON function on malformed text.
-      test("NON-NORMATIVE amendment witness: folding json_valid into a derived table makes the malformed call unbound and keeps the batch", () => {
-        const guarded = GUARDED_SQL()
-        const db = make(); seedFamily(db); seedControl(db)
-        seedPart(db, { message: "m_bad", session: X, ordinal: 0, call: "call_bad", data: "{oops" })
-        seedPart(db, { message: "m_bad", session: X, ordinal: 1, call: "call_blob", data: new Uint8Array([1, 2, 3]) })
-        expect(lookup(db, X, [CONTROL, key("m_bad", "call_bad"), key("m_bad", "call_blob")], guarded)).toEqual([bound(C1, 0), { i: 1, part_rows: 1, recipient: null }, { i: 2, part_rows: 1, recipient: null }])
+        const rows = lookup(db, X, [CONTROL, key("m_ctl", "call_ctl")]) as Record<string, unknown>[]
+        expect(acceptLookup(rows, [0, 1]).kind).toBe("ok")
+        expect(acceptLookup([{ ...rows[0]!, i: undefined }, rows[1]!], [0, 1]).kind).toBe("dispatch-result")
+        expect(acceptLookup([{ ...rows[0]!, part_rows: 1.5 }, rows[1]!], [0, 1]).kind).toBe("dispatch-result")
+        expect(acceptLookup([rows[0]!], [0, 1]).kind).toBe("dispatch-result")
       })
     })
 
@@ -479,8 +635,9 @@ for (const layout of LAYOUTS) {
         seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_ok", data: subagentData("call_ok", C1, "completed", { top: { native: { slug: c[4] } }, state: { input: { prompt: c[0] }, output: c[1], title: c[7] }, metadata: { other: c[6] } }) })
         seedPart(db, { message: "m1", session: X, ordinal: 2, call: "call_err", data: subagentData("call_err", C2, "error", { state: { input: { prompt: c[0] }, error: c[2] }, metadata: { other: c[6] } }) })
         seedPart(db, { message: "m1", session: X, ordinal: 3, call: "call_unbound", data: subagentData("call_unbound", FAMILY.sibling, "completed", { state: { input: { prompt: c[0] }, output: c[1] } }) })
+        seedPart(db, { message: "m1", session: X, ordinal: 4, call: "call_bad", data: `{"CANARY_MALFORMED_CONTENT":` })
       }
-      const keys = [key("m1", "call_ok"), key("m1", "call_err", "error"), key("m1", "call_unbound"), key("m1", "call_text"), key("m1", "call_ok", "error")]
+      const keys = [key("m1", "call_ok"), key("m1", "call_err", "error"), key("m1", "call_unbound"), key("m1", "call_text"), key("m1", "call_ok", "error"), key("m1", "call_bad")]
 
       test("the canaries are in the database and in the parts R4 reads, yet no canary appears in any raw R4 or R1-R3 result", () => {
         const db = make(); populate(db, CANARIES)
@@ -489,9 +646,9 @@ for (const layout of LAYOUTS) {
           expect(present.n).toBeGreaterThan(0) // positive control: the canary really is in what the statement could reach
         }
         const rows = lookup(db, X, keys)
-        expect(rows).toEqual([bound(C1, 0), bound(C2, 1), { i: 2, part_rows: 1, recipient: null }, { i: 3, part_rows: 0, recipient: null }, { i: 4, part_rows: 1, recipient: null }])
+        expect(rows).toEqual([bound(C1, 0), bound(C2, 1), unbound(2), unbound(3, 0), unbound(4), unbound(5)])
         const everything = JSON.stringify([rows, readSchemaGuard(db), db.query(LOOKUP_SQL).columnNames])
-        for (const canary of CANARIES) expect(everything).not.toContain(canary)
+        for (const canary of [...CANARIES, "CANARY_MALFORMED_CONTENT"]) expect(everything).not.toContain(canary)
       })
 
       test("the answer does not depend on any field R4 does not read: the same rows result when every canary is replaced by a different string", () => {
@@ -502,27 +659,45 @@ for (const layout of LAYOUTS) {
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("R1-R4 under the reader's posture (D11: query_only, busy_timeout 0, trusted_schema 0)", () => {
-      test("results are identical before and after, nothing is written, and a write is refused", () => {
+    describe("R1-R4 under the reader's posture and the host's search triggers (D11)", () => {
+      test("results are identical before and after query_only/trusted_schema=0, nothing is written, and a write is refused", () => {
         const db = make(); seedFamily(db); seedControl(db)
         seedPart(db, { message: "m1", session: X, ordinal: 0, call: "call_dup", data: subagentData("call_dup", C2) })
         seedPart(db, { message: "m1", session: X, ordinal: 1, call: "call_dup", data: subagentData("call_dup", C2) })
         const keys = [CONTROL, key("m1", "call_dup"), key("m1", "nope")]
-        const before = { rows: lookup(db, X, keys), guard: readSchemaGuard(db), snap: snapshot(db) }
+        const before = { rows: lookup(db, X, keys), guard: readSchemaGuard(db), snap: snapshot(db), changes: totalChanges(db) }
         expect(enterReaderMode(db)).toEqual({ query_only: 1, busy_timeout: 0, trusted_schema: 0, foreign_keys: 1 })
         expect({ rows: lookup(db, X, keys), guard: readSchemaGuard(db) }).toEqual({ rows: before.rows, guard: before.guard })
-        expect(before.rows).toEqual([bound(C1, 0), { i: 1, part_rows: 2, recipient: null }, { i: 2, part_rows: 0, recipient: null }])
+        expect(before.rows).toEqual([bound(C1, 0), unbound(1, 2), unbound(2, 0)])
         expect(snapshot(db)).toBe(before.snap)
+        expect(totalChanges(db)).toBe(before.changes)
         expect(() => db.run("DELETE FROM session_part")).toThrow(/readonly/i)
+      })
+
+      test("the three session_part search triggers exist, R1-R4 never fire them, and a write to a finished assistant message does (positive control)", () => {
+        const db = make(); seedFamily(db); seedControl(db)
+        const triggers = () => (db.query("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all() as { name: string }[]).map(t => t.name)
+        expect(triggers()).toEqual(["session_search_part_delete", "session_search_part_insert", "session_search_part_update"])
+        db.run("INSERT INTO session_message (id, session_id, type, data) VALUES ('m_fin', ?, 'assistant', ?)", [X, '{"time":{"completed":1}}'])
+        const documents = () => (db.query("SELECT count(*) AS n FROM session_search_document").get() as { n: number }).n
+        const before = { docs: documents(), changes: totalChanges(db) }
+        lookup(db, X, [CONTROL, key("m_fin", "nothing")]); readSchemaGuard(db)
+        enterReaderMode(db); lookup(db, X, [CONTROL]); readSchemaGuard(db)
+        expect({ docs: documents(), changes: totalChanges(db) }).toEqual(before)
+
+        const live = make(); seedFamily(live)
+        live.run("INSERT INTO session_message (id, session_id, type, data) VALUES ('m_fin', ?, 'assistant', ?)", [X, '{"time":{"completed":1}}'])
+        expect((live.query("SELECT count(*) AS n FROM session_search_document").get() as { n: number }).n).toBe(0)
+        seedPart(live, { message: "m_fin", session: X, ordinal: 0, call: null, type: "text", data: { type: "text", text: "hello" } })
+        expect(live.query("SELECT source_id FROM session_search_document").all()).toEqual([{ source_id: "m_fin" }]) // the trigger ran, so the fixture's triggers are live
       })
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("differential: R4 and the guarded witness against an independent JS oracle on seeded random synthetic data", () => {
+    describe("differential: R4 against an independent strict-JSON JS oracle on seeded random synthetic data", () => {
       const TRIALS = 120
       test(`${TRIALS} seeded trials agree row for row, and the corpus exercises every outcome class (a failure prints its seed)`, () => {
-        const seen = { bound: 0, none: 0, many: 0, oneNull: 0 }
-        const guarded = GUARDED_SQL()
+        const seen = { bound: 0, none: 0, many: 0, oneNull: 0, malformedOrOther: 0 }
         for (let trial = 0; trial < TRIALS; trial++) {
           const seed = 0xa5023 + trial
           const rng = prng(seed)
@@ -537,18 +712,26 @@ for (const layout of LAYOUTS) {
             const call = rng.int(12) === 0 ? null : `call_${rng.int(7)}`
             const status = rng.pick(["completed", "error", "running"])
             const target = rng.pick(targets)
+            const valid = subagentData(call ?? "x", target, status)
+            let malformedClass = false
             const data = ((): unknown => {
-              switch (rng.int(12)) {
+              switch (rng.int(16)) {
                 case 0: return { id: call, name: "task", state: { status, metadata: { sessionID: target } } }
                 case 1: return subagentData("someone_else", target, status)
                 case 2: return subagentData(call ?? "x", 123, status)
                 case 3: return { id: call, name: "subagent", state: { status } }
                 case 4: return [1, 2]
                 case 5: return "null"
-                case 6: return null
-                default: return subagentData(call ?? "x", target, status)
+                case 6: malformedClass = true; return "{oops"
+                case 7: malformedClass = true; return `{id:'${call ?? "x"}',name:'subagent',state:{status:'${status}',metadata:{sessionID:'${target}',},},}` // JSON5
+                case 8: malformedClass = true; return new Uint8Array([1, 2])
+                case 9: malformedClass = true; return new Jsonb(JSON.stringify(valid))
+                case 10: return JSON.stringify(valid, null, 2)
+                case 11: malformedClass = true; return new TextEncoder().encode(JSON.stringify(valid)) // strict JSON text bytes stored as a BLOB
+                default: return valid
               }
             })()
+            if (malformedClass) seen.malformedOrOther++
             seedPart(db, { message, session, ordinal, call, type: rng.int(10) === 0 ? "text" : "tool", data })
             if (call !== null) made.push(key(message, call, rng.int(5) === 0 ? rng.pick(["completed", "error", "running"]) : status))
           }
@@ -558,10 +741,7 @@ for (const layout of LAYOUTS) {
             keys.push(pick < 7 && made.length > 0 ? rng.pick(made) : pick === 7 ? key(null, null, null) : pick === 8 ? key(`m${rng.int(3)}`, null) : key(`m${rng.int(4)}`, `call_${rng.int(9)}`, rng.pick(["completed", "error"])))
           }
           const expected = referenceLookup(db, X, keys)
-          try {
-            expect(lookup(db, X, keys)).toEqual(expected)
-            expect(lookup(db, X, keys, guarded)).toEqual(expected)
-          } catch (error) { throw new Error(`differential mismatch, seed ${seed} (trial ${trial}): ${String(error)}`) }
+          try { expect(lookup(db, X, keys)).toEqual(expected) } catch (error) { throw new Error(`differential mismatch, seed ${seed} (trial ${trial}): ${String(error)}`) }
           for (const row of expected) {
             if (row.recipient !== null) seen.bound++
             else if (row.part_rows === 0) seen.none++
@@ -571,38 +751,33 @@ for (const layout of LAYOUTS) {
           db.close(); open.splice(open.indexOf(db), 1)
         }
         // Non-vacuous: every class occurred, so an implementation answering NULL, 0 or "bound" for everything cannot pass.
-        report(`differential [${layout}] outcome classes: ${JSON.stringify(seen)}`)
+        report(`differential [${variant.name}] outcome classes: ${JSON.stringify(seen)}`)
         expect(seen.bound).toBeGreaterThan(50)
         expect(seen.none).toBeGreaterThan(50)
         expect(seen.many).toBeGreaterThan(20)
         expect(seen.oneNull).toBeGreaterThan(50)
+        expect(seen.malformedOrOther).toBeGreaterThan(50)
       })
     })
   })
 }
 
-/** The NON-NORMATIVE guarded variant used by the amendment witness: ARS-023's R4 with `data` replaced by a json_valid-guarded derived table. */
-function GUARDED_SQL(): string {
-  const from = "FROM session_part AS q\n        JOIN session_v2 AS s"
-  const to = "FROM (SELECT message_id, ordinal, session_id, type, CASE WHEN json_valid(data) THEN data END AS data FROM session_part) AS q\n        JOIN session_v2 AS s"
-  if (!LOOKUP_SQL.includes(from)) throw new Error("the transcription changed; update the witness")
-  return LOOKUP_SQL.replace(from, to)
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Query plans and concentrated messages (D17; the S-D(a)(b)(c) shapes at fixture scale, plan and correctness only)
 
-function concentrated(layout: Layout, shape: { calls: number; parts: number; pad: number; otherMessages?: number; foreign?: number }): Database {
-  const db = fixture({ layout }); seedFamily(db)
+function concentrated(db: Database, shape: { calls: number; parts: number; pad: number; otherMessages?: number; foreign?: number }): Database {
+  seedFamily(db)
+  const message = db.prepare("INSERT OR IGNORE INTO session_message (id, session_id, type, data) VALUES (?, ?, 'synthetic', '{}')")
   const insert = db.prepare("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, 1, 1, ?)")
   const pad = "PADCANARY".repeat(Math.ceil(shape.pad / 9)).slice(0, shape.pad)
   db.run("BEGIN")
+  message.run("msg_big", X)
   for (let ordinal = 0; ordinal < shape.parts; ordinal++) {
     if (ordinal < shape.calls) insert.run("msg_big", X, ordinal, "tool", `call_${ordinal}`, JSON.stringify(subagentData(`call_${ordinal}`, ordinal % 2 ? C2 : C1, "completed", { state: { output: pad } })))
     else insert.run("msg_big", X, ordinal, "text", null, JSON.stringify({ type: "text", text: pad.slice(0, 1024) }))
   }
-  for (let m = 0; m < (shape.otherMessages ?? 0); m++) for (let o = 0; o < 3; o++) insert.run(`omsg_${m}`, X, o, "tool", `ocall_${m}_${o}`, JSON.stringify(subagentData(`ocall_${m}_${o}`, C1)))
-  for (let f = 0; f < (shape.foreign ?? 0); f++) insert.run(`fmsg_${f}`, FAMILY.sibling, 0, "tool", `fcall_${f}`, JSON.stringify(subagentData(`fcall_${f}`, C1)))
+  for (let m = 0; m < (shape.otherMessages ?? 0); m++) { message.run(`omsg_${m}`, X); for (let o = 0; o < 3; o++) insert.run(`omsg_${m}`, X, o, "tool", `ocall_${m}_${o}`, JSON.stringify(subagentData(`ocall_${m}_${o}`, C1))) }
+  for (let f = 0; f < (shape.foreign ?? 0); f++) { message.run(`fmsg_${f}`, FAMILY.sibling); insert.run(`fmsg_${f}`, FAMILY.sibling, 0, "tool", `fcall_${f}`, JSON.stringify(subagentData(`fcall_${f}`, C1))) }
   db.run("COMMIT")
   return db
 }
@@ -618,70 +793,82 @@ function answerAll(db: Database, calls: number): { rows: LookupRow[]; ms: number
   return { rows, ms: performance.now() - started }
 }
 
-/** Measured on 3.53.4 (see the report). Numeric subquery counters are normalised. */
+/** The access lines D17 asserts, as a regex set: `g` on the named index (not covering); `u` a single-row probe on the full key through either accepted path; `recipient` an equality probe on session_v2.id. */
+function expectD17(plan: readonly string[]) {
+  expect(plan.filter(line => /^SCAN (p|q|s|session_part|session_v2)\b/.test(line))).toEqual([])
+  const access = accessLines(plan)
+  expect(access.filter(line => line.startsWith("SEARCH p "))).toEqual(["SEARCH p USING INDEX session_part_session_message_idx (session_id=? AND message_id=?)"])
+  const u = access.filter(line => line.startsWith("SEARCH q "))
+  expect(u.length).toBe(1)
+  expect(u[0]).toMatch(/^SEARCH q USING (INDEX session_part_session_message_idx \(session_id=\? AND message_id=\? AND ordinal=\?\)|INDEX sqlite_autoindex_session_part_1 \(message_id=\? AND ordinal=\?\))$/)
+  expect(access.filter(line => line.startsWith("SEARCH s "))).toEqual(["SEARCH s USING INDEX sqlite_autoindex_session_v2_1 (id=?)"])
+  expect(access.some(line => line.includes("COVERING INDEX") && line.startsWith("SEARCH p "))).toBe(false)
+}
+
+/** Measured on 3.53.4 (see the report); characterization of the whole access list, which D17 does not require beyond expectD17. */
 const expectedAccess = (layout: Layout, analyzed: boolean): string[] => [
   "SCAN 50 CONSTANT ROWS",
   layout === "without-rowid" && analyzed ? "SEARCH p USING PRIMARY KEY (message_id=?)" : "SEARCH p USING INDEX session_part_session_message_idx (session_id=? AND message_id=?)",
   "SCAN k", "SCAN k", "SCAN k",
   "SEARCH g USING AUTOMATIC COVERING INDEX (mid=? AND cid=?) LEFT-JOIN",
-  layout === "without-rowid" ? "SEARCH q USING PRIMARY KEY (message_id=? AND ordinal=?)" : "SEARCH q USING INDEX session_part_session_message_idx (session_id=? AND message_id=? AND ordinal=?)",
   "SEARCH s USING INDEX sqlite_autoindex_session_v2_1 (id=?)",
+  layout === "without-rowid" ? "SEARCH q USING PRIMARY KEY (message_id=? AND ordinal=?)" : "SEARCH q USING INDEX sqlite_autoindex_session_part_1 (message_id=? AND ordinal=?)",
 ]
 
-for (const layout of LAYOUTS) {
-  suite(`ARS-023 D fixture, plans and concentrated messages [${layout}]${TAG}`, () => {
+for (const variant of VARIANTS) {
+  const make = () => track(createFixture({ profile: variant.profile, layout: variant.layout }))
+  suite(`ARS-023 D fixture, plans and concentrated messages [${variant.name}]${tagOf(variant)}`, () => {
     const shapes = [
       { name: "(c) 50 parallel calls in one message among 1,000 parts, 1 KiB each", calls: 50, parts: 1000, pad: 1024 },
       { name: "(c) 200 parallel calls in one message among 1,000 parts, 1 KiB each (four batches)", calls: 200, parts: 1000, pad: 1024 },
       { name: "(c) 50 parallel calls with 256 KiB of unread result text each", calls: 50, parts: 1000, pad: 256 * 1024 },
     ]
     for (const shape of shapes) {
-      test(`${shape.name}: every call binds, the pad is never returned, and the plan has no full scan`, () => {
-        const db = concentrated(layout, { ...shape, otherMessages: 300, foreign: 600 })
+      test(`${shape.name}: every call binds, the pad is never returned, and D17's plan lines hold`, () => {
+        const db = concentrated(make(), { ...shape, otherMessages: 300, foreign: 600 })
         const { rows, ms } = answerAll(db, shape.calls)
         expect(rows.length).toBe(shape.calls)
         expect(rows.every((row, n) => row.i === n && row.part_rows === 1 && row.recipient === (n % 2 ? C2 : C1))).toBe(true)
         expect(JSON.stringify(rows)).not.toContain("PADCANARY")
         const plan = planOf(db)
-        expect(plan.filter(line => /^SCAN (p|q|s|session_part|session_v2)\b/.test(line))).toEqual([])
-        expect(accessLines(plan)).toEqual(expectedAccess(layout, false))
-        report(`${layout} ${shape.name}: ${rows.length} keys, ${Math.ceil(shape.calls / BATCH_SIZE)} batch(es), ${ms.toFixed(2)} ms total in-memory (not an S-D measurement)`)
+        if (variant.evidence) expectD17(plan)
+        expect(accessLines(plan)).toEqual(expectedAccess(variant.layout, false))
+        report(`${variant.name} ${shape.name}: ${rows.length} keys, ${Math.ceil(shape.calls / BATCH_SIZE)} batch(es), ${ms.toFixed(2)} ms total in-memory (not an S-D measurement)`)
       })
     }
 
     test("(a) 50 keys over 50 distinct messages and (b) 50 calls naming one child: correct, one batch each", () => {
-      const db = concentrated(layout, { calls: 100, parts: 100, pad: 1024, otherMessages: 400 })
+      const db = concentrated(make(), { calls: 100, parts: 100, pad: 1024, otherMessages: 400 })
       expect(lookup(db, X, Array.from({ length: 50 }, (_, m) => key(`omsg_${m}`, `ocall_${m}_${m % 3}`))).every(r => r.recipient === C1 && r.part_rows === 1)).toBe(true)
       const one = Array.from({ length: 50 }, (_, n) => key("msg_big", `call_${n * 2}`)) // even ordinals all name C1
       expect(lookup(db, X, one).every(r => r.recipient === C1)).toBe(true)
     })
 
     test("the access path does not depend on how much data the database holds (small and concentrated fixtures plan identically before any ANALYZE)", () => {
-      const small = fixture({ layout }); seedFamily(small)
-      const big = concentrated(layout, { calls: 200, parts: 1000, pad: 1024, otherMessages: 300, foreign: 600 })
+      const small = make(); seedFamily(small)
+      const big = concentrated(make(), { calls: 200, parts: 1000, pad: 1024, otherMessages: 300, foreign: 600 })
       expect(accessLines(planOf(small))).toEqual(accessLines(planOf(big)))
-      expect(accessLines(planOf(big))).toEqual(expectedAccess(layout, false))
+      expect(accessLines(planOf(big))).toEqual(expectedAccess(variant.layout, false))
     })
 
-    test(`after ANALYZE on the concentrated fixture the plan keeps one equality probe per message${layout === "without-rowid" ? " but g moves to the primary key (AMBIGUITY AMB-1)" : ""}`, () => {
-      const db = concentrated(layout, { calls: 200, parts: 1000, pad: 1024, otherMessages: 300, foreign: 600 })
+    test(`after ANALYZE on the concentrated fixture the plan keeps one equality probe per message${variant.layout === "without-rowid" ? " but g moves to the primary key (rehearsal only)" : ""}`, () => {
+      const db = concentrated(make(), { calls: 200, parts: 1000, pad: 1024, otherMessages: 300, foreign: 600 })
       db.run("ANALYZE")
       expect((db.query("SELECT count(*) AS n FROM sqlite_stat1").get() as { n: number }).n).toBeGreaterThan(0)
       const plan = planOf(db)
-      expect(plan.filter(line => /^SCAN (p|q|s|session_part|session_v2)\b/.test(line))).toEqual([])
-      expect(accessLines(plan)).toEqual(expectedAccess(layout, true))
+      if (variant.evidence) expectD17(plan)
+      expect(accessLines(plan)).toEqual(expectedAccess(variant.layout, true))
       expect(answerAll(db, 200).rows.every((row, n) => row.recipient === (n % 2 ? C2 : C1))).toBe(true)
     })
 
-    test("AMBIGUITY AMB-1/AMB-2: r reaches the part through a full-key probe, but only a WITHOUT ROWID table uses the primary key; call_id is in no index, so g fetches a table row per part", () => {
-      const db = fixture({ layout }); seedFamily(db)
+    test("call_id is in no index (B4 cost): g fetches a table row for every part of each requested message, and the g probe is not covering", () => {
+      const db = make(); seedFamily(db)
       const plan = accessLines(planOf(db))
-      const q = plan.find(line => line.startsWith("SEARCH q "))!
-      expect(q).toMatch(/message_id=\? AND ordinal=\?\)$/)
-      expect(q.includes("USING PRIMARY KEY")).toBe(layout === "without-rowid")
       expect(plan.find(line => line.startsWith("SEARCH p "))).not.toContain("COVERING")
-      const indexed = (db.query("SELECT name FROM pragma_index_info('session_part_session_message_idx') ORDER BY seqno").all() as { name: string }[]).map(r => r.name)
-      expect(indexed).not.toContain("call_id")
+      const indexed = (db.query("SELECT group_concat(name) AS names FROM pragma_index_info('session_part_session_message_idx')").get() as { names: string }).names
+      expect(indexed.split(",")).not.toContain("call_id")
+      const all = (db.query("SELECT i.name AS idx, c.name AS col FROM sqlite_master AS i, pragma_index_info(i.name) AS c WHERE i.type = 'index' AND i.tbl_name = 'session_part'").all() as { idx: string; col: string }[])
+      expect(all.filter(r => r.col === "call_id")).toEqual([]) // in no index of the table at all
     })
   })
 }
@@ -691,11 +878,11 @@ for (const layout of LAYOUTS) {
 describe("ARS-023 D: deferred integration cases (not covered by this fixture)", () => {
   test.todo("D1, D2, D8 (hook-before/after rewrite), D10, D19-D25: need ADR-014 author marks, reported-child marks, recipientLifetime, sealed handles and ADR-013 E(X)", () => {})
   test.todo("D7 channels: canary scan of the Loom store, logs, responses, URLs and the production prepare-site probe (only the raw-result half exists here)", () => {})
-  test.todo("D9: ineligible child versus missing part byte-identical AT THE WIRE after token mapping (raw R4 rows differ by design, see AMB-3)", () => {})
+  test.todo("D9: ineligible child versus missing part byte-identical AT THE WIRE after handle mapping, and part_rows reaching no output (raw R4 rows differ by design, see AMB-3)", () => {})
   test.todo("D11 production half: `dispatch-schema` reads no part row, trusted_schema=0 set by the production reader, Bun-tracked statements reach zero before close", () => {})
-  test.todo("D12/D13: `dispatch-error` and `dispatch-result` classification, non-latching, injected close throw; DEF-1 decides whether a malformed part is a source failure", () => {})
-  test.todo("D14-D16: chain and order, notes, revalidation between batches (needs the owner, ADR-013 family read and the Loom snapshot)", () => {})
-  test.todo("D18 production static checks: one prepare site, allowlist lists R1-R4, text equality of the production SQL with this transcription, ARS-023 code writes nothing to the Store", () => {})
-  test.todo("Verbatim host DDL per profile (OpenCode 2.5.1 and 2.6.1) and ADR-011 W7 fixture rules; layout (rowid or WITHOUT ROWID), NOT NULL flags and declared-type case are reconstructed here", () => {})
+  test.todo("D12/D13 production half: the real reader's dispatch-error / dispatch-result classification, non-latching and an injected close throw (only the acceptance double and raw SQL exist here)", () => {})
+  test.todo("D14-D16: chain modes, notes, final-only classification and revalidation (needs the owner, ADR-013 family read and the Loom snapshots)", () => {})
+  test.todo("D18 production static checks: one prepare site, allowlist lists R1-R4, byte equality of the production SQL with B3/B4, ARS-023 code writes nothing to the Store", () => {})
+  test.todo("Verbatim full host schema: session_v2 and session_message here are reconstructions of the touched columns (the real tables come from 75 migrations); the message and session search triggers are not reproduced", () => {})
   test.todo("Stock proof S1-S6 and S-D cost (p99 25 ms target, host request latency, Loom memory): nothing here is a performance or host-safety measurement", () => {})
 })

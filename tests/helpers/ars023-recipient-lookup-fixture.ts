@@ -1,25 +1,31 @@
-// Reusable SYNTHETIC SQLite fixture for ARS-023 r3 (cfe81ad1) Part B: the schema guard R1-R3 and the fixed lookup statement R4.
+// Reusable SYNTHETIC SQLite fixture for ARS-023 r6 (915d301) Part B: the schema guard R1-R3 and the fixed lookup statement R4.
 //
-// WHAT THIS IS: test code only. It builds throwaway in-memory databases from scratch and runs the SQL text of ARS-023 B3/B4 against the
-// pinned engine. Nothing here is a production capability, a reader, a wiring point or a native-database access path; no OpenCode file is
-// opened, copied or edited, and no live data or credential is involved.
+// WHAT THIS IS: test code only. It builds throwaway in-memory databases from scratch and runs the SQL text of ARS-023 B3/B4 against the pinned
+// engine. Nothing here is a production capability, a reader, a wiring point or a native-database access path; no OpenCode database, file or
+// process is opened, copied or edited, and no live data or credential is involved.
+//
+// DDL PROVENANCE. `session_part` and its index are the two statements of migration 20261029002625_session_part, byte for byte, embedded from the
+// published @opencode/core 2.5.1 and 2.6.1 builds (ars023-host-ddl.ts; identical in both). The three `session_part` search triggers and the
+// search tables and view they reach are the host's own SQL text for the compact layout. `session_v2` and `session_message` are a RECONSTRUCTION of
+// only the columns that R3, R4, the foreign keys and the triggers touch (the real tables are built by a chain of 75 migrations that is not
+// reproduced); that part is not verbatim and is labelled so wherever it matters.
 //
 // WHAT THIS IS NOT (deliberately not modelled; each is an integration obligation of the real owner and reader):
-//   - ADR-014 author marks, reported-child marks, `recipientLifetime`, sealed handles, ADR-013 E(X) membership, revalidation (B2), batching
-//     and yields, latches (B5), the production prepare site, or any wire shape. The child test in R4 is only `parent_id = X AND
-//     fork_session_id IS NULL`; whether that child is also in E(X) is not decided here.
-//   - The host's verbatim DDL. ARS-023 H1/H2 give column names, their order, the primary key, one index and ON DELETE CASCADE, but not
-//     NOT NULL flags, WITHOUT ROWID or the other session_v2 columns. `ddl()` is therefore RECONSTRUCTED from H1/H2 and offered in both table
-//     layouts. ADR-011's "DDL taken verbatim per profile" is an open obligation (see the deferred cases in the test file).
+//   - ADR-014 author marks, reported-child marks, `recipientLifetime`, sealed handles, ADR-013 E(X) membership, revalidation (B2), batching and
+//     yields, latches (B5), the production prepare site, or any wire shape. The child test in R4 is only `parent_id = X AND fork_session_id IS NULL`.
+//   - The message and session search triggers (R1-R4 reach none of them).
 //   - Generation, placement or lifecycle guarantees of any kind.
 //
-// R1-R4 below are transcribed from the spec text (ARS-023 B3, B4). They are a COPY owned by the tests, not the production module's SQL; a
-// static equality test against the production module is deferred until that module exists (D18).
+// R1-R4 below are transcribed from the spec text (ARS-023 B3, B4). They are a COPY owned by the tests, not the production module's SQL; a static
+// equality test against the production module is deferred until that module exists (D18).
 import { Database } from "bun:sqlite"
+import {
+  SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_SOURCE_VIEW, SESSION_PART_SEARCH_TRIGGERS, SESSION_PART_STATEMENTS,
+} from "./ars023-host-ddl.js"
 
 export const SPEC = Object.freeze({
-  id: "ARS-023 r3",
-  commit: "cfe81ad1a5c1065099d508ed1c1fce8bae8cb218",
+  id: "ARS-023 r6",
+  commit: "915d30134427aec27b2ab6f6eca25991892b387a",
   base: "168b104d2ae716069cbcf61f6b7ac8a883184aaa",
 })
 /** ADR-011 fixture rules: evidence only on Bun 1.4.4 with sqlite_version() 3.53.4 on Linux. */
@@ -42,12 +48,12 @@ export function evaluateGate(env: Readonly<Record<string, string | undefined>> =
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// R1-R4 (spec text)
+// R1-R4 (spec text, r6)
 
 export const SCHEMA_GUARD_SQL = Object.freeze({
-  /** R1 */ partColumns: "SELECT name, type, pk FROM pragma_table_info('session_part')",
-  /** R2 */ partIndex: "SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx')",
-  /** R3 */ sessionColumns: "SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id')",
+  /** R1 */ partColumns: "SELECT name, type, pk FROM pragma_table_info('session_part') ORDER BY cid",
+  /** R2 */ partIndex: "SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx') ORDER BY seqno",
+  /** R3 */ sessionColumns: "SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id') ORDER BY name",
 })
 
 export const R1_EXPECTED = Object.freeze([
@@ -56,7 +62,8 @@ export const R1_EXPECTED = Object.freeze([
   { name: "time_updated", type: "INTEGER", pk: 0 }, { name: "data", type: "TEXT", pk: 0 },
 ])
 export const R2_EXPECTED = Object.freeze([{ seqno: 0, name: "session_id" }, { seqno: 1, name: "message_id" }, { seqno: 2, name: "ordinal" }])
-export const R3_EXPECTED = Object.freeze([{ name: "fork_session_id", type: "TEXT" }, { name: "parent_id", type: "TEXT" }]) // compared as a set: R3 has no ORDER BY
+/** In ORDER BY name order. */
+export const R3_EXPECTED = Object.freeze([{ name: "fork_session_id", type: "TEXT" }, { name: "parent_id", type: "TEXT" }])
 
 /** R4 with `rows` fixed key rows (spec: 50, generated at build time). Parameters: ?1 = X, then (message_id, call_id, status) per row. */
 export function buildLookupSql(rows: number = BATCH_SIZE): string {
@@ -70,56 +77,84 @@ g AS (
     AND p.message_id IN (SELECT mid FROM k WHERE mid IS NOT NULL)
     AND p.call_id IN (SELECT cid FROM k WHERE cid IS NOT NULL)
   GROUP BY p.message_id, p.call_id),
-r AS (
+u AS (
   SELECT k.i AS i, coalesce(g.part_rows, 0) AS part_rows,
     CASE WHEN g.part_rows = 1 THEN (
-      SELECT s.id FROM session_part AS q
-        JOIN session_v2 AS s ON s.id = json_extract(q.data, '$.state.metadata.sessionID')
+      SELECT
+        CASE WHEN typeof(q.data) = 'text' THEN
+          CASE WHEN json_valid(q.data, 1) = 1 THEN
+            CASE WHEN json_type(q.data, '$.id') = 'text'
+                  AND json_extract(q.data, '$.id') = k.cid
+                  AND json_type(q.data, '$.name') = 'text'
+                  AND json_extract(q.data, '$.name') = 'subagent'
+                  AND json_type(q.data, '$.state.status') = 'text'
+                  AND json_extract(q.data, '$.state.status') = k.st
+                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
+            THEN json_extract(q.data, '$.state.metadata.sessionID') END
+          END
+        END
+      FROM session_part AS q
       WHERE q.message_id = g.mid AND q.ordinal = g.ord AND q.session_id = ?1
-        AND q.type = 'tool'
-        AND json_type(q.data, '$.id') = 'text' AND json_extract(q.data, '$.id') = k.cid
-        AND json_type(q.data, '$.name') = 'text' AND json_extract(q.data, '$.name') = 'subagent'
-        AND json_type(q.data, '$.state.status') = 'text' AND json_extract(q.data, '$.state.status') = k.st
-        AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
-        AND s.parent_id = ?1 AND s.fork_session_id IS NULL)
-    END AS recipient
+        AND q.type = 'tool')
+    END AS reported
   FROM k LEFT JOIN g ON g.mid = k.mid AND g.cid = k.cid
   WHERE k.mid IS NOT NULL)
-SELECT r.i AS i, r.part_rows AS part_rows, r.recipient AS recipient
-FROM r
-ORDER BY r.i`
+SELECT u.i AS i, u.part_rows AS part_rows,
+  (SELECT s.id FROM session_v2 AS s
+   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient
+FROM u
+ORDER BY u.i`
 }
 export const LOOKUP_SQL = buildLookupSql()
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Reconstructed host schema (ARS-023 H1/H2; see the header: NOT verbatim)
+// Host schema for the fixture
 
+export type ProfileId = "2.5.1" | "2.6.1"
+/** Both published profiles. Their `session_part` migration is byte-identical (see ars023-host-ddl.ts), so each profile's evidence is its own run of the same text. */
+export const PROFILES: readonly ProfileId[] = ["2.5.1", "2.6.1"]
+export const verbatimPartStatements = (_profile: ProfileId): readonly [string, string] => SESSION_PART_STATEMENTS
+
+/** The evidence layout is the host's rowid table. WITHOUT ROWID is a rehearsal-only variant of the same statements (neither profile uses it). */
 export type Layout = "rowid" | "without-rowid"
-export const LAYOUTS: readonly Layout[] = ["rowid", "without-rowid"]
 
-export const PART_COLUMNS: readonly string[] = [
-  "message_id TEXT NOT NULL", "session_id TEXT NOT NULL", "ordinal INTEGER NOT NULL", "type TEXT NOT NULL", "call_id TEXT",
-  "time_created INTEGER NOT NULL", "time_updated INTEGER NOT NULL", "data TEXT",
+/** RECONSTRUCTED, not verbatim: only the columns R3, R4, the foreign keys and the search triggers touch. Lower-case types as drizzle emits them. */
+export const SESSION_V2_COLUMNS: readonly string[] = [
+  "`id` text PRIMARY KEY NOT NULL", "`slug` text NOT NULL", "`time_created` integer NOT NULL", "`title` text", "`parent_id` text", "`fork_session_id` text",
 ]
-export const SESSION_COLUMNS: readonly string[] = ["id TEXT PRIMARY KEY", "slug TEXT NOT NULL", "time_created INTEGER NOT NULL", "parent_id TEXT", "fork_session_id TEXT"]
-export const PART_INDEX = "CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal)"
+/** RECONSTRUCTED, not verbatim: the foreign-key target of session_part.message_id and the table the part triggers read. */
+export const SESSION_MESSAGE_COLUMNS: readonly string[] = ["`id` text PRIMARY KEY NOT NULL", "`session_id` text NOT NULL", "`type` text NOT NULL", "`data` text NOT NULL"]
+
+/** Replace `from` with `to` in a statement and fail loudly when nothing changed, so a drift case can never silently be the positive control. */
+export function edit(statement: string, from: string, to: string): string {
+  if (!statement.includes(from)) throw new Error(`drift pattern not found: ${JSON.stringify(from)}`)
+  return statement.replace(from, to)
+}
+export function asWithoutRowid(statement: string): string {
+  const changed = statement.replace(/\);\s*$/, ") WITHOUT ROWID;")
+  if (changed === statement) throw new Error("not a CREATE TABLE statement ending in ');'")
+  return changed
+}
 
 export type DdlOptions = Readonly<{
+  profile?: ProfileId
   layout?: Layout
-  partColumns?: readonly string[]
+  /** Replaces the verbatim table and index statements (used to build drift cases from the verbatim text). */
+  partStatements?: readonly string[]
   sessionColumns?: readonly string[]
-  primaryKey?: string
-  /** `null` creates no index. */
-  partIndex?: string | null
+  /** `false` omits the search tables, view and triggers. */
+  searchObjects?: boolean
 }>
 
 export function ddl(options: DdlOptions = {}): string[] {
-  const { layout = "rowid", partColumns = PART_COLUMNS, sessionColumns = SESSION_COLUMNS, primaryKey = "message_id, ordinal", partIndex = PART_INDEX } = options
-  const statements = [
-    `CREATE TABLE session_v2 (${sessionColumns.join(", ")})`,
-    `CREATE TABLE session_part (${partColumns.join(", ")}, PRIMARY KEY (${primaryKey}), FOREIGN KEY (session_id) REFERENCES session_v2 (id) ON DELETE CASCADE)${layout === "without-rowid" ? " WITHOUT ROWID" : ""}`,
-  ]
-  if (partIndex !== null) statements.push(partIndex)
+  const { profile = "2.5.1", layout = "rowid", sessionColumns = SESSION_V2_COLUMNS, searchObjects = true } = options
+  const parts = [...(options.partStatements ?? verbatimPartStatements(profile))]
+  if (layout === "without-rowid") parts[0] = asWithoutRowid(parts[0]!)
+  const statements = [`CREATE TABLE \`session_v2\` (${sessionColumns.join(", ")})`, `CREATE TABLE \`session_message\` (${SESSION_MESSAGE_COLUMNS.join(", ")})`, ...parts]
+  if (searchObjects) {
+    statements.push(SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_SOURCE_VIEW)
+    for (const [name, body] of Object.entries(SESSION_PART_SEARCH_TRIGGERS)) statements.push(`CREATE TRIGGER ${name} ${body}`)
+  }
   return statements
 }
 
@@ -143,16 +178,25 @@ export function enterReaderMode(db: Database) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Synthetic data
 
-export type SessionSeed = Readonly<{ id: string; parent?: string | null; fork?: string | null; slug?: string; created?: number }>
+export type SessionSeed = Readonly<{ id: string; parent?: string | null; fork?: string | null; slug?: string; created?: number; title?: string | null }>
 export function seedSession(db: Database, s: SessionSeed): void {
-  db.run("INSERT INTO session_v2 (id, slug, time_created, parent_id, fork_session_id) VALUES (?, ?, ?, ?, ?)", [s.id, s.slug ?? `slug-${s.id}`, s.created ?? 1, s.parent ?? null, s.fork ?? null])
+  db.run("INSERT INTO session_v2 (id, slug, time_created, title, parent_id, fork_session_id) VALUES (?, ?, ?, ?, ?, ?)", [s.id, s.slug ?? `slug-${s.id}`, s.created ?? 1, s.title ?? null, s.parent ?? null, s.fork ?? null])
 }
 
-/** `data`: a string is stored as text, a Uint8Array as a BLOB, null as NULL, anything else as JSON text (the host stores the whole part, H4). */
+/** Marks text that is stored through SQLite's own `jsonb()`, i.e. a valid JSONB BLOB. */
+export class Jsonb { constructor(readonly text: string) {} }
+
+/**
+ * `data`: a string is stored as text, a Uint8Array as a BLOB, `Jsonb` as a valid JSONB BLOB, null as NULL, anything else as JSON text (the host stores the whole
+ * part, H4). The part's message row (a `synthetic` message, which no search trigger reacts to) is created on first use because the host's foreign key needs it.
+ */
 export type PartSeed = Readonly<{ message: string; session: string; ordinal: number; call: string | null; type?: string; data: unknown }>
 export function seedPart(db: Database, p: PartSeed): void {
-  const data = p.data === null || typeof p.data === "string" || p.data instanceof Uint8Array ? p.data : JSON.stringify(p.data)
-  db.run("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, 1, 1, ?)", [p.message, p.session, p.ordinal, p.type ?? "tool", p.call, data as string | Uint8Array | null])
+  db.run("INSERT OR IGNORE INTO session_message (id, session_id, type, data) VALUES (?, ?, 'synthetic', '{}')", [p.message, p.session])
+  const sql = (value: string) => `INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, 1, 1, ${value})`
+  const head = [p.message, p.session, p.ordinal, p.type ?? "tool", p.call]
+  if (p.data instanceof Jsonb) db.run(sql("jsonb(?)"), [...head, p.data.text])
+  else db.run(sql("?"), [...head, p.data === null || typeof p.data === "string" || p.data instanceof Uint8Array ? p.data : JSON.stringify(p.data)] as (string | number | Uint8Array | null)[])
 }
 
 /** A persisted `subagent` tool part shaped as far as R4 reads it (`$.id`, `$.name`, `$.state.status`, `$.state.metadata.sessionID`). */
@@ -206,14 +250,13 @@ export function readSchemaGuard(db: Database) {
   }
 }
 
-/** The guard's comparison as ARS-023 B3 words it ("must return exactly"); R3 is compared as a set because it has no ORDER BY. */
+/** The guard's comparison as ARS-023 B3 words it: "exactly" the listed rows in the listed (ORDER BY) order. */
 export function guardVerdict(db: Database) {
   const { r1, r2, r3 } = readSchemaGuard(db)
-  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
   return {
     r1: JSON.stringify(r1) === JSON.stringify(R1_EXPECTED),
     r2: JSON.stringify(r2) === JSON.stringify(R2_EXPECTED),
-    r3: JSON.stringify([...r3].sort(byName)) === JSON.stringify([...R3_EXPECTED].sort(byName)),
+    r3: JSON.stringify(r3) === JSON.stringify(R3_EXPECTED),
   }
 }
 
@@ -224,22 +267,57 @@ export function planOf(db: Database, sql: string = LOOKUP_SQL): string[] {
 /** Only the table-access lines of a plan (what D17 is about). */
 export const accessLines = (plan: readonly string[]) => plan.filter(line => /^(SEARCH|SCAN) /.test(line))
 
-/** Every table's rows plus the schema, as one string: equal before and after means nothing was written, dropped or altered. */
+/** Every ordinary table's rows plus the schema, as one string: equal before and after means nothing was written, dropped or altered. Virtual and shadow tables are covered by `total_changes()`. */
 export function snapshot(db: Database): string {
-  const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map(t => t.name)
+  const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'session_search%' ORDER BY name").all() as { name: string }[]).map(t => t.name)
   const out: unknown[] = [db.query("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name").all()]
   for (const table of tables) out.push([table, db.query(`SELECT * FROM "${table}"`).all()])
   return JSON.stringify(out)
 }
+export const totalChanges = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// ORACLE: an independent restatement of B4's prose rules in plain JavaScript over the same rows. It shares no SQL with R4 and is used only
-// for differential checks. It does not parse malformed JSON (that case is pinned separately) and follows JSON.parse semantics, so inputs with
-// duplicate object keys must not be generated for it.
+// TEST DOUBLE of the Loom-side acceptance of R4's result (B4 "Result acceptance (after close)"). SQLite returns the child ID unchanged, so the
+// per-call length and NUL rule can only be asserted against a reader double (D12). This double restates the rule; the production owner must implement it.
+
+export type Accepted =
+  | Readonly<{ kind: "dispatch-result"; why: string }>
+  | Readonly<{ kind: "ok"; rows: readonly LookupRow[]; unbound: readonly number[] }>
+
+/** `expectedIndices`: the `i` of every key whose message is not NULL, in order. */
+export function acceptLookup(rows: readonly Record<string, unknown>[], expectedIndices: readonly number[]): Accepted {
+  if (rows.length !== expectedIndices.length) return { kind: "dispatch-result", why: "row count" }
+  const accepted: LookupRow[] = []
+  const unbound: number[] = []
+  for (const [n, row] of rows.entries()) {
+    const { i, part_rows: partRows, recipient } = row
+    if (i !== expectedIndices[n]) return { kind: "dispatch-result", why: "i missing, repeated or out of order" }
+    if (typeof partRows !== "number" || !Number.isInteger(partRows) || partRows < 0) return { kind: "dispatch-result", why: "part_rows" }
+    if (recipient !== null && typeof recipient !== "string") return { kind: "dispatch-result", why: "recipient type" }
+    if (recipient !== null && partRows !== 1) return { kind: "dispatch-result", why: "recipient with part_rows != 1" }
+    const usable = typeof recipient === "string" && recipient.length >= 1 && recipient.length <= 200 && !recipient.includes("\u0000") // UTF-16 code units, as the spec says
+    if (typeof recipient === "string" && !usable) unbound.push(i)
+    accepted.push({ i, part_rows: partRows, recipient: usable ? recipient : null })
+  }
+  return { kind: "ok", rows: accepted, unbound }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ORACLE: an independent restatement of B4's prose rules in plain JavaScript over the same rows. It shares no SQL with R4 and is used only for
+// differential checks. Strict parsing: `JSON.parse` on TEXT only; BLOBs (JSONB or not), JSON5 and text nested deeper than SQLite's JSON limit (1000)
+// give "no recipient". Inputs with duplicate member names at one of the four paths are outside the comparison (SQLite takes the first, `JSON.parse`
+// the last; the host writes `JSON.stringify` output, which has none), and are pinned separately as a characterization.
+export const SQLITE_JSON_MAX_DEPTH = 1000
+const depthOf = (value: unknown): number => (typeof value === "object" && value !== null ? 1 + Math.max(0, ...Object.values(value).map(depthOf)) : 0)
 
 export function referenceLookup(db: Database, x: string, keys: readonly Key[]): LookupRow[] {
-  const parts = db.query("SELECT message_id, session_id, ordinal, type, call_id, data FROM session_part").all() as { message_id: string; session_id: string; ordinal: number; type: string; call_id: string | null; data: string | null }[]
+  const parts = db.query("SELECT message_id, session_id, ordinal, type, call_id, data FROM session_part").all() as { message_id: string; session_id: string; ordinal: number; type: string; call_id: string | null; data: unknown }[]
   const sessions = new Map((db.query("SELECT id, parent_id, fork_session_id FROM session_v2").all() as { id: string; parent_id: string | null; fork_session_id: string | null }[]).map(s => [s.id, s]))
+  const parse = (data: unknown): unknown => {
+    if (typeof data !== "string") return undefined
+    try { const value: unknown = JSON.parse(data); return depthOf(value) > SQLITE_JSON_MAX_DEPTH ? undefined : value } catch { return undefined }
+  }
+  const obj = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
   const rows: LookupRow[] = []
   keys.forEach((k, i) => {
     if (k.message === null) return
@@ -247,9 +325,7 @@ export function referenceLookup(db: Database, x: string, keys: readonly Key[]): 
     let recipient: string | null = null
     if (matching.length === 1) {
       const part = matching[0]!
-      const data: unknown = part.data === null ? null : JSON.parse(part.data)
-      const obj = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
-      const root = obj(data), state = obj(root?.state), metadata = obj(state?.metadata)
+      const root = obj(parse(part.data)), state = obj(root?.state), metadata = obj(state?.metadata)
       const sid = metadata?.sessionID
       if (part.type === "tool" && typeof root?.id === "string" && root.id === k.call && typeof root.name === "string" && root.name === "subagent" &&
         typeof state?.status === "string" && state.status === k.status && typeof sid === "string") {
