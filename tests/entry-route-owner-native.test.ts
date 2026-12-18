@@ -52,6 +52,8 @@ class World {
   /** What the route did, in order (`live` and `current` included). A microtask marker `tick` follows each `observe`. */
   readonly events: string[] = []
   readonly calls = { get: [] as string[], isLocal: [] as string[], snapshots: [] as string[][], ownerRead: 0, answer: 0 }
+  /** What reached the shared reader since the last `reset()`: `read` is the placement-only snapshot, `readLookup` the one that also looks up the fingerprint slug. */
+  readonly readerCalls = { read: 0, readLookup: 0 }
   readonly reported: string[] = []
   readonly rows = new Map<string, Row>()
   readonly hidden = new Set<string>()
@@ -125,17 +127,25 @@ class World {
     const record = this.record(this.getAs.get(id) ?? id)
     return this.noCreated.has(id) ? { ...record, time: { updated: 1 } } : record
   }
-  private readonly reader: Pick<SharedReader, "readLookup" | "state"> = {
+  /** The placement snapshot of `ids`, the one both reads below take: the bridge reads it alone when no key is lent (ARS-025 section 12.3) and with the lookup otherwise. */
+  private placement(ids: readonly string[]): LookupRead["placement"] {
+    if (this.placementDown) return { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }
+    const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
+      id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+    return { available: true, rows, evidence: NO_EVIDENCE }
+  }
+  private readonly reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => "ready",
+    read: ids => { this.readerCalls.read++; return this.placement(ids) },
     readLookup: (request): LookupRead => {
+      this.readerCalls.readLookup++
       if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
       const ids = request.sessions.map(session => session.id as string)
-      if (this.placementDown) return { placement: { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }, lookup: { available: false, reason: "placement-unavailable" } }
-      const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
-        id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+      const placement = this.placement(ids)
+      if (!placement.available) return { placement, lookup: { available: false, reason: "placement-unavailable" } }
       const results = new Map<string, { state: "slug"; slug: string }>()
       for (const id of ids) if (this.rows.has(id)) results.set(id, { state: "slug", slug: this.rows.get(id)!.slug })
-      return { placement: { available: true, rows, evidence: NO_EVIDENCE }, lookup: { available: true, results } }
+      return { placement, lookup: { available: true, results } }
     },
   }
 
@@ -186,7 +196,7 @@ class World {
     this.reset()
     return { handle, entry }
   }
-  reset() { this.events.length = 0; this.inputs.length = 0; this.reported.length = 0; this.calls.get.length = 0; this.calls.isLocal.length = 0; this.calls.snapshots.length = 0; this.calls.ownerRead = 0; this.calls.answer = 0 }
+  reset() { this.events.length = 0; this.inputs.length = 0; this.reported.length = 0; this.calls.get.length = 0; this.calls.isLocal.length = 0; this.calls.snapshots.length = 0; this.calls.ownerRead = 0; this.calls.answer = 0; this.readerCalls.read = 0; this.readerCalls.readLookup = 0 }
   /** One request. Exactly one `send`, whatever happened. */
   async open(handle: unknown, entry: unknown, send?: (json: string) => void): Promise<string> {
     const sent: string[] = []
@@ -378,6 +388,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       expect(w.inputs[0]!.question).not.toHaveProperty("admission")
       expect(sent.entry.question).toMatchObject({ session: null, kind: "question" })
       expect(sent.entry).toMatchObject({ text: "TTL-LABEL" })
+      expect(w.readerCalls).toEqual({ read: 0, readLookup: 1 }) // the control: with a lent key the one snapshot is the lookup, so the counters below are not blind
     })
 
     test("with tracking off the entry carries no attribution, is never classified, and the own question still keeps its link", async () => {
@@ -389,6 +400,8 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       expect(w.calls.ownerRead).toBe(1)
       expect(w.inputs[0]!.viewer.cur).toBeNull()
       expect(w.inputs[0]!.question).toEqual({ session_id: X, boundary: w.inputs[0]!.boundary })
+      expect(w.inputs[0]!.question).not.toHaveProperty("admission") // the same-Session link has the tracking-on shape: X's own read is its admission
+      expect(w.readerCalls).toEqual({ read: 1, readLookup: 0 }) // one placement-only snapshot and no fingerprint lookup (ARS-025 section 12.3)
       expect(sent.entry.attribution).toBeNull()
       expect(sent.entry.question).toMatchObject({ session: null, kind: "question" }) // with `cur` null nothing is different
       expect(sent.entry).toMatchObject({ text: "TTL-LABEL", reason: "TTL fits our clock" })
