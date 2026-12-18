@@ -1344,10 +1344,29 @@ classification, routes or `recipientLifetime`.
            `ledger_semantic_*` objects and the classification table
            (`src/semantic-reader.ts:52`). The new tables and the `focus`
            triggers are outside both. That is static evidence only.
-         - **Reopen proof required** (owed; not yet written). Use a frozen
-           copy of `5d84e8b`'s Store and its local imports, byte-identical,
-           with recorded provenance, in the manner of the existing frozen
-           fixtures.
+         - **Reopen proof.** It uses a frozen copy of `5d84e8b`'s Store and
+           its local imports, byte-identical, with recorded provenance, in
+           the manner of the existing frozen fixtures. The steps below
+           state what it must show.
+           - **Met** in the scope of critic QA `caca5218`: result
+             `9a1cab7c` ran `bun test
+             ./tests/session-mark-install-native.test.ts` at `016bc3da`
+             (34 pass, 0 fail, 403 expectations). That covers the frozen
+             `5d84e8b` writer, plus the published `168b104d` Store as a
+             second version-compatible writer.
+           - **On the composition line**, the proof's commits are
+             present as patch-equivalent cherry-picks, not by ancestry:
+             `d91f90f`, `dd6225a` and `5441333` match `f616505`,
+             `d221803` and `016bc3da` by `git patch-id --stable`, and
+             `016bc3da` is not an ancestor of `74a96be` or `782a073`. The
+             test file and both fixtures are byte-identical at `016bc3da`,
+             `74a96be` and `782a073` (checked statically).
+           - **Not rerun on the composition.** The product code differs
+             only by `Store.ownerRead` and by comments, but `9a1cab7c`
+             remains a result for `016bc3da`. A composition that carries
+             neither set of commits must add the tests. The run on the
+             composition that is integrated is owed with that integration
+             (ARS-024 Confirmation, F3a row).
            1. The current build opens a v2 Store twice: once with the
               opt-in, which installs the objects and writes a focus mark,
               and once without it, as a control.
@@ -1422,7 +1441,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | Slice | Content | Status |
 | --- | --- | --- |
 | F1, F2 | As above | **Allowed** |
-| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above). QA `24d63d34`, a static review at `7411801`/`79d6c05`, found that holds 2 and 3 have the named tests they need: coverage only, not an independent execution. Hold 1 stays open for the reopen proof by the version-compatible earlier writer `5d84e8b` |
+| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above). QA `24d63d34`, a static review at `7411801`/`79d6c05`, found that holds 2 and 3 have the named tests they need: coverage only, not an independent execution. Critic QA `3a57df2c` then found holds 2 and 3 met at `35a03b8`, through a static review of the logs. Hold 1 is met in the scope of critic QA `caca5218`: result `9a1cab7c` at `016bc3da`, whose tests are carried on the composition line as the patch-equivalent `d91f90f`/`dd6225a`/`5441333`, not by ancestry. The run on the integrated composition is owed. Integration itself is still held by the ARS-024 gate |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
 | F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted for integration and the integration holds above are met. Its pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`), which approves the model only |
 | F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling). The capture side (registry instance, issuance at capture, witness binding, finish binding) is specified in ARS-024 section 14. Its gate is ARS-024 Confirmation, "Integration gate for F5": met and owed evidence, and the critic's integration decision still owed. The return, family identity and server issuance ride with F4 |
