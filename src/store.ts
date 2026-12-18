@@ -6,7 +6,7 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
-import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture, type TransactionContainment } from "./session-mark-capture.js"
+import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, installSessionMarksForStore, loadSessionKey, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionKeyResult, type SessionMarkCapture, type SessionMarkInstall, type TransactionContainment } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
@@ -122,6 +122,12 @@ const nonempty = (s: unknown, label: string, max = 16000): string => {
   if (typeof s !== "string" || s.length > max || !s.trim()) throw new Error(`${label} must be 1-${max} characters`)
   return s.trim()
 }
+/**
+ * Construction options. `sessionMarks: "install"` is ADR-014 F3a's opt-in to the private mark objects: QUALIFICATION ONLY. It is a code-level
+ * argument with no configuration key, environment variable, tool input or host capability behind it, no production caller passes it, and
+ * a test pins that. Omitted, the constructor runs exactly the statements it ran before.
+ */
+export type StoreOptions = Readonly<{ sessionMarks?: "install" }>
 export class Store {
   readonly collaboration: Collaboration
   readonly history: FullHistory
@@ -133,7 +139,8 @@ export class Store {
   private ledgerObserver?: LedgerInsertObserver
   /** Mark capture needs a retirable adapter; on any other the caller's marks are ignored and the Store writes as it did before. */
   private readonly captureAvailable: boolean
-  constructor(private db: SQL, _projectScope = "", private refuseAffected = false) {
+  private readonly marksInstall: SessionMarkInstall
+  constructor(private db: SQL, _projectScope = "", private refuseAffected = false, options: StoreOptions = {}) {
     this.captureAvailable = markCaptureAvailable(db)
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
@@ -171,10 +178,29 @@ export class Store {
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
       this.engineeringHistory = new EngineeringHistory(this, db)
       if (version.user_version < 2) db.exec("PRAGMA user_version=2")
+      // ADR-014 F3a opt-in: after every existing statement and before the generation is read, in this one transaction.
+      this.marksInstall = options.sessionMarks === "install" ? installSessionMarksForStore(db) : { status: "not-requested" }
       const generation=classificationGeneration(db)
       db.exec("COMMIT")
       admitClassification(db,generation)
-    } catch (error) { db.exec("ROLLBACK"); throw error }
+    } catch (error) {
+      // The opt-in's failures end in the same shared containment as every other mark-bearing transaction: a transaction SQLite already
+      // ended keeps the original error, and a rollback that cannot be confirmed retires the adapter instead of leaving the write lock
+      // behind a constructor that failed. Without the opt-in the path is exactly what it was.
+      if (options.sessionMarks === "install") this.failTransaction(error)
+      db.exec("ROLLBACK"); throw error
+    }
+  }
+  /** Whether the opt-in installed the private mark objects, as a fixed code (see `SessionMarkInstall`). It never names an object, key or value. */
+  sessionMarkInstall(): SessionMarkInstall { return this.marksInstall }
+  /**
+   * ADR-014 section 1, key lifetime: creates the key row if it is missing and loads it, in its own transaction on this connection. Owner-only:
+   * the one caller is the Session mark owner binding, once, when it binds. Only a Store whose constructor installed the objects has a key, so
+   * any other Store answers `off` and touches nothing. The returned arrays are copies the caller owns and must zero.
+   */
+  loadSessionFingerprintKey(): SessionKeyResult {
+    if (this.marksInstall.status !== "installed") return { status: "off", reason: "schema-unavailable" }
+    return loadSessionKey(this.db, () => this.containUnconfirmedRollback())
   }
   /** Stable within a host lifetime, even when a replacement opens a new connection. */
   captureScope(): string | object {
@@ -245,7 +271,9 @@ export class Store {
    *    (`containUnconfirmedRollback`). Any other failure keeps its rollback error, exactly as before.
    */
   failTransaction(e: unknown): never {
-    if (this.db.inTransaction === false) throw e
+    let ended = false
+    try { ended = this.db.inTransaction === false } catch { /* An adapter that cannot report is not a confirmation: try the rollback. */ }
+    if (ended) throw e
     try { this.db.exec("ROLLBACK") } catch (rollback) {
       if (e instanceof SessionMarkWriteError) throw this.containUnconfirmedRollback()
       throw rollback

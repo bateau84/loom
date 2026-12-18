@@ -129,16 +129,17 @@ test("install is atomic in a caller's transaction, in autocommit and when a defi
   } finally { bare.close(true) }
 })
 
-test("a missing, altered or extra private object makes the Store defective; only a missing one is created, nothing existing is rewritten", () => {
-  const cases: Array<[string, string[], "intact" | "defective"]> = [
-    ["missing update trigger", ["DROP TRIGGER session_lifetime_mark_focus_update"], "intact"],
-    ["missing key table", ["DROP TABLE session_fingerprint_key"], "intact"],
-    ["altered insert trigger", ["DROP TRIGGER session_lifetime_mark_focus_insert", "CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN SELECT 1; END"], "defective"],
-    ["extra trigger under the prefix", ["CREATE TRIGGER session_lifetime_mark_focus_extra AFTER DELETE ON focus BEGIN SELECT 1; END"], "defective"],
-    ["extra index on the mark table", ["CREATE INDEX session_mark_extra ON session_lifetime_mark(session_id)"], "defective"],
-    ["altered mark table", ["ALTER TABLE session_lifetime_mark ADD COLUMN slug TEXT"], "defective"],
+test("a missing, altered or extra private object makes the Store defective, and install leaves it exactly as found: nothing is created, repaired, dropped, deleted or purged", () => {
+  const cases: Array<[string, string[]]> = [
+    ["missing update trigger", ["DROP TRIGGER session_lifetime_mark_focus_update"]],
+    ["missing key table", ["DROP TABLE session_fingerprint_key"]],
+    ["missing mark table", ["DROP TABLE session_lifetime_mark"]],
+    ["altered insert trigger", ["DROP TRIGGER session_lifetime_mark_focus_insert", "CREATE TRIGGER session_lifetime_mark_focus_insert AFTER INSERT ON focus BEGIN SELECT 1; END"]],
+    ["extra trigger under the prefix", ["CREATE TRIGGER session_lifetime_mark_focus_extra AFTER DELETE ON focus BEGIN SELECT 1; END"]],
+    ["extra index on the mark table", ["CREATE INDEX session_mark_extra ON session_lifetime_mark(session_id)"]],
+    ["altered mark table", ["ALTER TABLE session_lifetime_mark ADD COLUMN slug TEXT"]],
   ]
-  for (const [label, statements, repaired] of cases) {
+  for (const [label, statements] of cases) {
     const g = prepared()
     try {
       for (const statement of statements) g.db.exec(statement)
@@ -147,10 +148,11 @@ test("a missing, altered or extra private object makes the Store defective; only
       // Marks are not trusted, a key is not created and nothing is written while the Store is defective.
       expect(ensureSessionFingerprintKey(g.connection), label).toEqual({ status: "off", reason: "schema-unavailable" })
       expect(writeSessionMarks(g.connection, [ledgerMark(record(g), "author")]), label).toEqual({ status: "skipped", reason: "schema-unavailable" })
-      expect(count(g), label).toBe(0)
-      expect(installSessionMarkSchema(g.connection), label).toBe(repaired)
-      if (repaired === "defective") expect(schemaSnapshot(g), label).toEqual(damaged) // Left exactly as found.
-      else expect(inspectSessionMarkSchema(g.connection), label).toBe("intact")
+      if (label !== "missing mark table") expect(count(g), label).toBe(0)
+      const generation = (g.db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+      expect(installSessionMarkSchema(g.connection), label).toBe("defective")
+      expect(schemaSnapshot(g), label).toEqual(damaged) // Left exactly as found.
+      expect((g.db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version, label).toBe(generation) // No DDL ran, not even one that was undone.
     } finally { g.close() }
   }
 })
@@ -165,12 +167,15 @@ test("a connection that already judged the schema intact notices another connect
     other.db.exec("DROP TRIGGER session_lifetime_mark_focus_insert")
     expect(txWrite(f, [focusMark("A")])).toEqual({ status: "skipped", reason: "schema-unavailable" })
     expect(readSessionMark(f.connection, "ledger", seq, "author")).toEqual({ status: "absent" }) // Nothing is trusted while the Store is defective.
-    expect(installSessionMarkSchema(other.connection)).toBe("intact")
+    expect(installSessionMarkSchema(other.connection)).toBe("defective") // Install never repairs it.
+    expect(txWrite(f, [focusMark("A")])).toEqual({ status: "skipped", reason: "schema-unavailable" })
+    other.db.exec(SESSION_MARK_DEFINITIONS.find(definition => definition.name === "session_lifetime_mark_focus_insert")!.sql) // Repair by someone who owns the Store.
     expect(txWrite(f, [focusMark("A")])).toEqual({ status: "written", count: 1 })
+    expect(installSessionMarkSchema(other.connection)).toBe("intact")
   } finally { other.db.close(true); f.close() }
 })
 
-test("creating a missing focus trigger drops every focus mark, because the selection may have changed unseen, and keeps the other marks", () => {
+test("a missing focus trigger is never recreated by install and no mark is purged: the marks, including the ones the trigger would have made untrustworthy, stay as found", () => {
   const f = prepared()
   try {
     select(f, "A")
@@ -182,8 +187,10 @@ test("creating a missing focus trigger drops every focus mark, because the selec
     f.db.exec("DROP TRIGGER session_lifetime_mark_focus_update")
     f.store.select("A", undefined) // An unseen selection change: with no trigger, A's stale mark survives it.
     expect(count(f, "subject='focus'")).toBe(2)
-    expect(installSessionMarkSchema(f.connection)).toBe("intact")
-    expect(marks(f).map(m => `${m.subject}:${m.subject_id}`)).toEqual([`ledger:${seq}`])
+    const before = [marks(f), schemaSnapshot(f)]
+    expect(installSessionMarkSchema(f.connection)).toBe("defective")
+    expect([marks(f), schemaSnapshot(f)]).toEqual(before) // Nothing recreated, nothing deleted. Absence of trust is the verdict, not a purge.
+    expect(count(f, "subject='focus'")).toBe(2)
   } finally { f.close() }
 })
 
@@ -884,10 +891,12 @@ test("a failed install rollback or release is thrown, not reported as defective,
   for (const failing of ["ROLLBACK TO", "RELEASE"]) {
     const f = open()
     try {
-      f.db.exec("CREATE TABLE session_lifetime_mark(subject TEXT, role TEXT)")
-      const before = schemaSnapshot(f)
+      const before = schemaSnapshot(f) // A Store with no private object: the installation creates the tables, then a trigger fails locally.
       f.db.exec("BEGIN IMMEDIATE")
-      const connection = faulty(f, { exec: statement => { if (statement.startsWith(failing)) throw ioFailure() } })
+      const connection = faulty(f, { exec: statement => {
+        if (statement.startsWith("CREATE TRIGGER")) throw Object.assign(new Error("injected"), { code: "SQLITE_ERROR", errno: 1 })
+        if (statement.startsWith(failing)) throw ioFailure()
+      } })
       const thrown = cleanupError(() => installSessionMarkSchema(connection))
       expect(thrown, failing).toBeInstanceOf(SessionMarkCleanupError)
       expect(thrown!.code).toBe("SESSION_MARK_CLEANUP_FAILED")
@@ -930,6 +939,64 @@ test("a mark group is never partly kept when its cleanup fails: the cleanup fail
       expect(f.db.inTransaction, label).toBe(false)
     } finally { f.close() }
   }
+})
+
+/** The real connection whose transaction-state probe throws for its next `blink.next` reads and then answers truthfully (a transient failure). */
+function blinking(f: Fixture, blink: { next: number }, exec: (statement: string) => void, insert?: (n: number) => void): SQL {
+  const inner = faulty(f, { exec, insert })
+  return {
+    get inTransaction() { if (blink.next > 0) { blink.next--; throw Object.assign(new Error("transient probe /secret/path"), { code: "SQLITE_IOERR", errno: 10 }) } return inner.inTransaction },
+    exec: statement => inner.exec(statement),
+    prepare: statement => inner.prepare(statement),
+  }
+}
+
+test("a probe of the transaction state that fails while a savepoint is being undone is a cleanup failure, never the end of the cleanup: the savepoint stays pending for the caller's rollback", () => {
+  // The installation: a mandatory failure creating the focus-update trigger, then one transient failure of the probe.
+  const f = open()
+  try {
+    const before = schemaSnapshot(f)
+    const blink = { next: 0 }
+    f.db.exec("BEGIN IMMEDIATE")
+    const connection = blinking(f, blink, statement => { if (statement.includes("CREATE TRIGGER IF NOT EXISTS session_lifetime_mark_focus_update")) { blink.next = 1; throw ioFailure() } })
+    const thrown = cleanupError(() => installSessionMarkSchema(connection))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError) // Not the probe's own error, and not a silent end of the unwind.
+    expect((thrown!.original as { code?: string }).code).toBe("SQLITE_IOERR")
+    expect(thrown!.message).toBe("Session mark cleanup failed; roll the transaction back")
+    expect(schemaSnapshot(f).length).toBeGreaterThan(before.length) // The tables created before the failure are still pending: that is why it is thrown.
+    expect(f.db.inTransaction).toBe(true)
+    f.db.exec("ROLLBACK")
+    expect(schemaSnapshot(f)).toEqual(before)
+  } finally { f.close() }
+  // A mark group: a mandatory failure after one insert, and an optional skip, each followed by the transient probe failure.
+  for (const [label, skip] of [["a mandatory failure", false], ["an optional skip", true]] as const) {
+    const g = prepared()
+    try {
+      g.db.exec("BEGIN IMMEDIATE")
+      const record = g.store.observe(actor("A"), undefined, { phase: "caller-record" })
+      const seq = (g.db.query("SELECT seq FROM ledger WHERE id=?").get(record.id) as { seq: number }).seq
+      // The skip: the second mark names a subject that does not exist, decided after the first insert. The failure: the second insert fails.
+      const group = [ledgerMark(seq, "author"), skip ? ledgerMark(seq + 50, "ref:origin", { sessionId: "B" }) : ledgerMark(seq, "ref:origin", { sessionId: "B" })]
+      const blink = { next: 0 }
+      const connection = blinking(g, blink, () => {}, n => { if (n === (skip ? 1 : 2)) { blink.next = 1; if (!skip) throw ioFailure() } })
+      const thrown = cleanupError(() => writeSessionMarks(connection, group))
+      expect(thrown, label).toBeInstanceOf(SessionMarkCleanupError)
+      expect(thrown!.message, label).toBe("Session mark cleanup failed; roll the transaction back")
+      expect(count(g), label).toBe(1) // The first insert is still pending: that is why it is thrown, not skipped.
+      g.db.exec("ROLLBACK")
+      expect(count(g), label).toBe(0)
+    } finally { g.close() }
+  }
+  // The key transaction: its commit and rollback fail, and the probe that decides whether it ended fails too.
+  const k = prepared()
+  try {
+    const blink = { next: 0 }
+    const connection = blinking(k, blink, statement => { if (statement === "COMMIT") throw ioFailure(); if (statement === "ROLLBACK") { blink.next = 1; throw ioFailure() } })
+    const thrown = cleanupError(() => ensureSessionFingerprintKey(connection))
+    expect(thrown).toBeInstanceOf(SessionMarkCleanupError) // Not the probe's own error: the Store's containment keys on this class.
+    expect(k.db.inTransaction).toBe(true)
+    k.db.exec("ROLLBACK")
+  } finally { k.close() }
 })
 
 test("a skip decided after one insert (missing subject, wrong author) that cannot be cleaned up is thrown once, not skipped or retried", () => {

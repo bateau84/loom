@@ -8,6 +8,9 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-18
 
+- Extended the [testing guide](/docs/user-docs/testing.md) entry for the qualification-only ADR-014 F3a installation: a failed probe of the transaction state during savepoint cleanup is a cleanup failure, so a partly created schema is never committed. Still default off and reachable from no installed build.
+- Corrected the [testing guide](/docs/user-docs/testing.md) entries for the qualification-only ADR-014 F3a installation and owner binding: the schema is inspected before any statement that writes (defective left as found, nothing purged), a failing constructor ends in the Store's shared rollback containment, and the owner binding needs an explicit fingerprint-read qualification and binds a Store once. Still default off and reachable from no installed build, so no user guide changed.
+- Added the [testing guide](/docs/user-docs/testing.md) entries for the qualification-only ADR-014 F3a opt-in Store installation of the private Session-mark objects and the owner binding that supplies event-time author marks through the shared placement reader. Both are default off, reachable from no installed build and no capability, so no user guide changed.
 - Extended the [testing guide](/docs/user-docs/testing.md) entry for the isolated ADR-014 F3a capture plumbing to the collaboration writers (rule 3.5) over the Store's shared rollback containment, with the rule 3.5 system-actor exclusion, and added the two session-mark modules to the reload test's copied module list. Still default off with no production caller, so no user guide changed.
 - Added the real-Store proof of the isolated ADR-014 F3a capture plumbing to the [testing guide](/docs/user-docs/testing.md). The plumbing is default off, supplies no production argument and changes no documented behavior, so no user guide changed.
 

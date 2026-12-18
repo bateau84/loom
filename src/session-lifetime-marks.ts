@@ -2,11 +2,12 @@
  * ADR-014 (79c8f60; F3a is unchanged at e6a6cf9) slice F3a, isolated preparation only: the two private tables, the focus invalidation triggers,
  * key creation and transactional mark writes of sections 1, 2 and 3 (rules 3.2 and 3.3), including `ledger_hw` on Plan and focus marks.
  *
- * NOT ACTIVATED. Only `src/session-mark-capture.ts` (and, read-only for the table name and schema check, the isolated `src/retained-timeline.ts`) imports this module, and only the Store imports the capture module, as an optional last argument
- * of its write paths which no production caller supplies. The Store constructor does not call `installSessionMarkSchema`, no startup or
- * live Store is migrated, and no route, handle, evidence, reader binding, witness, receipt or capability uses it. The caller supplies
- * fingerprints (F1 computes them) and the Store connection, and decides what to write: this module owns only the private rows, their
- * shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
+ * NOT ACTIVATED in any installed build. Only `src/session-mark-capture.ts` (and, read-only for the table name and schema check, the isolated `src/retained-timeline.ts`) imports this module, and only the Store and its collaboration
+ * writer import that capture module, as an optional last argument of their write paths which no production caller supplies. The Store constructor calls
+ * `installSessionMarkSchema` only for the qualification-only opt-in `{ sessionMarks: "install" }` (no production caller passes it), so no
+ * startup or live Store is migrated, and no route, handle, evidence, witness, receipt or capability uses it. The caller supplies
+ * fingerprints (F1 computes them, the qualification-only owner binding reads their inputs through the shared reader) and the Store
+ * connection, and decides what to write: this module owns only the private rows, their shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
  * mark (`readSessionMark`) written again with kind `copied`; a missing mark copies as missing. The reported-child mark is F3b and is not
  * written here, although the table keeps its role so that F3b does not need a table rebuild.
  *
@@ -124,13 +125,25 @@ export class SessionMarkCleanupError extends Error {
   }
 }
 /**
+ * Whether SQLite itself ended the transaction, as a confirmed fact: `true` only when the adapter answers `inTransaction === false`. A probe
+ * that throws is not an answer (a transient failure of it says nothing about the transaction), so it is `undefined`, and the callers below
+ * treat it as a cleanup they could not confirm.
+ */
+function confirmedEnded(db: SQL): boolean | undefined {
+  try { return db.inTransaction === false } catch { return undefined }
+}
+/**
  * Undoes and closes one savepoint. Never suppresses a failure. A transaction that SQLite itself already ended (full, I/O) took the
  * savepoint and every partial insert with it, so there is nothing to clean; that is only acceptable when the caller is about to
  * rethrow a mandatory failure (`endedIsFailure` false). For an optional skip the caller's record must survive, so an ended
- * transaction is a failure there.
+ * transaction is a failure there. A probe of the transaction state that fails is a cleanup failure too: the savepoint is neither
+ * undone nor known to be gone, so `SessionMarkCleanupError` is thrown (its `cause` is the probe's failure) and the caller must roll its
+ * transaction back. Probing again would let a transient failure of the probe end the cleanup early and permit a commit of a partly written group.
  */
 function unwindSavepoint(db: SQL, name: string, original: unknown, endedIsFailure: boolean): void {
-  if (db.inTransaction === false) {
+  let ended: boolean
+  try { ended = db.inTransaction === false } catch (probe) { throw new SessionMarkCleanupError(probe, original) }
+  if (ended) {
     if (endedIsFailure) throw new SessionMarkCleanupError(new Error("transaction ended"), original)
     return
   }
@@ -139,10 +152,13 @@ function unwindSavepoint(db: SQL, name: string, original: unknown, endedIsFailur
     db.exec(`RELEASE ${name}`)
   } catch (cleanup) { throw new SessionMarkCleanupError(cleanup, original) }
 }
-/** Rolls back a transaction this module began. A failure other than an already-ended transaction is thrown, never swallowed. */
+/**
+ * Rolls back a transaction this module began. A failure other than an already-ended transaction is thrown, never swallowed, and a
+ * rollback failure whose transaction state cannot be probed is not an ended transaction.
+ */
 function rollbackOwnTransaction(db: SQL, original: unknown): void {
   try { db.exec("ROLLBACK") } catch (cleanup) {
-    if (db.inTransaction !== false) throw new SessionMarkCleanupError(cleanup, original)
+    if (confirmedEnded(db) !== true) throw new SessionMarkCleanupError(cleanup, original)
   }
 }
 
@@ -173,28 +189,27 @@ export function inspectSessionMarkSchema(db: SQL): SessionMarkSchemaState {
 }
 
 /**
- * Creates the two tables and three triggers, all or nothing, with `IF NOT EXISTS` and no `user_version` change (section 1). It runs
- * inside the caller's transaction when there is one (the Store constructor's single `BEGIN IMMEDIATE`) and otherwise in its own, through
- * a savepoint. A missing object is created; an existing object is never altered, dropped or rewritten.
- *
- * The result is validated against the exact definitions **before** the savepoint is released. If anything differs, for example an
- * existing `session_lifetime_mark` that lacks `subject_id`, over which a new trigger would be created and would then break every
- * writer's ordinary focus write, the whole installation is rolled back and `defective` is returned: the Store is exactly as it was.
- * A local DDL failure does the same. Creating a missing trigger over an intact mark table also drops every focus mark (see below).
- * Mandatory failures (busy, I/O, full, corruption) are rethrown, and so is a failed rollback or release
- * (`SessionMarkCleanupError`).
+ * Prepares a Store for marks, deciding from what is there before it writes anything (ADR-014 integration hold 1):
+ *  - `intact`: every object exists exactly as defined. Nothing is created, no savepoint is taken and the schema generation does not move.
+ *  - `defective`: some private object exists and the five are not exactly as defined (a missing trigger or table, an altered or extra
+ *    object, an existing `session_lifetime_mark` that lacks `subject_id`). **Nothing is created, repaired, dropped, deleted or rewritten**,
+ *    and no mark is purged: a trigger created over such a table could break every writer's ordinary focus write, and a mark that was kept
+ *    only by a trigger that is gone cannot be told from a stale one, so the Store is left exactly as it is and tracking stays off for it.
+ *  - `absent`, none of the five exists: the two tables and three triggers are created all or nothing, in the caller's transaction when there
+ *    is one (the Store constructor's single `BEGIN IMMEDIATE`) and otherwise in their own, through a savepoint. There is no mark to purge in
+ *    a Store that never had the table. The result is validated against the exact definitions **before** the savepoint is released; a
+ *    local DDL failure, or anything that does not validate (another connection raced a creation), rolls the installation back whole and is
+ *    `defective`. No `user_version` change.
+ * The inspection is read only. A mandatory failure of it (busy, I/O, full, corruption) is rethrown with nothing changed, and so is any
+ * mandatory failure of the creation, after the savepoint is rolled back; a failed rollback or release is `SessionMarkCleanupError`.
  */
 export function installSessionMarkSchema(db: SQL): "intact" | "defective" {
+  const found = inspectSessionMarkSchema(db)
+  if (found !== "absent") return found
   db.exec(`SAVEPOINT ${SAVEPOINT_SCHEMA}`)
   let failed = false, failure: unknown, verdict: SessionMarkSchemaState = "defective"
   try {
-    const existing = new Set((db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'").all() as { name: string }[]).map(row => row.name))
     for (const definition of SESSION_MARK_DEFINITIONS) db.exec(withIfNotExists(definition.sql))
-    // A focus mark is trustworthy only because a trigger removes it whenever the focus row changes. If a trigger was missing, a writer may
-    // have changed the selection unseen, so a mark left from before no longer describes the current selection. Absence of a mark is always
-    // safe (rule 3.3), so every focus mark is dropped when a trigger had to be created over an existing mark table.
-    const created = SESSION_MARK_DEFINITIONS.filter(definition => definition.type === "trigger" && !existing.has(definition.name))
-    if (created.length > 0 && existing.has(SESSION_LIFETIME_MARK_TABLE)) db.exec(`DELETE FROM ${SESSION_LIFETIME_MARK_TABLE} WHERE subject='focus'`)
     verdict = inspectSessionMarkSchema(db) // Inside the savepoint: what is about to be released is what was checked.
   } catch (error) { failed = true; failure = error }
   schemaChecked.delete(db) // The schema generation may have moved and moved back; never trust an earlier answer.

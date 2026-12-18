@@ -7,7 +7,8 @@ import {
 /**
  * Puts the ADR-014 private objects into a disposable, stopped Store using the real F3a module (166ffa4): the exact
  * `SESSION_MARK_DEFINITIONS` (two tables, three focus triggers), the real key creation and the real mark writer. Nothing here is
- * hand-written DDL and nothing is wired into the Store constructor (it is not connected in this revision). The fingerprints are
+ * hand-written DDL and it does not use the Store constructor's qualification-only opt-in, so it also serves a Store the constructor
+ * never prepared (a backup taken before or without it). The fingerprints are
  * synthetic: they carry a readable ASCII marker so a disclosure test can search for them, and they are not derived from any Session.
  *
  *  - `none`           the Store as it was before F3
