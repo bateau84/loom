@@ -303,12 +303,19 @@ the host's at the hook.
    - **What is written.** Sessions not admitted, rows not returned, and
      invalid inputs get no mark. A record that continues an earlier record
      copies that record's mark. A missing mark copies as missing.
-   - **Witness binding.** The same admitted row gives the author's lifetime
-     tags (section 6). They are passed to `SessionWitness.bound` for that
-     write, so each witnessed row carries the lifetime of its own
-     occurrence, or none (section 5, O3). A finish takes its start's
-     binding from the witness, never a fresh read, so a delayed finish
-     cannot acquire a replacement's tag.
+   - **Witness binding.** The same admitted row and fingerprint are
+     issued in the owner's one registry. Its `{id, g}` is passed to
+     `SessionWitness.bound` for that write only on T1, T2 or T4. The
+     transition alone decides the binding. A T1 or T4 from an admitted
+     read with no fingerprint (lookup `absent`, or a refused slug) is
+     bound even though the row has no author mark. So each witnessed row
+     carries the lifetime of its own occurrence, or none
+     (ARS-024 sections 5 and 14; O3 in ARS-024 section 7.2). A finish
+     takes its start's binding from the witness, never a fresh read, so a
+     delayed finish cannot acquire a replacement's generation. ARS-024
+     section 14 gives the exact order, the tracking-off case and the
+     failure outcomes. The section 6 tags this bullet named before are
+     withdrawn.
 2. **Optional versus mandatory failure.**
 
    | Failure | Class | Effect |
@@ -1302,12 +1309,64 @@ classification, routes or `recipientLifetime`.
      - **The semantic check is unaffected.** It inspects only
        `ledger_semantic_*` objects (`src/semantic-reader.ts:52,64–72`), so
        the new `session_*` objects never fail it.
-     - **Older-writer tests.** An older writer open across the change keeps
-       writing records with no marks, and its focus insert, update,
-       re-selection and clear fire the triggers and remove the mark. An
-       older writer reopened after the change opens the Store and writes
-       normally. If any supported version refuses the objects, the
-       "Reconsider" trigger below applies `[unverified]`.
+     - **Older-writer guarantee: no new refusal.** Installing the objects
+       never changes whether an earlier writer accepts the Store. It
+       does not change `user_version`, and it adds no object that an
+       earlier writer's open-time checks inspect. This is not downgrade
+       support. The migration guide's rule stands: rollback does not
+       permit an older Action writer against an upgraded Store, and
+       old-runtime recovery uses a preserved snapshot. Two cases differ:
+       - **Open across the change.** A writer of any earlier version that
+         is already open keeps writing records with no marks. Its focus
+         insert, update, re-selection and clear fire the triggers and
+         remove the mark. Evidence: the frozen `3f08da9` and `c9ffcfa`
+         writers in `tests/session-mark-install-native.test.ts` (the
+         "already open" test, at `7411801` and `79d6c05`).
+       - **Reopened after the change.** Only an earlier writer whose
+         accepted version set contains the Store's version can reopen it.
+         - The frozen `3f08da9` and `c9ffcfa` writers accept versions 0
+           and 1 only. Since `e1c6a66` (#233), the current constructor raises a
+           version 0 or 1 Store to version 2 on every open, with or without
+           the opt-in (`src/store.ts:181` at `79d6c05`).
+           Their refusal ("Unsupported Loom Action database version;
+           existing data was not modified") is therefore the existing
+           version rule. It modifies nothing and is identical with and
+           without the objects (the "refuses it by version" test). It is
+           not an F3a regression, and F3a does not change it. These
+           writers are not the reopen evidence for this hold.
+         - **The applicable earlier writer** is a build that accepts
+           version 2 and has no session-mark code: main at `5d84e8b`. That
+           build accepts versions 0–3 (`src/store.ts:96,104`). Its only
+           schema check, the semantic check, inspects
+           `ledger_semantic_*` objects and the classification table
+           (`src/semantic-reader.ts:52`). The new tables and the `focus`
+           triggers are outside both. That is static evidence only.
+         - **Reopen proof required** (owed; not yet written). Use a frozen
+           copy of `5d84e8b`'s Store and its local imports, byte-identical,
+           with recorded provenance, in the manner of the existing frozen
+           fixtures.
+           1. The current build opens a v2 Store twice: once with the
+              opt-in, which installs the objects and writes a focus mark,
+              and once without it, as a control.
+           2. The frozen writer reopens each Store. It must open both. It
+              then creates an Action, records, selects, re-selects and
+              clears focus.
+           3. In the opt-in case, its focus writes remove the mark. No
+              error occurs, and `inspectSessionMarkSchema` still reports
+              `intact`. Afterwards, the current build reopens with the
+              opt-in and runs no DDL (`schema_version` unchanged).
+           4. In both cases, the frozen writer's results, ledger rows and
+              `user_version` are identical apart from the private tables.
+         - If the control case also fails, the failure is an existing
+           compatibility gap outside F3a, owned by the migration
+           guidance. This hold then stays open and is not met.
+       - **Before activation**, repeat the reopen proof against the
+         release that activation replaces, if that release is not
+         `5d84e8b`. Objects reach a user Store only when the opt-in is
+         first passed, and no production source passes it today.
+       - If a version-compatible earlier writer refuses the Store or
+         fails a write because of the objects, the "Reconsider" trigger
+         below applies.
      - **Installation failure.** A `defective` schema or a local DDL
        failure means tracking is off for the process: no key creation, no
        marks, and the Store opens and writes records as before. Nothing is
@@ -1360,10 +1419,10 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | Slice | Content | Status |
 | --- | --- | --- |
 | F1, F2 | As above | **Allowed** |
-| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
+| F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above). QA `24d63d34`, a static review at `7411801`/`79d6c05`, found that holds 2 and 3 have the named tests they need: coverage only, not an independent execution. Hold 1 stays open for the reopen proof by the version-compatible earlier writer `5d84e8b` |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
 | F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted for integration and the integration holds above are met. Its pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`), which approves the model only |
-| F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling) |
+| F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling). The capture side (registry instance, issuance at capture, witness binding, finish binding) is specified in ARS-024 section 14. Its gate is ARS-024 Confirmation, "Integration gate for F5": met and owed evidence, and the critic's integration decision still owed. The return, family identity and server issuance ride with F4 |
 | F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation. The isolated projection `cd34e81` passed targeted static review `88bfa069` (confirmed fingerprint key, finish-role lookup, position-free `sep` veto); it still needs the owner's proof of ARS-023 D27 R7 (exact issuance) and the completed-only status and consumer integration (`f520b4c`, ARS-023 B1 condition 2). No journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 
 ## Confirmation
@@ -1516,9 +1575,10 @@ creation time, and keeps the five-column fixture for R5 and R7.
 - stored rows are equal with and without capture, except for a block.
 
 **Reconsider if** OpenCode adds `slug` or a lifetime ID to plugin
-`Session.Info`, or writes `slug` after creation; R1 or R2 fails; an older
-supported version refuses the focus triggers; or the owner resolves X1 or
-X2 differently.
+`Session.Info`, or writes `slug` after creation; R1 or R2 fails; an earlier
+writer that accepts the Store's version refuses the Store, or fails a write,
+because of the private objects or the focus triggers (F3a hold 1); or the
+owner resolves X1 or X2 differently.
 
 ## References
 

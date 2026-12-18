@@ -9,6 +9,39 @@ timestamp: 2026-12-18T00:00:00Z
 ## 2026-12-18
 
 - [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) amendment 7 (S-C1e binary check `9313e557`, concern `20ddd877`): H15 now also holds for the embedded source of exactly the two reviewed binaries, SHA-256 `68a16c6e…` (2.5.1) and `25c545e4…` (2.6.1), checked statically. The outstanding binary-check gap is removed, and the 2.6.1 depth evidence is attributed per record. No rule or other qualification claim changes. Documentation only.
+- Corrected the [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 Confirmation row: the first comparison with `7411801` had 23 steps, not 18, and compared normalized projections (named in the row), so its result is scoped to them. Recorded the literal tracking-off comparison (unnormalized database bytes, statement text and parameters, host-read order and returns, under four declared substitutions: byte-identical for every tracking-off variant) and the C9 scanner of `63ea04d`. No requirement or section 14 text changed.
+- Updated the [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 Confirmation row with the direct comparison against `7411801` (tracking-off traces, rows and host reads identical; tracking-on differs only by the allowed capture statements) and the proof-gap tests of `5a69f83`. No requirement or section 14 text changed. The integration gate still waits for independent review and the critic's decision.
+- Recorded the F5 capture implementation in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) Confirmation (`51872eb`, `69eb89f` over `35a03b8`). Section 14 is implemented as an isolated qualification composition, default off: one registry and one roots-source bridge per plugin lifetime beside the witness, a capture module that takes one observation, one snapshot and at most one issuance per event, and a paired finish that takes its start's binding. The Confirmation lists the evidence of one offline run and what it does not show; the integration gate still waits for independent review and the critic's decision. No requirement, wire body or section 14 text changed.
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `f596b8f0`, concern `7d649ff1` (named by reference correction `1bd0456c`), at `4416f5e`.
+  - Section 14.4 decides the binding by transition alone. An admitted read with lookup `absent`, or `slug` with a null `cur`, is issued: T1 or T4 binds with no author mark, as in the approved model (`1455dc5` `tests/ars024/model.ts:299–301`). This keeps O3 qualification for a generation whose `fp` is null.
+  - T3 (issued, keeps the generation, unbound) and a refused read (no registry change, unbound) are separate rows.
+  - Section 14.5 step 4 makes the unmatched finish follow the existing recording policy. With capture disabled after the start, an unpaired finish, for example one with a changed input digest, writes no row (`4bf5b1a` `src/store.ts:597`).
+  - Read counts are unchanged.
+  - C2, C5, C7 and section 14.7 are aligned, and so is [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.1's witness-binding bullet.
+
+  The gate table records two reviews within their stated scope:
+  - `9281a028`: static recheck pass of `2afa6a2`, tests only, runtime unproven;
+  - `a100535b`: mechanical-only pass of the composition `4bf5b1a`.
+
+  A reviewed combined base and hold 1's reopen proof are still owed. F5 stays **Blocked**. Documentation only.
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `24d63d34`, concern `927e6628`, at `3a61d56`.
+  - Section 14.4 sorts capture outcomes into four classes:
+    - optional misses, which leave the Store writable and write the record unbound;
+    - the existing hook stop on an aborted lifetime;
+    - retirement through a latched bridge, after which no write succeeds;
+    - defensive mappings that one observation cannot reach: `issueAnswer`'s `unavailable` and `aborted`, and a foreign transaction.
+  - C2 tests each class with its own oracle, and C8 covers retirement.
+  - Section 14.5 separates eligibility for the reported-child lookup, checked before the child read, from the final pairing, which comes after it. C5 and C7 cover the eligible-but-unpaired and ineligible cases, with exact read counts.
+  - No access, read or retry is added.
+
+  For concern `8481cbc5`, [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) F3a hold 1 now promises no new refusal and no downgrade support. The frozen `3f08da9` and `c9ffcfa` writers refuse a reopen because of the existing version rule (v2 since `e1c6a66`), identically with and without the objects. Main `5d84e8b` is the version-compatible earlier writer, and its reopen-and-write proof is owed, with a no-opt-in control. ADR-014 also updates its "Reconsider" trigger and the F3a row (holds 2 and 3 have named coverage per `24d63d34`). The ARS-024 gate table is updated. F5 stays **Blocked**. Documentation only.
+- Specified the capture side of ADR-014 slice F5 in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14, from architect result `66bf027f` on `7411801` and `79d6c05`.
+  - There is one registry and one roots-source bridge per plugin lifetime. The routes and capture share them whatever the tracking state; with tracking off, capture makes no registry call.
+  - One placement snapshot per capture gives both the direct mark and the issued read. An observation is issued at most once.
+  - The witness binding `{id, g}` is set only on T1, T2 or T4. A finish takes its binding from its paired start, with no author observation. The completed-only reported-child lookup stays separate and issues nothing.
+  - Section 14 also gives the failure outcomes, the access limits and conformance tests C1–C9.
+
+  [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.1's witness-binding bullet and F5 row now point to section 14. ARS-024's Confirmation gains "Integration gate for F5", which separates the evidence that exists from what is owed: the critic's integration decision, ADR-014's F3a holds 1–3, ADR-016's `decide` on the owned-read core, one composition base, and C1–C9. F5 stays **Blocked**. Documentation only; no grant, activation or release.
 - [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) amendment 6, stock lifecycle evidence (`1047e6a6`, `728dc70a`, `76b8a66e`, `67dbfc39`). The default 2.6.1 depth limit hides `subagent`, so the call is a start with no finish (H16). The 2.5.1 depth refusal gives a paired `error` finish. The only deterministic stock trigger for a failure after progress is the non-default `experimental.codemode_agents=true` sequence (H17), used in a disposable proof only. The amendment corrects the refusal text, the coverage table, D2, S1 and S-C1e, and records the observed evidence, the downstream Timeline proof still required and the remaining stock gaps. No Part B rule changes, no finish is fabricated, and nothing is relaxed. Documentation only.
 - Reconciled the status of [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) (concern `d85d90f8`: the ADR said "not implemented" next to a documented primitive). The ADR now separates what exists on the local, unpublished branch `impl/store-owner-read-adr016-e3d57090` from what is still to be wired:
   - Implemented, not reviewed, not activated: the neutral core `ownedReadTransaction`, `Store.ownerRead`, and the roots source bridge's `decide`, with `marksSince` scoped to its call.

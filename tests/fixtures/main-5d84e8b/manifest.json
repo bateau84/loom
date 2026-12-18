@@ -1,0 +1,105 @@
+{
+  "source_revision": "5d84e8bd68151522533e44d8565d63a9552022ea",
+  "source_tree": "6b8bf33ef3f7cee8ddb1ddab1241b58ba6335de7",
+  "published_on": "origin/main",
+  "files": [
+    {
+      "source_path": "src/collaboration.ts",
+      "fixture_path": "collaboration.ts",
+      "git_blob": "2b3bd2a412d06d76d19ded97a01a35550efc3bb6",
+      "sha256": "636fd38a96179c2593ac3bc1498380670aaecca4ea4a5a679912e9a1ac9f09f7",
+      "bytes": 47557
+    },
+    {
+      "source_path": "src/engineering-history.ts",
+      "fixture_path": "engineering-history.ts",
+      "git_blob": "46a88f94df3dc7224bb0c401eacbf04c3c97b2f5",
+      "sha256": "ed6b14fd899ea496e272313c7ed1c4da32a763de529848e4f291d871f4976e12",
+      "bytes": 84813
+    },
+    {
+      "source_path": "src/engineering-trajectories.ts",
+      "fixture_path": "engineering-trajectories.ts",
+      "git_blob": "9fc29a8940ed19f8ae9759099e2a6ab29598d587",
+      "sha256": "20f9fdb94ee9cb6bacb7fa4e98ba6c29107adabe6f8b2bd82f19bcb26fb471b1",
+      "bytes": 28098
+    },
+    {
+      "source_path": "src/history.ts",
+      "fixture_path": "history.ts",
+      "git_blob": "2f4d4f7126dd90e29a7beb03b9106eec2d83a790",
+      "sha256": "4799f2521ea1d37ee8f8c7e7243810b7e6ea63f34825ab69c66b68cd2d866ffd",
+      "bytes": 9887
+    },
+    {
+      "source_path": "src/model.ts",
+      "fixture_path": "model.ts",
+      "git_blob": "1f5908dd17a4de235e2cb0514ae179e0ce08aecf",
+      "sha256": "b741c573dda5fa287cf1cd4559a20120bebb5a1dd83c89e35de5121686e1632d",
+      "bytes": 9551
+    },
+    {
+      "source_path": "src/objectives.ts",
+      "fixture_path": "objectives.ts",
+      "git_blob": "7b82ae8b5f63679ad1de2c3cae68d6bf20886b63",
+      "sha256": "17db85c147284c1d065b027544cbe2ed28114320c0c1e2d414bdc1e76660686c",
+      "bytes": 56385
+    },
+    {
+      "source_path": "src/review-issues.ts",
+      "fixture_path": "review-issues.ts",
+      "git_blob": "73e03aad846b37263e28c67b1155c0fd87884fe8",
+      "sha256": "f4cb99197d45cad0db7c2b018c4db60df2aad481a3ee77caf235d96fe8ba3043",
+      "bytes": 24563
+    },
+    {
+      "source_path": "src/review-requests.ts",
+      "fixture_path": "review-requests.ts",
+      "git_blob": "71b4de3b2ef95a89de695d282f2c816f930dcef2",
+      "sha256": "6b53775eba2403725a41f0fc84e116f595ea43860e159633aac95dacb40255da",
+      "bytes": 71493
+    },
+    {
+      "source_path": "src/semantic-github-pin.ts",
+      "fixture_path": "semantic-github-pin.ts",
+      "git_blob": "67e7e41825f20ee45ae655550de3fcfa4dfb96ed",
+      "sha256": "95bfb263115c83388dcc8372ec6898608cbce982c287162d6d8ae02a2b2238ce",
+      "bytes": 7008
+    },
+    {
+      "source_path": "src/semantic-meaning.ts",
+      "fixture_path": "semantic-meaning.ts",
+      "git_blob": "e47b9e8656424af993721eedff09298f98a57742",
+      "sha256": "ad2ededa8d91045bdbfc9594cb934025b038d28d77b87a9b7a2afcd9e01b49a9",
+      "bytes": 29171
+    },
+    {
+      "source_path": "src/semantic-read-budget.ts",
+      "fixture_path": "semantic-read-budget.ts",
+      "git_blob": "af914c4103daa8e3aa88429455bcd21da8517da1",
+      "sha256": "8a7677386ce6b40c17fca3c1ad8b2f89beeca6fcd9754cf85899460ae798b4d1",
+      "bytes": 32425
+    },
+    {
+      "source_path": "src/semantic-reader.ts",
+      "fixture_path": "semantic-reader.ts",
+      "git_blob": "ed15424166291dae121f1c50856bff8ea07fe399",
+      "sha256": "634b69eed4b5cd896dce292541a8a5fbf7399ee9635a13bd6776908553622d11",
+      "bytes": 66429
+    },
+    {
+      "source_path": "src/semantic-record.ts",
+      "fixture_path": "semantic-record.ts",
+      "git_blob": "6abbd94fed6adfefd6ba20946be5c4ee82bd8fb9",
+      "sha256": "a9c6e4c4f0545f5852d208c2630007f7685f7d7b7a87cc33110cb12b98b09c7c",
+      "bytes": 9684
+    },
+    {
+      "source_path": "src/store.ts",
+      "fixture_path": "store.ts",
+      "git_blob": "d5c622a163097aebc45b5f7e9260d9f160617d91",
+      "sha256": "c406ee1f0c501ca9c341379b545ff4ae9c1b54b65ea42b94efe8d3f65e4a4311",
+      "bytes": 52780
+    }
+  ]
+}
