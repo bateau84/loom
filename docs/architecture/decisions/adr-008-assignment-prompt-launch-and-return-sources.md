@@ -19,29 +19,41 @@ answer. **No user choice is offered.** Static decision: no code, capture,
 persistence, configuration or runtime change.
 
 **Amendment (ADR-015; proposed, not implemented).** The operator granted
-Dispatch A (`9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`; BR-010 at `93e7d77c`):
-a read-only, in-engine check of the persisted `session_part` and the parent
-and fork evidence for the match. Under
+Dispatch A (`9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`). It was then adjusted by
+`b5ac80ef-1972-43f0-b3fd-b43269626bf3`, and the requirements are BR-010 and
+OC-003 at `ed95113b`. Together they permit:
+- a read-only, in-engine check of the persisted `session_part` and the
+  parent and fork evidence;
+- at dispatch finish, a private keyed fingerprint of the reported child.
+
+Under
 [ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
 and [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md),
 the **launch receipt** row below no longer means "unavailable" for this site.
 
 Part A of ADR-015 (no database read) shows each retained `subagent` start
-as a dispatch with its outcome, and no recipient. Under Part B, which is
-blocked until the identity dependency Q-B0 is met, a retained `subagent`
-start, completed or failed, can show **Reported recipient** when all of
-these hold:
-- its unique eligible start/finish pair has exactly one persisted part;
+as a dispatch with its outcome, and no recipient. Under Part B, a retained
+`subagent` start, completed or failed, can show **Reported recipient** when
+all of these hold:
+- its start/finish pair is unique in the present snapshot;
+- both its author marks are matched to the caller (ADR-014);
+- its finish carries ADR-014's reported-child mark;
+- exactly one persisted part has the key;
 - that part names a non-fork creation child of the caller;
-- the child is in the eligible family;
-- Q-B0 is established;
-- a usable control exists.
+- the child is independently in the eligible family;
+- ADR-014's `recipientLifetime` is matched for that child;
+- a usable, lifetime-bound control exists.
 
 That realizes the receipt this decision's "future proposal" conditions
 described: the transcript call's own persisted receipt, wording limited to a
-reported recipient, and explicit user approval. The difference is that
-nothing is retained, not even in memory. The hook value is still not used
-(reason 1 below stands).
+reported recipient, and explicit user approval.
+- **Retained:** only ADR-014's OC-003 mark. There is no raw ID, report copy,
+  prompt or result. Dispatch itself retains nothing.
+- **Hook value:** used only by ADR-014 to take that mark at finish, never as
+  the recipient itself. The recipient always comes from the persisted part,
+  so reason 1 below still holds for the link.
+- **Calls without a mark,** including all earlier calls, stay unbound with
+  family navigation only.
 
 **Unchanged:**
 - the dispatch prompt and the subagent return stay unavailable;

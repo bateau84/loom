@@ -298,14 +298,14 @@ the rules of section 1.
 
 | Field | Meaning | 2.5.1 | 2.6.1 |
 | --- | --- | --- | --- |
-| `dispatchRecipient` | The ARS-023 R1–R3 expectations (the `session_part` columns and primary-key positions, the `session_part_session_message_idx` columns, the `session_v2` `parent_id` and `fork_session_id` columns) and the four JSON paths of R4, with the native tool name `subagent` and the statuses `completed` and `error` | As ARS-023, read at `d98c6c18` | Same: the `session_part` definition, `partRow`, the success and failure states, the failure snapshot and the subagent metadata and progress are source-identical in the cited respects at `a16cfc23` (ARS-023 H1–H13) |
-| capability `dashboard-dispatch-recipient` | Gates `recipients` and every reported recipient (ARS-023 Part B). Part A needs no capability | **Qualification candidate:** may be listed, unreleased and not activated, solely to run the stock proof. **Release:** listed only together with the record IDs of this build's passed D1–D18, S1–S6 and S-D evidence, and only after the identity dependency Q-B0 is met | Same rule |
+| `dispatchRecipient` | The ARS-023 R1–R3 expectations (the `session_part` columns and primary-key positions, the `session_part_session_message_idx` columns, the `session_v2` `parent_id` and `fork_session_id` columns), the four JSON paths of R4, and the `session.tool.progress` server event (H14, relevant only if ADR-014 adopts ARS-023 C2), with the native tool name `subagent` and the statuses `completed` and `error` | As ARS-023, read at `d98c6c18` | Same: the `session_part` definition, `partRow`, the success and failure states, the failure snapshot, the subagent metadata and progress, and the progress event's plugin visibility are source-identical in the cited respects at `a16cfc23` (ARS-023 H1–H14) |
+| capability `dashboard-dispatch-recipient` | Gates `recipients` and every reported recipient (ARS-023 Part B). Part A needs no capability. ADR-014's marks are gated by its own `session-fingerprint-read` | **Qualification candidate:** may be listed, unreleased and not activated, solely to run the stock proof. **Release:** listed only together with the record IDs of this build's passed D1–D25, S1–S6 and S-D evidence and ADR-014's evidence named in ARS-023 B9, with `session-fingerprint-read` listed for the same build, and only after ADR-014 is accepted following QA and ARS-023 B9's open items are settled | Same rule |
 
 Without the capability, ARS-023 runs Part A only: dispatch occurrences, no
 recipient, every family note kept. Placement and family are not affected.
 
 **Section 4 addition.** When adding a version, the source comparison must
-also re-read ARS-023 H1–H13. A change to any of them goes back to the
+also re-read ARS-023 H1–H14. A change to any of them goes back to the
 architect before the capability is listed in a release.
 
 **Section 5 addition.** No new host input. The data read by the `recipients`

@@ -86,8 +86,7 @@ not evidence for the 2.6.1 profile, whose own results are in the
 **Amendment (ADR-015; proposed, not implemented).**
 [ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
 realizes operator grant `9d6784a9` (Dispatch A). It adds one reader
-operation, `recipients` (ADR-015 Part B, blocked until its identity
-dependency is met), specified in
+operation, `recipients` (ADR-015 Part B), specified in
 [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md).
 
 **How `recipients` runs.**
@@ -97,8 +96,12 @@ dependency is met), specified in
   statements and one fixed lookup statement. They read `session_part` and
   the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
 - An answer may take ⌈N / 50⌉ snapshots, yielding between them.
-- Loom receives only integers and IDs of existing non-fork child Sessions
-  of the caller, and only for unique keys.
+- Loom receives only integers and, for unique keys only, the ID of an
+  existing non-fork child Session of the caller.
+
+`slug` and `time_created` are never read by `recipients`. They are read
+only by ADR-014's separate fingerprint statement, under its own capability
+and amendment.
 
 **Virtual tables.** The only ones used are the built-in
 `pragma_table_info` and `pragma_index_info`, from the same `pragma.c` module
@@ -636,10 +639,16 @@ The lookup reads, inside the engine only:
   `$.state.metadata.sessionID` of `data`;
 - the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
 
-Keys are bound as a fixed `VALUES` list of 50 parameter triples. Its result
-columns are an integer index, an integer count, and a `session_v2` primary key
-or `NULL`. The key is `NULL` in-engine unless exactly one part has the key. Every other part field, every message row and all
-prompt and result content stay unread by Loom code and unreturned. The
+Keys are bound as a fixed `VALUES` list of 50 parameter triples.
+
+**Result columns:**
+- an integer index;
+- an integer count;
+- a `session_v2` primary key or `NULL`.
+
+The key is `NULL` in-engine unless exactly one part has the key. Every
+other part field, every message row and all prompt and result content stay
+unread by Loom code and unreturned. The
 `message` table and the rest of the list above are still never read.
 
 **Environment, complete.** Only these five are read, from `process.env` at
