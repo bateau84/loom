@@ -375,12 +375,14 @@ Limits of what the site shows:
   say ("Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't
   linked to child Sessions. Host outcomes describe tool calls, not whether the
   assigned work succeeded."). Loom has no eligible source for those three, so
-  it does not infer an assignment from family, timing or names. A recorded start
-  whose tool is exactly `subagent` is labelled "Tool call · Dispatch started"
-  in the Timeline, in its own row at its own time. That is the only change to
-  the row: its finish keeps "Tool finished" with its own host status, no
-  start is matched to a finish or to a child Session, and entry details keep
-  "Tool started".
+  it does not infer an assignment from family, timing or names. In the retained
+  Timeline, a start whose tool is exactly `subagent` is labelled "Tool call ·
+  Dispatch started", in its own row at its own time. That label is the only
+  change to the row: it adds no outcome, pairing or child Session to the row,
+  and the finish stays its own "Tool finished" row with its own host status.
+  Entry details, including the links Loom validated when it wrote a start and
+  its finish, are unchanged and keep "Tool started". A start that only this
+  instance witnessed has no tool name and keeps "Tool started".
 - The journal is not a complete history. Work Loom did not record, other
   instances' unrecorded work and some later activity can be missing. A Session
   with nothing verified says so without claiming that nothing happened.
