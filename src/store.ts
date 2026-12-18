@@ -6,7 +6,7 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
-import { containUnconfirmedRollback, copyStartMarks, implicitSelection, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture } from "./session-mark-capture.js"
+import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture, type TransactionContainment } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
@@ -214,6 +214,14 @@ export class Store {
    */
   containUnconfirmedRollback(): SessionMarkWriteError {
     return containUnconfirmedRollback(this.db, reason => this.ledgerObserver?.invalidate(reason))
+  }
+  /**
+   * The same containment without the mark path's error: for an owner that began a transaction on this Store's connection and could not
+   * end it (the Session roots source bridge). `ended` when the connection confirms no transaction; otherwise the shared adapter is
+   * retired and this Store's ledger witness invalidated, and `retired` is returned. Call it only for a transaction you began.
+   */
+  containUnclosedTransaction(): TransactionContainment {
+    return containUnclosedTransaction(this.db, reason => this.ledgerObserver?.invalidate(reason))
   }
   /**
    * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,

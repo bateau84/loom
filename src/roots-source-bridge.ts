@@ -3,7 +3,7 @@ import type { SharedReader } from "./placement-reader.js"
 import { compareFingerprints, directHistory } from "./session-fingerprint.js"
 import { captureFingerprint, type MarksProbe, type MarksSince } from "./session-registry.js"
 import type { RootsLookup, RootsSnapshot, RootsSource, RootsStoreSnapshot } from "./session-roots-catalog.js"
-import type { SQL } from "./store.js"
+import type { RetirableSQL, SQL } from "./store.js"
 
 /**
  * The bridge that supplies `RootsSource` (`src/session-roots-catalog.ts`) from the real components, for the owner of the Session rail.
@@ -34,16 +34,20 @@ import type { SQL } from "./store.js"
  *   - `decide` never joins a transaction it did not begin: if the connection is in one (or cannot say), it refuses before beginning anything.
  *     It returns `run`'s value only if the transaction ended cleanly (a successful COMMIT and a connection that reports no transaction).
  *     Any other outcome throws a fixed message after a ROLLBACK, so nothing decided inside an unclosed snapshot is released. If even the
- *     ROLLBACK cannot end the transaction, the bridge latches: it begins nothing again and every `decide` refuses (a connection that may
- *     still hold a read lock is a failure for the owner to see, not one to retry around).
+ *     ROLLBACK cannot confirm the transaction ended, the Store owner's containment is asked (see "Unclosed transaction" below); when it retires the
+ *     shared adapter the bridge latches and begins nothing again.
  *   - hPre (`ledgerBoundary`) is guarded apart from hPost: it is refused, with no statement, while the bridge is latched and while the connection is in a
  *     transaction or cannot report one (including an adapter that throws because the owner retired it). So no answer starts on such a Store, an empty native page
  *     included, and an occupied connection recovers by itself when the other transaction ends, while a latch does not.
- *   - Unclosed transaction, handoff to the shared Store owner (ADR-014 F3a containment, decision 156cf669; in `b0b3dae5`, `RetirableSQL.retire()` and
- *     `Store.containUnconfirmedRollback()`, which are not part of this branch): when the bridge's COMMIT and the ROLLBACK after it both leave the connection in a
- *     transaction, it latches and calls `deps.onUnclosed()` once; `unclosed()` stays true. Retirement of the shared adapter (latch, one force-close, no reopening
- *     or retry, witness invalidated) is the owner's, wired from that callback; this module never closes, retires, retries or rolls back again, and it changes no
- *     rule of the mark transactions. After the latch it runs no statement at all, so it cannot end, join or disturb a transaction that belongs to anyone else.
+ *   - Unclosed transaction (ADR-014 F3a containment, decision 156cf669, and the architect's ruling 6deb66de): a transaction this bridge began on the shared
+ *     connection and cannot confirm ended is a fault of that connection and is contained exactly like the mark path's. TRIGGER: only after its own BEGIN, when the
+ *     end statement and the one fallback ROLLBACK leave `inTransaction` at anything but false (true, undefined or a throwing getter). Then it calls `deps.contain()`,
+ *     which is `Store.containUnclosedTransaction()`: the Store's error-neutral core (`containUnclosedTransaction` of `session-mark-capture.ts`, the one the mark path
+ *     maps to its fixed errors) latches and force-closes the shared `RetirableSQL` once and invalidates the Store's witness, or finds the transaction ended and
+ *     does neither. The bridge never calls `retire`, never retries, and after a `retired` outcome runs no statement of any kind (so `ledgerBoundary`, `decide`
+ *     and `snapshot` refuse and no later answer or handle is released). A decision built inside the unclosed snapshot is never released. A connection that was
+ *     not ours to begin on (in a transaction already, or one that cannot say) is refused before BEGIN and is never contained or ended here, and over an adapter
+ *     that is not retirable `decide` is unavailable. Registry state is not purged here.
  *   - Unavailable: no verdict at all (`placement.available` false), whatever the cause. A refused read, a latched or unbound reader, a
  *     contradiction between records, an unusable snapshot row, an unavailable lookup and more IDs than one snapshot may hold (`SNAPSHOT_IDS`)
  *     are all the same answer. No stale verdict is kept: every call reads the reader, and nothing is remembered between calls.
@@ -73,10 +77,12 @@ export type RootsSourceBridgeDeps = Readonly<{
   /** The owner's project (ADR-011 section 6). */
   projectID: string
   /**
-   * The handoff to the shared Store owner (see the module header): called once, synchronously, after the bridge latched because a transaction it began
-   * could not be ended. The owner decides what to retire; the bridge does not close, retire, retry or touch the connection again. A throw is ignored.
+   * The one dependency on the Store owner's containment (see the module header), bound to the SAME Store whose connection is `store`:
+   * `() => store.containUnclosedTransaction()`. Called only for a transaction this bridge began and could not confirm ended; returns `ended` (the
+   * connection reports no transaction after all) or `retired` (the shared adapter was retired and the Store's witness invalidated). The bridge
+   * never calls `retire` itself, never retries and never closes anything.
    */
-  onUnclosed?(): void
+  contain(): "ended" | "retired"
   /** K (ADR-014 section 1), or null when fingerprints are off. Read at every snapshot, never kept or modified. */
   key(): Uint8Array | null
   /** The Loom Store connection. Only two `SELECT` statements are run on it. */
@@ -90,8 +96,8 @@ export type RootsSourceBridge = Readonly<{
    * bridge is latched and while the connection is in a transaction or cannot say, so an answer, an empty one included, cannot start on a faulted or occupied Store.
    */
   ledgerBoundary(): number
-  /** True once a transaction this bridge began could not be ended: the bridge is latched for good and the Store owner has been told (`onUnclosed`). */
-  unclosed(): boolean
+  /** True once a transaction this bridge began could not be ended and the Store owner's containment retired the shared adapter: latched for good. */
+  retired(): boolean
 }>
 
 const UNAVAILABLE: RootsSnapshot = Object.freeze({ placement: Object.freeze({ available: false as const }), lookups: new Map<string, RootsLookup>() })
@@ -156,6 +162,9 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
 
   function decide<T>(run: (store: RootsStoreSnapshot) => T): T {
     if (faulted) return refuse("the Store connection is unusable")
+    // Only an adapter that can be taken out of service may carry a transaction of ours (ADR-014 F3a, as for marks): on any other one an
+    // unclosed read transaction could not be contained, so none is begun.
+    if (typeof (store as Partial<RetirableSQL>).retire !== "function" || typeof deps.contain !== "function") return refuse("the Store connection cannot be contained")
     // Never join, commit or roll back a transaction somebody else owns; a connection that cannot say is treated as busy.
     if (transaction() !== false) return refuse("the Store connection is not free for a snapshot")
     try { store.exec(TRANSACTION.begin) } catch { return refuse("the Store snapshot could not be opened") }
@@ -181,15 +190,19 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     try { store.exec(how) } catch { ok = false }
     if (transaction() === false) return ok
     try { store.exec(TRANSACTION.rollback) } catch { /* verified below */ }
-    if (transaction() !== false) latch()
+    if (transaction() !== false) contain()
     return false
   }
 
-  /** Latch first, then tell the owner once. Nothing here, or later, touches the connection: retiring it is the Store owner's decision. */
-  function latch(): void {
-    if (faulted) return
-    faulted = true
-    try { deps.onUnclosed?.() } catch { /* the owner's failure does not change the refusal, and its message may name anything */ }
+  /**
+   * Our own transaction, and after the end statement and the one fallback ROLLBACK the connection still does not say "none" (true, undefined or a
+   * throwing getter). The Store owner's core decides, once: `ended` keeps the refusal and nothing else; `retired` (or a core that fails or says
+   * anything else, which is not a confirmation) latches the bridge. After the latch no statement of any kind is run again.
+   */
+  function contain(): void {
+    let outcome: unknown = "retired"
+    try { outcome = deps.contain() } catch { /* no confirmation */ }
+    if (outcome !== "ended") faulted = true
   }
 
   function snapshot(records: readonly Record<string, unknown>[]): RootsSnapshot {
@@ -239,5 +252,5 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     return { placement: { available: true, admitted: verdict.admitted }, lookups }
   }
 
-  return Object.freeze({ source: Object.freeze({ snapshot, decide }), ledgerBoundary, unclosed: () => faulted })
+  return Object.freeze({ source: Object.freeze({ snapshot, decide }), ledgerBoundary, retired: () => faulted })
 }
