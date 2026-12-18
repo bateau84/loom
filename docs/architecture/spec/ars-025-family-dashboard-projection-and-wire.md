@@ -530,6 +530,63 @@ profiles).
 - A transient failure that repeats is `interrupted` each time. The reader
   keeps **Back to Sessions** (DS-004), and no retry count is kept.
 
+### 4.4 Entry detail (`/catalog/session/entry`)
+
+The request stays `{ "handle": string, "entry": string }`. The body stays
+`{ session, entry: { kind, recorded_at, agent, work, attribution, ...per-kind keys } }`
+(`src/session-journal.ts:321`, `releasedEntry` at `1eb9001`), with one
+added key, `attribution`, after `work`. The owner method for the question
+link is `src/entry-question-link.ts` at `c1c64e0`. This section adds no
+permission: each rule below is ADR-014 section 5 ("Journal and entries")
+or ARS-024 sections 6 and 9.
+
+**Answer for X (ARS-024 section 6, fresh read).** First match wins:
+1. Unknown handle, or an entry handle that does not open for X:
+   unavailable.
+2. X's `issue` gives T6 or T7: unavailable.
+3. X is admitted, and the request's handle is superseded or this read
+   superseded it (T4): `{"status":"changed"}`, byte-identical to the
+   Timeline's. No entry content, link or title is released.
+4. X is not admitted, or its read failed: unavailable, as today. The entry
+   route has no O3 fallback.
+5. Otherwise the requested entry is classified (below).
+
+**Requested entry.** Its class is section 7.3 of ARS-024 against X's
+`cur`, on the entry's own effective mark and position (a finish matched
+exactly to its start takes the start's, ARS-024 section 7.1):
+- **matched:** released, `attribution: "best-effort"`;
+- **unestablished:** released, `attribution: "provisional"`, shown
+  "Provisional · Session attribution not established";
+- **different:** not released. "Entry handles open only for rows that are
+  shown" (ADR-014 section 5), so the answer is unavailable, exactly as for
+  an entry that is not eligible;
+- tracking off (section 1): released with `attribution: null`.
+
+**Links in the entry.**
+
+| Slot | Rule |
+| --- | --- |
+| `start`, `finish`, and each `links` citation naming X's own record r | ARS-024 rule 1: `{ session: null, entry, kind, recorded_at }` only if r is eligible in this answer's own journal read **and** r's fresh class against X's `cur` is not **different**. An unestablished r keeps the link. Otherwise the slot is `null` and a citation is left out of `links`, as today's no-handle path |
+| A `start`, `finish` or citation naming another Session | No link, as today: cross-Session citations are not linked (ADR-007) |
+| `question`, same Session | Rule 1, as above |
+| `question`, another Session t | ARS-024 rule 2: t's generation handle only with t's own fresh admission in this answer (T1, T2 or T4), a known `cur(t)`, the question's own **direct** author mark comparable and equal to it, an established history and section 7.3 matched, and t's generation still last at the release. Otherwise `question: null`, and the copied choice label is withheld with it; the answer's own text and reason stay (rule 3) |
+
+`c1c64e0` applies rule 1 to the question slot only, and keeps `start`,
+`finish` and citations "as today". Those slots must also pass rule 1's
+not-different check.
+
+**Page.**
+- `changed`: "This view changed". Offer the named return or **Back to
+  Sessions**, as for a first-page Timeline `changed` (4.1). Do not post
+  this handle again. It is title-neutral (section 1).
+- The unavailable body is the subject-unavailable reply: a `null` title
+  observation for X (section 1). The page keeps its existing handling of
+  an unavailable entry (DS-004 "Read fails or target disappears").
+- `attribution` is shown as on the Timeline. The page validates it as one
+  of the three values, and treats any other value as a malformed answer.
+- A withheld link shows the entry's activity without a control, and no
+  reason.
+
 ## 5. Continuation rules (owner)
 
 - The continuation string is an owner table key, never state. Its value is
