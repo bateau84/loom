@@ -435,7 +435,8 @@ for (const version of HOST_VERSIONS) {
       owner.finish(); owner.origin(); owner.state()
       expect(w.reader.snapshots).toBe(2)
       // The owner is functions only: no record, slug, fingerprint, result or receipt hangs off it.
-      expect(Object.keys(owner).sort()).toEqual(["author", "close", "finish", "origin", "record", "state"])
+      // F5 (ARS-024 section 14.1 and 14.3 rule 4) adds three functions: `authored` and `recorded` build the capture arguments from evidence the capture took in its own one snapshot, and `key` lends K per snapshot.
+      expect(Object.keys(owner).sort()).toEqual(["author", "authored", "close", "finish", "key", "origin", "record", "recorded", "state"])
       expect(JSON.stringify(owner)).toBe("{}")
     })
 
@@ -538,7 +539,8 @@ test("the owner binding is gated: only the plugin imports it, binds it once behi
   const naming = (pattern: RegExp) => files.filter(file => pattern.test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture qualification): the plugin is now the one importer and the one caller, behind `sessionMarksGate`
   // (`tests/session-marks-plugin-native.test.ts` pins the gate, the single call and the single `bound` callback). Before: no importer and no caller.
-  expect(naming(/from\s+"[^"]*session-mark-owner(\.js)?"|import\(\s*"[^"]*session-mark-owner/)).toEqual([join("src", "plugin.ts")])
+  // F5 (ARS-024 section 14): `src/session-capture.ts` imports the owner's TYPE only. It binds nothing and holds no key: `bindSessionMarkOwner` is still called by the plugin alone (pinned below).
+  expect(naming(/from\s+"[^"]*session-mark-owner(\.js)?"|import\(\s*"[^"]*session-mark-owner/)).toEqual([join("src", "plugin.ts"), join("src", "session-capture.ts")])
   expect(naming(/export function bindSessionMarkOwner/)).toEqual([join("src", "session-mark-owner.ts")])
   expect(naming(/bindSessionMarkOwner\(/).filter(file => file !== join("src", "session-mark-owner.ts"))).toEqual([join("src", "plugin.ts")])
   for (const entry of ["server.ts", "package.json"]) expect(readFileSync(join(root, entry), "utf8"), entry).not.toMatch(/session-mark-owner|bindSessionMarkOwner/)

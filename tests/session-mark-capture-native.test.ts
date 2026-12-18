@@ -1164,7 +1164,8 @@ test("the Store constructor creates no private object by default and no producti
   expect(readFileSync(join(root, "src/roots-source-bridge.ts"), "utf8").match(/import \{[^}]*\} from "\.\/session-mark-capture\.js"/)![0]).toBe('import { ownedReadTransaction, type TransactionContainment } from "./session-mark-capture.js"')
   // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the plugin is the one importer of the owner binding, which it binds once behind its composition gate
   // (pinned in tests/session-marks-plugin-native.test.ts). The callers below still name no capture shape: they pass what the owner returned.
-  expect(importers("session-mark-owner")).toEqual([join("src", "plugin.ts")])
+  // DELIBERATE PIN UPDATE (F5 capture, ARS-024 section 14): `src/session-capture.ts` imports the owner's TYPE only, to build the capture arguments from its one snapshot.
+  expect(importers("session-mark-owner")).toEqual([join("src", "plugin.ts"), join("src", "session-capture.ts")])
   // Three readers of the private rows exist, all isolated and read-only: the retained Timeline projection (ARS-025), the family statistics owner
   // (ADR-013 rule 7) and the reference reader (ARS-024 section 7 inputs). None holds a writer, key access, a copy or a schema installer. Nothing but
   // `EngineeringHistory` (which no route calls) imports the Timeline, only the isolated statistics owner imports the family statistics owner and nothing

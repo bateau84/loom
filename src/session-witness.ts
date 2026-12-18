@@ -54,7 +54,17 @@ function validBinding(session: string, generation: WitnessBinding | null | undef
   return Object.freeze({ id: generation.id, g: generation.g })
 }
 
-type Binding = { session: string; candidates: LedgerInsertReport[]; generation: WitnessBinding | null }
+/**
+ * `pairing` is set only in the `from-paired-start` mode, once the write has returned a paired finish: the finish row `finishId` takes the
+ * binding of the start row `startId` this witness admitted for the same Session (ARS-024 section 14.5).
+ */
+type Binding = { session: string; candidates: LedgerInsertReport[]; generation: WitnessBinding | null; pairing?: { finishId: string; startId: string } }
+
+/** The paired finish a Store write returned: the record's own `id` and the `data.start_id` the Store set only on a matched finish. */
+function pairedFinish(value: unknown): Binding["pairing"] {
+  const record = value as { id?: unknown; data?: { start_id?: unknown } } | null | undefined
+  return typeof record?.id === "string" && typeof record.data?.start_id === "string" ? { finishId: record.id, startId: record.data.start_id } : undefined
+}
 
 export class SessionWitness implements LedgerInsertObserver {
   private current: WitnessState = "active"
@@ -102,15 +112,22 @@ export class SessionWitness implements LedgerInsertObserver {
    * write admits carries it. Omitted, or null (T3, T6, T7), the rows are UNBOUND, exactly as before this parameter existed: an unbound row
    * never inherits a generation by ID. It must name the Session the write is bound to; any other value is refused as a bug of the caller
    * and the rows are written unbound.
+   *
+   * `"from-paired-start"` (ARS-024 section 14.5) is for a tool finish, which takes no observation of its own: when the write returns a
+   * record whose `data.start_id` names a row this witness admitted for the same Session, the record's own row takes that start row's
+   * binding, resolved at settle. Every other case, an unmatched finish, a start this witness never admitted or one that was unbound, and every
+   * other row of the write, is unbound. A delayed finish therefore never acquires a replacement's generation.
    */
-  bound<T>(sessionID: string, write: () => T, generation?: WitnessBinding | null): T {
+  bound<T>(sessionID: string, write: () => T, generation?: WitnessBinding | null | "from-paired-start"): T {
     if (this.current !== "active") return write()
     if (this.binding) { this.invalidate("nested-binding"); return write() }
-    const binding: Binding = { session: sessionID, candidates: [], generation: validBinding(sessionID, generation) }
+    const fromStart = generation === "from-paired-start"
+    const binding: Binding = { session: sessionID, candidates: [], generation: fromStart ? null : validBinding(sessionID, generation) }
     this.binding = binding
     let returned = false, value: T | undefined, failure: unknown
     try { value = write(); returned = true } catch (error) { failure = error }
     this.binding = undefined
+    if (fromStart && returned) binding.pairing = pairedFinish(value)
     this.settle(binding, returned, returned && isThenable(value))
     if (returned) return value as T
     throw failure
@@ -208,8 +225,18 @@ export class SessionWitness implements LedgerInsertObserver {
     if (this.admittedCount >= WITNESS_LIMITS.admittedRows) return true
     let rows = this.admitted.get(report.session_id)
     if (!rows) this.admitted.set(report.session_id, rows = [])
-    rows.push({ id: report.id, seq: report.seq, kind: report.kind, sha256: report.sha256, binding: binding.generation })
+    rows.push({ id: report.id, seq: report.seq, kind: report.kind, sha256: report.sha256, binding: this.bindingOf(report, binding, rows) })
     this.admittedCount++
     return true
+  }
+
+  /**
+   * The binding one confirmed row carries. Only the paired finish of a `from-paired-start` write takes its start's, from this witness's own
+   * earlier admitted rows of the same Session; the start's own binding may be null, and a start never admitted gives null as well.
+   */
+  private bindingOf(report: LedgerInsertReport, binding: Binding, rows: readonly AdmittedRow[]): WitnessBinding | null {
+    if (!binding.pairing || binding.pairing.finishId !== report.id) return binding.generation
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === binding.pairing.startId) return rows[i]!.binding ?? null
+    return null
   }
 }
