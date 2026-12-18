@@ -303,12 +303,16 @@ the host's at the hook.
    - **What is written.** Sessions not admitted, rows not returned, and
      invalid inputs get no mark. A record that continues an earlier record
      copies that record's mark. A missing mark copies as missing.
-   - **Witness binding.** The same admitted row gives the author's lifetime
-     tags (section 6). They are passed to `SessionWitness.bound` for that
-     write, so each witnessed row carries the lifetime of its own
-     occurrence, or none (section 5, O3). A finish takes its start's
-     binding from the witness, never a fresh read, so a delayed finish
-     cannot acquire a replacement's tag.
+   - **Witness binding.** The same admitted row and fingerprint are
+     issued in the owner's one registry. Its `{id, g}` is passed to
+     `SessionWitness.bound` for that write only on T1, T2 or T4, so each
+     witnessed row carries the lifetime of its own occurrence, or none
+     (ARS-024 sections 5 and 14; O3 in ARS-024 section 7.2). A finish
+     takes its start's binding from the witness, never a fresh read, so a
+     delayed finish cannot acquire a replacement's generation. ARS-024
+     section 14 gives the exact order, the tracking-off case and the
+     failure outcomes. The section 6 tags this bullet named before are
+     withdrawn.
 2. **Optional versus mandatory failure.**
 
    | Failure | Class | Effect |
@@ -1363,7 +1367,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
 | F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted for integration and the integration holds above are met. Its pure-model gate V1–V43 passed at `1455dc5` (run `0c56429e`, critic QA `01cf4ea4`), which approves the model only |
-| F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling) |
+| F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling). The capture side (registry instance, issuance at capture, witness binding, finish binding) is specified in ARS-024 section 14. Its gate is ARS-024 Confirmation, "Integration gate for F5": met and owed evidence, and the critic's integration decision still owed. The return, family identity and server issuance ride with F4 |
 | F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation. The isolated projection `cd34e81` passed targeted static review `88bfa069` (confirmed fingerprint key, finish-role lookup, position-free `sep` veto); it still needs the owner's proof of ARS-023 D27 R7 (exact issuance) and the completed-only status and consumer integration (`f520b4c`, ARS-023 B1 condition 2). No journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 
 ## Confirmation

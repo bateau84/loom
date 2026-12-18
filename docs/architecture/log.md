@@ -8,6 +8,13 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Specified the capture side of ADR-014 slice F5 in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14, from architect result `66bf027f` on `7411801` and `79d6c05`.
+  - There is one registry and one roots-source bridge per plugin lifetime. The routes and capture share them whatever the tracking state; with tracking off, capture makes no registry call.
+  - One placement snapshot per capture gives both the direct mark and the issued read. An observation is issued at most once.
+  - The witness binding `{id, g}` is set only on T1, T2 or T4. A finish takes its binding from its paired start, with no author observation. The completed-only reported-child lookup stays separate and issues nothing.
+  - Section 14 also gives the failure outcomes, the access limits and conformance tests C1–C9.
+
+  [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.1's witness-binding bullet and F5 row now point to section 14. ARS-024's Confirmation gains "Integration gate for F5", which separates the evidence that exists from what is owed: the critic's integration decision, ADR-014's F3a holds 1–3, ADR-016's `decide` on the owned-read core, one composition base, and C1–C9. F5 stays **Blocked**. Documentation only; no grant, activation or release.
 - [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) amendment 6, stock lifecycle evidence (`1047e6a6`, `728dc70a`, `76b8a66e`, `67dbfc39`). The default 2.6.1 depth limit hides `subagent`, so the call is a start with no finish (H16). The 2.5.1 depth refusal gives a paired `error` finish. The only deterministic stock trigger for a failure after progress is the non-default `experimental.codemode_agents=true` sequence (H17), used in a disposable proof only. The amendment corrects the refusal text, the coverage table, D2, S1 and S-C1e, and records the observed evidence, the downstream Timeline proof still required and the remaining stock gaps. No Part B rule changes, no finish is fabricated, and nothing is relaxed. Documentation only.
 - Reconciled the status of [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) (concern `d85d90f8`: the ADR said "not implemented" next to a documented primitive). The ADR now separates what exists on the local, unpublished branch `impl/store-owner-read-adr016-e3d57090` from what is still to be wired:
   - Implemented, not reviewed, not activated: the neutral core `ownedReadTransaction`, `Store.ownerRead`, and the roots source bridge's `decide`, with `marksSince` scoped to its call.
