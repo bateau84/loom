@@ -153,7 +153,12 @@ cannot carry it safely either.
    Nothing the request carries can change that.
 
 **Important limits.**
-- Memory grows by one record per distinct lifetime named, until restart.
+- Memory grows by one record per distinct lifetime named, until restart:
+  measured at 678–679 bytes of heap per generation (L1).
+- Each continuity check scans the mark rows written since the
+  generation's baseline, so its cost grows with ledger activity during
+  the owner lifetime. There is no scan cutoff; larger histories still
+  have to be measured before release (L6).
 - A lifetime whose first issuance had an optional miss stays unverified
   for the life of the instance (L2).
 - A cross-Session control (a question link or a Plan task reporter) needs
@@ -1072,9 +1077,22 @@ Each `[trace]` case is re-pinned to the result below.
 ## 12. Limits
 
 - **L1.** Memory grows by one generation per distinct lifetime named, until
-  restart. There is no cap. The figure of about 0.5 KB per generation is
-  an unverified estimate; S-W measures it with 100,000 lifetimes before
-  release.
+  restart. There is no cap.
+  - **Measured: 678–679 bytes of JavaScript heap per generation**
+    (reviewer assessment `7a9c33bb`, at `31ab45d`). Four double-GC heap
+    deltas from runs of 100,000 unique T1 issuances were 67,822,023 to
+    67,872,979 bytes. The runs used a separate real registry warmed with
+    5,000 issuances, 30-character IDs, 32- and 8-byte evidence, a
+    synthetic zero high-water mark and the random mint.
+  - So 100,000 lifetimes hold about 68 MB, and 2,000 lifetimes (the
+    former `HANDLE_BOUND`) about 1.4 MB.
+  - The earlier figure of about 0.5 KB was an estimate. The measurement is
+    about a third higher and still grows per lifetime, never per visit.
+    It is a sizing correction, not a failed limit (concern `6ae3ee91`),
+    and it does not meet the Reconsider condition for memory. No cap
+    follows from it.
+  - Only T1 was measured. A T4 generation adds no ID entry and is
+    expected to cost no more; that is not measured.
 - **L2.** A generation whose first issuance had `cur = null` stays
   unverified for the instance (V11). A same-time slug change during an
   unverified period is not detected (V10). Both err toward withholding on
@@ -1086,6 +1104,45 @@ Each `[trace]` case is re-pinned to the result below.
   withholds (ADR-014 L10).
 - **L5.** Unmarked items near a change are qualified, or excluded by
   `openHw`. They are never ordered by guesswork (ADR-014 L7).
+- **L6. Continuity-check cost grows with ledger activity since the
+  baseline.**
+  - **What runs.** A continuity check calls `marksSince` (section 3) when
+    the creation time is equal, the baseline is known and the current
+    fingerprint is not different. That is every ordinary T2. The probe
+    reads `session_lifetime_mark` over `(cmpHw, hPre]`
+    (`src/roots-source-bridge.ts:123–124`, `:167`). `cmpHw` is set once
+    per generation (`src/session-registry.ts:176–181`), so the range only
+    grows during an owner lifetime.
+  - **What it scans.** The table's only index is its primary key
+    `(subject, subject_id, role)`. The probe therefore walks every
+    ledger-subject mark in the range, of every Session and every role,
+    and filters Session, role and kind row by row. `EXPLAIN QUERY PLAN`
+    of that statement over the table definition (SQLite 3.46.1) reports
+    `SEARCH session_lifetime_mark USING INDEX
+    sqlite_autoindex_session_lifetime_mark_1 (subject=? AND subject_id>?
+    AND subject_id<?)`. The product's SQLite 3.53.4 was not checked.
+    Section 3's "one indexed probe per Session" is therefore indexed by
+    ledger position only, not by Session.
+  - **Consequence.** One check costs time linear in the mark rows of the
+    range. When each check is followed by new marks, as on the capture
+    path, the total over an owner lifetime grows quadratically with the
+    number of checks. Capture issues for the author on every hook and
+    tool entry (section 14.3), and a route answer issues for every Session
+    it names (section 6), so the cost lies on both paths.
+  - **Measured** (`7a9c33bb`, concern `6ae3ee91`). With one author issued
+    1,020 times in serial paired hooks, the median `issueAnswer` rose from
+    0.354 ms (pairs 21–120) to 1.388 ms (pairs 521–1020) on one host
+    build, and from 0.265 ms to 1.332 ms on the other. That is about
+    1.5 µs per earlier pair. At about three ledger-subject mark rows per
+    pair, it is roughly 0.5 µs per scanned row; that per-row figure is
+    derived, not measured.
+  - **Not measured.** Longer histories, other Sessions' interleaved
+    marks, and many Sessions in one answer.
+  - **No scan cutoff.** A bound that answered `unknown` or `clear` past
+    some size would withhold or wrongly confirm by history size alone. X2
+    rules that out, and section 3 gives `unknown` only for a read failure
+    or a malformed qualifying mark. Whether this cost is acceptable is
+    decided after the larger-history check in Confirmation.
 
 ## 13. Production interface (stable)
 
@@ -1709,12 +1766,45 @@ critic's decision on the rows marked owed.
 - the F2 conformance above;
 - section 14's C1–C9;
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
-  section 14's per-write snapshot and `decide`;
-- the S-W memory measurement;
+  section 14's per-write snapshot and `decide`. Assessment `7a9c33bb`
+  measured it at `31ab45d` for 1,020 serial paired hooks per host build
+  (capture measurement only: no model, no host dispatch, no routes). That
+  covers short histories only; the larger-history check below is still
+  owed;
+- the S-W memory measurement: **met** by `7a9c33bb` for T1 (L1);
+- the **S-W larger-history check** (L6; concern `6ae3ee91`), on the real
+  registry, roots-source bridge and Store with the production schema and
+  a file-backed ledger, isolated and synthetic as in `7a9c33bb`:
+  - `EXPLAIN QUERY PLAN` of the probe statement on the product SQLite
+    version;
+  - one generation probed at ranges of 10,000 and 100,000 ledger-subject
+    mark rows since its baseline, each in two mixes: only the author's own
+    marks, and the author's marks interleaved with those of 20 other
+    Sessions. The role mix must be the one the real capture path writes
+    (direct and copied author, selection, `ref:*`, reported-child);
+  - at each point, p50, p95, p99 and maximum after warm-up for the probe
+    alone, for the capture hook start path measured as in `7a9c33bb`, and
+    for one answer naming 50 Sessions whose baselines are all that far
+    back;
+  - at each point, the probe's result equals a reference evaluation of
+    section 3's check over every mark of the range, and `size()` is
+    unchanged by repeated T2.
+
+  The check reports numbers; it does not pass or fail against a latency
+  budget, because no accepted requirement sets one for capture or routes.
+  Its results go to the requirements owner, who decides whether the
+  measured cost is acceptable for release. If it is, the figures become part of L6. If it
+  is not, the remedy comes back here as a revision of this specification
+  that keeps every transition and probe result unchanged (V1–V43 and
+  C1–C9 still pass), adds no capacity cap and no scan cutoff, and handles
+  ADR-014 F3a hold 1 if it touches the schema;
 - route tests of section 6 on both profiles.
 
 **Reconsider** if:
 - the BR owner grants a persistent role;
 - P1 is relaxed;
 - measurement shows registry memory unacceptable. In that case, take the
-  cap question back to the owner, never as a silent cutoff.
+  cap question back to the owner, never as a silent cutoff;
+- the larger-history check shows continuity-check cost the requirements
+  owner does not accept. Revise the probe's realization under the
+  constraints above; a scan cutoff is never the remedy.
