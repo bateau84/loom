@@ -12,6 +12,7 @@
  * that exists but is not exactly the installed shape is `defective` and the read is unavailable.
  */
 import { classificationAdmitted, classifiedLedgerSQL } from "./semantic-reader.js"
+import { compareFingerprints, directHistory } from "./session-fingerprint.js"
 import type { MarksProbe, MarksSince } from "./session-registry.js"
 import { inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE } from "./session-lifetime-marks.js"
 import type { SQL } from "./store.js"
@@ -28,6 +29,13 @@ function markRow(row: Record<string, unknown>): StoredMarkRow {
     fp: bytes(row.fp), keyId: bytes(row.key_id), basis: row.basis, ledgerHw: row.ledger_hw })
 }
 const MARK_COLUMNS = "subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw"
+/**
+ * The direct ledger author marks of one Session in `(hw, hPre]`, with the field names `directHistory` reads and no row cutoff: the same selection as
+ * `MARKS_SQL` of the Session roots source bridge (`createRootsSourceBridge`), over the same table, bound to (Session, hw, hPre). A mark of another key is selected on purpose: whether
+ * the qualifying marks are well formed is judged over every key (`directHistory`), and only the baseline's key is compared.
+ */
+const MARKS_SINCE_SQL = `SELECT subject, subject_id AS subjectId, role, session_id AS sessionId, kind, fp, key_id AS keyId FROM ${SESSION_LIFETIME_MARK_TABLE}
+  WHERE subject = 'ledger' AND role = 'author' AND kind = 'direct' AND session_id = ?1 AND subject_id > ?2 AND subject_id <= ?3`
 
 /**
  * Every direct ledger author mark naming `session`, whatever its key: the input of ADR-014 section 4's direct history and of W(G). Rows
@@ -150,23 +158,27 @@ export function pairedStarts(db: SQL, session: string, seqs: readonly number[]):
 
 /**
  * ARS-024 section 3's intervening-mark check, read in the answer's Store snapshot: whether a valid direct ledger author mark of `id` under
- * the baseline's key, with another fingerprint, has `baseline.hw < seq <= hPre`. `unknown` for a read failure or a malformed qualifying mark.
- * One indexed probe per Session; the registry calls it only when a baseline is known (so the private tables exist).
+ * the baseline's key, with another fingerprint, has `baseline.hw < seq <= hPre`. It reads exactly what `createRootsSourceBridge`'s `marksSince`
+ * reads and judges it the same way: ONE statement over the direct ledger author marks of this Session in the half-open range, whatever their
+ * key, with no row cutoff, judged by `directHistory` and `compareFingerprints` of `session-fingerprint.ts`, so what counts as a valid, a
+ * malformed or a contrary mark is that module's rule and not a copy of it.
+ *   - `contrary`: every qualifying mark in the range is well formed and one of them, under the baseline's key, has another fingerprint.
+ *   - `unknown`: a read failure, a mark schema that is not exactly the installed one, an unusable `id` or baseline key, or a malformed or
+ *     ambiguous qualifying mark in the range (malformed, or two of one `seq`) under ANY key, even beside a valid contrary one: the stored
+ *     order is not trustworthy and a fingerprint is never guessed. Marks of another key are never contrary, but they are validated.
+ *   - `clear`: otherwise.
+ * One probe per Session; the registry calls it only when a baseline is known (so the private tables exist). The marks of the one Session `id`
+ * in the one range are all it reads, so its cost follows that range; `REFERENCE_READ_LIMITS` bound the reads that return a Session's whole
+ * history, not this one.
  */
 export function marksSinceFromStore(db: SQL): MarksSince {
   return (id, baseline, hPre): MarksProbe => {
     try {
       if (inspectSessionMarkSchema(db) !== "intact") return "unknown"
-      const rows = db.prepare(`SELECT ${MARK_COLUMNS} FROM ${SESSION_LIFETIME_MARK_TABLE}
-        WHERE subject='ledger' AND role='author' AND kind='direct' AND session_id=? AND key_id=? AND subject_id>? AND subject_id<=? LIMIT 100001`)
-        .all(id, baseline.keyId, baseline.hw, hPre) as Record<string, unknown>[]
-      if (rows.length > REFERENCE_READ_LIMITS.marks) return "unknown"
-      let contrary = false
-      for (const row of rows) {
-        const fp = bytes(row.fp)
-        if (!isCount(row.subject_id) || fp === undefined || fp.length !== 32 || bytes(row.key_id)?.length !== 8) return "unknown"
-        if (!Buffer.from(fp).equals(Buffer.from(baseline.fp))) contrary = true
-      }
+      const marks = db.prepare(MARKS_SINCE_SQL).all(id, baseline.hw, hPre)
+      const history = directHistory(id, baseline.keyId, marks)
+      if (history.kind !== "history") return "unknown"
+      const contrary = history.entries.some(entry => compareFingerprints({ fp: baseline.fp, keyId: baseline.keyId }, { fp: entry.fp, keyId: history.keyId }) === "different")
       return contrary ? "contrary" : "clear"
     } catch { return "unknown" }
   }
