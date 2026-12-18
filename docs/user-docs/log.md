@@ -8,6 +8,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-18
 
+- Added the real-Store proof of the isolated ADR-014 F3a capture plumbing to the [testing guide](/docs/user-docs/testing.md). The plumbing is default off, supplies no production argument and changes no documented behavior, so no user guide changed.
+
 - Changed the [manual backup verifier](/docs/user-docs/manual-backup-restore.md#2-restore-and-verify-on-separate-copies) to compare the private `session_fingerprint_key` and `session_lifetime_mark` tables but print only `TABLE <name> <count> private`, and to forbid an earlier saved verifier on a Store that has either table. Neither table exists in this revision. Updated the [testing guide](/docs/user-docs/testing.md) for the synthetic non-disclosure tests.
 
 - Corrected the same verifier's failure path: private tables are now compared by SQLite storage type and exact bytes, never decoded to text, so malformed (non-UTF-8) private text can no longer surface a stored value in an error or traceback, and cannot compare equal after a lossy decode.

@@ -6,6 +6,7 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
+import { copyStartMarks, implicitSelection, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
@@ -199,7 +200,18 @@ export class Store {
   }
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
-    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) { this.db.exec("ROLLBACK"); throw e }
+    try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) {
+      // SQLite ends the transaction itself on some failures (full, I/O): nothing is left to roll back, and the rollback error that
+      // would follow must not replace the failure that matters. An adapter that cannot report the state still rolls back, as before.
+      if (this.db.inTransaction === false) throw e
+      try { this.db.exec("ROLLBACK") } catch (rollback) {
+        // The mark step's error is fixed and private-safe, so a failed rollback must not replace it with SQLite's error. The fixed
+        // replacement says only that the rollback is unconfirmed. Any other failure keeps its rollback error, exactly as before.
+        if (e instanceof SessionMarkWriteError) throw new SessionMarkWriteError("rollback-unconfirmed")
+        throw rollback
+      }
+      throw e
+    }
   }
   action(id: string): Action {
     const row = this.db.prepare(`SELECT ${guardedData()} FROM actions WHERE id=?`).get(uid(id))
@@ -211,11 +223,14 @@ export class Store {
     const rows = this.db.prepare(`SELECT ${guardedData()} FROM actions ORDER BY rowid LIMIT 51 OFFSET ?`).all(offset)
     return { items: rows.slice(0, 50).map(r => parse<Action>(r)), next_offset: rows.length > 50 ? offset + 50 : null }
   }
-  create(title: string, goal: string, actor: Actor): Action {
+  /** `marks` is ADR-014 F3a capture, off unless supplied (src/session-mark-capture.ts). */
+  create(title: string, goal: string, actor: Actor, marks?: SessionMarkCapture): Action {
     const a: Action = { id: randomUUID(), title: nonempty(title, "title", 500), goal: nonempty(goal, "goal"), state: "active", revision: 1, created_at: now() }
     return this.transaction(() => {
       this.db.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run(a.id, encode(a))
-      this.writeSelection(actor.session_id, { action_id: a.id }); return a
+      this.writeSelection(actor.session_id, { action_id: a.id })
+      if (marks) writeFocusMark(this.db, actor.session_id, marks.author)
+      return a
     })
   }
   update(id: string, revision: number, patch: { title?: string; goal?: string; state?: Action["state"] }): Action {
@@ -242,7 +257,7 @@ export class Store {
     if (!row && revision !== undefined && revision !== 0) throw new Error("Unknown plan revision")
     return row ? parse<Plan>(row, PROCESSING_LIMITS.storedPlanChars) : { revision: 0, nodes: [] }
   }
-  savePlan(id: string, expected: number, nodes: unknown, savedBy?: Actor): Plan {
+  savePlan(id: string, expected: number, nodes: unknown, savedBy?: Actor, marks?: SessionMarkCapture): Plan {
     const valid = validatePlan(nodes)
     return this.transaction(() => {
       // Read revision metadata only: an oversized old plan must remain replaceable
@@ -253,6 +268,7 @@ export class Store {
       if (expected !== revision) throw new Error(`Plan changed; read revision ${revision} before editing`)
       const plan: Plan = { revision: revision + 1, nodes: valid, ...(savedBy ? { saved_by: { ...savedBy } } : {}) }
       this.db.prepare("INSERT INTO plans(action_id,revision,data) VALUES(?,?,?)").run(id, plan.revision, encode(plan, PROCESSING_LIMITS.storedPlanChars))
+      if (marks) writePlanMark(this.db, id, plan.revision, savedBy?.session_id, marks.author)
       return plan
     })
   }
@@ -401,7 +417,7 @@ export class Store {
     })
   }
   /** Validate and save the reference atomically; later plan edits may invalidate it. */
-  select(session: string, focus?: Focus) {
+  select(session: string, focus?: Focus, marks?: SessionMarkCapture) {
     return this.transaction(() => {
       if (focus) {
         if (focus.node_id === undefined) this.action(focus.action_id)
@@ -412,6 +428,8 @@ export class Store {
         }
       }
       this.writeSelection(session, focus)
+      // A cleared selection has no mark (rule 3.3); the focus triggers have already removed the previous one.
+      if (marks && focus) writeFocusMark(this.db, session, marks.author)
     })
   }
   /** Callers own the transaction and have established reference existence. */
@@ -423,9 +441,13 @@ export class Store {
     return this.append({ ...actor, ...focus, fingerprint, kind: "observation", data })
   }
   /** Capture selection and its contract in the same transaction as the start. */
-  startObservation(actor: Actor, data: Record<string, unknown>): LedgerRecord {
+  startObservation(actor: Actor, data: Record<string, unknown>, marks?: SessionMarkCapture): LedgerRecord {
     return this.transaction(() => {
-      const focus = this.selected(actor.session_id)
+      const saved = this.selected(actor.session_id)
+      // Rule 3.3: decided here, in the start's own write transaction, before any scope-dependent step. A blocked selection is not
+      // inherited: the start has no Action and an unscoped work scope, as with no selection.
+      const selection = marks ? implicitSelection(this.db, actor.session_id, marks.author, saved, saved) : undefined
+      const focus = selection?.blocked ? undefined : saved
       let fingerprint: string | undefined
       let workScope: ObservationWorkScope = { status: "unscoped" }
       if (focus) {
@@ -447,7 +469,9 @@ export class Store {
           workScope = { status: "unknown", reason: "processing-limit", detail: "The frozen work reference exceeded the supported processing budget." }
         }
       }
-      return this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
+      const started = this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
+      if (marks) writeRecordMarks(this.db, started.id, actor.session_id, marks.author, focus ? "implicit" : "none", focus ? selection?.mark : undefined)
+      return started
     })
   }
   private admitObservationBasis(key: string, session?: string): void {
@@ -478,7 +502,7 @@ export class Store {
    * equal inputs, and elapsed time never disambiguate a reused host call key.
    * The transaction also prevents two writers from claiming the same start.
    */
-  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true): LedgerRecord | undefined {
+  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true, marks?: FinishMarkCapture): LedgerRecord | undefined {
     return this.transaction(() => {
       const key = String(data.correlation_key)
       this.admitObservationBasis(key,actor.session_id)
@@ -511,9 +535,12 @@ export class Store {
         // an exhaustive population or a selector for one of the saved starts.
         workScope = { status: "ambiguous", candidates: [...known.values()], observation_ids: starts.map(r => r.id) }
       }
-      return this.observe(matched ? { session_id: matched.session_id, agent: matched.agent } : actor, focus,
+      const recorded = this.observe(matched ? { session_id: matched.session_id, agent: matched.agent } : actor, focus,
         { ...data, ...(matched ? { start_id: matched.id } : {}), work_scope: workScope,
           attribution: matched ? "captured-at-start" : `${reason}; not assigned to current work` }, matched?.fingerprint)
+      // Only a finish paired to its start has an origin to copy. An unmatched one, whatever the reason, gets no mark.
+      if (marks && matched) copyStartMarks(this.db, matched.id, recorded.id)
+      return recorded
     })
   }
   /** Internal append; collaboration callers own their transaction. Not a host tool. */
@@ -548,9 +575,17 @@ export class Store {
       try { observer.invalidate() } catch { /* An observer failure never reaches the write. */ }
     }
   }
-  record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
+  record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }, marks?: RecordMarkCapture): LedgerRecord {
     requireDormantWriter(input)
-    return this.recordOrdinary(actor,focus,input)
+    return this.recordOrdinary(actor,focus,input,undefined,undefined,marks)
+  }
+  /** Ordinary validation of a record whose saved selection was not applied: exactly the unscoped check, plus the fixed cause and remedy. */
+  private validatedUnscopedObservation(actor:Actor,id:string):LedgerRecord {
+    try { return this.validatedObservation(actor,undefined,id) } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Evidence must reference an existing observation in this Session"))
+        throw new Error(`${error.message} (${SELECTION_NOT_APPLIED})`)
+      throw error
+    }
   }
   private validatedObservation(actor:Actor,focus:Focus|undefined,id:string):LedgerRecord {
     // Route by the existing evidence membership first; a foreign or
@@ -571,7 +606,7 @@ export class Store {
       throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
     return r
   }
-  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit,verifyParent?:()=>void):LedgerRecord {
+  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit,verifyParent?:()=>void,marks?:RecordMarkCapture):LedgerRecord {
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -581,6 +616,11 @@ export class Store {
     const artifacts = input.artifact_refs ?? []
     if (!Array.isArray(artifacts) || artifacts.length > 50 || artifacts.some(x => typeof x !== "string" || x.length > 2000)) throw new Error("Invalid artifact_refs")
     return this.transaction(() => {
+      // Rule 3.3, before the scope-dependent validation below: a saved selection that provably belongs to another lifetime of the
+      // author is not inherited. An explicit `action_id` is the author's own act and is never judged.
+      const selection = marks?.provenance === "implicit" ? implicitSelection(this.db, actor.session_id, marks.author, focus, focus && this.selected(actor.session_id)) : undefined
+      const blocked = selection?.blocked === true
+      const applied = blocked ? undefined : focus
       if(semantic){
         semantic.signal.throwIfAborted()
         this.requireLocalBaseWriter(semantic.storeID)
@@ -589,16 +629,20 @@ export class Store {
         recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims,semantic.work)
         for(const ref of semantic.workRefs)this.collaboration.resolveWork(ref)
       }
-      const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
+      const fingerprint = applied ? subject(this.action(applied.action_id), this.plan(applied.action_id), applied.node_id) : undefined
       if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()
       for (const id of ids) {
-        const r=this.validatedObservation(actor,focus,id)
+        const r=blocked ? this.validatedUnscopedObservation(actor,id) : this.validatedObservation(actor,applied,id)
         if(semantic&&!semantic.material.some(pin=>isLedgerPin(pin)&&pin.key.record_id===r.id&&pin.key.session_id===r.session_id&&pin.revision===digest(r)))
           throw new SemanticReaderUnavailable()
       }
-      const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(focus ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
+      const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(applied ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
         kind: input.kind, data: { statement, evidence_ids: ids, ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } }
-      if(!semantic)return this.append(original)
+      if(!semantic){
+        const written = this.append(original)
+        if (marks) writeRecordMarks(this.db, written.id, actor.session_id, marks.author, applied ? marks.provenance : "none", marks.provenance === "implicit" && applied ? selection?.mark : undefined)
+        return written
+      }
       semantic.signal.throwIfAborted()
       const retained=this.insertLedger({...original,data:{...original.data,semantic_v1:semantic.value}})
       localBaseContent({key:{kind:"ledger",store_id:semantic.storeID,session_id:retained.session_id,record_id:retained.id},
