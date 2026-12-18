@@ -93,6 +93,11 @@ const openSelf = async (page: any) => {
 const read = (page: any) => page.waitForFunction(() => !/^Reading recorded activity/.test(document.getElementById("activity-state")!.textContent ?? "") && document.getElementById("stats-live")!.textContent !== "Reading recorded activity…")
 const text = (page: any, id: string) => page.evaluate((target: string) => document.getElementById(target)!.textContent, id)
 const shown = (page: any, id: string) => page.evaluate((target: string) => { const el = document.getElementById(target)!; return !el.hidden && el.getBoundingClientRect().height > 0 }, id)
+/** Waits until the page has asked for one more read than `before`. The count is the harness's own (its route handler counts), so it is polled here: a page-side wait on a number read once would never see it change. */
+const askedMore = async (before: number) => {
+  const start = Date.now()
+  while (state.asked <= before) { if (Date.now() - start > 30000) throw new Error("the page asked for no read within 30 s"); await new Promise(resolve => setTimeout(resolve, 20)) }
+}
 const focused = (page: any) => page.evaluate(() => document.activeElement?.id ?? document.activeElement?.tagName)
 async function tabTo(page: any, id: string, presses = 160) {
   for (let i = 0; i < presses; i++) { await page.keyboard.press("Tab"); if ((await focused(page)) === id) return true }
@@ -223,7 +228,7 @@ try {
       state.statistics = () => ok("valid/inclusive-tracking.json")
       const asked = state.asked
       await page.keyboard.press("Enter")
-      await page.waitForFunction((n: number) => n > 0, state.asked - asked)
+      await askedMore(asked)
       check(tag + "Enter on Retry reads again, says so, and Retry keeps focus while it reads", (await text(page, "activity-state")) === "Reading recorded activity…" && (await focused(page)) === "activity-retry" && await page.evaluate(() => document.getElementById("activity-retry")!.getAttribute("aria-disabled") === "true"))
       await page.keyboard.press("Enter")
       check(tag + "pressing Retry while it reads sends nothing more", state.asked === asked + 1, `${state.asked - asked}`)
@@ -248,15 +253,23 @@ try {
       state.statistics = () => ok("valid/inclusive-tracking.json")
       const asked = state.asked
       await page.keyboard.press("Enter")
-      await page.waitForFunction((n: number) => n > 0, state.asked - asked)
+      await askedMore(asked)
       await page.keyboard.press("Tab") // The reader moves on, to the next control, while the answer is outstanding.
       const on = await focused(page)
       const at = await page.evaluate(() => (document.activeElement as HTMLElement).getBoundingClientRect().top)
       state.gate = null; release()
       await page.waitForFunction(() => document.getElementById("activity-retry")!.hidden && document.getElementById("activity-figures")!.children.length === 4)
-      const now = await page.evaluate(() => { const box = (document.activeElement as HTMLElement).getBoundingClientRect(); return { id: document.activeElement?.id || document.activeElement?.tagName, top: box.top, bottom: box.bottom } })
+      const now = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement, box = element.getBoundingClientRect(), style = getComputedStyle(element), reach = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+        return { id: element.id || element.tagName, top: box.top, bottom: box.bottom, focusVisible: element.matches(":focus-visible"), outline: style.outlineStyle, reach,
+          clipped: { top: box.top - reach < -1, bottom: box.bottom + reach > innerHeight + 1, left: box.left - reach < -1, right: box.right + reach > innerWidth + 1 } }
+      })
       const oversized = now.bottom - now.top + 2 * RING > windowHeight
-      check(tag + `a reader who moved on keeps their focus and its place when the answer arrives (${windowHeight} px window: ${oversized ? "a control taller than the window with its outline is not reset" : "exactly, or only as far as its whole outline needs"}); focus is not taken to the heading`, now.id === on && on !== "h-activity" && placeKept(at, now, windowHeight), JSON.stringify({ on, at, now, windowHeight, oversized }))
+      // The indicator the reader sees. A control that fits has every edge of its outline in the window. One taller than the window shows the start of the control (its top and the outline along its
+      // top and sides) and a good part of it, with the outline drawn (focus-visible, a solid outline 6 px out); only its far edge is past the window.
+      const shown = Math.min(now.bottom, windowHeight) - Math.max(now.top, 0)
+      const indicator = now.focusVisible && now.outline === "solid" && now.reach === RING && (oversized ? !now.clipped.top && !now.clipped.left && !now.clipped.right && shown >= 24 : !now.clipped.top && !now.clipped.bottom && !now.clipped.left && !now.clipped.right)
+      check(tag + `a reader who moved on keeps their focus and its place when the answer arrives (${windowHeight} px window: ${oversized ? "a control taller than the window with its outline is not reset" : "exactly, or only as far as its whole outline needs"}); its indicator is ${oversized ? "drawn along the start of it" : "whole"}; focus is not taken to the heading`, now.id === on && on !== "h-activity" && placeKept(at, now, windowHeight) && indicator, JSON.stringify({ on, at, now, windowHeight, oversized, shown, indicator }))
       if (width === 1280) check(tag + `the ${windowHeight} px window is ${windowHeight === 130 ? "shorter" : "taller"} than the summary with its outline, so the ${windowHeight === 130 ? "oversized" : "fitting"} branch is the one under test`, oversized === (windowHeight === 130), JSON.stringify({ height: now.bottom - now.top, oversized }))
       await context.close()
     }

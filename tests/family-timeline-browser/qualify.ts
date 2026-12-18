@@ -159,6 +159,8 @@ function decodePng(png: Buffer) {
  * The focus ring of the element with focus, as the reader sees it: the browser says it is focused and focus-visible and gives it an outline, the control is inside the window, and
  * the screen itself shows the page's ring colour (#ac470c) around it (pixels counted in a screenshot of its surroundings).
  */
+/** No edge of the focus outline (3 px wide, 3 px outside the box) is cut by the window: all four flags, never `ring.ok` alone. */
+const uncut = (ring: { clipped: Record<"top" | "bottom" | "left" | "right", boolean> }) => !ring.clipped.top && !ring.clipped.bottom && !ring.clipped.left && !ring.clipped.right
 async function ringOfActive(page: any) {
   const info = await page.evaluate(() => {
     const e = document.activeElement as HTMLElement, cs = getComputedStyle(e), r = e.getBoundingClientRect()
@@ -211,7 +213,7 @@ async function refreshCase({ width, height, double, tag }: Mode, problems: strin
   await settle(page)
   const after = await tops(page)
   const ring = await ringOfActive(page)
-  check(tag + "Refresh Sessions stays focused and on screen, its focus ring drawn (computed outline and the ring colour in the screenshot)", ring.id === "rail-refresh" && ring.ok, JSON.stringify(ring))
+  check(tag + "Refresh Sessions stays focused and on screen, its focus ring drawn (computed outline and the ring colour in the screenshot)", ring.id === "rail-refresh" && ring.ok && uncut(ring), JSON.stringify(ring))
   check(tag + "the button did not move when the rail grew from 2 to 69 rows", before.rail === 2 && after.rail === 69 && Math.abs(after.button - atPress.button) <= 1 && Math.abs(after.y - atPress.y) <= 1, JSON.stringify({ atPress, after }))
   if (narrow) {
     await page.click("#browse")
@@ -262,7 +264,7 @@ async function section6({ width, height, double, tag }: Mode, problems: string[]
     await settle(page)
     const parent = await seenKeys(page), focus = await focusOf(page), ring = await ringOfActive(page), rows = await entryCount(page)
     check(tag + "a witness return asks for the fresh first page and no continuation, and shows that page", state.requests.length >= 1 && state.requests.every(request => request.continuation === undefined) && rows === 2, JSON.stringify({ asked: state.requests.map(r => r.continuation ?? "-"), rows }))
-    check(tag + "the exact witness control has focus with its ring drawn", focus.family === 2 && ring.ok, JSON.stringify({ focus, ring }))
+    check(tag + "the exact witness control has focus with its ring drawn", focus.family === 2 && ring.ok && uncut(ring), JSON.stringify({ focus, ring }))
     check(tag + "history keeps no title, time or count, in the child's entry or the parent's", noCountsOrTimes(child) && noCountsOrTimes(parent) && /"through":""/.test(parent), child + " || " + parent)
   })
 
@@ -438,14 +440,14 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
       await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
       await settle(page)
       const open = await read(page), openRing = await ringOfActive(page)
-      check(label + "the list is open and focus is on Browse Sessions, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), open.active === "browse" && !open.collapsed && openRing.onScreen && (route !== "keyboard" || openRing.ok), JSON.stringify({ open, openRing }))
+      check(label + "the list is open and focus is on Browse Sessions, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), open.active === "browse" && !open.collapsed && openRing.onScreen && uncut(openRing) && (route !== "keyboard" || openRing.ok), JSON.stringify({ open, openRing }))
       if (refresh) {
         state.rail = longRail
         if (route === "keyboard") { check(label + "Tab reaches Refresh Sessions", await keyUntil(page, "Tab", "rail-refresh")); await page.keyboard.press("Enter") } else await page.click("#rail-refresh")
         await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 69)
         await settle(page)
         const ring = await ringOfActive(page)
-        check(label + "Refresh Sessions keeps focus, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), ring.id === "rail-refresh" && ring.onScreen && (route !== "keyboard" || ring.ok), JSON.stringify(ring))
+        check(label + "Refresh Sessions keeps focus, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), ring.id === "rail-refresh" && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify(ring))
         // Back to Browse Sessions.
         if (route === "keyboard") check(label + "Shift+Tab reaches Browse Sessions again", await keyUntil(page, "Shift+Tab", "browse"))
       }
@@ -454,7 +456,7 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
       await settle(page)
       const after = await read(page), ring = await ringOfActive(page)
       check(label + "after closing, the same entry is at the same distance from the top of the window (and, with the list as it was, the same scroll position)", after.collapsed && after.entry === before.entry && Math.abs(after.top - before.top) <= 1 && (refresh || Math.abs(after.y - before.y) <= 1) && after.rows === (refresh ? 69 : 2), JSON.stringify({ before, after }))
-      check(label + "focus is on the control the reader had, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), after.child === 2 && ring.onScreen && (route !== "keyboard" || ring.ok), JSON.stringify({ after, ring }))
+      check(label + "focus is on the control the reader had, on screen" + (route === "keyboard" ? " with its ring drawn" : ""), after.child === 2 && ring.onScreen && uncut(ring) && (route !== "keyboard" || ring.ok), JSON.stringify({ after, ring }))
     } finally { await context.close() }
     check(label + "no console or CSP error", errs.length === 0, errs.join(" | "))
   }
@@ -533,9 +535,9 @@ async function browseEdgeCase({ width, height, double, tag }: Mode) {
       if (edge === "partly") {
         check(label + "the button is still cut by the window's edge, so this is the case under test (its outline's top edge " + (after.browse.top - ring.reach) + ")", after.browse.top - ring.reach < 0 && after.browse.bottom > 0, JSON.stringify(after.browse))
         check(label + "focus left the button for a control of the pane, with its whole outline on screen and drawn (no edge of it cut)",
-          after.active !== "browse" && after.inPane && ring.ok && !ring.clipped.top && !ring.clipped.bottom && !ring.clipped.left && !ring.clipped.right, JSON.stringify({ after, ring }))
+          after.active !== "browse" && after.inPane && ring.ok && uncut(ring), JSON.stringify({ after, ring }))
       } else {
-        check(label + "the button keeps focus, its whole outline on screen and drawn (no edge of it cut)", after.active === "browse" && ring.ok && !ring.clipped.top && !ring.clipped.bottom && !ring.clipped.left && !ring.clipped.right, JSON.stringify({ after, ring }))
+        check(label + "the button keeps focus, its whole outline on screen and drawn (no edge of it cut)", after.active === "browse" && ring.ok && uncut(ring), JSON.stringify({ after, ring }))
       }
     } finally { await context.close() }
     check(label + "no console or CSP error", errs.length === 0, errs.join(" | "))

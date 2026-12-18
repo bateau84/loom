@@ -26,6 +26,7 @@ body{margin:0;background:#faf9f4;color:#172e39;font:16px/1.5 system-ui,sans-seri
 a{color:#146454;text-underline-offset:4px}
 button{font:inherit;cursor:pointer}
 :focus-visible{outline:3px solid #ac470c;outline-offset:3px}
+a,button,summary,[tabindex]{scroll-margin-block:6px}
 header :focus-visible{outline-color:#fffdf4}
 .skip{position:absolute;top:-120px;left:8px;background:#fff;color:#172e39;padding:10px;z-index:5}
 .skip:focus{top:8px}
@@ -2371,17 +2372,15 @@ function keepSight() {
   const near = [...document.querySelectorAll("#view-session a[href], #view-session button, #view-session summary")].find(node => typeof node.getClientRects === "function" && node.getClientRects().length > 0 && starts(node))
   if (near) near.focus({ preventScroll: true }); else focusVisible([])
 }
-// The focus indicator is an outline 3px wide drawn 3px outside its control (":focus-visible" above), so it reaches 6px beyond the control's box.
+// The focus indicator is an outline 3px wide drawn 3px outside its control (":focus-visible" above), so it reaches 6px beyond the control's box. Every control that can take focus has that
+// much "scroll-margin" (above), so a focus the browser itself scrolls to (Tab, Shift+Tab, a script's focus() and scrollIntoView alike) leaves room for the whole outline.
 const RING = 6
 // A focused control that fits needs its whole outline on screen, moved as little as that takes: the browser leaves one that is only partly shown where it is, and the outline would be cut.
 // One taller than the window keeps the part of it the reader has (the outline runs along it) and moves only when none of it shows.
 const reveal = node => {
   const box = node.getBoundingClientRect(), room = window.innerHeight
   if (box.height + 2 * RING <= room ? box.top < RING || box.bottom > room - RING : box.bottom <= 0 || box.top >= room) {
-    const margin = node.style.scrollMarginBlock
-    node.style.scrollMarginBlock = RING + "px"
     node.scrollIntoView({ block: "nearest" })
-    node.style.scrollMarginBlock = margin
   }
 }
 // The control's whole outline is on screen: what a button that keeps focus must have.
