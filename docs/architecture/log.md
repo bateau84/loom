@@ -8,6 +8,17 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for model `5242b5d` and the requirements owner's ruling on it (`ses_d77b995adffeGs6zx0rkGMS02e`):
+  - F1: no contrary mark under a null fingerprint or another key.
+  - F2: a qualified explicit tie below a non-separable lower bound.
+  - F3: T3 raises `lastObs` and sets the baseline only as the newest observation.
+  - F4 and V17b: O3 binding rules under a null fingerprint.
+  - One (`startObs`, `hPre`) pair per native read, and one observation per ID per answer.
+  - F2 fixture `9e56b59`: U+FFFD slugs are absence, and a parent time mismatch is absence.
+  - Vectors V3, V7, V11, V13, V15, V17b and V25 corrected; V29–V35 added; the model gate is now V1–V35.
+
+  Documentation only.
+
 - Applied a narrow delta to [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for critic QA `e3bcc96b` and `235c2e8b` (concerns `0e731254`, `1e95c2f4`, `046d8226`, `69ea74f1`):
   - a separate continuity baseline with an intervening-mark check;
   - stale-observation rules using `lastObs` (T6) and the private F2 `mismatch` (T7), with the parent's time bound in the child shape;

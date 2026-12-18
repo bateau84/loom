@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-024 — Session reference registry: issuance, old and new references, and bounded windows"
-description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V28 that a pure model must pass before further prose revision."
+description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V35 that a pure model must pass before further prose revision."
 tags: [loom, history, identity, sessions, dashboard, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -34,6 +34,20 @@ superseded). It changes only these rules, and their vectors decide them.
 
 Isolated slice F3a is unaffected. No stronger collision guarantee is made
 (L3).
+
+**Delta for model `5242b5d` and the requirements owner's ruling**
+(`ses_d77b995adffeGs6zx0rkGMS02e`, on `5242b5d`; no new decision or
+grant).
+
+| Ruling | Where | Vectors |
+| --- | --- | --- |
+| F1: a missing fp, or a mark under another key, is never contrary; eligible items are qualified | 7.1, 7.2 | V11, V15, V30 |
+| F2: below a non-separable `lo`, an explicit tie whose mark equals G's fp is qualified; other items may be excluded | 7.2 step 2 | V3, V7, V13, V25 |
+| F3: T3 raises `lastObs`, and sets the baseline only as the newest observation, so the newer observation wins in both orders; no retroactive attribution | 2, 5 | V29 |
+| F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded | 7.2 (O3) | V17b, V31 |
+| One observation pair (`startObs` with `hPre`) per native read; one observation per ID per answer | 2 (I3a, I3b), 3 | V32, V33 |
+| F2 fixture: U+FFFD gives absence; a parent time mismatch is absence | 8 | V34, V35 |
+| A withheld control still records the target's observation (T1–T4 run); the "This view changed" body carries no handle, and G1's handle appears in later answers | 6, 9 | model trace F5 |
 
 ## What this does and why
 
@@ -150,13 +164,26 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
   The continuity baseline (`cmpFp`, `cmpKeyId`, `cmpHw`) is written once:
   at creation when `cur` is known, otherwise at the first later T3 whose
   `cur` is known (`0e731254`). W(G) never reads it, so a later baseline
-  never strengthens O2 retroactively. `lastObs` only increases.
+  never strengthens O2 retroactively. A T3 sets the baseline only when its
+  `startObs` is above `G.lastObs`. `lastObs` only increases, and is raised
+  by T2 and by T3 (owner ruling F3).
   No generation exists without a native creation time: there is no bare-ID
   or provisional generation (BR owner, Q1).
 - **I3.** Handles are unique and are never reused or deleted before
   restart. A restart (the owner's abort signal) clears everything.
-- **I3a.** `nextObs` only increases. Each answer takes `startObs :=
-  nextObs++` before its native read.
+- **I3a. One observation pair.** Every native admission read is one
+  **observation**. Immediately before it, in one synchronous step with no
+  `await` between, the owner takes `startObs := nextObs++` and reads
+  `hPre`. So a later `startObs` never has a lower `hPre`, and T4 never
+  sets `closeHw` below the closed generation's `issuedHw`. The Store read
+  is synchronous, like `ledgerBoundary()` today
+  (`src/session-journal.ts:297`).
+- **I3b. One observation per ID per answer.** An answer calls `issue` at
+  most once per ID. If two of its native reads return different records
+  for one ID (a different `created`, or both fingerprints known and
+  different), the whole answer is unavailable and nothing is issued. This
+  follows the existing "native-records-conflict" rule
+  (`src/dashboard-placement.ts:51–53`). Equal records are issued once.
 - **I4.** No request field other than the handle is read by any
   transition or window. There is no evidence field.
 - **I5.** Fingerprints stay in owner memory, under the same rules as K
@@ -165,15 +192,16 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
 ## 3. Inputs to every issuing answer
 
 - **`hPre`:** the Store's ledger high-water mark, read **before** the
-  answer's native admission read: `SELECT seq FROM sqlite_sequence WHERE
+  native admission read, as part of the observation pair (I3a): `SELECT seq FROM sqlite_sequence WHERE
   name = 'ledger'`, or 0 when there is no row. It is monotone because
-  `seq` is `AUTOINCREMENT` (`src/store.ts:141`). One read serves every
-  Session in the answer.
+  `seq` is `AUTOINCREMENT` (`src/store.ts:141`).
 - **`hPost`:** the same value, read **after** the answer's reader snapshot
   closed. It is needed only when a transition creates generation g ≥ 1.
-- **`startObs`:** the answer's observation number, taken before its native
-  read (I3a). It orders observations even when no ledger row was written
-  between them, which `hPre` cannot.
+- **`startObs`:** the observation number, taken together with `hPre`
+  before each native read (I3a). It orders observations even when no
+  ledger row was written between them, which `hPre` cannot. An answer that
+  admits several Sessions, such as the entry route's own and question
+  Sessions or the Plan roster, makes one observation per read.
 - **Per admitted Session:**
   - `id` and `created` (native `time.created`, a safe non-negative
     integer);
@@ -234,7 +262,7 @@ is handled first.
 | T2 | `rel = same` | `G.lastObs := max(G.lastObs, startObs)` | `G.handle` |
 | T6 | `rel ≠ same` and `startObs < G.obs` (the answer began before G was created; `0e731254`), **or** `rel = changed` and `startObs < G.lastObs` (a newer answer confirmed G; V21b) | none: this answer's observation is stale | none. For the answer's own Session or a list row, the **whole answer is unavailable**, as for ADR-011's "older than native" rule, and a retry takes a new `startObs`. For a cross-Session control target (section 9), only that control is withheld |
 | T4 | `rel = changed` | `G.closeHw := hPre`; append G′ = {g+1, created, fp: cur, keyId, issuedHw: hPre, obs: startObs, lastObs: startObs, baseline: (cur, keyId, hPre) when `cur` is known, openHw: hPost} | new |
-| T3 | `rel = unverified` | none, except that if G's baseline is null and `cur` is known, it is set once to (cur, keyId, hPre). `fp` and `issuedHw` never change (I2) | `G.handle` |
+| T3 | `rel = unverified` | `G.lastObs := max(G.lastObs, startObs)`. If G's baseline is null, `cur` is known and `startObs > G.lastObs` (before the update), the baseline is set once to (cur, keyId, hPre). `fp` and `issuedHw` never change, so a T3 never attributes retroactively (I2) | `G.handle` |
 | T5 | — | **Withdrawn** (BR owner, Q1: no bare-ID provisional control). The number is kept so the other numbers stay stable | — |
 
 Capture (ADR-014 rule 3.1) calls `issue` for the author, using the same
@@ -252,7 +280,7 @@ calls `issue` (section 5). Let `H → (id, g)` be the request's handle.
 | --- | --- | --- | --- | --- |
 | Unknown: not in `byHandle`, other instance, malformed | Unavailable body, byte for byte (ARS-022 section 4) | Same | None | None |
 | Superseded: `closeHw` set | "This view changed": never the current lifetime's content | Existing journal rule | Window W(G) (section 7) | Rows bound to `{id, g}` inside W(G) |
-| Current, and `issue` gives T4 now | As superseded (the handle was superseded in this request) | — | — | — |
+| Current, and `issue` gives T4 now | As superseded (the handle was superseded in this request). The body carries no handle; the new generation's handle appears in later answers | — | — | — |
 | Current, T2 (`same`) | Serve the current lifetime | Existing journal rule (O3 or unavailable) | W(G) | As above |
 | Current, T3 (`unverified`) | Serve the current lifetime. Native admission is independent proof of access. Attribution only under fresh classification (section 7.3) | Same | W(G) with continuity unverified (7.2) | As above |
 | Any, and `issue` gives T6 or T7 | Unavailable body; the page retries | — | — | — |
@@ -282,10 +310,13 @@ validity rules (a duplicate `seq` is checked before the key filter). If the
 history is **unestablished**, W(G) is empty and O2/O3 show nothing for this
 reference.
 
-**Contrary mark.** A mark m is contrary to G when either:
-- `G.fp` is known, and m is not comparable and equal to `G.fp` (a mark
-  under another key counts as contrary);
-- `G.fp` is null: then **every** mark is contrary.
+**Contrary mark** (owner ruling F1). A mark m is contrary to G only when
+`G.fp` is known, m is under `G.keyId`, and `m.fp ≠ G.fp`.
+- When `G.fp` is null, no mark is contrary.
+- A mark under another key is never contrary.
+
+Neither can attribute either. BR-013: "if fingerprints cannot be compared
+reliably, neither continuity nor replacement follows".
 
 **Separable generations.** `sep(G)` holds when `G.fp` is known and every
 earlier generation of the ID has a known `fp`, under `G.keyId`, different
@@ -326,7 +357,13 @@ the detection high-water mark, as the BR owner ruled.
 ### 7.2 Per item under a reference, in this order
 
 1. **Not independently eligible** (ADR-006, ADR-005 section B): excluded.
-2. **Outside W(G):** excluded, whatever its mark.
+2. **Outside W(G):** excluded, whatever its mark, with one exception.
+   When the **only** failed condition is the live lower bound (`p ≤ lo`,
+   for a non-separable G), the item is shown **qualified** if it is a
+   ledger tie with `basis = explicit` and its own direct mark is
+   comparable and equal to `G.fp`. That is historical context with an
+   independent explicit basis (owner ruling F2, V13). Every other item
+   below `lo` stays excluded.
 3. **Inside, with a mark that is comparable and different from `G.fp`**
    (only Plan, focus or copied marks can be inside and different):
    excluded.
@@ -338,16 +375,23 @@ the detection high-water mark, as the BR owner ruled.
    only qualified): shown **qualified**, never attributed.
 
 O3 applies the same rules, with the witness row's binding standing in for
-the mark: bound to `{id, g}` is equal, bound to another generation is
-different, and unbound is unmarked. The row's own direct mark still
-decides its window position. A binding never moves a row inside W(G), and
-an unbound row is never upgraded by its ID (`1e95c2f4`).
+the mark:
+- bound to another generation: excluded;
+- bound to `{id, g}`: equal when `G.fp` is known. When `G.fp` is null,
+  the row is shown **qualified**, with or without its own direct mark, and
+  never attributed (owner ruling F4);
+- unbound: unmarked when `G.fp` is known. When `G.fp` is null, the row
+  is **excluded**: an unbound capture cannot inherit G by ID (owner
+  ruling on V17b).
+
+The row's own direct mark still decides its window position. A binding
+never moves a row inside W(G).
 
 **Monotone by construction.**
 - Only server state enters W(G).
-- A null `fp` makes every mark contrary, so the window can only shrink and
-  nothing is attributed.
-- Repeated issuance (T2, T3) changes no field.
+- A null `fp` or another key makes no mark contrary, so nothing is
+  attributed and eligible items are at most qualified (owner ruling F1).
+- Repeated issuance (T2, T3) changes no field that W(G) reads.
 - O2 and O3 never **inherit** a cross-Session control, and never take
   authority from another Session's control or admission. A target
   admitted fresh in the same answer is evaluated on its own (section 9,
@@ -450,6 +494,12 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
    - **Absence:** a NULL stored time, no row, or (for the child shape) a
      row that is not the parent's non-fork child, or a parent whose time
      differs.
+   - **A parent time mismatch is absence, not `mismatch`.** In a
+     reported-child read the parent's own record has no consumer: the
+     finish copies X's author mark from its start, and the read issues
+     nothing for X. So a stale parent time only withholds the child mark.
+     X's own staleness is decided by X's ordinary lookups (T7) and by the
+     release checks (section 9). This matches fixture `9e56b59`.
    - **Placement and R8 are unchanged.** `mismatch` never leaves the
      owner: no page field, log, error or `evidence`.
    - **Consumers:**
@@ -459,8 +509,18 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
      - capture writes the record without a mark, and its witness row is
        unbound;
      - the reported child gets no mark.
-4. **Slug validity.** A slug outside 1–256 UTF-16 units, or containing
-   U+0000 or a lone surrogate, gives absence.
+4. **Slug validity.** Each of these gives absence:
+   - a slug outside 1–256 UTF-16 units;
+   - a slug containing U+0000 or a lone surrogate;
+   - a slug containing **U+FFFD** (fixture `9e56b59`).
+
+   SQLite returns ill-formed stored bytes decoded to U+FFFD, so different
+   stored bytes can arrive as the same text. A fingerprint over that text
+   would be a lossy input. Generated slugs are ASCII words
+   (ADR-014 L1), so nothing real is lost. A slug that genuinely contains
+   U+FFFD also gives absence, which is safe. Reading bytes with `CAST(slug
+   AS BLOB)` and strict decoding was rejected: it depends on the
+   database's text encoding and adds a decode path for no real slug.
 5. **Failures.**
    - An exception from preparing or stepping the lookup statement (busy,
      schema change, other SQLite or internal error) is caught inside the
@@ -551,7 +611,9 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
      (`src/retained-journal.ts:552–564`, `:668–677`). The answer's own text
      and reason stay.
    - **Plan:** the position "stays exactly as read"
-     (`src/session-actions.ts:162–166`). Unmarked and legacy records, K off and an
+     (`src/session-actions.ts:162–166`).
+   - Withholding a control does not undo the target's observation:
+     `issue` has already run (T1–T4) for the admitted target. Unmarked and legacy records, K off and an
    optional miss all withhold the control. That is a consequence of the
    ruling, not a new failure.
 4. **No bare-ID provisional control.** T5 is withdrawn, and a generation
@@ -580,7 +642,7 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
 ## 10. Executable test vectors
 
 A pure model, with no I/O (`issue`, `resolve`, `window`, `classify`,
-`releaseCheck`), must pass V1–V28 before any further prose revision of
+`releaseCheck`), must pass V1–V35 before any further prose revision of
 ADR-014 sections 4–6. Notation:
 - `X@s` is a direct author mark with fingerprint X at `seq` s for ID i;
 - `iss(created, cur, hPre[, hPost])` is a call to `issue` for i. Each call
@@ -592,24 +654,24 @@ ADR-014 sections 4–6. Notation:
 | --- | --- | --- |
 | V1 E1′ | `iss(100,A,0)` → H0. Then B@1, explicit tie A@2 | O2(H0): W = (0, 1). @2 excluded |
 | V2 omitted or altered input | V1, then O2(H0) with any extra request key, or a 64-hex string that is not issued | No transition or window reads an extra key (I4), so the answer is V1's, or the route's existing body validation rejects the request. An unknown handle gives the unavailable body |
-| V3 refresh after peer history (fresh as well as O2) | V1, then `iss(100,A,2,2)` | The intervening-mark check finds B@1 in (0, 2], so T4 gives H1 (`0e731254`). O2(H0): @2 excluded, and `issuedHw` is still 0. O2(H1): not separable, `lo` = 2, so @2 is excluded. Fresh with c = A: @2 is unestablished (live downgrade). Nothing attributes @2 |
+| V3 refresh after peer history (fresh as well as O2) | V1, then `iss(100,A,2,2)` | The intervening-mark check finds B@1 in (0, 2], so T4 gives H1 (`0e731254`). O2(H0): @2 excluded, and `issuedHw` is still 0. O2(H1): not separable, `lo` = 2, and only `lo` fails, so the explicit tie @2, whose mark equals G1's fp, is **qualified** (F2). Fresh with c = A: @2 is unestablished (live downgrade). Nothing attributes @2 |
 | V3b refresh, no intervening mark | A@1. `iss(100,A,0)` → H0, then `iss(100,A,2)` | T2: H0, `lastObs` raised, every other field unchanged |
 | V4 E1, delayed finish, recurrence | A@5 (start S). `iss(100,A,5)` → H0. Then B@6, A@7 (explicit tie), and finish F@8 matched exactly to S | O2(H0): W = (0, 6). S attributed. @7 excluded. F at position 5 attributed |
 | V5 recurrence on a fresh route | V4 history, fresh classification with c = A | S, @7 and F are unestablished: shown qualified, never attributed |
 | V6 unmatched finish | V4, but F@8 is unmatched (author none) | O2(H0): F at position 8 is outside, so excluded. Still listed under its Action |
-| V7 live A→B→A | `iss(100,A,10)` → H0. `iss(200,B,20,21)` → T4, H1. `iss(100,A,30,31)` → T4, H2 | H0 fresh: "This view changed". O2(H0): p ≤ 20. O2(H2): G0 has an equal fp, so not separable, and p > 31. Fresh classification for c = A at p = 15: unestablished (live downgrade). At p = 35: **matched**. Section 7.3's ruling replaces ADR-014's "equal-tag" condition |
+| V7 live A→B→A | `iss(100,A,10)` → H0. `iss(200,B,20,21)` → T4, H1. `iss(100,A,30,31)` → T4, H2 | H0 fresh: "This view changed". O2(H0): p ≤ 20. O2(H2): G0 has an equal fp, so not separable. Items with p > 31 are inside. An explicit A-tie with p ≤ 31 that fails only `lo` is qualified; other items with p ≤ 31 are excluded. Fresh classification for c = A at p = 15: unestablished (live downgrade). At p = 35: **matched**. Section 7.3's ruling replaces ADR-014's "equal-tag" condition |
 | V8 tie at detection mark | V7, explicit A-tie at exactly p = 20, and another at 21 | O2(H0): 20 kept, 21 excluded |
 | V9 same-time slug change on a handle-only route | `iss(100,A,10)` → H0. A select or statistics request with H0 reads created 100, `cur = B` | T4: H0 superseded and answered "This view changed". The new handle is issued in later answers |
 | V10 change hidden by an optional miss | `iss(100,A,10)`. Then `iss(100,null,12)` | T3: H0 kept, result unverified. Fresh route served. Nothing attributed from continuity |
-| V11 optional miss at first issuance | `iss(100,null,5)` → H0. `iss(100,A,9)`. Then `iss(100,B,12)` | The second call is T3 and sets the baseline to (A, 9); `fp` stays null. The third is `changed` against the baseline, so T4 gives H1 (`0e731254`). W(G0), with marks A@3, A@7, B@9: (3, 7), items qualified only. Compare `fp` = A: (0, 9) ⊇ (3, 7) |
+| V11 optional miss at first issuance | `iss(100,null,5)` → H0. `iss(100,A,9)`. Then `iss(100,B,12)` | The second call is T3 and sets the baseline to (A, 9); `fp` stays null. The third is `changed` against the baseline, so T4 gives H1 (`0e731254`). W(G0), with marks A@3, A@7, B@9: no mark is contrary (`fp` null, F1), `up` = 12. Eligible items at or before 12 are **qualified**, and none is attributed |
 | V12 key change | `iss(100,A[k1],5)`, then `iss(100,A[k2],9)` | `unverified`: T3 |
-| V13 E2 unmarked row | A@1. `iss(100,A,1)` → HA. u@2 unmarked. B@3, B's own explicit tie. `iss(200,B,3,3)` → T4, HB, separable | O2(HA): u qualified, B@3 excluded (`upM` 3). O2(HB): `loM` 1, `lo` none, so u is qualified and B@3 **attributed** (`1e95c2f4`). Variant with G0 = `iss(100,null,1)`: not separable, `lo` = 3, so u and B@3 are excluded under HB (withholding) |
+| V13 E2 unmarked row | A@1. `iss(100,A,1)` → HA. u@2 unmarked. B@3, B's own explicit tie. `iss(200,B,3,3)` → T4, HB, separable | O2(HA): u qualified, B@3 excluded (`upM` 3). O2(HB): `loM` 1, `lo` none, so u is qualified and B@3 **attributed** (`1e95c2f4`). Variant with G0 = `iss(100,null,1)`: not separable, `lo` = 3. u@2 is excluded (no independent basis), and B@3 is **qualified** (explicit basis, mark equal to B; owner ruling F2) |
 | V14 E3 equal not-L entry | B@1. `iss(100,A,1)` → H. A@2, B@4 | O2(H): `loM` = 1, `upM` = 4 |
-| V15 Plan and focus `ledger_hw` | G0 = `iss(100,null,10)`. `iss(200,A,20,21)` → T4: G0 `closeHw` 20; G1 `issuedHw` 20, `openHw` 21, not separable. Marks X@5 and X@40 | Under G0 (every mark contrary): `loM` 5, `upM` 40, `up` 20, so h = 19 is inside and h = 20 excluded. Under G1: `loM` 5, `upM` 40, `lo` 21, so h = 21 is excluded, h = 22 inside and h = 40 excluded. A legacy Plan without a mark is excluded under both |
+| V15 Plan and focus `ledger_hw` | G0 = `iss(100,null,10)`. `iss(200,A,20,21)` → T4: G0 `closeHw` 20; G1 `issuedHw` 20, `openHw` 21, not separable. Marks X@5 and X@40 under the same key | Under G0 (`fp` null, so no mark is contrary): only `up` = 20, so h = 19 is inside (qualified) and h = 20 excluded. Under G1: `loM` 5, `upM` 40, `lo` 21, so h = 21 is excluded (a Plan, not an explicit ledger tie), h = 22 inside and h = 40 excluded. A legacy Plan without a mark is excluded under both |
 | V15b no bound is not 0 | G0 = `iss(100,A,0)`, no marks. A Plan with h = 0, and a legacy Plan without a mark | Both inside: every bound is none (`1e95c2f4`) |
 | V16 unestablished history | Duplicate `seq` across two keys | W empty: O2 and O3 show nothing for that reference. Fresh routes are served, and every item is unestablished, never matched |
 | V17 O3 | Witness rows bound to {i,0} @3, {i,1} @4, and an unbound row @5. O3(H0) with W = (0, 6) | @3 shown, @4 excluded, @5 qualified |
-| V17b unbound on T3 | G0 `fp` null. A capture whose `issue` is T3 writes witness row w@8 with its own direct mark X | w is unbound. Under O3(H0), w is qualified only if inside W(G0), and the mark X@8 sets `upM` = 8, so w is excluded. Never upgraded by ID |
+| V17b unbound on T3 | G0 `fp` null. A capture whose `issue` is T3 writes witness row w@8 with its own direct mark X | w is unbound, and G0's `fp` is null, so w is **excluded** under O3(H0): it cannot inherit G0 by ID. X is not contrary (F1) |
 | V18 restart | Any handle after the abort signal | Unknown on every route |
 | V19 caller X superseded before release | N_X gives `gX` = 0. Another answer runs `iss` for X → T4. Then the release | Established loss: journal rule, chain ends |
 | V20 recipient superseded before release: no stale fallback | `gc` = 0 bound, then c gets T4 before the release | The answer is not released. There is no link and no family note naming generation 0. First page: unavailable and retried. Later page: Interrupted (ADR-013 rule 6). The retry issues generation 1 |
@@ -619,11 +681,18 @@ ADR-014 sections 4–6. Notation:
 | V22 question link, first sight | t never issued before. t admitted with created 300, `cur` = Q. r has direct mark Q @12. History [Q@12] | T1 creates G0 for t. Control released with G0's handle |
 | V23 question link without support | As V22, but r unmarked, or K off, or `cur` = null | Control withheld: the link object is omitted, `question` is `null`, and the copied choice label is withheld with it. The answer's own text and reason are released unchanged |
 | V24 question link with a conflict | t history [Q@3, P@8], `cur` = Q, r = Q@3 | Conflict, so withheld. And r = P@8 with `cur` = Q gives different: withheld |
-| V25 reporter after a real replacement, fresh versus O2 | G0 = `iss(300,P,10)`, with P@10. The Plan answer admits t: `iss(400,R,20,22)` → T4: G0 `closeHw` 20; G1 `openHw` 22, separable. Report r = R@18 | **Fresh** (the control): no downgrade, r matched, control = G1's handle. **O2(H1):** `loM` 10, `lo` none, r inside and attributed. Variant (i): G0 = `iss(300,null,10)`, so not separable. Fresh: r is unestablished and the control withheld. O2(H1): `lo` 22, r excluded. Variant (ii), synthetic model input only: an earlier generation with fp R (generations R, X, R with created 400, 500, 400) gives the same as (i). This is not a claim that the host can produce that sequence |
+| V25 reporter after a real replacement, fresh versus O2 | G0 = `iss(300,P,10)`, with P@10. The Plan answer admits t: `iss(400,R,20,22)` → T4: G0 `closeHw` 20; G1 `openHw` 22, separable. Report r = R@18 | **Fresh** (the control): no downgrade, r matched, control = G1's handle. **O2(H1):** `loM` 10, `lo` none, r inside and attributed. Variant (i): G0 = `iss(300,null,10)`, so not separable. Fresh: r is unestablished and the control withheld. O2(H1): `lo` 22 is the only failed bound, so r is qualified if its `basis` is explicit, and otherwise excluded. Variant (ii), synthetic model input only: an earlier generation with fp R (generations R, X, R with created 400, 500, 400) gives the same as (i). This is not a claim that the host can produce that sequence |
 | V26 same-Session link | r is an eligible record in the viewed Session's own journal read, and its class against the viewed `cur` is not different | `session: null` with the sealed entry. With the same ID but r **different** (an earlier lifetime's record): no same-Session link |
 | V27 no inherited control | The viewer's Plan body is served without fresh admission. Reporter t is admitted fresh in the same answer | t's control is decided by section 9, rule 2, on its own admission. An earlier answer's control for t is never reused. The viewer's W(G) is unaffected |
 | V27b final supersession guard | As V22, but another answer gives t T4 between this answer's `issue` and its release | Control withheld |
 | V28 F2 private positive mismatch | Native created 100. The snapshot row has the same ID, project and directory, an update time at least the native one, and `time_created` 200. Placement admits it | `lookup = mismatch`, with no slug projected. Placement and R8 are byte-identical. T7: no registry change; the answer's own Session or list is unavailable; capture gives no mark and an unbound witness row. Stored time NULL: absence (`cur` = null). Child shape: parent time differs gives absence (no mark); the child's own non-null different time gives `mismatch` (no mark) |
+| V29 F3: the newer observation wins in both orders | G0 = `iss(100,null,1)`. P takes (startObs 7) and reads (200, B); Q takes (startObs 8) and reads (100, A), with `hPre` 5 and `hPost` 6 for both | **Q then P:** Q is T3 (baseline A, `lastObs` 8); P is `changed` with 7 < 8, so T6. Current: G0 (created 100, baseline A). **P then Q:** P is T4 (G1 = 200, B); Q is `changed` against G1 with 8 > 7, so T4 (G2 = 100, A). Current: created 100. Equal-creation variant, P reading (100, B): Q then P gives T3, T6, current baseline A; P then Q gives T3 (baseline B), T4 (G1 fp A), current A. Internal numbers may differ between orders. No T3 attributes retroactively: G0's `fp` stays null |
+| V30 F1: missing fp or another key | Single lifetime A, marks A@1 … A@50. `iss(100,null,25)` → H. Items m5, m10, m40 (ledger, marked A), plan@12 and plan@33. Repeat with `iss(100,A[k2],25)` and every mark under k1 | Both runs: no mark is contrary, `loM` and `upM` are none, and all five items are **qualified**. None is excluded and none attributed. Control with `iss(100,A,25)`: nothing excluded |
+| V31 F4: bound row with a null fp | `iss(100,null,5)` → H0, then `iss(100,X,7)` (T3, baseline X). Witness row w9 bound {i,0}, once without and once with its own mark X@9 | O3(H0): w9 is **qualified** in both runs, never attributed. Bound {i,1} instead: excluded |
+| V32 one observation pair | Two observations: x takes startObs first, y second | y's `hPre` is at least x's (I3a). The model's input of x at `hPre` 10 and y at 6 is invalid and must be rejected; closeHw < issuedHw cannot occur |
+| V33 one ID twice in one answer | One answer's two native reads return created 100 and created 200 for one ID | The answer is unavailable, and no `issue` runs for any of its observations (I3b). Two equal records: one `issue` |
+| V34 slug U+FFFD | Stored slug bytes ill-formed, so the driver returns `\ufffd\ufffd\ufffd`; also a well-formed slug containing U+FFFD | Absence (`cur` = null) for both. Placement unchanged |
+| V35 parent time mismatch in the child shape | Child coherent; the parent's stored time differs from its native time | Absence: no child mark, no `mismatch`, no parent slug projected (as `9e56b59`) |
 
 **F2 conformance** (fixture, both profiles):
 - the eight rules of section 8;
@@ -639,7 +708,8 @@ ADR-014 sections 4–6. Notation:
   parent `created` at 437–447);
 - an injected lookup exception gives absence for the whole read with
   placement unchanged;
-- an injected finalize failure latches as today.
+- an injected finalize failure latches as today;
+- V34 and V35.
 
 ## 11. Effects on other artifacts
 
@@ -714,13 +784,15 @@ ADR-014 sections 4–6. Notation:
 - BR owner ruling on Q1 (`ses_d77b995adffeGs6zx0rkGMS02e`): section 9,
   V22–V27.
 - Critic QA `e3bcc96b` and `235c2e8b`: the delta table above.
+- Requirements owner ruling on model `5242b5d` (F1–F4): the second delta
+  table.
 - Critic QA `d8db8b65`: concerns `1b356114` (V1–V6) and `eb77a495` (V9,
   V19; the length finding is moot because there is no sealed wire).
 
 ## Confirmation
 
 **Ready for downstream work** when this spec is accepted by critic review
-and the pure model passes V1–V28. F2 may build section 8 now, in its
+and the pure model passes V1–V35. F2 may build section 8 now, in its
 isolated fixture.
 
 **Implemented conformance** additionally needs:
