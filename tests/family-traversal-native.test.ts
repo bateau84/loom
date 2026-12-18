@@ -1,82 +1,87 @@
 import { describe, expect, test } from "bun:test"
 import { consolidateStatistics, type Contributor, type EligibleFact, type QualifiedSession } from "../src/consolidated-statistics.js"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
-import {
-  traverseFamily, TRAVERSAL_MEMBER_LIMIT, TRAVERSAL_ROW_LIMIT, type FamilyTraversal, type LifetimeVerdict, type TraversalRequest,
-} from "../src/family-traversal.js"
-import { createNativeFamilyInventory, FAMILY_CHILD_LIMIT, type NativeSessionList } from "../src/native-family-inventory.js"
+import type { Eligibility, FamilySettlement, LifetimeVerdict, Snapshot } from "../src/family-settlement.js"
+import { traverseFamily, TRAVERSAL_MEMBER_LIMIT, TRAVERSAL_ROW_LIMIT, type FamilyWalk, type TraversalRequest } from "../src/family-traversal.js"
+import { FAMILY_CHILD_LIMIT } from "../src/native-family-inventory.js"
 import type { PlacementReader, PlacementResult } from "../src/placement-reader.js"
-import { nativeSession, type NativeRow } from "./helpers/fake-native-inventory.js"
+import type { NativeRow } from "./helpers/fake-native-inventory.js"
 import { childRows, createdAt, fanOut, FAMILY, FAMILY_CREATED, familyRows, TRAVERSAL_ROOT, traversalRows } from "./helpers/family-fixtures.js"
+import { familyHost, PROJECT, WORK } from "./helpers/family-host.js"
 import { fakePlacement } from "./helpers/placement.js"
 
-// ADR-013 rule 7 "Walk and bounds", BR-012 "Who contributes" and "Family A limits", K5, K7 and K9, over the existing synthetic families.
-// Only the host is faked: `list` has the pinned host's filter and `limit`, `isLocal` is the fixture's `local` flag (as in the inventory test),
-// and placement, B1 and the lifetime check are the injected interfaces under their own fakes. The inventory and the walk are real.
+// ADR-013 rule 7 "Walk and bounds", BR-012 "Who contributes" and "Family A limits", K5, K7 and K9, over the existing synthetic families, with
+// the final snapshot in memory. Only the host is faked: `list` has the pinned host's filter and `limit`, `isLocal` is the fixture's `local`
+// flag (as in the inventory test), and placement, B1 and the lifetime check are the injected interfaces under their own fakes. The inventory,
+// the walk and the settlement are real. The real Loom Store is `family-settlement-store-native.test.ts`.
 
-const PROJECT = "prj_owner"
-const WORK = "/work/atlas"
 const UNAVAILABLE = '{"status":"unavailable"}'
 
 type Options = {
-  /** B1 at the per-level pre-check, and at the final decision. Default: every Session is eligible. */
+  /** B1 at the per-level pre-check. Default: every Session is eligible. */
   pre?: (id: string) => boolean
-  final?: (id: string) => boolean
+  /** B1 in the final snapshot. Default: the pre-check's. */
+  final?: (id: string) => boolean | "throw" | "garbage"
   /** Sessions whose lifetime has a known replacement. */
   replaced?: ReadonlySet<string>
   /** Called with each native family read's parent, before it answers. */
   onRead?: (parent: string) => void | Promise<void>
   failRead?: ReadonlySet<string>
   placement?: ReturnType<typeof fakePlacement>
-  qualify?: TraversalRequest["qualify"]
+  qualify?: (id: string) => LifetimeVerdict
+  facts?: (id: string) => unknown
   /** Replaces the placement check outright (the real one over a fake reader). */
   place?: TraversalRequest["eligibility"]["place"]
 }
 
-/** One world: native rows, the real inventory over them, and recorded calls of every injected interface. */
+/** One world: native rows, the real inventory over them, an in-memory final snapshot, and recorded calls of every injected interface. */
 function world(rows: NativeRow[], options: Options = {}) {
-  const byParent = new Map<string, NativeRow[]>()
-  for (const row of rows) if (row.parentID !== undefined) byParent.set(row.parentID, [...(byParent.get(row.parentID) ?? []), row])
-  const reads: string[] = []
-  const list: NativeSessionList = async query => {
-    if ("cursor" in query) throw new Error("a family read is never continued")
-    reads.push(query.parentID as string)
-    await options.onRead?.(query.parentID as string)
-    if (options.failRead?.has(query.parentID as string)) throw new Error("SECRET host failure")
-    const data = (byParent.get(query.parentID as string) ?? []).slice(0, query.limit).map(row => {
-      const native = nativeSession(row, row.id)
-      return { ...native, projectID: PROJECT, location: { directory: WORK }, time: { ...native.time, updated: 100 } }
-    })
-    return { data, cursor: { next: null } }
-  }
-  const owner = new AbortController()
-  const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal: async session => session.local === true, signal: owner.signal })
+  const { reads, inventory } = familyHost(rows, options)
   const placement = options.placement ?? fakePlacement()
   const pre = options.pre ?? (() => true), final = options.final ?? options.pre ?? (() => true)
-  const preChecks: string[][] = [], finals: string[][] = [], qualified: string[] = [], reports: string[] = []
+  const preChecks: string[][] = [], asked: string[] = [], qualified: string[] = [], factsRead: string[] = [], events: string[] = [], reports: string[] = []
+  let snapshots = 0
   const request = (selected: string, signal = new AbortController().signal): TraversalRequest => ({
     selected,
     family: parent => inventory.family(parent),
-    eligibility: {
-      place: options.place ?? placement.check,
-      preCheck: ids => { preChecks.push([...ids]); return new Set(ids.filter(pre)) },
-      final: ids => { finals.push([...ids]); return new Set(ids.filter(final)) },
-    },
-    qualify: options.qualify ?? (id => {
-      qualified.push(id)
-      return options.replaced?.has(id) ? { kind: "known-replacement" } : { kind: "qualified", session: `${id}@g1` as QualifiedSession }
-    }),
+    eligibility: { place: options.place ?? placement.check, preCheck: ids => { preChecks.push([...ids]); return new Set(ids.filter(pre)) } },
     signal,
     report: message => reports.push(message),
   })
-  return { reads, preChecks, finals, qualified, reports, placement, request, walk: (selected: string, signal?: AbortSignal) => traverseFamily(request(selected, signal)) }
+  /** The one synchronous snapshot, in memory. Every answer is recorded in order, so what was asked and when can be read back. */
+  const snapshot: Snapshot<unknown> = inside => {
+    snapshots += 1
+    return inside({
+      eligible: (id): Eligibility => {
+        asked.push(id); events.push("eligible")
+        const verdict = final(id)
+        if (verdict === "throw") throw new Error("SECRET store failure " + id)
+        return (verdict === "garbage" ? false : verdict ? "eligible" : "refused") as Eligibility
+      },
+      qualify: id => {
+        qualified.push(id); events.push("qualify")
+        if (options.qualify) return options.qualify(id)
+        return options.replaced?.has(id) ? { kind: "known-replacement" } : { kind: "qualified", session: `${id}@g1` as QualifiedSession }
+      },
+      facts: id => { factsRead.push(id); events.push("facts"); return options.facts ? options.facts(id) : { id } },
+    })
+  }
+  const settle = (walk: FamilyWalk): FamilySettlement<unknown> => walk.status === "walked" ? walk.settle(snapshot) : walk
+  return {
+    reads, preChecks, asked, qualified, factsRead, events, reports, placement, request, snapshot, settle, get snapshots() { return snapshots },
+    /** The walk over the existing reads, then its one settlement. */
+    walk: async (selected: string, signal?: AbortSignal) => settle(await traverseFamily(request(selected, signal))),
+    /** The walk alone. */
+    discover: (selected: string, signal?: AbortSignal) => traverseFamily(request(selected, signal)),
+  }
 }
 
-function supplied(result: FamilyTraversal) {
-  if (result.status !== "supplied") throw new Error("expected a supplied traversal, got " + result.status)
+function supplied(result: FamilySettlement<unknown>) {
+  if (result.status !== "settled") throw new Error("expected a settled family, got " + result.status)
   return result
 }
-const idsOf = (result: FamilyTraversal) => supplied(result).descendants.map(member => member.id)
+const idOf = (settled: { facts: unknown }) => (settled.facts as { id: string }).id
+const idsOf = (result: FamilySettlement<unknown>) => supplied(result).descendants.map(idOf)
 const q = (key: string) => key as QualifiedSession
 
 /** The root Session `ses_p` with `count` raw children, native order. A member count above the limits needs no other rows. */
@@ -84,7 +89,7 @@ const flat = (count: number, excluded = 0) => fanOut("ses_p", count, excluded)
 const childId = (parent: string, index: number) => `${parent}_c${String(index).padStart(5, "0")}`
 
 describe("the walk over the existing family (ADR-013 rule 7)", () => {
-  test("level order, each branch read through eligible links only, one B1 pre-check per level and one final decision", async () => {
+  test("level order, each branch read through eligible links only, one B1 pre-check per level and one final snapshot", async () => {
     const w = world(familyRows())
     const result = await w.walk(FAMILY.root)
     // The root's raw children are empty, cut, reused, kid. `cut` is refused by the path check, so its eligible child is never reached.
@@ -93,7 +98,8 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
     expect(w.reads).not.toContain(FAMILY.cut)
     expect(w.reads).not.toContain(FAMILY.cutKid)
     expect(w.preChecks).toEqual([[FAMILY.empty, FAMILY.reused, FAMILY.kid], [FAMILY.grandA, FAMILY.grandB]]) // one call per level
-    expect(w.finals).toEqual([[FAMILY.root, FAMILY.empty, FAMILY.reused, FAMILY.kid, FAMILY.grandA, FAMILY.grandB]]) // once, over what the walk produced
+    expect(w.snapshots).toBe(1)
+    expect(w.asked).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused, FAMILY.kid, FAMILY.grandA, FAMILY.grandB]) // in the one snapshot, over what the walk produced
     expect(supplied(result).more_eligible_unread).toBe(false)
   })
 
@@ -109,7 +115,7 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
     const generation = new Map<string, number>([["ses_p", 1], [childId("ses_p", 0), 2], [childId("ses_p", 1), 1]])
     const w = world(flat(2), { qualify: id => ({ kind: "qualified", session: q(`${id}@g${generation.get(id)}`) }) })
     const result = supplied(await w.walk("ses_p"))
-    expect(result.selected).toBe(q("ses_p@g1"))
+    expect(result.selected.session).toBe(q("ses_p@g1"))
     expect(result.descendants.map(member => member.session)).toEqual([q(`${childId("ses_p", 0)}@g2`), q(`${childId("ses_p", 1)}@g1`)])
     expect(Object.keys(result).sort()).toEqual(["descendants", "more_eligible_unread", "selected", "status"])
     expect(Object.isFrozen(result) && Object.isFrozen(result.descendants)).toBe(true)
@@ -122,21 +128,24 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
   })
 
   test("it feeds the tally: a subtotal over exactly the members supplied, and the unavailable result gives own figures only", async () => {
-    const w = world(familyRows())
-    const result = supplied(await w.walk(FAMILY.root))
     const load = (id: string): EligibleFact => ({ id, agent: "worker", kind: "skill-loaded", skill: "review", action_id: null, node_id: null, action_title: null, registered_content_present: null })
-    const contributor = (session: QualifiedSession, id: string): Contributor => ({ session, facts: [load(`${id}-1`), load(`${id}-2`)] })
+    const w = world(familyRows(), { facts: id => [load(`${id}-1`), load(`${id}-2`)] })
+    const result = supplied(await w.walk(FAMILY.root))
+    // The settlement is already the tally's input: the same two keys, nothing renamed, nothing added.
+    const contributor = (settled: { session: QualifiedSession; facts: unknown }): Contributor => ({ session: settled.session, facts: settled.facts as EligibleFact[] })
     const answer = consolidateStatistics({
-      selected: contributor(result.selected, "root"),
-      descendants: { status: "supplied", contributors: result.descendants.map(member => contributor(member.session, member.id)), more_eligible_unread: result.more_eligible_unread },
+      selected: contributor(result.selected),
+      descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
       budget: 1_000,
     })
     expect(answer.status === "subtotal" && answer.counted_sessions).toBe(6) // the root and its five eligible descendants
     expect(answer.status === "subtotal" && answer.omission).toBe("not-established")
 
-    const unavailable = await world(fanOut("ses_p", FAMILY_CHILD_LIMIT + 1)).walk("ses_p")
-    const own = consolidateStatistics({ selected: contributor(q("ses_p@g1"), "own"), descendants: { status: "unavailable" }, budget: 1_000 })
+    const over = world(fanOut("ses_p", FAMILY_CHILD_LIMIT + 1))
+    const unavailable = await over.walk("ses_p")
+    const own = consolidateStatistics({ selected: { session: q("ses_p@g1"), facts: [load("own-1")] }, descendants: { status: "unavailable" }, budget: 1_000 })
     expect(unavailable).toEqual({ status: "unavailable" })
+    expect(over.snapshots).toBe(0) // an unavailable walk opens no snapshot and reads no fact
     expect(own.status).toBe("selected-only") // never a prefix of the family
   })
 })
@@ -181,7 +190,7 @@ describe("more than 50 members (the old 50-row slice)", () => {
     const w = world(flat(120), { place: source.place })
     expect(JSON.stringify(await w.walk("ses_p"))).toBe(UNAVAILABLE)
     expect(w.preChecks).toEqual([]) // nothing was decided from the 50 that were placed
-    expect(w.finals).toEqual([])
+    expect(w.snapshots).toBe(0)
     expect(source.reports).toEqual(["Dashboard placement admission unavailable (busy)"]) // the placement source's own fixed code
     expect(w.reports).toEqual([]) // an unavailable snapshot is the source's to report, not a second report here
   })
@@ -254,7 +263,7 @@ describe("K5 R_max: 20,000 raw rows in one walk, every parent at or below 2,000"
       expect(at.reads).toHaveLength(11)
       const over = world(traversalRows(20_001, hidden), { pre: parentsOnly })
       expect(JSON.stringify(await over.walk(TRAVERSAL_ROOT))).toBe(UNAVAILABLE) // no prefix of the ten parents is released
-      expect(over.finals).toEqual([])
+      expect(over.snapshots).toBe(0)
       // The first middle parent holds exactly 2,000 rows here, which is not over C: it is read through, and the total is crossed only by the last.
       expect(over.reads).toHaveLength(11)
     }
@@ -273,10 +282,11 @@ describe("N_max: 500 descendants read, and omission only with evidence", () => {
     const over = world(flat(501))
     const cut = supplied(await over.walk("ses_p"))
     expect(cut.descendants).toHaveLength(500)
-    expect(cut.descendants.map(member => member.id)).toEqual(Array.from({ length: 500 }, (_, index) => childId("ses_p", index)))
+    expect(cut.descendants.map(idOf)).toEqual(Array.from({ length: 500 }, (_, index) => childId("ses_p", index)))
     expect(cut.more_eligible_unread).toBe(true) // the 501st exists, was pre-eligible and is eligible in the final snapshot
     expect(over.reads).toHaveLength(501) // never more than N_max + 1 reads
-    expect(over.finals[0]).toHaveLength(502) // the final decision covers the unread member too
+    // The snapshot is asked about the selected Session, the 500 read, and the first unread member: that one is eligible, which is the evidence.
+    expect(over.asked).toEqual([ "ses_p", ...Array.from({ length: 501 }, (_, index) => childId("ses_p", index))])
   })
 
   test("a 501st member that is not eligible claims nothing, whether it failed the pre-check or only the final snapshot", async () => {
@@ -289,6 +299,18 @@ describe("N_max: 500 descendants read, and omission only with evidence", () => {
     expect(failedFinal.descendants).toHaveLength(500)
   })
 
+  test("omission evidence is searched in order and stops at the first eligible unread member, passing over refused ones", async () => {
+    const first = childId("ses_p", 500)
+    const w = world(flat(503), { final: id => id !== first })
+    const result = supplied(await w.walk("ses_p"))
+    expect(result.more_eligible_unread).toBe(true)
+    expect(w.asked.slice(501)).toEqual([first, childId("ses_p", 501)]) // the refused first one, then the eligible second; the third is never asked
+    // Nothing eligible among the unread: no evidence, however many were looked at.
+    const none = world(flat(503), { final: id => Number(id.slice(-5)) < 500 || id === "ses_p" })
+    expect(supplied(await none.walk("ses_p")).more_eligible_unread).toBe(false)
+    expect(none.asked.slice(501)).toEqual([childId("ses_p", 500), childId("ses_p", 501), childId("ses_p", 502)])
+  })
+
   test("the bound counts descendants across levels, and members past it that were discovered are unread, not read", async () => {
     // Two children; the first has 600 children of its own. 2 + 498 are read, so 102 are left unread.
     const rows: NativeRow[] = [{ id: "ses_p" }, { id: "a", parentID: "ses_p", created: 1 }, { id: "b", parentID: "ses_p", created: 2 }, ...childRows("a", 600, 0, "a_")]
@@ -297,7 +319,8 @@ describe("N_max: 500 descendants read, and omission only with evidence", () => {
     expect(result.descendants).toHaveLength(500)
     expect(result.more_eligible_unread).toBe(true)
     expect(w.reads).toHaveLength(501)
-    expect(w.qualified).toHaveLength(501) // S and the 500 read; an unread member is never qualified
+    expect(w.qualified).toHaveLength(501) // S and the 500 read; an unread member is never qualified, and none of them is asked for a fact it was not counted for
+    expect(w.asked).toHaveLength(502) // S, the 500 read, and ONE unread member: the first eligible one is the evidence, so the rest are not asked about
   })
 
   test("a read member lost to the final snapshot while N_max was binding makes the scope unavailable; not binding, it is dropped with its subtree", async () => {
@@ -313,7 +336,8 @@ describe("N_max: 500 descendants read, and omission only with evidence", () => {
     expect(dropped).toHaveLength(19)
     expect(dropped).not.toContain("below")
     expect(dropped).not.toContain("below_too") // no bridging an ineligible link, now or at the boundary
-    expect(w.finals).toHaveLength(1)
+    expect(w.asked).not.toContain("below") // nothing below a refused member is even asked about
+    expect(w.snapshots).toBe(1)
   })
 })
 
@@ -326,7 +350,7 @@ describe("K9: a second arrival at an ID", () => {
     expect(JSON.stringify(await toSelected.walk("ses_p"))).toBe(UNAVAILABLE)
     const toAncestor = world([{ id: "ses_p" }, { id: "a", parentID: "ses_p" }, { id: "b", parentID: "a" }, { id: "a", parentID: "b" }])
     expect(JSON.stringify(await toAncestor.walk("ses_p"))).toBe(UNAVAILABLE)
-    expect(toAncestor.finals).toEqual([])
+    expect(toAncestor.snapshots).toBe(0)
   })
 
   test("only an eligible arrival counts: a second arrival that is refused or ineligible neither joins nor disturbs the walk", async () => {
@@ -346,24 +370,29 @@ describe("K9: a second arrival at an ID", () => {
   })
 })
 
-describe("lifetime qualification (ADR-014 section 4)", () => {
-  test("a known replacement at the selected Session is unavailable before anything is read", async () => {
+describe("lifetime qualification, in the final snapshot (ADR-014 section 4)", () => {
+  test("a known replacement at the selected Session is unavailable, and no fact is read for it", async () => {
     const w = world(familyRows(), { replaced: new Set([FAMILY.root]) })
     expect(JSON.stringify(await w.walk(FAMILY.root))).toBe(UNAVAILABLE)
-    expect(w.reads).toEqual([])
+    expect(w.factsRead).toEqual([])
+    expect(w.reports).toEqual([]) // a replacement is a finding, not a failed read
   })
 
-  test("a known replacement at any node the walk passes through makes the answer unavailable, for every ancestor that reaches it", async () => {
+  test("a known replacement at any member the walk passes through makes the answer unavailable, for every ancestor that reaches it", async () => {
     const w = world(familyRows(), { replaced: new Set([FAMILY.kid]) })
     expect(JSON.stringify(await w.walk(FAMILY.root))).toBe(UNAVAILABLE)
     expect(JSON.stringify(await w.walk(FAMILY.kid))).toBe(UNAVAILABLE)
     expect(idsOf(await w.walk(FAMILY.reused))).toEqual([]) // a Session that does not pass through it is unaffected
-    // Not reached, not consulted: the replacement of a member beyond N_max is no business of this walk.
+    // Not counted, not consulted: the replacement of a member beyond N_max is no business of this walk.
     const beyond = world(flat(501), { replaced: new Set([childId("ses_p", 500)]) })
     expect(supplied(await beyond.walk("ses_p")).descendants).toHaveLength(500)
+    // A member the final snapshot refuses is not passed through, so its replacement is not consulted either.
+    const refused = world(familyRows(), { replaced: new Set([FAMILY.kid]), final: id => id !== FAMILY.kid })
+    expect(idsOf(await refused.walk(FAMILY.root))).toEqual([FAMILY.empty, FAMILY.reused])
+    expect(refused.qualified).not.toContain(FAMILY.kid)
   })
 
-  test("a replacement below a member that placement refuses is never consulted (no bridging)", async () => {
+  test("a replacement below a member that placement refuses is never reached (no bridging)", async () => {
     const placement = fakePlacement()
     placement.state.refused.add(FAMILY.kid)
     const w = world(familyRows(), { placement, replaced: new Set([FAMILY.grandA]) })
@@ -383,37 +412,109 @@ describe("lifetime qualification (ADR-014 section 4)", () => {
   })
 })
 
-describe("the one final eligibility boundary", () => {
-  test("it is asked once, over S and everything the walk produced, and only those IDs can be admitted", async () => {
-    const w = world(familyRows())
-    const request = w.request(FAMILY.root)
-    let asked: readonly string[] = []
-    const result = await traverseFamily({ ...request, eligibility: { ...request.eligibility, final: ids => { asked = ids; return new Set([...ids, "ses_stranger", "ses_cut"]) } } })
-    expect(asked).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused, FAMILY.kid, FAMILY.grandA, FAMILY.grandB])
-    // The answer cannot add a Session the walk did not produce: an ID joined from elsewhere never enters.
-    expect(idsOf(result)).toEqual([FAMILY.empty, FAMILY.reused, FAMILY.kid, FAMILY.grandA, FAMILY.grandB])
-  })
-
-  test("the selected Session ineligible now is unavailable", async () => {
-    expect(JSON.stringify(await world(familyRows(), { final: id => id !== FAMILY.root }).walk(FAMILY.root))).toBe(UNAVAILABLE)
-  })
-
-  test("a member ineligible now is dropped with its whole subtree, however eligible the subtree is", async () => {
+describe("the one final snapshot (ADR-013 rule 7 \"Final snapshot\")", () => {
+  test("it is opened once, and eligibility, qualification and facts are all asked of it, facts last and only for what is counted", async () => {
     const w = world(familyRows(), { final: id => id !== FAMILY.kid })
-    expect(idsOf(await w.walk(FAMILY.root))).toEqual([FAMILY.empty, FAMILY.reused])
-    const asked = w.finals[0]!
-    expect(asked).toContain(FAMILY.grandA) // the walk produced it; the final snapshot did not bridge through its parent
+    const result = supplied(await w.walk(FAMILY.root))
+    expect(w.snapshots).toBe(1)
+    expect(idsOf(result)).toEqual([FAMILY.empty, FAMILY.reused])
+    // No bridging: `kid` is refused, so its children are not asked about, qualified or counted.
+    expect(w.asked).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused, FAMILY.kid])
+    expect(w.qualified).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused])
+    expect(w.factsRead).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused])
+    const lastDecision = Math.max(w.events.lastIndexOf("eligible"), w.events.lastIndexOf("qualify"))
+    expect(w.events.indexOf("facts")).toBeGreaterThan(lastDecision) // no fact is read until who counts is decided
   })
 
-  test("a pre-eligible but finally ineligible member supports nothing it was only pre-checked for", async () => {
-    // `kid` passes the pre-check, so its children were read; the final snapshot takes both away.
-    const w = world(familyRows(), { pre: () => true, final: id => ![FAMILY.kid, FAMILY.empty].includes(id as typeof FAMILY.kid) })
-    expect(idsOf(await w.walk(FAMILY.root))).toEqual([FAMILY.reused])
-    expect(w.reads).toContain(FAMILY.grandA)
+  test("the snapshot can remove a member, never add one: a Session refused by the pre-check is not asked about even if it would be eligible now", async () => {
+    const w = world(familyRows(), { pre: id => id !== FAMILY.reused, final: () => true })
+    expect(idsOf(await w.walk(FAMILY.root))).toEqual([FAMILY.empty, FAMILY.kid, FAMILY.grandA, FAMILY.grandB])
+    expect(w.asked).not.toContain(FAMILY.reused)
+    expect(w.asked).not.toContain(FAMILY.cut) // nor one the path check refused
+  })
+
+  test("eligibility is decided in the final snapshot: eligible when pre-checked and refused now is dropped; refused when pre-checked is never counted", async () => {
+    let now = true
+    const w = world(familyRows(), { pre: () => true, final: id => id !== FAMILY.empty || now })
+    expect(idsOf(await w.walk(FAMILY.root))).toContain(FAMILY.empty)
+    now = false
+    const later = await w.walk(FAMILY.root) // a fresh walk, a fresh snapshot
+    expect(idsOf(later)).not.toContain(FAMILY.empty)
+  })
+
+  test("a refusal and a failed read are different: the first drops the member, the second makes the whole answer unavailable", async () => {
+    const refused = world(familyRows(), { final: id => id !== FAMILY.reused })
+    expect(idsOf(await refused.walk(FAMILY.root))).toEqual([FAMILY.empty, FAMILY.kid, FAMILY.grandA, FAMILY.grandB])
+    expect(refused.reports).toEqual([])
+    const failed = world(familyRows(), { final: id => id === FAMILY.reused ? "throw" : true })
+    expect(JSON.stringify(await failed.walk(FAMILY.root))).toBe(UNAVAILABLE) // not "everything but the member that failed"
+    expect(failed.reports).toEqual(["Family traversal read failed (eligibility)"])
+    expect(failed.factsRead).toEqual([]) // no prefix: nothing was read for the members decided before the failure
+    // An answer that is neither decision (a boolean from a predicate that swallowed its failure) is a failed read, not a refusal.
+    const swallowed = world(familyRows(), { final: id => id === FAMILY.reused ? "garbage" : true })
+    expect(JSON.stringify(await swallowed.walk(FAMILY.root))).toBe(UNAVAILABLE)
+    expect(swallowed.reports).toEqual(["Family traversal read failed (eligibility)"])
+  })
+
+  test("a failed fact read releases no prefix: the contributors read before it are not returned", async () => {
+    const w = world(familyRows(), { facts: id => { if (id === FAMILY.kid) throw new Error("SECRET store failure"); return { id } } })
+    expect(JSON.stringify(await w.walk(FAMILY.root))).toBe(UNAVAILABLE)
+    expect(w.factsRead).toEqual([FAMILY.root, FAMILY.empty, FAMILY.reused, FAMILY.kid]) // it was read in order, then stopped
+    expect(w.reports).toEqual(["Family traversal read failed (facts)"])
+  })
+
+  test("a walk is settled once: a second settlement could only be a second snapshot", async () => {
+    const w = world(familyRows())
+    const walk = await w.discover(FAMILY.root)
+    if (walk.status !== "walked") throw new Error("expected a walk")
+    walk.settle(w.snapshot)
+    expect(() => walk.settle(w.snapshot)).toThrow(TypeError)
+    expect(w.snapshots).toBe(1)
+    // A refused settlement spends it too: a retry is a new walk, not the old prefix.
+    const failing = world(familyRows(), { final: () => "throw" })
+    const failed = await failing.discover(FAMILY.root)
+    if (failed.status !== "walked") throw new Error("expected a walk")
+    expect(failed.settle(failing.snapshot)).toEqual({ status: "unavailable" })
+    expect(() => failed.settle(failing.snapshot)).toThrow(TypeError)
+  })
+
+  test("a snapshot that retries starts from nothing each time: the second run shares no member, answer or fact with the first", async () => {
+    let refused = true
+    const w = world(familyRows())
+    const walk = await w.discover(FAMILY.root)
+    if (walk.status !== "walked") throw new Error("expected a walk")
+    const retrying: Snapshot<unknown> = inside => {
+      const first = inside({ eligible: id => refused && id === FAMILY.kid ? "refused" : "eligible", qualify: id => ({ kind: "qualified", session: q(id) }), facts: id => ({ id }) })
+      expect(JSON.stringify(first)).not.toContain(FAMILY.grandA) // the first attempt dropped `kid` and its subtree...
+      refused = false // ...and then the store changed before the retry
+      return inside({ eligible: () => "eligible", qualify: id => ({ kind: "qualified", session: q(id) }), facts: id => ({ id }) })
+    }
+    const result = walk.settle(retrying)
+    expect(idsOf(result)).toEqual([FAMILY.empty, FAMILY.reused, FAMILY.kid, FAMILY.grandA, FAMILY.grandB]) // exactly a fresh run, not the first run's prefix
+  })
+
+  test("a snapshot that is not synchronous is a defect, thrown", async () => {
+    const w = world(familyRows())
+    const walk = await w.discover(FAMILY.root)
+    if (walk.status !== "walked") throw new Error("expected a walk")
+    const late = (() => Promise.resolve({ status: "unavailable" })) as unknown as Snapshot<unknown>
+    expect(() => walk.settle(late)).toThrow(TypeError)
+    const promised = world(familyRows(), { facts: () => Promise.resolve(1) })
+    const second = await promised.discover(FAMILY.root)
+    if (second.status !== "walked") throw new Error("expected a walk")
+    expect(() => second.settle(promised.snapshot)).toThrow(TypeError)
+  })
+
+  test("a snapshot that cannot be opened is an unavailable answer, reported by stage", async () => {
+    const w = world(familyRows())
+    const walk = await w.discover(FAMILY.root)
+    if (walk.status !== "walked") throw new Error("expected a walk")
+    expect(walk.settle((() => { throw new Error("SECRET database is locked") }) as Snapshot<unknown>)).toEqual({ status: "unavailable" })
+    expect(w.reports).toEqual(["Family traversal read failed (snapshot)"])
   })
 })
 
-describe("one unavailable result, whatever the cause, and no private count in any output", () => {
+describe("one unavailable result, whatever the cause, and nothing private in any output", () => {
   const parentsOnly = (id: string) => !id.includes("_c")
   const throws = (): never => { throw new Error("SECRET store text ses_p") }
   /** Each way to be unavailable, with the one report (if any) it may leave: only a failed read is reported, and only by stage. */
@@ -422,8 +523,8 @@ describe("one unavailable result, whatever the cause, and no private count in an
     ["over R_max", () => ({ w: world(traversalRows(20_001), { pre: parentsOnly }), selected: TRAVERSAL_ROOT }), undefined],
     ["second arrival", () => ({ w: world([{ id: "ses_p" }, { id: "a", parentID: "ses_p" }, { id: "ses_p", parentID: "a" }]), selected: "ses_p" }), undefined],
     ["known replacement", () => ({ w: world(flat(3), { replaced: new Set(["ses_p"]) }), selected: "ses_p" }), undefined],
-    ["selected Session ineligible now", () => ({ w: world(flat(3), { final: id => id !== "ses_p" }), selected: "ses_p" }), undefined],
-    ["bound binding and a read member lost", () => ({ w: world(flat(501), { final: id => id !== childId("ses_p", 1) }), selected: "ses_p" }), undefined],
+    ["selected Session refused in the final snapshot", () => ({ w: world(flat(3), { final: id => id !== "ses_p" }), selected: "ses_p" }), undefined],
+    ["bound binding and a read member refused", () => ({ w: world(flat(501), { final: id => id !== childId("ses_p", 1) }), selected: "ses_p" }), undefined],
     ["placement unavailable", () => {
       const placement = fakePlacement()
       placement.state.unavailable = true
@@ -432,8 +533,9 @@ describe("one unavailable result, whatever the cause, and no private count in an
     ["host read fails", () => ({ w: world(flat(3), { failRead: new Set(["ses_p"]) }), selected: "ses_p" }), "Family traversal read failed (family)"],
     ["a later host read fails", () => ({ w: world(flat(3), { failRead: new Set([childId("ses_p", 1)]) }), selected: "ses_p" }), "Family traversal read failed (family)"],
     ["pre-check throws", () => ({ w: world(flat(3), { pre: throws }), selected: "ses_p" }), "Family traversal read failed (eligibility)"],
-    ["final decision throws", () => ({ w: world(flat(3), { final: throws }), selected: "ses_p" }), "Family traversal read failed (eligibility)"],
+    ["final eligibility throws", () => ({ w: world(flat(3), { final: () => "throw" }), selected: "ses_p" }), "Family traversal read failed (eligibility)"],
     ["lifetime check throws", () => ({ w: world(flat(3), { qualify: throws }), selected: "ses_p" }), "Family traversal read failed (lifetime)"],
+    ["fact read throws", () => ({ w: world(flat(3), { facts: throws }), selected: "ses_p" }), "Family traversal read failed (facts)"],
   ]
 
   test.each(causes)("%s gives the one unavailable result", async (name, make, report) => {
@@ -441,6 +543,7 @@ describe("one unavailable result, whatever the cause, and no private count in an
     const result = await w.walk(selected)
     expect(JSON.stringify(result), name).toBe(UNAVAILABLE)
     expect(Object.keys(result)).toEqual(["status"])
+    expect(Object.isFrozen(result)).toBe(true)
     expect(w.reports).toEqual(report === undefined ? [] : [report])
     expect(w.reports.join()).not.toMatch(/SECRET|ses_|\d/) // a decision leaves no log that tells one threshold from another, and a failure names no identity or count
   })
@@ -451,32 +554,35 @@ describe("one unavailable result, whatever the cause, and no private count in an
     const answers: unknown[] = [undefined, null, { kind: "family" }, { kind: "family", raw: 1, children: [{ id: "x" }] }, { kind: "family", raw: 2001, children: [] },
       { kind: "over-limit", raw: 5 }, { kind: "other", raw: 0 }]
     for (const answer of answers) {
-      const result = await traverseFamily({ ...request, family: async () => answer as never })
-      expect(JSON.stringify(result)).toBe(UNAVAILABLE)
+      expect(JSON.stringify(await traverseFamily({ ...request, family: async () => answer as never }))).toBe(UNAVAILABLE)
     }
-    const placement = await traverseFamily({ ...request, eligibility: { ...request.eligibility, place: () => ({ available: true }) as never } })
-    expect(JSON.stringify(placement)).toBe(UNAVAILABLE)
-    const preCheck = await traverseFamily({ ...request, eligibility: { ...request.eligibility, preCheck: () => undefined as never } })
-    expect(JSON.stringify(preCheck)).toBe(UNAVAILABLE)
+    expect(JSON.stringify(await traverseFamily({ ...request, eligibility: { ...request.eligibility, place: () => ({ available: true }) as never } }))).toBe(UNAVAILABLE)
+    expect(JSON.stringify(await traverseFamily({ ...request, eligibility: { ...request.eligibility, preCheck: () => undefined as never } }))).toBe(UNAVAILABLE)
   })
 
-  test("a supported result holds IDs, qualified identities and one boolean: no raw row count, record, time or reason", async () => {
-    const result = await world(familyRows()).walk(FAMILY.root)
+  test("what a walk and its settlement release holds no native ID, raw row count, record, time or reason of its own", async () => {
+    const w = world(familyRows(), { qualify: id => ({ kind: "qualified", session: q("opaque-" + Buffer.from(id).toString("hex")) }), facts: () => null })
+    const walk = await w.discover(FAMILY.root)
+    expect(JSON.stringify(walk)).toBe('{"status":"walked"}') // the plan, with its native IDs, stays inside
+    const result = supplied(w.settle(walk))
     const text = JSON.stringify(result)
-    expect(Object.keys(supplied(result).descendants[0]!).sort()).toEqual(["id", "session"])
-    expect(text).not.toMatch(/raw|count|record|created|title|reason|limit|\d{4,}/)
+    expect(Object.keys(result).sort()).toEqual(["descendants", "more_eligible_unread", "selected", "status"])
+    expect(Object.keys(result.descendants[0]!).sort()).toEqual(["facts", "session"])
+    expect(text).not.toMatch(/ses_|raw|count|record|created|title|reason|limit/)
     expect(text).not.toContain(String(createdAt(FAMILY_CREATED.kid)))
   })
 })
 
 describe("disconnected until merged", () => {
-  test("no production module or the package entry uses the walk, and the walk reaches no Store, host, database or tally of its own", async () => {
+  test("no production module or the package entry uses the walk or its settlement, and they reach no Store, host, database or tally of their own", async () => {
     const root = new URL("..", import.meta.url).pathname
-    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => file !== "src/family-traversal.ts")
+    const own = ["src/family-traversal.ts", "src/family-settlement.ts"]
+    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => !own.includes(file))
     expect(files.length).toBeGreaterThan(50)
-    for (const file of files) expect(await Bun.file(root + file).text(), file).not.toMatch(/family-traversal/)
-    const imports = [...(await Bun.file(root + "src/family-traversal.ts").text()).matchAll(/^import .* from "(.+)"$/gm)].map(match => match[1])
-    expect(imports.sort()).toEqual(["./consolidated-statistics.js", "./native-family-inventory.js", "./session-catalog.js"])
+    for (const file of files) expect(await Bun.file(root + file).text(), file).not.toMatch(/family-traversal|family-settlement/)
+    const importsOf = async (file: string) => [...(await Bun.file(root + file).text()).matchAll(/^import .* from "(.+)"$/gm)].map(match => match[1]).sort()
+    expect(await importsOf("src/family-traversal.ts")).toEqual(["./family-settlement.js", "./native-family-inventory.js", "./session-catalog.js"])
+    expect(await importsOf("src/family-settlement.ts")).toEqual(["./consolidated-statistics.js"])
   })
 })
 
@@ -487,7 +593,7 @@ describe("per-query cancellation", () => {
     const w = world(familyRows())
     await expect(w.walk(FAMILY.root, controller.signal)).rejects.toThrow("query ended")
     expect(w.reads).toEqual([])
-    expect(w.qualified).toEqual([])
+    expect(w.snapshots).toBe(0)
   })
 
   test("aborting during a native read stops the walk at once: the abort is thrown, nothing further starts, nothing is reported", async () => {
@@ -496,7 +602,7 @@ describe("per-query cancellation", () => {
     await expect(w.walk(FAMILY.root, controller.signal)).rejects.toThrow("query ended")
     expect(w.reads).toEqual([FAMILY.root, FAMILY.empty]) // the read in flight was not interrupted; its answer was discarded
     expect(w.preChecks).toEqual([[FAMILY.empty, FAMILY.reused, FAMILY.kid]]) // only the level that was complete before the abort; none for the next
-    expect(w.finals).toEqual([])
+    expect(w.snapshots).toBe(0)
     expect(w.reports).toEqual([])
   })
 
@@ -507,18 +613,32 @@ describe("per-query cancellation", () => {
     expect(w.reports).toEqual([])
   })
 
-  test.each(["pre-check", "final decision", "lifetime check", "placement"])("aborting inside the %s is thrown at the next boundary, and no later step runs", async step => {
+  test.each(["pre-check", "placement"])("aborting inside the %s is thrown at the next boundary, and no later step runs", async step => {
     const controller = new AbortController()
     const end = () => controller.abort(new Error("query ended"))
     const w = world(familyRows())
     const request = w.request(FAMILY.root, controller.signal)
     const wired: TraversalRequest = step === "pre-check" ? { ...request, eligibility: { ...request.eligibility, preCheck: ids => { end(); return new Set(ids) } } }
-      : step === "final decision" ? { ...request, eligibility: { ...request.eligibility, final: ids => { end(); return new Set(ids) } } }
-      : step === "lifetime check" ? { ...request, qualify: id => { if (id === FAMILY.kid) end(); return { kind: "qualified", session: q(id) } } }
       : { ...request, eligibility: { ...request.eligibility, place: records => { end(); return { available: true, admitted: new Set(records.map(record => record.id as string)) } } } }
     await expect(traverseFamily(wired)).rejects.toThrow("query ended")
     expect(w.reports).toEqual([])
-    if (step !== "final decision") expect(w.finals).toEqual([]) // the final decision is never reached after an abort
+  })
+
+  test("a query that ends before its settlement opens no snapshot; one that ends inside it releases nothing", async () => {
+    const before = new AbortController()
+    const a = world(familyRows())
+    const walkA = await a.discover(FAMILY.root, before.signal)
+    if (walkA.status !== "walked") throw new Error("expected a walk")
+    before.abort(new Error("query ended"))
+    expect(() => walkA.settle(a.snapshot)).toThrow("query ended")
+    expect(a.snapshots).toBe(0)
+
+    const inside = new AbortController()
+    const b = world(familyRows(), { facts: id => { if (id === FAMILY.kid) inside.abort(new Error("query ended")); return { id } } })
+    const walkB = await b.discover(FAMILY.root, inside.signal)
+    if (walkB.status !== "walked") throw new Error("expected a walk")
+    expect(() => walkB.settle(b.snapshot)).toThrow("query ended") // the synchronous block ran to its end; its result was discarded
+    expect(b.reports).toEqual([])
   })
 
   test("two queries are independent: ending one leaves the other, and nothing is kept between walks", async () => {
