@@ -105,12 +105,30 @@ export const markCaptureAvailable = (db: SQL): db is RetirableSQL => typeof (db 
  * `invalidateWitness` is the owner's way to distrust its witness; a failure of it is swallowed, as the retirement already fails closed.
  */
 export function containUnconfirmedRollback(db: SQL, invalidateWitness: (reason: string) => void): SessionMarkWriteError {
+  return containUnclosedTransaction(db, invalidateWitness) === "ended" ? new SessionMarkWriteError() : new SessionMarkWriteError("rollback-unconfirmed")
+}
+
+/** What the neutral core found: the transaction is confirmed over (`ended`), or the shared adapter was retired and the witness invalidated (`retired`). */
+export type TransactionContainment = "ended" | "retired"
+
+/**
+ * The error-neutral core of the containment, and its only implementation: the mark path above maps its two outcomes to its fixed errors, and
+ * the Session roots source bridge reaches it through `Store.containUnclosedTransaction()` for a read transaction it began and could not end.
+ * It never throws, reads only `inTransaction` and writes only through `retire`, and it decides nothing about whose transaction it is: the
+ * caller calls it only for a transaction it began itself.
+ *
+ *  - `inTransaction === false`: the transaction is over. Nothing is retired, nothing is invalidated, the adapter stays in service.
+ *  - Anything else, a getter that throws or answers `undefined` included: whether a lock is held (and what is uncommitted) is unknown, so
+ *    the adapter is retired (latch, then one force-close; every sharer fails closed) and the witness is invalidated. Nothing reopens or
+ *    retries. A second call finds the adapter retired, its getter throwing, and retires again, which is idempotent.
+ */
+export function containUnclosedTransaction(db: SQL, invalidateWitness: (reason: string) => void): TransactionContainment {
   let ended = false
   try { ended = db.inTransaction === false } catch { /* An adapter that cannot report is not a confirmation. */ }
-  if (ended) return new SessionMarkWriteError()
-  try { (db as Partial<RetirableSQL>).retire?.() } catch { /* retire never throws; a foreign one must not replace the fixed error. */ }
+  if (ended) return "ended"
+  try { (db as Partial<RetirableSQL>).retire?.() } catch { /* retire never throws; a foreign one must not replace the caller's own refusal. */ }
   try { invalidateWitness("rollback-unconfirmed") } catch { /* The adapter is already retired. */ }
-  return new SessionMarkWriteError("rollback-unconfirmed")
+  return "retired"
 }
 
 /**
