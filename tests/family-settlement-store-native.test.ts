@@ -17,8 +17,8 @@ import { actor, at, iso, ledgerFile } from "./helpers/retained-owner.js"
 // synchronous snapshot (`withOwnerSnapshots`). Only the native host is faked. A SECOND connection to the same ledger commits while the owner's
 // snapshot is open or between its walk and its settlement, which is how "eligibility at the final snapshot" is told from "after it".
 //
-// Everything below the line "the test-owned predicate" is the test's own: how this Store's journal answers "eligible", "refused" and "failed".
-// Production's `RetainedJournal.eligible` answers a boolean and swallows every error, so it cannot back `SnapshotView.eligible` (see the last test).
+// B1 is production's three-valued `RetainedJournal.decide`. Production's boolean `RetainedJournal.eligible` swallows every error, so it cannot back
+// `SnapshotView.eligible` (see the last test).
 
 const BOUND = 4 // The journal's row bound: a Session with more recorded facts than this is refused (ADR-007 B1).
 const opened: Array<() => void> = []
@@ -40,19 +40,14 @@ function ledger() {
 }
 type Ledger = ReturnType<typeof ledger>
 
-// ---- the test-owned predicate: how this Store answers B1 ---------------------------------------------------------------------------------------
+// ---- B1 as production answers it ----------------------------------------------------------------------------------------------------------
 
 /**
- * B1 for one Session at `boundary`, as three answers. The journal says "unavailable: limit" when the Session has more facts than the bound: that is a
- * REFUSAL. Any other reason (the classification is not admitted for this schema, an unreadable row, a read error) means the Store could not decide: a
- * genuine failure, which is thrown, never read as a refusal.
+ * B1 for one Session at `boundary`, as three answers, by production's `RetainedJournal.decide`: the journal's row bound is a REFUSAL, and anything the Store
+ * could not decide (the classification is not admitted for this schema, an unreadable row, a read error) is a thrown failure, never a refusal. (This was
+ * a test-owned predicate until `decide` existed; the same cases below now run against the real one.)
  */
-function decide(l: Ledger, id: string, boundary: number): Eligibility {
-  const page = l.journal.page({ session_id: id, boundary, limit: 1 })
-  if (page.status === "available") return "eligible"
-  if (page.reason === "limit") return "refused"
-  throw new Error(`journal could not decide (${page.reason})`)
-}
+function decide(l: Ledger, id: string, boundary: number): Eligibility { return l.journal.decide(id, boundary) }
 
 /** One Session's facts at `boundary`, as the tally's eligible facts (all pages). The tally's own budget and meaning are not applied here. */
 function factsAt(l: Ledger, id: string, boundary: number): EligibleFact[] {
@@ -67,8 +62,8 @@ function factsAt(l: Ledger, id: string, boundary: number): EligibleFact[] {
   throw new Error("the journal did not end")
 }
 function eligibleFact(fact: JournalFact): EligibleFact {
-  if (fact.kind === "skill-loaded") return { id: fact.record_id, agent: fact.agent, kind: "skill-loaded", skill: String(fact.fields.skill), action_id: null, node_id: null, action_title: null, registered_content_present: null }
-  return { id: fact.record_id, agent: fact.agent, kind: "other" }
+  if (fact.kind === "skill-loaded") return { id: fact.record_id, agent: fact.agent, attribution: "provisional", kind: "skill-loaded", skill: String(fact.fields.skill), action_id: null, node_id: null, action_title: null, registered_content_present: null }
+  return { id: fact.record_id, agent: fact.agent, attribution: "provisional", kind: "other" }
 }
 
 /** What the owner does for a family answer: ONE synchronous Loom snapshot, one boundary, and a view that reads only through it. */
@@ -132,12 +127,12 @@ describe("the final snapshot over a real Loom Store", () => {
     expect(o.factsAsked).toEqual(["ses_root", "ses_a", "ses_b", "ses_b1"])
     const contributor = (s: { session: QualifiedSession; facts: EligibleFact[] }): Contributor => ({ session: s.session, facts: s.facts })
     const tally = consolidateStatistics({
-      selected: contributor(result.selected), budget: 1_000,
+      selected: contributor(result.selected), budget: 1_000, tracking: false,
       descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
     })
     expect(tally.status === "subtotal" && tally.counted_sessions).toBe(4)
     const tools = tally.status === "subtotal" ? tally.figures.tools : undefined
-    expect(tools).toMatchObject({ state: "counted", skill_loads: 6 }) // 2 + 1 + 2 + 1, each fact once
+    expect(tools).toMatchObject({ state: "counted", recorded: { skill_loads: 6 } }) // 2 + 1 + 2 + 1, each fact once
   })
 
   test("more than 50 members: every one is decided and read at the single boundary", async () => {
@@ -262,7 +257,7 @@ describe("nothing private is released", () => {
     const result = answer(settled(walked, o))
     const contributor = (s: { session: QualifiedSession; facts: EligibleFact[] }): Contributor => ({ session: s.session, facts: s.facts })
     const tally = consolidateStatistics({
-      selected: contributor(result.selected), budget: 1_000,
+      selected: contributor(result.selected), budget: 1_000, tracking: false,
       descendants: { status: "supplied", contributors: result.descendants.map(contributor), more_eligible_unread: result.more_eligible_unread },
     })
     // What the owner would release is the tally's figures. Its members are qualified identities, which are opaque here (`q1`...), never native IDs.

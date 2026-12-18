@@ -209,6 +209,30 @@ type Row = { seq: number; id: string; row_kind: RecordKind; kind: SessionTimelin
 const UNMATCHED_CODES = new Set(["capture-gap", "ambiguous-host-call", "missing-start", "already-finished-host-call", "observer-restarted", "actor-mismatch", "input-mismatch"])
 const PAIRED_FIELDS = ["correlation_key", "observer_epoch", "input_digest", "tool", "message_id", "call_id"] as const
 
+/**
+ * B1 for one Session, as the family walk needs it (ADR-013 rule 7): a decision, never a boolean. "refused" is the journal's row bound
+ * (more facts than `limits.rows`); every other reason, and every error, is a failed read and is thrown, so a Store that cannot decide is
+ * never read as a Session that is not eligible.
+ */
+export type JournalDecision = "eligible" | "refused"
+/** What ADR-007's pairing decides from, on a tool-call fact (see `scan`). A field is null unless it is stored as text. */
+export type StatisticCall = Readonly<{
+  phase: "started" | "finished"; tool: string; status: string | null
+  messageId: string | null; callId: string | null; correlationKey: string | null; observerEpoch: string | null; inputDigest: string | null
+  startId: string | null; captureGap: boolean
+}>
+/**
+ * One fact as the consolidated tally reads it (ARS-025 section 7): its place, the fields the tally keys on and the call evidence pairing needs. Never
+ * its text. `action_id` and `node_id` are what the row RECORDED (skill loads only); `action_title` is the Action's current title, null when it may
+ * not be shown. They are private to the owner: the tally keys groups with them and then drops them.
+ */
+export type StatisticRow = Readonly<{
+  seq: number; id: string; kind: SessionTimelineKind; agent: string
+  tool: string | null; status: "completed" | "error" | null
+  skill: string | null; action_id: string | null; node_id: string | null; action_title: string | null; registered_content_present: boolean | null
+  call: StatisticCall | null
+}>
+
 export class RetainedJournal {
   constructor(private store: Store, private db: SQL, private limits: { rows: number; page: number }) {}
 
@@ -370,6 +394,80 @@ export class RetainedJournal {
     const nullFirst = (a: string | null, b: string | null) => a === null || b === null ? (a === null ? 0 : 1) - (b === null ? 0 : 1) : order(a, b)
     return [...groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
       || (a.work && b.work ? order(a.work.action, b.work.action) : 0) || nullFirst(a.action_id, b.action_id) || nullFirst(a.node_id, b.node_id))
+  }
+
+  /**
+   * B1 for the family walk (ADR-013 rule 7), in the caller's snapshot: "eligible", "refused" (the row bound) or a throw. The boolean `eligible`
+   * cannot serve, because it answers false for a Store that could not decide. Not being admitted by the host is the caller's decision, not this one.
+   */
+  decide(session: string, boundary: number): JournalDecision {
+    const id = uid(session, "session_id")
+    return withOwnerSnapshots([this.db], () => {
+      try { this.requireEligible(id, boundary); return "eligible" as const } catch (error) {
+        if (error instanceof ProcessingLimitError) return "refused" as const
+        throw error
+      }
+    })
+  }
+
+  /**
+   * Up to `limit` facts of one Session after ledger position `after`, in `seq` order, at or before `boundary`: the facts the consolidated tally reads
+   * (ADR-013 rule 7 "Tally"), one pass of the ONE fact rule. A page of a statistics read, so the caller never holds more than it asked for. It does
+   * not decide eligibility: the caller decided it ("eligible" from `decide`) in the same snapshot and passes the boundary of that snapshot. A row the
+   * rule selects that does not decode is a failure, never a silent drop. `titles` is the answer's Action-title cache, so one Action has one title.
+   */
+  statisticRows(session: string, boundary: number, input: { after: number; limit: number }, titles: Map<string, string | null>): StatisticRow[] {
+    if (!integer(input.after) || !integer(input.limit) || input.limit < 1) throw new Error("Invalid statistics page")
+    return this.readStatisticRows(uid(session, "session_id"), boundary, "seq>?", [input.after], input.limit, titles)
+  }
+
+  /** The `tool-started` facts of the Session with these record IDs, by the same rule and boundary: the starts a finish may be matched to. */
+  statisticStarts(session: string, boundary: number, ids: readonly string[], titles: Map<string, string | null>): StatisticRow[] {
+    if (ids.length === 0) return []
+    return this.readStatisticRows(uid(session, "session_id"), boundary,
+      "kind='observation' AND json_extract(data,'$.data.phase')='started' AND id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)], ids.length, titles)
+  }
+
+  private readStatisticRows(session: string, boundary: number, extra: string, params: unknown[], limit: number, titles: Map<string, string | null>): StatisticRow[] {
+    return withOwnerSnapshots([this.db], () => {
+      if (!integer(boundary)) throw new Error("Invalid journal boundary")
+      const phase = "json_extract(data,'$.data.phase')", isTool = `kind='observation' AND ${phase} IN ('started','finished')`, isLoad = `kind='observation' AND ${phase}='skill-load-result'`
+      const field = (name: string) => `CASE WHEN ${isTool} AND json_type(data,'$.data.${name}')='text' THEN json_extract(data,'$.data.${name}') END`
+      const rows = this.db.prepare(`SELECT seq,id,kind,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,action_id,
+        CASE WHEN kind='observation' THEN ${phase} END AS phase, CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status,
+        ${field("tool")} AS tool, ${field("message_id")} AS message_id, ${field("call_id")} AS call_id, ${field("correlation_key")} AS correlation_key,
+        ${field("observer_epoch")} AS observer_epoch, ${field("input_digest")} AS input_digest,
+        CASE WHEN ${isLoad} THEN json_extract(data,'$.data.skill_id') END AS skill,
+        CASE WHEN ${isLoad} AND json_type(data,'$.node_id')='text' THEN json_extract(data,'$.node_id') END AS node,
+        CASE WHEN ${isLoad} THEN coalesce(json_type(data,'$.data.registered_content_present'),'') END AS present,
+        CASE WHEN kind='observation' AND ${phase}='finished' AND json_extract(data,'$.data.attribution')='captured-at-start' AND json_type(data,'$.data.start_id')='text'
+          THEN json_extract(data,'$.data.start_id') END AS start_id,
+        CASE WHEN kind='observation' AND ${phase}='started' THEN coalesce(json_type(data,'$.data.capture_gap')='true',0) END AS gap
+        FROM ledger WHERE ${factWhere(extra)} ORDER BY seq LIMIT ${limit}`).all(session, boundary, ...params) as
+        { seq: unknown; id: string; kind: RecordKind; created_at: unknown; agent: string; action_id: unknown; phase: unknown; status: unknown; tool: unknown; message_id: unknown
+          call_id: unknown; correlation_key: unknown; observer_epoch: unknown; input_digest: unknown; skill: unknown; node: unknown; present: unknown; start_id: unknown; gap: unknown }[]
+      const text = (value: unknown) => typeof value === "string" ? value : null
+      return rows.map((row): StatisticRow => {
+        // The rule already holds in SQL; a disagreement here would make the bound and the tally differ, so it is a failure, never a silent drop.
+        const stored: unknown = JSON.parse(row.agent)
+        if (!journalTime(row.created_at) || !integer(row.seq) || typeof stored !== "string" || stored === "system") throw new JournalGap("row")
+        const kind = factKind(row.kind, row.phase, row.status)
+        const isCall = kind === "tool-started" || kind === "tool-finished"
+        if (isCall && typeof row.tool !== "string") throw new JournalGap("row")
+        if (kind === "skill-loaded" && (typeof row.skill !== "string" || typeof row.present !== "string")) throw new JournalGap("row")
+        if (kind === "tool-finished" && row.status !== "completed" && row.status !== "error") throw new JournalGap("row")
+        const actionID = kind === "skill-loaded" && typeof row.action_id === "string" ? row.action_id : null
+        if (actionID !== null && !titles.has(actionID)) titles.set(actionID, this.actionTitle(actionID))
+        return { seq: row.seq, id: row.id, kind, agent: stored, tool: isCall ? row.tool as string : null,
+          status: kind === "tool-finished" ? row.status as "completed" | "error" : null,
+          skill: kind === "skill-loaded" ? row.skill as string : null, action_id: actionID, node_id: kind === "skill-loaded" ? text(row.node) : null,
+          action_title: actionID === null ? null : titles.get(actionID) ?? null,
+          registered_content_present: kind !== "skill-loaded" ? null : row.present === "true" ? true : row.present === "false" ? false : null,
+          call: !isCall ? null : { phase: kind === "tool-started" ? "started" : "finished", tool: row.tool as string, status: kind === "tool-finished" ? text(row.status) : null,
+            messageId: text(row.message_id), callId: text(row.call_id), correlationKey: text(row.correlation_key), observerEpoch: text(row.observer_epoch),
+            inputDigest: text(row.input_digest), startId: text(row.start_id), captureGap: row.gap === 1 } }
+      })
+    })
   }
 
   /**
