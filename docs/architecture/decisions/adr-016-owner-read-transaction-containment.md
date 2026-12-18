@@ -14,32 +14,72 @@ timestamp: 2026-12-18T00:00:00Z
   `de01e8a7` (session `ses_d75ce2e9dffe7C79elXWeHSYi4`).
 - It extends the containment ruling `6deb66de` (decision `156cf669`).
 
-**Implementation status** (local, unpublished branch
-`impl/store-owner-read-adr016-e3d57090`; reviewed by nobody yet, not
-activated):
+**Implementation status** (local and unpublished; not activated). The
+evidence is reviewer assessment `9281a028` for the core and the bridge,
+and reviewer handoff `20360b83` for the owner wiring. `20360b83`
+supersedes assessment `f754563d`. Both are static reviews of the code and
+of the producer's retained logs; neither reviewer reran anything.
 
-- **Implemented:**
-  - The neutral core `ownedReadTransaction` (`src/session-mark-capture.ts`).
-  - `Store.ownerRead` (`src/store.ts`), bound to the core.
-  - The roots source bridge's `decide` (`src/roots-source-bridge.ts`), bound
-    to the same core. `BEGIN`/`COMMIT` are gone from the bridge, and
-    `marksSince` is scoped to its call.
-- **Not implemented — the owners still to be wired** (they are not yet routed
-  through `Store.ownerRead`, so the owner-level parts of Confirmation cases 2, 9
-  and 10 and the owner-level mutants of case 11 stay open):
-  - The Timeline's final read (`RetainedTimeline.page` / `unread`).
-  - O2: `session-reference-ties.ts` and `session-reference-controls.ts`.
-  - O3: `session-witness-access.ts`, and the move of `remember` after the
-    owned read.
-  - Statistics: `family-statistics.ts`.
-- **Evidence for the implemented parts:** file-backed WAL databases with a
-  second connection and synthetic data only. This includes the critic's entry
-  counterexample with the real entry owner, registry, bridge and Store; it is
-  red against the bridge at `79d6c05` and green now. See the Confirmation
-  section for what each case proves.
+- **Implemented.** All of this is in the composition chain that `782a073`
+  contains:
+  - **Core and bridge:**
+    - the neutral core `ownedReadTransaction` (`src/session-mark-capture.ts`);
+    - `Store.ownerRead` (`src/store.ts`), bound to the core;
+    - the roots source bridge's `decide` (`src/roots-source-bridge.ts:188`),
+      bound to the same core. `BEGIN`/`COMMIT` are gone from the bridge,
+      and `marksSince` is scoped to its call.
+  - **Owner wiring** `f208310`, with its follow-up proofs `a383cab`,
+    `c7c4641`, `977d3ce` and `c8e8f6c`, composed at `16cbfa8`:
+    - the Timeline's final read (`src/retained-timeline.ts:207`);
+    - O2: `src/session-reference-ties.ts:175,202` and
+      `src/session-reference-controls.ts:102`;
+    - O3: `src/session-witness-access.ts:199`, with `remember` after the
+      owned read (`:203`);
+    - statistics: `src/family-statistics.ts:291`, and its earlier B1
+      pre-check at `:305`.
+  - **Entry:** the entry route owner `9da6a6f`, composed at `e6cbca3`, and
+    the entry answer inside the bridge's `decide`
+    (`src/entry-question-link.ts:191`). `25dccd76` adds only comments and
+    three test deadlines over it.
+- **Reviewed evidence, and what each review covers:**
+  - **Core and bridge** (`9281a028`, a scoped static recheck that passed
+    `2afa6a2`, tests only, over `48a9169`). It addresses the proof defects
+    that `18a7a6a4` and `2dbc40a4` found, including Confirmation 6 on the
+    entry path, and leaves the earlier implementation inspection standing.
+  - **Owner wiring** (`20360b83`, a pass for Confirmation 2, 3, 9 and 10 at
+    owner level):
+    - `c8e8f6c` over `c7c4641` passes static owner-wiring review.
+      Statistics refuses a plain `BEGIN` with no statement, `hPre`
+      included. It runs no containment, preserves the other transaction
+      and recovers. Its pre and post answers are exact at each read
+      point. The Timeline checks one injected mark and claim at each read
+      point. The earlier fixes for the O3 mint and abort, the exact
+      three-transaction Timeline trace and the dropped issuance carry
+      forward.
+    - `16cbfa8` (tree `c1192d22`) passes composition review. The
+      producer's logs show 382 pass and 0 fail for the owners, 582 pass and
+      0 fail for placement, and a clean typecheck (Bun 1.4.4, SQLite
+      3.53.4). Mutants that remove `ownerRead` fail in the statistics,
+      witness and Timeline tests.
+    - `25dccd76` (tree `8519f6ef`) passes a narrow preservation review. Its
+      delta is comments and three test deadlines (60, 20 and 20 s), with
+      no fixture or assertion reduced. The entry tests pass 93 of 93, and
+      the typecheck is clean.
+- **Not shown by that evidence** (still owed):
+  - a run by anyone other than the producer. The logs live in evidence
+    workspace `118773d4`, kept by the producer Session
+    `ses_d7586e075ffekUDG58zLHUIQuU`;
+  - a broad suite or a green combined run (critic QA `caca5218` says the
+    `16cbfa8`/`427f2faf` pin correction is not one). Timing is separate;
+  - live data, route activation, a performance guarantee and release
+    acceptance;
+  - owner-level review of Confirmation 1, 5, 7 and 8, and of the case 11
+    mutants other than the removal of `ownerRead`. No review names them at
+    owner level; they rest on the core's evidence;
+  - the items under "Outside this decision (flagged)" below.
 
-The ADR text below states the whole contract, including the parts not yet
-wired. Read it as the accepted target, and the list above as what exists.
+The ADR text below states the whole contract. Read it as the accepted
+target, and the list above as what exists and what its evidence shows.
 
 The SQLite behavior it relies on was first checked on synthetic in-memory
 databases (Bun 1.4.5, SQLite 3.54.1). The critic reproduced the entry-path

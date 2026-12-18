@@ -73,6 +73,14 @@ configuration.
 | With tracking off, the V17b rule excluded every witness row | The user's Option A, as ARS-024 at `7bb8e39` realizes it. Unbound rows inside the live window are sent with `attribution: null`. On a refused replacement no row is left, and the answer is unavailable. Links go only to targets admitted fresh, issued in the same answer and with a row shown, so moved targets stay unlinked | 4.2, 12.5 |
 | (with the above) | Guard and `send` in one synchronous block; O3 tokens bound exactly to their handle; no fallback substitution between modes, generations or tables | 4.2, 12.4, 12.5, 12.9 |
 
+**ADR-016 status reconciled with reviewer handoff `20360b83`** (on
+`782a073`). Only the evidence statement changes: no rule, permission,
+access, retention or configuration.
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| The owner wiring was cited as failed (`f754563d`), with unreviewed follow-up proofs | `20360b83` supersedes `f754563d` and passes the wiring, its composition and its preservation, by static and retained-log review only | 12.10 |
+
 **Composition and minor alignment for critic QA `dde20735` and concern
 `7b9312fb`** (on `f2863f3`, composed over `fd1d394c` with ARS-024
 `66a0eb2` and BR-013/DS-004/SC-011 `1bf1236`). It adds no permission,
@@ -2059,9 +2067,12 @@ No other component interface changes. The ADR-016 owner wiring (`f208310`)
 is present at the composition base `fd1d394c`, including the O2 sites
 (`src/session-reference-ties.ts:175,202`,
 `src/session-reference-controls.ts:102`) and O3
-(`src/session-witness-access.ts:199`). Its last review failed (reviewer
-assessment `f754563d`), and its follow-up proofs at `16cbfa8` are not
-reviewed (ARS-024 Confirmation, ADR-016 row). Changes for 11.3 must keep
+(`src/session-witness-access.ts:199`). Reviewer handoff `20360b83`
+supersedes assessment `f754563d`. It passes the wiring with its
+follow-up proofs (`c8e8f6c`), their composition (`16cbfa8`) and
+`25dccd76`, by static and retained-log review only. Nothing was rerun or
+activated (ADR-016 implementation status; ARS-024 Confirmation, ADR-016
+row). Changes for 11.3 must keep
 the in-snapshot forms it needs. The bridge and the reader supply are
 the F5 capture seam's (ARS-024 section 14.1). Their changes in 12.1 and
 12.3 are made by, or agreed with, that seam's owner, and are reviewed
