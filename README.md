@@ -360,7 +360,17 @@ visible line that says the records are Loom's own and can be incomplete.
 exactly as recorded, its references, and links along relations Loom validated
 when it wrote the record. A record links to the observations it cites in the
 same Session, an answer to its question, and a tool finish to its start. A
-followed link has a named return to the same entry. Parent and Child Sessions
+followed link has a named return to the same entry. An opened entry shows its own
+attribution in the Timeline's words ("Session attribution: best effort" or
+"Provisional · Session attribution not established"), and nothing when the owner
+does not track. A link the owner does not give is not shown at all: the entry
+still shows what it recorded, without a control and without a reason. An entry
+answer that says the link names a superseded lifetime ("changed", the Timeline's
+own body) turns the Session view into "This view changed" in place, with the Session's
+name unchanged, no Retry, and the Session view's named return and Back to
+Sessions as the way back; the handle is not asked about again. **Current limit:**
+the page reads this shape (ARS-025 section 4.4) but the entry route does not send
+it yet, so it is not activated. Parent and Child Sessions
 appear as links with a named return, only on an OpenCode version whose profile
 lists family links (2.5.1, and the 2.6.1 candidate profile). On any other
 version, family links and the journal's family reads are withheld, and the site

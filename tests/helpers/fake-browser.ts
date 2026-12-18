@@ -322,12 +322,14 @@ export type Intercept = (path: string, body: string) => Promise<Response> | Resp
  *  - roots page: adds `empty` (true only for a first read with no row, no continuation);
  *  - retained journal: facts become dated fact occurrences (tied by equal neighbouring times, no attribution), `children` become undated family notes on the LAST page
  *    (placement unknown), `parent` is dropped, `tracking` is false and `family` is "links";
- *  - witnessed journal: `tracking` false, `attribution` null on every fact.
+ *  - witnessed journal: `tracking` false, `attribution` null on every fact;
+ *  - entry detail: `attribution` null after `work` (ARS-025 section 4.4, tracking off), and nothing else, on the earlier body exactly.
  * It is not evidence of the owner's behaviour. Delete it when the owner emits ARS-025 itself; fixture tests (family-fixtures) do not use it.
  */
 const lastTimes = new Map<string, string | undefined>()
 export function bridgeOwnerWire(path: string, request: string, data: any, children: Map<string, any[]> = new Map()): any {
   if (!data || typeof data !== "object" || data.status === "unavailable") return data
+  if (path === "/catalog/session/entry") return bridgeEntryWire(data)
   // Only the earlier roots page exactly (its four keys, a handle-form continuation) is restated; anything else stays as it is.
   if (path === "/catalog/sessions" && Object.keys(data).sort().join() === "continuation,coverage,rows,status" && data.status === "ok" && Array.isArray(data.rows)
       && (data.continuation === null || /^[a-f0-9]{64}$/.test(data.continuation))) {
@@ -352,6 +354,15 @@ export function bridgeOwnerWire(path: string, request: string, data: any, childr
   return { session: data.session, scope: data.scope, tracking: false, family: "links", occurrences: [...facts, ...notes], continuation: data.continuation }
 }
 
+/** The earlier entry body exactly (its Session and an entry with kind, recorded_at, agent and work, and no attribution) gains `attribution: null` after `work`; anything else is left as it is. */
+function bridgeEntryWire(data: any): any {
+  const entry = data.entry
+  if (Object.keys(data).sort().join() !== "entry,session" || !entry || typeof entry !== "object" || Array.isArray(entry) || "attribution" in entry
+      || !["kind", "recorded_at", "agent", "work"].every(key => key in entry)) return data
+  const { kind, recorded_at, agent, work, ...rest } = entry
+  return { ...data, entry: { kind, recorded_at, agent, work, attribution: null, ...rest } }
+}
+
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
 export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean } = {}) {
@@ -370,7 +381,7 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
     if (fail) return Promise.reject(new TypeError("Failed to fetch"))
     // The reply is read here, so a test that waits for "the page read the reply" (bodyUsed) still sees it consumed; the page gets an equal reply.
     const bridge = async (response: Response) => {
-      if (options.bridge === false || (path !== "/catalog/sessions" && path !== "/catalog/session/timeline")) return response
+      if (options.bridge === false || (path !== "/catalog/sessions" && path !== "/catalog/session/timeline" && path !== "/catalog/session/entry")) return response
       const text = await response.text()
       let data: unknown
       try { data = JSON.parse(text) } catch { data = undefined }

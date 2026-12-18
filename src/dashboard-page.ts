@@ -598,7 +598,8 @@ function observe(n, path, body, result, accepts) {
       page.occurrences.flatMap(occurrence => occurrence.type === "note" ? [occurrence.child] : occurrence.fact.dispatch && occurrence.fact.dispatch.recipient ? [occurrence.fact.dispatch.recipient] : [])) : []
   } else if (path === "/catalog/session/entry") {
     const answer = readEntry(result)
-    if (answer) seen = answer.unavailable ? none() : !accepts || accepts(answer) ? [answer.session] : []
+    // The unavailable body is the subject-unavailable reply: a "no title" observation for the Session asked about. The changed body names nobody and observes nothing.
+    if (answer) seen = answer.unavailable ? none() : answer.changed ? [] : !accepts || accepts(answer) ? [answer.session] : []
   } else if (path === "/catalog/session/statistics") {
     const answer = readStatistics(result, subject)
     if (answer) seen = answer.unavailable ? none() : answer.changed ? [] : [answer.session]
@@ -808,8 +809,11 @@ const readStrings = value => listOf(value, MAX_LIST, item => textOf(item, MAX_TE
 function readDetail(raw) {
   if (!isObject(raw) || typeof raw.kind !== "string" || !ENTRY_FIELDS.has(raw.kind)) return null
   const kind = raw.kind, own = ENTRY_FIELDS.get(kind)
-  if (!keysAre(raw, ["kind", "recorded_at", "agent", "work"].concat(own)) || !isTime(raw.recorded_at) || typeof raw.agent !== "string" || !AGENT.test(raw.agent)) return null
-  const detail = { kind, at: raw.recorded_at, agent: raw.agent, work: null }
+  // ARS-025 section 4.4: the entry body is kind, recorded_at, agent, work, then attribution, then the keys of its kind. The attribution is the entry's own
+  // class (matched: best effort; unestablished: provisional) or null when the owner does not track; any other value, or a missing one, is not the closed wire.
+  if (!keysAre(raw, ["kind", "recorded_at", "agent", "work", "attribution"].concat(own)) || Object.keys(raw).slice(0, 5).join() !== "kind,recorded_at,agent,work,attribution" ||
+      !(raw.attribution === null || ATTRIBUTIONS.includes(raw.attribution)) || !isTime(raw.recorded_at) || typeof raw.agent !== "string" || !AGENT.test(raw.agent)) return null
+  const detail = { kind, at: raw.recorded_at, agent: raw.agent, work: null, attribution: raw.attribution }
   if (raw.work !== null) {
     const work = raw.work
     if (!keysAre(work, ["action", "task", "task_title", "revision"]) || !textOf(work.action, 4000) || !(work.task === null || (typeof work.task === "string" && NODE_ID.test(work.task))) ||
@@ -848,11 +852,12 @@ function readDetail(raw) {
   return detail
 }
 
-// The exact entry answer: the Session it was asked of and the entry, or the one unavailable answer.
+// The exact entry answer (ARS-025 section 4.4): the Session it was asked of and the entry, the one unavailable answer, or the one changed answer, which
+// is the Timeline's own body and names no Session (the handle is a superseded lifetime). No other status is the closed wire.
 function parseEntry(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
-  if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
+  if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : inOrder(data, ["status"]) && data.status === "changed" ? { changed: true } : null
   if (keysOf(data) !== "entry,session" || !isIdentity(data.session)) return null
   const entry = readDetail(data.entry)
   return entry ? { session: data.session, entry } : null
@@ -1486,8 +1491,11 @@ async function fetchEntry(target, handle, fact) {
   const answer = readEntry(result)
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
+  if (answer.changed) return { failure: "changed", result }
   // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time.
   if (!accepts(answer)) return { failure: "bad", result }
+  // A link to this very Session is written without a Session (ARS-025 section 4.4 rule 1); one that names the Session being read is not the closed wire.
+  if (answer.entry.question && answer.entry.question.session === target.handle) return { failure: "bad", result }
   return { detail: answer.entry }
 }
 
@@ -1521,6 +1529,8 @@ async function loadEntry(handle, quiet) {
     if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return }
     // A row removed, rewritten or reclassified since the list is no longer the journal that was read.
     if (outcome.failure === "unavailable") { changed(); return }
+    // The handle names a superseded lifetime (ARS-025 section 4.4): this Session's view changed, and nothing more is read for it.
+    if (outcome.failure === "changed") { entryChanged(owner); return }
     owner.opened.delete(handle)
     paintEntry(handle)
     syncOpen()
@@ -1533,6 +1543,34 @@ async function loadEntry(handle, quiet) {
     owner.pending.delete(handle)
     pump(owner)
   }
+}
+
+// The entry route answered {"status":"changed"} (ARS-025 section 4.4): the Session's handle names a superseded lifetime, so the view in front of the reader is no
+// longer the Session's current one. The Timeline's own first-page "changed" state replaces the journal in place: its heading, its text and the Session view's
+// named return (or Back to Sessions) stay where they are, and nothing is read again for this handle, so there is no Retry. The recorded activity of the same
+// handle says the same in its own words. The answer names no Session, so no name changes; nothing of the Timeline stays for a script or a screen reader.
+function entryChanged(owner) {
+  if (reading !== owner || !screen) return
+  // A late reply that reaches the Plan view is not the Timeline's view to replace: the page can no longer be trusted, as for any other late loss.
+  if (screen.pane !== "timeline") { changed(); return }
+  const on = screen
+  reading = null  // pump and every read still in flight for this chain end here
+  for (const key of [...familyLinks.keys()]) if (/^(note|recipient|entry):/.test(key)) familyLinks.delete(key)
+  el.journal.replaceChildren()
+  el.journalView.hidden = true
+  el.noHistory.hidden = true
+  el.supersededView.hidden = false
+  el.family.hidden = true
+  el.familyNote.hidden = true
+  el.noticeBox.hidden = true
+  el.openStatus.hidden = true
+  // The history entry no longer remembers entries of a journal that cannot be shown: Back and Forward do not ask for them again.
+  if (validState(current) && current.view === "session") { current = { ...current, open: [], reached: 0 }; history.replaceState(current, "") }
+  on.superseded = true
+  on.stats = { phase: "down", words: DOWN.changed, detail: "" }
+  paintStatistics(on)
+  el.sessionHeading.focus()
+  say("This view changed.")
 }
 
 const RECIPIENT_TEXT = { dispatcher: "the dispatcher", user: "the user", session: "a Session" }
@@ -1556,6 +1594,8 @@ function fillEntry(region, handle, detail) {
     region.appendChild(line)
   }
   note("Loom's record of this step (some stored fields are not shown)")
+  // The entry's own attribution (ARS-025 section 4.4), in the words the Timeline uses; with tracking off the owner sends none and nothing is said.
+  if (detail.attribution !== null) region.appendChild(make("span", "qual", ATTRIBUTION_TEXT.get(detail.attribution)))
   if (detail.work) {
     const work = detail.work
     region.appendChild(make("p", "text", "Work: " + work.action + (work.task ? " › " + (work.title ? work.title + " (" + work.task + ")" : work.task) : "") + (work.revision ? " · Plan revision " + work.revision : "")))
@@ -1589,6 +1629,8 @@ function fillEntry(region, handle, detail) {
       listPart("Attached references, not resolved", detail.attachments)
       break
     case "answer":
+      // A chosen option is copied from its question and shown only with the question's link (ARS-025 section 4.4 rule 3). Where that link is withheld the
+      // option goes with it and the words stay ADR-007's: the same whether the question is restricted, removed, out of scope or, now, not an established match.
       if (detail.text === null) note("The chosen option is shown with its question.")
       else part("Answer as recorded", detail.text)
       if (detail.reason !== null) part("Reason", detail.reason)
@@ -2057,7 +2099,7 @@ async function loadStatistics(owner, again) {
   const result = await post("/catalog/session/statistics", { handle: owner.target.handle })
   // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
   // list (retired); so is one for the same Session entered again (a later read owns the panels).
-  if (screen !== owner || owner.retired) return
+  if (screen !== owner || owner.retired || owner.superseded) return
   const read = result.status === 200 ? readStatistics(result, owner.target.handle) : undefined
   // A failed read is not an unexpected answer: the status is the host's, so a non-200 reads as one that could not be read, with Retry.
   const down = (words, detail) => ({ phase: "down", words, detail })

@@ -71,7 +71,7 @@ class Owner {
     if (path === "/catalog/session/entry") {
       const session = this.byHandle(request.handle), index = Number(/^e(\d+)_/.exec(request.entry ?? "")?.[1])
       if (!session || !Number.isInteger(index)) return { status: "unavailable" }
-      return { session: this.identity(session.name), entry: { kind: "claim", recorded_at: stamp(index), agent: "reviewer", work: null, text: "Reviewed " + index, references: [], links: [] } }
+      return { session: this.identity(session.name), entry: { kind: "claim", recorded_at: stamp(index), agent: "reviewer", work: null, attribution: "best-effort", text: "Reviewed " + index, references: [], links: [] } }
     }
     return { status: "unavailable" }
   }
