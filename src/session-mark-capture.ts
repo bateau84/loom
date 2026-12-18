@@ -12,6 +12,9 @@
  *    corruption) fails the whole write as it would without tracking, and an optional one keeps the record. A failed savepoint cleanup is
  *    `SessionMarkCleanupError` there; here it becomes `SessionMarkWriteError`, whose message is fixed and which carries no `cause`, so
  *    neither a SQLite message nor a wrapped value leaves the Store. The Store's own transaction then rolls the whole write back.
+ *  - Capture needs a retirable adapter (`RetirableSQL`). If that rollback cannot be confirmed, `containUnconfirmedRollback` retires the
+ *    shared adapter so the possibly open write transaction cannot be reused or keep its lock; on a non-retirable adapter the caller's
+ *    marks are ignored and the Store writes exactly as it did without them.
  *
  * Not covered here, and why (ADR-014 section 2): an answer's reference copy (`ref:<field>` names no field in the ADR), the reported-child
  * mark (F3b) and every reader or route.
@@ -22,7 +25,7 @@ import {
   SessionMarkCleanupError, planMarkSubjectId, readSessionMark, writeSessionMarks,
   type MarkBasis, type MarkWriteResult, type SessionMark, type SessionMarkInput, type StoredMark,
 } from "./session-lifetime-marks.js"
-import type { SQL } from "./store.js"
+import type { RetirableSQL, SQL } from "./store.js"
 
 const FP_BYTES = 32
 const KEY_ID_BYTES = 8
@@ -59,6 +62,33 @@ export class SessionMarkWriteError extends Error {
     this.code = rollback === "none" ? "SESSION_MARK_WRITE_FAILED" : "SESSION_MARK_ROLLBACK_UNCONFIRMED"
     this.name = "SessionMarkWriteError"
   }
+}
+
+/** Whether `db` can carry mark capture: only a retirable adapter can be taken out of service when a rollback cannot be confirmed. */
+export const markCaptureAvailable = (db: SQL): db is RetirableSQL => typeof (db as Partial<RetirableSQL>).retire === "function"
+
+/**
+ * The one failure path of every mark-bearing write transaction (the Store's, and the Collaboration's when it is wired, through
+ * `Store.containUnconfirmedRollback()`, which supplies the adapter and the witness): call it when the transaction's ROLLBACK threw
+ * after a `SessionMarkWriteError`, and throw what it returns. It never throws, reads only `inTransaction` and writes only through
+ * `retire`.
+ *
+ *  - The transaction is confirmed ended (`inTransaction === false`): SQLite ended it, so nothing is uncommitted, no lock is held and
+ *    the adapter stays in service. The fixed `SESSION_MARK_WRITE_FAILED` is returned.
+ *  - Anything else, including a getter that throws: whether the write is uncommitted and whether the write lock is held is unknown.
+ *    The adapter is retired (latch, then one force-close, which releases the lock; every sharer then fails closed), the private witness
+ *    is invalidated whatever the write was (a selection or a Plan revision has no ledger row to make the witness distrust it), and the
+ *    fixed `SESSION_MARK_ROLLBACK_UNCONFIRMED` is returned. Nothing reopens or retries.
+ *
+ * `invalidateWitness` is the owner's way to distrust its witness; a failure of it is swallowed, as the retirement already fails closed.
+ */
+export function containUnconfirmedRollback(db: SQL, invalidateWitness: (reason: string) => void): SessionMarkWriteError {
+  let ended = false
+  try { ended = db.inTransaction === false } catch { /* An adapter that cannot report is not a confirmation. */ }
+  if (ended) return new SessionMarkWriteError()
+  try { (db as Partial<RetirableSQL>).retire?.() } catch { /* retire never throws; a foreign one must not replace the fixed error. */ }
+  try { invalidateWitness("rollback-unconfirmed") } catch { /* The adapter is already retired. */ }
+  return new SessionMarkWriteError("rollback-unconfirmed")
 }
 
 /** Converts the helper's cleanup failure, whose `cause` and `original` are nested errors, into the fixed error. Everything else passes. */
