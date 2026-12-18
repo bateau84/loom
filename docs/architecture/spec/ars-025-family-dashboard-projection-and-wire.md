@@ -117,12 +117,37 @@ reads the chain again from the first page and refocuses link 2.
     `null` is shown as **Title unavailable**. An O3 (`this-instance`)
     answer always has `title: null` for every identity in it (DS-004 O3:
     "never a title").
-  - **Title observations** (ARS-022 P3). A retained Timeline, a rail page
-    and a Recorded activity answer are observations for every identity they
-    carry. An O3 body is an accepted **missing-title** observation for its
-    Session and its included links (DS-004: "The instance-only journal
-    explicitly supplies missing titles"). `changed`, `interrupted` and the
-    unavailable body are no observation.
+  - **Title observations** (ARS-022 P3, unchanged; DS-004 at `5922dc8a`,
+    "Session titles and lookalikes"):
+    - a retained Timeline, a rail page, a select `ok` answer and a Recorded
+      activity answer observe every identity they carry;
+    - an O3 body is an accepted **missing-title** observation (`null`) for
+      its Session and its included links ("The instance-only journal
+      explicitly supplies missing titles");
+    - the **subject-unavailable** reply, HTTP 200 with the exact body
+      `{"status":"unavailable"}`, is **not neutral** on the routes that
+      admit their subject natively: select (`/catalog/session`), Timeline,
+      entry and statistics. It is a `null` observation for the request's
+      own `handle` and clears that Session's name everywhere when it wins
+      under P3, on a first or a later page;
+    - **title-neutral** (no observation): an unavailable **rail** page; a
+      Session's absence from a rail page or a family read; the actions and
+      Plan routes, including their unavailable body; `changed` and
+      `interrupted`, which carry no identity; a network failure, a non-200
+      status, and a malformed answer.
+- **Continuations.** Every non-null `continuation` on the rail, retained
+  Timeline and O3 bodies is an opaque owner-table key of **exactly 64
+  lowercase hexadecimal characters**, as the issuers produce it:
+  `randomBytes(32).toString("hex")` in `src/session-catalog.ts:69` and
+  `src/session-journal.ts:87–89` at `168b104`, and
+  `src/session-roots-catalog.ts:100–102` at `ab2ff62`; the retained
+  projection at `19b344a` uses its owner's `remember`. This is the format
+  ADR-005 ("Continuation") and ADR-006 already state.
+  - The page accepts exactly `^[0-9a-f]{64}$` for these three bodies. Any
+    other value makes the answer malformed. The broader pattern at
+    `4ac451f` (`CONT`, `src/dashboard-page.ts:271`) must be narrowed to
+    this.
+  - The page posts the token back unchanged and never parses it.
 - **Closed key sets.** Every object has exactly the keys listed, in the
   order listed. The page treats any other shape as a malformed answer:
   - it makes no title observation from it (ARS-022 P3);
@@ -221,8 +246,9 @@ Select is a handle-only fresh read (ARS-024 section 6). Its bodies:
 - **Frontend.** The page at `168b104` does not call select; it opens a
   Session through the Timeline. A page that calls it shows "This view
   changed" for `changed`, and offers the named return or **Back to
-  Sessions**. `changed` and the unavailable body are no title observation
-  (ARS-022 P3); only `ok` is.
+  Sessions**. `ok` observes the title. The unavailable body is the
+  subject-unavailable reply, a `null` observation for the request's
+  handle (section 1). `changed` is title-neutral.
 
 ## 3. Timeline: retained answer (`/catalog/session/timeline`)
 
@@ -440,6 +466,11 @@ type WitnessFact = {
   a retained continuation, has `parent: null` and `children: []`. They are
   not retained-family notes, and an O3 body has no notes, recipients or
   `family` key.
+- **These are witness-only eligible links, not a header-grid exception.**
+  Section 3 removes the header grid of family links from the retained
+  Timeline. ARS-025 fixes only these O3 keys and their filtering. It does
+  not authorize a header grid for them, and it does not decide where or
+  how the page presents them. The designer (DS-004) owns their placement.
 - **O3 continuation.** An O3 body's `continuation` continues the O3 chain
   ordinarily (ADR-005 §B paging), and the page **appends** each later O3
   page. Each later O3 page runs steps 1–5b again:
@@ -696,14 +727,15 @@ No response states a limit, a raw count or which limit applied.
 
 Each example is the complete response body as the listener sends it,
 shown pretty-printed; the wire has no whitespace. Handles are shortened
-here as `"h_X…"`; on the wire each is 64 lowercase hexadecimal
-characters. Entry handles are shortened as `"e_…"`.
+here as `"h_X…"`, and continuations as `"c_1…"`; on the wire each is 64
+lowercase hexadecimal characters. Entry handles are shortened as
+`"e_…"`.
 
 **Rail, first page.**
 
 ```json
 {"status":"ok","rows":[{"handle":"h_X…","title":"Fix cache expiry"},{"handle":"h_Y…","title":null}],
- "continuation":"c_rail_1","coverage":"more-available","empty":false}
+ "continuation":"c_1…","coverage":"more-available","empty":false}
 ```
 
 **Select.**
@@ -758,7 +790,7 @@ and no attribution; the dispatch outcome is still sent.
   {"occurrence":"fact","dated":true,"tied":false,"attribution":null,
    "fact":{"kind":"tool-started","recorded_at":"2026-12-18T10:00:00.000Z","agent":"coder","entry":"e_1…","tool":"subagent",
            "dispatch":{"outcome":"completed","reported_recipient":null}}}],
- "continuation":"c_tl_1"}
+ "continuation":"c_2…"}
 ```
 
 **Timeline, other outcomes.**
@@ -805,7 +837,7 @@ a fallback carries no family links.
  "parent":null,"children":[],
  "facts":[{"kind":"tool-started","recorded_at":"2026-12-18T10:00:00.000Z","agent":"coder","attribution":"best-effort"},
           {"kind":"claim","recorded_at":"2026-12-18T10:01:00.000Z","agent":"coder","attribution":"provisional"}],
- "continuation":"c_o3_1"}
+ "continuation":"c_3…"}
 ```
 
 **Recorded activity, inclusive with tracking.** Two `by_work` rows have
@@ -842,7 +874,8 @@ descendant coverage unknown**, **Not counted** for tools, and the team
 figure without attribution labels.
 
 The shared fixtures of section 9 start from these bodies, with the
-shortened handles expanded to valid 64-character values.
+shortened handles and continuations expanded to valid 64-character
+lowercase hexadecimal values.
 
 ## Confirmation
 
