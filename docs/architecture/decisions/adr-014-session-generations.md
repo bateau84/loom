@@ -1,373 +1,458 @@
 ---
 type: Architectural Decision
-title: ADR-014 — Keep recreated Sessions apart with Loom-minted generation records, recorded lifetime ends and origin-bound stamps
-description: "Realizes BR-013 (93e7d77c) and the operator's Identity B (9d6784a9). Loom keeps its own persistent generation records for native Session IDs and stamps every new record that names a Session. A generation ends only on positive end evidence that a Loom writer records: an observed deletion event, a native read that finds the ID absent, or different creation fields. Coincident IDs, times or parents never prove continuity. A record that continues an earlier record takes that record's generation, so delayed results never move to a replacement. O2 and O3 are bound to the issuing generation and end at restart. Records from before tracking began stay on their supported basis, qualified, and are withheld wherever reuse is known. Reads never write; there is no native write. One unavoidable gap remains: a replacement that no Loom process observed, with identical creation fields, is not detectable. That residual goes to the owner. Stamping can be built now, independent of any release."
-tags: [architecture, history, identity, sessions, store, dashboard]
+title: ADR-014 — Best-effort Session lifetime attribution with private keyed fingerprints per role and occurrence
+description: "Realizes BR-013, BR-010 (reported recipient, amended), BR-012 (attribution) and OC-003's private fingerprint exception at ed95113b. Loom keeps one keyed private fingerprint of a Session's slug and creation time per role of each record (author, origin or reference, selection, and the reported child at dispatch finish), written at the event, never by a later lookup. Records are never dropped: a missing input means no fingerprint. Readers classify each attribution as matched, different or unestablished; only matched evidence supports a link, different evidence separates, and unestablished activity stays visible and qualified. No generation records, ends or ID-only events. Fingerprints are advisory: they never relax or replace ADR-011 placement and are read by a separate statement. Session handles become sealed and lifetime-bound, which removes handle-table saturation and keeps O2 until restart. Supersedes the held design of this ADR."
+tags: [architecture, history, identity, sessions, store, dashboard, dispatch]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** **Held; not to be implemented.** Critic QA `b5a704d3` (fail,
-rethink) with concerns `cd679ffe` and `6eb794cf`, and W8 evidence `04b34a51`
-and concern `ffc9166e`, show that the rules below are unsafe:
-- A deletion event carries only the Session ID and can arrive after the
-  replacement exists, so it cannot end a particular generation (E1).
-- A native read can be stale by the time its result is applied (E2, E3),
-  and a unique index does not establish order.
-- Equal creation fields with no recorded end is not evidence of continuity.
-- Copying an origin's stamp conflates the author, the referenced Session and
-  the continuation origin (`src/collaboration.ts:351–398`;
-  `src/store.ts:418–430,477–516`).
-- Opening a generation on a child's first fact misses an empty child and an
-  ordinary first dispatch.
-- Failing closed would drop explicit records.
+**Status:** Proposed, second design. It **replaces** the first design of this
+ADR, held after critic QA `b5a704d3` (fail). Commit `df7d053` keeps that design
+as the record of the rejected approach. Not implemented, reviewed, installed or
+activated.
 
-Slice I-1 (`T0`, stamps, capture gating, lookup columns) is **held
-entirely**. The rest of this document is kept as the record of the rejected
-approach. The open question is a decision boundary: either a durable native
-lifetime discriminator under an explicit new read grant, or an explicit
-scoped revision of BR-013 by its owner. Independent native-signal research is
-underway. Realizes nothing yet of [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
-at `93e7d77c` or Identity B (`9d6784a9`, Action
-`e3d57090-6332-4e77-9edf-b81ef452a3a5`). Note: the dispatch branch
-(`6399a1c`) also uses the number ADR-014; integration renumbers one of them.
+**Authority.**
+- Requirements `ed95113b` (result `d9fe4780`), which supersedes `93e7d77c`:
+  BR-010, BR-012, BR-013 and OC-003's "Private Session fingerprint
+  exception".
+- Operator adjustment `b5ac80ef` on Action
+  `e3d57090-6332-4e77-9edf-b81ef452a3a5`.
+- Family A and Dispatch A (`9d6784a9`) are unchanged.
 
-# Keep recreated Sessions apart with generation records
+**Coordination.**
+- The reported-recipient owner (ARS-023, branch
+  `arch/dispatch-a-reported-recipient-e3d57090`, `baae9ad`) consumes section 7.
+  This ADR does not edit that branch.
+- The other branch also uses the number ADR-014. Integration renumbers one of
+  them.
+
+# Best-effort Session lifetime attribution with private fingerprints
 
 ## Decision
 
-1. **One lifetime is one generation (BR-013).** Loom mints a random 128-bit
-   generation ID the first time a writer names a native Session ID after
-   tracking starts, or after the previous generation's recorded end. The
-   generation stores an **anchor**: the native `time.created`, `parentID` and
-   fork flag observed at minting. Its open and end points are ledger sequence
-   numbers, never times.
-2. **Continuity rests on recorded lifetime ends, not on coincidence.** Records
-   join an open generation because **no end has been recorded** for it.
-   Equality of ID, creation time or parent is never the basis. A generation
-   **ends** only on positive evidence that a Loom writer records:
-   - **E1:** an in-process native deletion event for the ID, observed by any
-     Loom instance;
-   - **E2:** a native `get` by a writer that finds the ID absent;
-   - **E3:** a writer's native `get` that observes different creation fields
-     than the anchor (a live Session never changes them:
-     `core/src/session/projector.ts:991–1008`, Q-W W4).
+1. **One fingerprint shape.** For a native Session row, `fp = HMAC-SHA256(K,
+   "loom.session-fp.v1" ‖ id ‖ slug ‖ time_created)`. The key K is private to
+   the Loom Store. The fingerprint exists only when both `slug` and
+   `time_created` are read and valid. It is never an invented value
+   (OC-003).
+2. **Fingerprints are kept per role and occurrence, not per Session.** A Loom
+   record carries a separate **mark** for each role it has:
+   - **author**: the Session that did it;
+   - **origin or reference**: each other Session it names;
+   - **selection**: the Session that owned the work selection;
+   - **reported child**: only on a `subagent` finish.
 
-   Once a generation has ended, no record ever joins it again, except a
-   record continuing one of its own records (rule 3).
-3. **Origin-bound stamping.** A record that continues an earlier Loom record
-   takes **that record's** generation, even if the native ID now names a
-   replacement. Examples: a tool finish continuing its start (`call_id`,
-   `correlation_key`), an answer continuing its question, a result continuing
-   its dispatch, a task report continuing its task, any fact sharing a native
-   message ID with an earlier fact. Only a record with no origin resolves its
-   generation from a native `get`. So an old reference is never redirected to
-   a replacement, delayed results included.
-4. **Reads never write; no native write.** Every route shows only the records
-   of the generation it admitted or issued (section 3).
-5. **History before tracking** stays available on its supported basis,
-   qualified, and is withheld wherever reuse is known (section 5).
+   A mark is written **at the event**, or copied from the record that
+   introduced that Session. It is never written by a later lookup of the
+   current occupant (BR-013).
+3. **No lifetime state machine.** There are no generation records, no
+   lifetime ends and no events that close anything. A deletion event, a
+   "not found" result or a read result is never used as end evidence. This
+   removes the failure modes in `04b34a51`, `ffc9166e`, `cd679ffe` and
+   `b5a704d3` by construction.
+4. **Readers classify, they never write.** Each attribution of a record to a
+   target lifetime is **matched**, **different** or **unestablished**
+   (section 4).
+   - Matched supports best-effort continuity, qualified where a reader could
+     mistake it for certainty.
+   - Different separates the two lifetimes.
+   - Unestablished activity stays visible and qualified. It is never
+     asserted to belong to the current occupant.
+   - Only matched evidence can support a link. A matching fingerprint alone
+     never establishes an event, edge or call.
+5. **Fingerprints are advisory and separate from placement.** They never
+   admit, relax, widen or replace ADR-011 placement, `sessionIsLocal`, B1 or
+   Family A. They apply only after admission. They are read by a separate
+   statement, so a failure to read them never changes a placement result.
+6. **Writes are never lost.** Tracking failure leaves a mark missing and keeps
+   the record.
 
 ## Satisfies
 
-- **BR-013** at `93e7d77c`:
-  - "A Session from creation to deletion is one generation."
-  - "Bind new evidence and references to the generation they concern,
-    including across restart. Neither an identifier alone nor coincident
-    titles, parents or creation times prove continuity. Never redirect an old
-    reference to a replacement or combine their names, journals, entry
-    details, family links, recipients, statistics, Action ties, Plan evidence
-    or witnessed facts."
-  - "Keep independently eligible historical reads available on their
-    supported basis … Where attribution cannot be established, withhold the
-    affected association or answer with nonrevealing coverage; preserve
-    unrelated supported history. This is not permission to leave new work
-    routinely unattributable."
-  - "A move alone is not a replacement," and the O2 and O3 clauses, which
-    section 3 realizes exactly.
+At `ed95113b`:
+- **BR-013**:
+  - "Track the author separately from each origin or reference and from the
+    Session owning a work selection … For a delayed result preserve the
+    supported original occurrence and selection, not whatever is current at
+    finish. Do not inherit a predecessor's selection by identifier alone. The
+    child reported at dispatch finish is a separate role" (sections 2 and 3).
+  - "comparable matching fingerprints support best-effort continuity … Make
+    that limitation clear … A matching fingerprint alone never establishes an
+    event, edge or call. A known replacement or conflicting evidence
+    overrides a match" (section 4).
+  - "Once a mismatch … is established, an older response cannot restore a
+    superseded association or make it actionable. A delayed lookup of the
+    current occupant cannot identify a past actor, target or selection"
+    (sections 3, 4 and 6).
+  - "tracking failure alone must not drop or reject them … Uncertainty never
+    relaxes admission. Where a safe read depends on an unsupported
+    association, that part is unavailable" (sections 3 and 5).
+  - The O2 and O3 clauses (section 5) and "A move alone is not a
+    replacement".
+- **BR-010**, "Reported recipient (Dispatch A, amended)": section 7.
+- **BR-012**, "Attribution": section 5, under statistics.
+- **OC-003**, "Private Session fingerprint exception": sections 1, 2 and 8.
 
-  The verification "including indistinguishable timestamps and parent" is met
-  for every replacement a Loom process observes (E1, E2). A replacement that
-  no Loom process observed is residual R (section 4).
-- [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
-  and [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
-  at `93e7d77c`: each eligible Session, meaning each generation, is counted
-  once.
-- [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  the new metadata is IDs, observed creation fields and sequence numbers only.
+## Advisory identity versus native placement
 
-## Depends on
+| Concern | Placement (ADR-011, unchanged) | Fingerprint (this ADR) |
+| --- | --- | --- |
+| Decides whether a Session may be read at all | Yes | Never |
+| Effect of failure | The answer is unavailable, as today | The mark is missing, so attribution is unestablished |
+| Statement | ADR-011's existing allowlisted statements | A **separate** statement in the same snapshot: `SELECT id, slug, time_created FROM session_v2 WHERE id IN (…)`, up to 50 IDs |
+| Effect on O2 and O3 | Unchanged | Restricts O2 and O3 to the issuing or admitting lifetime. Never extends them |
 
-- [ADR-004](adr-004-local-host-session-catalog-without-pairing.md),
-  [ADR-005](adr-005-live-witnessed-session-timeline.md) §B,
-  [ADR-006](adr-006-session-action-associations-and-plans.md),
-  [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md),
-  [ADR-011](adr-011-database-workspace-admission.md): the routes, and the O2
-  and O3 rules that section 3 keeps.
+The fingerprint read is a new capability (`session-fingerprint-read`) in the
+ADR-012 profiles. It is listed for a version only after fixture proof on that
+version. Where it is absent, every mark is missing and every route behaves as
+for unestablished evidence.
 
-## Problem
+**Where fingerprints exist.** The plugin `Session.Info` has no `slug` at
+either pinned build (`packages/schema/src/session.ts:32–47` at `d98c6c18` and
+`a16cfc23`). So both inputs are available only through ADR-011's in-engine
+reader, which is bound only in launch form P1 today. Records captured by
+processes without a bound reader have missing marks (limit L2).
 
-Every Loom record names a Session by its native ID alone
-(`src/store.ts:141`, `src/session-witness.ts:103–119`,
-`src/session-actions.ts:67–82`, `src/engineering-history.ts:646–669`).
-OpenCode can recreate a deleted ID (Q-W W4, `5e23af2e`), and deletion leaves
-no tombstone (Q-D1 (c)). So a replacement inherits its predecessor's
-journal, entries, B1 count, figures, ties and witnessed facts.
+## 1. Fingerprint and keys (the common contract)
 
-## Is a stronger, supported, immutable signal available?
+**Inputs.** All three are read in one statement, in one snapshot:
+- `id`: a string of 1 to 200 UTF-16 code units with no U+0000;
+- `slug`: a non-empty string of at most 256 code units with no U+0000;
+- `time_created`: a safe non-negative integer.
 
-No, at OpenCode `d98c6c18`.
+Any other value gives **no fingerprint**.
 
-| Candidate | Finding |
+**Encoding.** Each field is UTF-8, preceded by its byte length as an unsigned
+32-bit big-endian integer. `time_created` is written as a decimal string. The
+domain tag is as given in the Decision.
+
+**Store key K.**
+- **Storage.** Table `session_fingerprint_key` with a single row:
+  `key BLOB(32)` and `key_id BLOB(8)`, where
+  `key_id = HMAC(K, "loom.key-id.v1")[0..8]`.
+- **Creation.** Created only by a **writer** that needs it, inside `BEGIN
+  IMMEDIATE`, with `INSERT OR IGNORE` and then a read. Concurrent processes
+  therefore converge on one key. Readers never create a key; without one,
+  every comparison is unestablished.
+- **Loss or replacement.** If the key is lost or replaced, older marks carry
+  another `key_id` and become **incomparable**, which means unestablished,
+  never different.
+- **No rotation feature.**
+- **Never disclosed.** Never in a response, log, URL, browser state,
+  `loom_history`, export or derived report (OC-003). It travels only inside
+  the Store file, under the Store's existing protection.
+
+**Instance key K_i.** 32 random bytes in memory for one process. It is used
+only for Session handles (section 6). A restart invalidates all of them.
+
+## 2. Marks: roles and where they come from
+
+**Table `session_lifetime_mark`** in the project Store, in addition to the key
+table. No existing table and no `learning.*` store changes.
+
+| Column | Meaning |
 | --- | --- |
-| Durable session event log and its sequence numbers | Core has one (`core/src/session.ts:195–206`), but the plugin session API exposes only `list`, `create`, `get`, `remove`, `switchAgent`, `switchModel`, `prompt`, `generate`, `command`, `compact`, `synthetic`, `interrupt`, `update`, `move`, `wait`, `context` and forms (`plugin/src/promise/adapter.ts:705–738`) |
-| Creation or deletion event IDs | In-process only (Q-D1 (h)). Used as end evidence E1 where observed; they cannot cover Sessions handled by processes without Loom |
-| `slug`, `version` | Not in `Session.Info`; outside ADR-011's columns; not shown to be unique |
-| Native message IDs | Partial: not on every record; revert can remove messages; import behavior unverified. Used only for origin binding (rule 3) |
-| `time.created`, `parentID` | Immutable for a live Session. They give end evidence E3 when they differ, and never prove continuity |
+| `subject` | `ledger`, `focus` or `plan` |
+| `subject_id` | The ledger `seq`, the focus Session ID, or the Plan's Action ID and version |
+| `role` | `author`, `reference:<field>`, `selection` or `reported-child` |
+| `session_id` | The Session the mark describes. **Null** for `reported-child`, because the child ID is not retained |
+| `fp`, `key_id` | The fingerprint and the ID of the key that made it |
+| `basis` | `at-event` or `copied` |
 
-**Revisit** if OpenCode exposes a generation or creation-event identifier, or
-its durable log, to plugins.
+The primary key is (`subject`, `subject_id`, `role`).
 
-## Persistent metadata (the minimum)
+**Who writes each mark.** From the static inventory of `168b104d`
+(`ses_d77256b41ffesYAwrSnoc5IRGl`) and the code cited.
 
-All of it lives in Loom's own project Store. The `ledger` schema is
-unchanged (`src/semantic-reader.ts:26`).
-
-| Table | Columns | Purpose |
-| --- | --- | --- |
-| `session_generation` | `generation_id` (primary key), `session_id`, `anchor_created_ms`, `anchor_parent_id` (nullable), `anchor_fork`, `parent_generation_id` (nullable), `adopts_legacy`, `opened_seq`, `ended_seq` (nullable), `end_evidence` (`E1`, `E2` or `E3`, nullable) | One row per generation. Partial unique index `(session_id) WHERE ended_seq IS NULL`: at most one open generation per ID |
-| `session_generation_stamp` | `seq`, `role` (`self` or the reference field), `generation_id`, `basis` (`origin` or `native`) | One stamp per Session a ledger row names, in the ledger row's transaction |
-| `session_generation_meta` | `tracking_since_seq` (`T0`) | Written once |
-
-Other route-read tables that name a Session get a `generation_id` column,
-required from `T0`. That includes the persisted-lookup owner's
-`learning_dispatch_bindings`. Generation rows live as long as the rows that
-cite them. Nothing else is kept.
-
-## Rules
-
-### 1. Writers
-
-1. **Origin first.** A record with an origin (rule 3 of the Decision) copies
-   the origin's stamp. If the origin is a record before `T0`, the record is
-   stamped with the legacy marker and is treated as legacy.
-2. **Otherwise, a native `get`.** Reuse the path's existing `get`
-   (`checkedSession`, `owns`), or read once per (ID, native message ID). Then,
-   in one Store transaction:
-   - **ID absent:** record E2 on the open generation, if one exists, and
-     write no Session-naming record.
-   - **No open generation:** open one with the observed anchor. The first
-     generation ever opened for an ID sets `adopts_legacy` when rows for that
-     ID exist before `T0`.
-   - **Open generation, anchor equal:** join it. The basis is "no end
-     recorded", never the equality itself.
-   - **Open generation, anchor different:** record E3 and open a new
-     generation.
-3. **Deletion events.** Every Loom instance records E1 for its in-process
-   deletion events. Whether OpenCode delivers that event to plugins is to be
-   confirmed by W8.
-4. **Parent generation.** `parent_generation_id` is set to the parent's open
-   generation when the child's generation is opened in a writer step that
-   also resolved the parent through origin or `get`. Otherwise it is
-   **unknown**.
-5. **Failure.** If the generation step fails, the Session-naming record is
-   not written (it fails closed), and the existing capture-failure reporting
-   applies. New work is never stored unattributed.
-6. **Several processes and restart.** All state is in the shared Store;
-   unique indexes and transactions make concurrent writers converge. Caches
-   are per process and per (ID, message ID).
-
-### 2. Admission and handles
-
-1. **The admitted generation of a request** is the ID's open generation, when
-   its anchor equals the anchor of the native record that admitted the
-   Session. Other states:
-   - **None open, and the ID has never had a generation:** **legacy**
-     (section 5).
-   - **None open, but one has ended:** an **unrecorded** newer generation;
-     Loom holds no records of it.
-   - **Open, but the anchor differs:** also an **unrecorded** newer
-     generation.
-
-   An unrecorded generation is an eligible empty journal, with nothing from
-   any earlier generation.
-2. **Handles** (in memory) bind (native ID, generation, or the unrecorded or
-   legacy state, plus the anchor) at issuance. A fresh-admission route
-   requires the same binding. A different binding makes the handle
-   **unavailable** there, never a substitute. A restart forgets every handle
-   (ADR-004).
-
-### 3. Per route (BR-013, O2 and O3)
-
-| Route | Generation | Shown |
-| --- | --- | --- |
-| Catalog and select | Admitted | Unchanged |
-| Journal and entry | Admitted | Rows stamped with it; legacy rows by section 5. Entry handles open only within that generation |
-| B1 and family links | Admitted, for each Session | The ceiling counts that generation's facts (plus legacy rows where shown). A link needs both journals eligible and a family membership under section 6 |
-| Statistics | Admitted, for each member | Facts of each member's generation, each generation counted once |
-| **O2:** Actions list and Plan body for a valid issued handle | The handle's **issuing generation**, with no fresh placement admission, until restart | Title-neutral ties from rows stamped with the issuing generation (plus legacy rows under section 5). Never another generation's ties: no access by a reused ID. Fresh reporter links still need current admission of the reporter's stamped generation |
-| **O3:** witness fallback and witness family links | The generation the instance resolved when it **admitted** each witnessed Session (in memory, for the instance's life) | Only that generation's original-occurrence facts, with no title and no retained substitute. Not an issued right after restart |
-| References (question, answer, delivery, task report, reported recipient) | The reference's stamp | Linked only if the target's admitted generation equals the stamp; otherwise unlinked, with no reason given |
-
-A **move** changes no anchor field, so it never ends a generation.
-
-### 4. The unavoidable gap: residual R
-
-**R.** A deletion and recreation of an ID that **no Loom process observed**
-cannot be detected when the replacement has the same `time.created`, parent
-and fork flag. "Not observed" means no E1 event and no E2 absence read between
-them, for example while no Loom instance was running, or done by a process
-without Loom. In that case later records join the predecessor's generation.
-
-No supported source closes R (see the signal table above). The deletion
-leaves no tombstone, and reading the native database for it is outside
-ADR-011's grant.
-
-**Decision R (requirements owner and operator).** BR-013 verifies separation
-"including indistinguishable timestamps and parent".
-- **(a) Accept R as the stated limit (recommended).** Separation is guaranteed
-  when the deletion or absence was observed by a Loom process, or when the
-  creation fields differ. An unobserved replacement with identical fields is
-  a documented limit.
-- **(b) Treat continuity as unknown after any period with no Loom
-  observation**, for example across every restart. Each such period starts a
-  new generation, and associations across it are withheld. This breaks
-  ordinary history at every restart and makes new work routinely split,
-  against BR-013's "not … routinely unattributable".
-
-Neither choice needs a new grant.
-
-### 5. History before `T0`
-
-Rows before `T0` have no stamp. They stay available **on their supported
-basis**, the ID, with the fixed qualification "Includes records from before
-Loom tracked Session lifetimes".
-- They appear only with the **first** generation of their ID
-  (`adopts_legacy`), or in the legacy state if none has been opened.
-- They are **withheld** from every later generation of that ID, and from the
-  first one too once an end has been recorded for it while a replacement
-  exists. Reuse is then known, so their attribution cannot be established.
-  The withheld answer uses the existing nonrevealing coverage. Unrelated
-  supported history is unaffected.
-- New metadata never claims that legacy rows belong to a lifetime.
-
-### 6. Family membership (for ADR-013)
-
-A child c belongs to parent p's admitted generation Gp only if all of these
-hold:
-- c's native row names p and is not a fork;
-- c passes ADR-013's admission;
-- c's `parent_generation_id` is Gp, **or** is unknown while p's ID has never
-  had an end recorded.
-
-A child of p's predecessor is not Gp's child. Unknown membership while p's ID
-has a recorded end is **withheld**: no note and no link, without a reason, in
-line with BR-013 "withhold the affected association".
-
-### 7. Handoff to the dispatch owner (Dispatch A)
-
-The persisted reported-recipient lookup is owned by a separate agent. It
-supplies, per retained call, the recipient's native ID read from a
-`session_part` of the parent's **current** native Session, and its evidence
-class. A call occurrence R binds to child c only if **all** of these hold, in
-the answer's snapshot:
-1. R's stamp equals Gp, or R is legacy and Gp is the adopting generation with
-   no end recorded for it.
-2. c is in E(p) and is a member of Gp under section 6, under the Family A
-   limit.
-3. c's admitted generation is a recorded generation, not unrecorded.
-4. Native parts are deleted with their Session, so the part belongs to the
-   current native generation, and Gp must **be** that generation (its anchor
-   equals the admitting record).
-5. One exact match binds exactly one call.
-6. Anything missing, ambiguous, conflicting or ineligible leaves R unbound,
-   with no reason given, and c falls back to its family-only note.
-
-The lookup's persisted rows carry generation IDs for the call's parent and
-for the recipient, stamped under section 1 and required from `T0`.
-Generation IDs never leave the owner.
-
-## Options and comparison
-
-| Option | Meets BR-013 forward | Native writes | Disposition |
+| Record | author | origin or reference | selection |
 | --- | --- | --- | --- |
-| **Recorded lifetime ends, origin-bound stamps, side tables (chosen)** | Yes, except residual R | None | Least that meets BR-013 |
-| Equal-anchor continuity (the first draft of this decision) | No: "coincident … creation times" | None | Rejected by BR-013 |
-| Continuity unknown after every unobserved period (R (b)) | Yes | None | Fragments history; owner choice |
-| Marker in native metadata | Stronger | **Native write** | Excluded |
-| Ledger column | Same | None | Changes the classified schema; rejected |
-| Read-time detection only | No: cannot attribute records | None | Rejected |
+| Tool start (`startObservation`, `src/store.ts:426–451`) | at event | — | copied from the focus mark, read in the same transaction |
+| Tool finish matched to its start (`src/store.ts:477–516`) | copied from the start | — | the start's selection; the finish never re-reads focus |
+| Tool finish with no matched start | **none** (a later lookup is forbidden) | — | none |
+| Question | at event | — | — |
+| Answer by B to A's question (`src/collaboration.ts:351–415`) | B, at event | A, copied from the question's author mark | — |
+| Delivery, task report or other reference to an earlier record | actor, at event | copied from the introducing record's mark | — |
+| Reference to a destination verified live at the event | actor, at event | at event (the same read) | — |
+| Work selection (`focus`, `src/store.ts:300–302`) | the selecting Session, at event | — | — |
+| Plan save (`plans.saved_by`) | the saving Session, at event | — | — |
+| System bindings and annotations | the actor, at event, if the record has one; otherwise none | copied, or none | — |
+| `subagent` finish | as for any finish | — | — plus **reported-child**, section 7 |
+
+## 3. Writing rules
+
+1. **At the event.** An "at event" mark is computed from a fingerprint read
+   made while handling that event: in its hook or its tool call, before the
+   write. Every Session the write names is read in one statement. A record
+   that continues an earlier record copies that record's mark and never reads
+   again (BR-013: "A delayed lookup of the current occupant cannot identify a
+   past actor").
+2. **Atomic and never lost.**
+   - `insertLedger` and the focus and Plan writers wrap the existing insert
+     together with its marks in a `SAVEPOINT`. That works under a caller's
+     transaction and in autocommit alike. The static inventory found no single
+     surrounding transaction (`src/store.ts:519–528`).
+   - The marks are inserted in a **nested** savepoint. If that insert fails,
+     only the nested savepoint is rolled back. The record is kept and its mark
+     is missing.
+   - A failed fingerprint read is a missing mark, never a rejected write.
+3. **Selection at a start.**
+   - If the focus mark and the start's author mark are comparable and
+     **different**, the selection belonged to another lifetime. It is not
+     copied into the start, which is recorded as unscoped, as today for no
+     selection.
+   - If they are equal, the selection applies.
+   - Otherwise it is copied as today, and readers treat the tie as
+     unestablished.
+   - A selection change during a call never affects that call. The call's
+     ties come from its start.
+4. **Copying a missing mark gives a missing mark.** No fallback to a read.
+
+## 4. Classification
+
+**Comparing marks.** Two marks are **comparable** when both exist and share a
+`key_id`. A target lifetime T is one of:
+- the current fingerprint of an admitted Session, computed in the answer's
+  snapshot;
+- the lifetime bound to a handle (section 6).
+
+For a record r in a role R, against T:
+
+| Condition | Class |
+| --- | --- |
+| The mark is missing, incomparable, or T has no fingerprint | **unestablished** |
+| Comparable and unequal | **different** |
+| Comparable and equal, and the Session ID has no **conflict** | **matched** |
+| Comparable and equal, but the Session ID has a conflict | **unestablished**: the conflict overrides the match |
+
+**Conflict.** In Loom's recording order (`seq`), the comparable marks for one
+Session ID show a fingerprint recurring after a different one, such as
+fp1, fp2, fp1. Equal fingerprints then cannot tell the lifetimes apart.
+
+**Known replacement.** A Session ID with at least two distinct comparable
+fingerprints, including the current one. It is derived from stored marks and
+the current read. It is never written by a read, and so it is persistent by
+construction: an older response cannot undo it.
+
+**Which comparisons are allowed (OC-003: role and occurrence only).**
+- A record's author mark only against the target whose activity is shown.
+- A reference mark only for the link it names.
+- A selection mark only against the same record's author mark.
+- A reported-child mark only in section 7.
+
+No other comparison or join is allowed.
+
+## 5. Route rules
+
+**General rule.** For each route and target T:
+- **matched** records are shown as attributed;
+- **different** records are excluded from T and never combined with it;
+- **unestablished** records are shown with the qualification "attribution not
+  established". They are never asserted to belong to T, and they never create
+  or support a link, tie, edge or count attributed to T.
+
+| Route | T | Notes |
+| --- | --- | --- |
+| Journal and entries | Current fingerprint of the admitted Session | Entry handles open only for rows that are shown. The B1 ceiling counts every row shown |
+| References (question, answer, delivery, task report, reporter) | Each referenced Session's current fingerprint | A link needs the reference **matched**. Different or unestablished means no link and no reason, with the activity kept |
+| Action ties and Plans | Current fingerprint, or the handle's lifetime for O2 | A tie needs author **and** selection matched, or a matched Plan-save author. Unestablished ties are shown qualified; different ties are excluded |
+| **O2** (valid issued handle, until restart) | The handle's lifetime, with **no fresh placement admission** and no native read | Title-neutral Actions and Plans under the rule above. A replacement gets a different handle and so never reaches them. A fresh reporter link still needs current admission and a matched reference |
+| **O3** (witness fallback) | The witness handle's lifetime | Witnessed rows are ledger rows admitted inside `SessionWitness.bound` and carry author marks. Same rule, no title, no retained substitute |
+| Family notes (ADR-013) | Parent X's current fingerprint | Native evidence: the child row names X and passes admission. If X has a **known replacement**, a child note needs a matched reported-child link from a start of X's matched lifetime; otherwise it is **withheld** individually and silently, because the association is unsupported |
+| Reported-recipient links | Section 7 | — |
+| Statistics (BR-012) | Each member's current fingerprint | Each measure has two partitions: **attributed** (matched) and **attribution not established**, shown beside it and kept separate from the U2 subtotal qualification. Different rows are excluded. A reported recipient never counts as family evidence. A member reached only through a withheld association is not counted, and no tally is claimed for it |
+
+A **move** changes neither `slug` nor `time_created`. Source at both pins
+writes `slug` only at creation (`core/src/session/projector.ts:192` and
+`:997` at `d98c6c18`; `:193` and `:1025` at `a16cfc23`). So a move never
+changes the classification.
+
+## 6. Session handles and exact return
+
+The bounded handle table of ADR-004 and ARS-022 is replaced by **sealed,
+lifetime-bound handles**. This removes saturation (concern `0a43c444`,
+`6eb794cf`) and keeps O2 "until restart".
+
+- **Handle.** `AES-SIV(K_i, {v1, kind: session, id, tag})`, base64url, at most
+  128 characters. AES-SIV is deterministic, so a Session gets the same handle
+  for the whole life of the instance.
+- **Tag.** `HMAC(K_i, fp ‖ key_id)[0..16]`, or a fixed "unfingerprinted"
+  value. The handle contains neither the fingerprint nor the key.
+- **No table and no bound.** No eviction, and issuance never fails. A restart
+  invalidates every handle.
+- **Resolution on fresh-admission routes.** Decrypt, admit the ID natively,
+  and require the current tag to equal the handle's tag. Otherwise the answer
+  is unavailable, and never a substitute.
+- **Resolution on O2 and O3.** Use the tag with no native read.
+- **Exact return (DS `1698843d`, "Open and return").** An occurrence's
+  identity is (relationship, start occurrence or note, destination handle).
+  Return rechecks the lifetimes of both parent and child through their tags.
+  If either differs, DS-004's "This view changed" or **Back to Sessions**
+  applies. A stale control is never replayed, and an older response cannot
+  make a superseded association actionable.
+- **ARS-022 amendment.** The wire changes from 64 hexadecimal characters to a
+  sealed handle of at most 128 base64url characters. The owner and the page
+  ship together, as before. Title states are keyed by handle, so an older
+  title response for another lifetime cannot overwrite the current one.
+
+## 7. Dispatch finish handoff (reported child; replaces ARS-023 Q-B0)
+
+**Capture (this ADR).**
+- **Where.** Loom's `tool.execute.after` handling of a `subagent` call of
+  Session X with key (`message_id`, `call_id`).
+- **Recipient ID.** If the hook's output metadata has a string `sessionID` r,
+  Loom reads r's fingerprint at that event. r is used only as the input of
+  that statement and of the HMAC, and is never retained.
+- **Mark.** A valid read stores a `reported-child` mark on the finish row
+  (`session_id` null). Nothing else from the output is read.
+- **Missing.** If the reader is unbound, r is missing, or the read fails,
+  there is no mark.
+
+**Read interface for the reported-recipient owner.** In the answer's snapshot:
+
+```text
+recipientLifetime(finishSeq, c, nativeRow(c)) -> "matched" | "different" | "unestablished"
+```
+
+It returns **matched** only if all of these hold:
+- the finish has a reported-child mark;
+- c's current fingerprint, from the same snapshot that admitted c into E(X),
+  is comparable to it and equal;
+- c's ID has no conflict.
+
+The HMAC includes the ID. So if a later after-hook rewrote the metadata
+(ARS-023 H5), the persisted c differs from r and the result is **different**.
+
+**Binding rule** (replaces ARS-023 B0's three conditions; the owner amends
+B6). A candidate (s, e) binds to c only if all of these hold:
+1. ARS-023's exact persisted report names c (B4, the owner's lookup);
+2. c is in E(X) under Family A;
+3. s and e both have author marks **matched** to X's current fingerprint;
+4. `recipientLifetime(e, c, …)` is **matched**;
+5. a usable handle exists, which is always true under section 6.
+
+Otherwise:
+- **different** bars the link, even with the same ID, parent and title
+  (BR-010);
+- **unestablished** leaves the call unbound, with family navigation only.
+
+Older calls have no mark, so they keep family-only links. No historical finish
+is manufactured.
+
+**Boundary.**
+- **This ADR owns** the fingerprint, the key, marks, capture and
+  `recipientLifetime`.
+- **The ARS-023 owner owns** candidates, B4, chain modes and the wire.
+
+## 8. History before fingerprints
+
+Rows without marks are **unestablished** everywhere: visible and qualified,
+never backfilled from current metadata, never attributed to the current
+occupant, and never the basis of a link. Nothing is excluded in bulk, and no
+record is rewritten.
+
+## 9. Limits (best-effort, BR-013 status)
+
+- **L1 Both inputs unchanged.** A replacement with the same `slug` and
+  `time_created`, such as a replay that keeps the slug and time, matches.
+  Slugs come from 899 values, so a same-millisecond replacement also matches
+  with probability about 1/899. Matched answers carry the best-effort
+  qualification where readers could take them as certain; the wording is the
+  designer's.
+- **L2 Coverage.** Marks exist only where the fingerprint reader is bound
+  (P1 today). Elsewhere activity is unestablished and qualified. Widening
+  this needs ADR-011 and ADR-012 qualification of other launch forms, not a
+  new permission.
+- **L3 Event-to-read window.** For a record with no origin, a replacement
+  between the host event and Loom's read in the same handler gives a wrong
+  "at event" mark. It is not detectable.
+- **L4 Recipient window.** If the child is replaced between selection and the
+  finish hook, the mark describes the replacement.
+- **L5 Known-replacement parents** lose child notes that no matched link
+  supports.
+- **L6 Store copies** carry K, under the Store's existing protection.
+
+## Options considered
+
+| Option | Disposition |
+| --- | --- |
+| Generation records with ends E1–E3 (first design of this ADR) | Rejected: ID-only, late events and stale reads (`b5a704d3`) |
+| One fingerprint per Session ID, compared at read | Rejected: conflates author, reference and selection (`6eb794cf`) |
+| Native durable event log | Not available: event persistence is off in stock builds (researcher `ses_d772ba145ffe1ofNL5OzxeJqxY`) |
+| Read `session_message` existence at read time | Not authorized by OC-003 |
+| Handle table with LRU eviction | Rejected: would end O2 before restart |
+| **Per-role keyed marks, classified at read, with sealed handles (chosen)** | Within OC-003 and BR-013; no native write |
 
 ## Technology impact
 
-- **Problem and beneficiary.** The operator, whose history for a recreated ID
-  would otherwise silently include another Session's work.
+- **Who benefits.** The operator, who sees detected replacements kept apart
+  and uncertain attribution qualified instead of silently merged.
 - **New burdens.**
-  - For maintainers: three tables, a migration, a stamping step and origin
-    lookups on every Session-naming write path, and their tests.
-  - For the host: a native `get` per (ID, message) when a record has no
-    origin.
-  - Capture availability: a failed generation step drops that record (fail
-    closed), so capture now depends on a native read.
-- **Changed meaning.** From `T0`, "Session" means one generation. Its
-  continuity rests on "no recorded end", which is stated, not on coincidence.
-  Legacy history is qualified or withheld.
-- **Control.** Unchanged: no permission, audience or native write.
-- **Other uses.** The generation table records which IDs were deleted and
-  recreated. It stays private to the owner and never goes on the wire, into
-  `loom_history` or into exports without its own decision.
+  - Two tables, one extra read statement per write and per answer, and
+    classification on every route.
+  - An ARS-022 wire change.
+  - A private key, whose loss makes every older mark unestablished.
+- **Meaning.** "Matched" is best-effort and qualified, never proof.
+- **Control.** No permission, audience or native write changes; placement is
+  untouched.
+- **Privacy.** The key, fingerprints and `slug` never leave the Store. The
+  reported-child mark is the only retained trace of a recipient, and it is
+  not invertible without K.
 
-## Implementable slices
+## Implementation slices (bounded; none activates anything)
 
-| Slice | Content | Depends on | Release |
-| --- | --- | --- | --- |
-| **I-1 (groundwork, now)** | Tables, `T0`, writer stamping with origin binding, end evidence E1–E3, failure rule, dispatch-lookup columns | — | **Independent of any release**: changes no read or wire; it only starts forward attribution. The earlier it starts, the less legacy history there is |
-| I-2 | Read rules of sections 2, 3 and 5 on every route, including O2 and O3 | I-1 | Changes visible answers; implementable now; its BR-013 verification claim depends on Decision R |
-| I-3 | Family membership (section 6) for ADR-013 | I-2 | With ADR-013 |
-| Dispatch | Section 7 binding by the dispatch owner | I-2, I-3, the lookup | With Dispatch A |
+| Slice | Content | Depends on |
+| --- | --- | --- |
+| **F1 Core** | Fingerprint function, key table and lifecycle, mark table, classification and conflict rules, sealed-handle codec. Pure, synthetic tests only | — |
+| **F2 Reader** | Separate fingerprint statement in the ADR-011 reader; ADR-012 capability `session-fingerprint-read`; fixture on both pinned DDLs; placement results byte-identical with and without it | F1 |
+| **F3 Capture** | Savepoint marks on ledger, focus and Plan writes; at-event and copied rules; selection decision at start; reported-child mark at `subagent` finish | F1, F2 |
+| **F4 Routes** | Section 5 on journal, entries, B1, references, ties and Plans, O2, O3 and statistics partitions; qualification constants from the designer | F1–F3 |
+| **F5 Handles and family** | Section 6, the ARS-022 amendment, and ADR-013 occurrence identity and return | F1, F4 |
+| **F6 Dispatch interface** | `recipientLifetime`, consumed by ARS-023 Part B | F1–F3 |
 
-## Confirmation
+## Confirmation (synthetic; implementer, then independent reviewer)
 
-Implementer tests, then independent review, through the real Store, ledger and
-routes, with an isolated synthetic host:
+All cases run on a real Store and synthetic native SQLite built from the
+pinned DDL, with no live data.
 
-- **G-1 Observed replacement, identical fields.** Through a Loom process,
-  delete X and recreate it with the same `time.created` (controlled clock)
-  and the same parent. E1 or E2 is recorded and every route (journal, entry,
-  B1, statistics, ties, Plan reporters, witness, family, recipients) separates
-  the two lifetimes. An old handle is unavailable on fresh-admission routes.
-  O2 shows only the issuing generation's ties until restart.
-- **G-2 Different fields, unobserved deletion:** separated by E3.
-- **G-3 Move:** no new generation and no separation.
-- **G-4 Delayed result:** a result arriving after recreation, continuing a
-  predecessor's dispatch, is stamped to the predecessor and never appears
-  under the replacement.
-- **G-5 Restart:** after a restart, a new record for a living X joins its
-  open generation. Handles and witness rights are gone; O2 and O3 do not
-  survive.
-- **G-6 Unrecorded replacement:** an eligible empty journal with none of the
-  predecessor's records. No read writes anything.
-- **G-7 Legacy:** shown qualified with the first generation. Withheld from a
-  later generation, and from the first once reuse is known. Unrelated history
-  is unaffected. Nothing is bulk-excluded otherwise.
-- **G-8 Concurrency:** two processes converge to one open generation.
-- **G-9 Defect:** a row after `T0` without its stamp makes the read fail
-  closed. A failed generation step writes no record.
-- **G-10 Residual R:** an unobserved replacement with identical fields is
-  asserted as the documented limit, if Decision R is (a).
-- **G-11 Dispatch handoff:** violating any condition of section 7 leaves the
-  call unbound, with no reason given.
-- **G-12 Privacy:** no generation ID or end evidence on the wire, in
-  `loom_history` or in exports.
-- **W7:** does any stock flow reuse a deleted ID? **W8:** are native deletion
-  events delivered to plugins in-process?
+- **P-1 Move:** matched, nothing withheld.
+- **P-2 Reuse, slug changed:** different, separated on every route.
+- **P-3 Reuse, time changed:** different, separated on every route.
+- **P-4 Reuse, both unchanged:** matched **and qualified** (L1). A recurrence
+  conflict downgrades to unestablished.
+- **P-5 A's question answered by B:** author B, reference A copied. After A is
+  replaced, no link and the activity is kept.
+- **P-6 Selection changed mid-call:** the call keeps the start's selection.
+  The predecessor's selection is never applied to a replacement's start.
+- **P-7 Late finish after replacement:** the finish takes the start's author.
+  An unmatched finish has no author mark.
+- **P-8 Older response arriving last:** cannot restore a link or make a stale
+  handle resolve.
+- **P-9 Missing inputs and failures:** remove each input in turn, deny the
+  reader, fail the mark insert, and interrupt during explicit writes. In
+  every case the records are kept, the marks are missing, and history is
+  usable and qualified.
+- **P-10 Key handling:** key lost or replaced gives incomparable marks, never
+  different ones. Concurrent first use converges on one key.
+- **P-11 O2 and O3 before and after restart:** the issuing lifetime only, no
+  fresh placement; nothing survives restart.
+- **P-12 Reported child:** a future link after restart; an older unbound call
+  with family navigation; a missing finish mark; a later hook rewriting the
+  metadata (different); a delayed response after a detected replacement.
+- **P-13 Handles:** 100,000 distinct Sessions issue handles with no failure
+  and bounded memory. Exact return rechecks both lifetimes.
+- **P-14 Privacy:** no key, fingerprint, slug or recipient ID in responses,
+  logs, URLs, browser state, `loom_history`, exports or derived reports.
+- **P-15 Placement unchanged:** placement results are identical with the
+  fingerprint statement on, off and failing.
 
-**Reconsider if** OpenCode exposes a generation identifier or its durable log
-to plugins; W8 shows deletion events are not delivered (then E1 rests on E2
-alone); or the owner chooses R (b).
+**Reconsider if** OpenCode adds a supported lifetime identifier or `slug` to
+plugin `Session.Info`; P-15 fails; or the operator changes OC-003.
 
 ## References
 
-- Operator `9d6784a9`; requirements `93e7d77c` (record `a60fe245`); critic QA
-  `6abec105`; concerns `2142d30f`, `5e23af2e`; Q-W `955b4a80`; Q-D1
-  `c0479b65`.
+- Requirements `ed95113b` (`d9fe4780`); operator `b5ac80ef` and `9d6784a9`.
+- Critic `b5a704d3`, `cd679ffe`, `6eb794cf`, `0a43c444`; W8 `04b34a51`,
+  `ffc9166e`.
+- ARS-023 `baae9ad`; DS-004 `1698843d`.
+- Inventory `ses_d77256b41ffesYAwrSnoc5IRGl`; researcher
+  `ses_d772ba145ffe1ofNL5OzxeJqxY`.
