@@ -66,6 +66,15 @@ function field(text: string): Buffer {
   return Buffer.concat([length, body])
 }
 
+/**
+ * The key's identifier (`key_id`, ADR-014 section 1): the ONE derivation, used by every fingerprint below and by whoever lends the key (`SessionMarkOwner.lend`, ARS-025
+ * section 12.3). `undefined` for anything that is not a 32-byte key. The result is a fresh 8-byte copy the caller owns; the key is neither kept nor changed.
+ */
+export function sessionKeyId(key: unknown): Uint8Array | undefined {
+  if (!isBytes(key, KEY_BYTES)) return undefined
+  return Uint8Array.from(createHmac("sha256", key).update(KEY_ID_DOMAIN, "utf8").digest().subarray(0, KEY_ID_BYTES))
+}
+
 /** No input, key or digest is retained. Both outputs are fresh copies the caller owns. */
 export function computeSessionFingerprint(key: unknown, input: SessionFingerprintInput): FingerprintResult {
   if (!isBytes(key, KEY_BYTES)) return { kind: "none", reason: "invalid-key" }
@@ -74,8 +83,7 @@ export function computeSessionFingerprint(key: unknown, input: SessionFingerprin
   if (!usableSlug(slug)) return { kind: "none", reason: "invalid-slug" }
   if (typeof timeCreated !== "number" || !Number.isSafeInteger(timeCreated) || timeCreated < 0) return { kind: "none", reason: "invalid-time-created" }
   const fp = createHmac("sha256", key).update(FINGERPRINT_DOMAIN, "utf8").update(field(id)).update(field(slug)).update(field(String(timeCreated))).digest()
-  const keyId = createHmac("sha256", key).update(KEY_ID_DOMAIN, "utf8").digest().subarray(0, KEY_ID_BYTES)
-  return { kind: "fingerprint", fingerprint: { fp: Uint8Array.from(fp), keyId: Uint8Array.from(keyId) } }
+  return { kind: "fingerprint", fingerprint: { fp: Uint8Array.from(fp), keyId: sessionKeyId(key)! } } // `key` was just proved a 32-byte key, so the identifier exists
 }
 
 /** `unknown` operands because stored marks are untrusted data: absent, truncated or foreign-shaped values are unestablished. */

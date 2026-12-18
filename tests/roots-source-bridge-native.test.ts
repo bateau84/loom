@@ -12,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
 import { LOOKUP_SQL } from "../src/placement-lookup.js"
+import { createPlacementCheck } from "../src/dashboard-placement.js"
 import { PLACEMENT_SQL, placementRowsSql, type LookupRead, type PlacementRow, type SharedReader } from "../src/placement-reader.js"
 import { createRootsSourceBridge, type RootsSourceBridge } from "../src/roots-source-bridge.js"
 import { NATIVE_PAGE_LIMIT } from "../src/session-catalog.js"
@@ -110,11 +111,12 @@ const failing = (real: SQL, when: (sql: string) => boolean, error: unknown = new
 })
 afterEach(() => { for (const opened of [...openStores]) opened.close(); disposeAllFixtures() })
 
-const readerStub = (read: () => LookupRead, state: () => "ready" | "latched" | "disposed" = () => "ready"): Pick<SharedReader, "readLookup" | "state"> => ({ readLookup: read, state })
-const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY, contain: () => "ended" | "retired" = () => "ended") =>
+/** `read` is the reader's own contract over the scripted snapshot: the placement answer a lookup carries is what a placement-only read returns for the same IDs. */
+const readerStub = (read: () => LookupRead, state: () => "ready" | "latched" | "disposed" = () => "ready"): Pick<SharedReader, "read" | "readLookup" | "state"> => ({ readLookup: read, read: () => read().placement, state })
+const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "read" | "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY, contain: () => "ended" | "retired" = () => "ended") =>
   createRootsSourceBridge({ reader, projectID: PROJECT, key, store, contain })
 /** A reader that is ready and must never be asked: what an empty answer needs from its source, and nothing more. */
-const readyReader = (): Pick<SharedReader, "readLookup" | "state"> => readerStub(() => { throw new Error("no read expected") })
+const readyReader = (): Pick<SharedReader, "read" | "readLookup" | "state"> => readerStub(() => { throw new Error("no read expected") })
 /** The intervening-mark probe exists only inside the answer's Store snapshot: one `decide` per question. */
 const probing = (store: SQL) => {
   const { source } = bridgeOver(store)
@@ -724,27 +726,63 @@ for (const version of HOST_VERSIONS) {
       expect(seen).toEqual([]) // the snapshot never reads the Store
     })
 
-    test(`a fingerprint needs the key: with K off every admitted Session is still a slug, with no evidence${TAG}`, async () => {
-      const { bridge } = await setup(DEFAULT_ROWS, () => null)
-      const snapshot = bridge.source.snapshot(natives())
-      expect([...snapshot.lookups].map(([id, entry]) => [id, entry.lookup, entry.cur]).sort()).toEqual([["ses_new", "slug", null], ["ses_ok", "slug", null]])
-      // A key that cannot fingerprint (not 32 bytes) gives the same: absence of evidence, never an error and never a difference.
+    test(`a fingerprint needs a lent key: a key that cannot fingerprint is a lookup without evidence, and another key is another key id${TAG}`, async () => {
+      // A key that cannot fingerprint (not 32 bytes) is still a LENT key: the lookup runs, and the evidence is absent, never an error and never a difference.
       const bad = (await setup(DEFAULT_ROWS, () => new Uint8Array(5))).bridge.source.snapshot(natives())
-      expect([...bad.lookups.values()].map(entry => entry.cur)).toEqual([null, null])
+      expect([...bad.lookups].map(([id, entry]) => [id, entry.lookup, entry.cur]).sort()).toEqual([["ses_new", "slug", null], ["ses_ok", "slug", null]])
       // Another key is another key id, so one lifetime is two incomparable fingerprints.
       const other = (await setup(DEFAULT_ROWS, () => OTHER_KEY)).bridge.source.snapshot(natives())
       expect(same(other.lookups.get("ses_ok")?.cur?.keyId, OTHER_KEY_ID)).toBe(true)
       expect(same(other.lookups.get("ses_ok")?.cur?.fp, expectedFp("ses_ok", OTHER_KEY).fp)).toBe(true)
     })
 
-    test(`the key is read at every snapshot and never kept: turning it off or on takes effect on the next call${TAG}`, async () => {
+    test(`no key lent (ARS-025 12.3): the snapshot is the placement-only read, every admitted Session is absent with no evidence, and not one lookup statement runs${TAG}`, async () => {
+      const control = await setup() // ENABLED CONTROL: the same world with a key does run the lookup
+      const lent = control.bridge.source.snapshot(natives())
+      expect(control.rec.statements).toEqual([...COMMON(ASKED.length), LOOKUP_SQL, LOOKUP_SQL, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit])
+      const { bridge, rec, reader } = await setup(DEFAULT_ROWS, () => null)
+      const snapshot = bridge.source.snapshot(natives())
+      expect(snapshot.placement).toEqual(lent.placement) // placement decides admission exactly as it does with a lookup
+      expect([...snapshot.lookups].sort(([a], [b]) => (a < b ? -1 : 1))).toEqual([["ses_new", { lookup: "absent", cur: null }], ["ses_ok", { lookup: "absent", cur: null }]])
+      // The one placement snapshot, with the reader's own statements and NO fingerprint (slug) statement.
+      expect(rec.statements).toEqual([...COMMON(ASKED.length), PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit])
+      expect(rec.statements).not.toContain(LOOKUP_SQL)
+      // And that admission is the placement check's own, over the same reader.
+      const checked = createPlacementCheck({ reader: () => reader, projectID: PROJECT, report: () => {} })(natives())
+      expect(checked).toEqual(snapshot.placement)
+    })
+
+    test(`the key is read once per snapshot and never kept: turning it off or on takes effect on the next call, and the lookup runs only while it is on${TAG}`, async () => {
       let on = true
-      const { bridge } = await setup(DEFAULT_ROWS, () => (on ? KEY : null))
+      let reads = 0
+      const { bridge, rec } = await setup(DEFAULT_ROWS, () => { reads++; return on ? KEY : null })
       expect(bridge.source.snapshot(natives(["ses_ok"])).lookups.get("ses_ok")?.cur).not.toBeNull()
+      expect(reads).toBe(1)
       on = false
-      expect(bridge.source.snapshot(natives(["ses_ok"])).lookups.get("ses_ok")).toEqual({ lookup: "slug", cur: null })
+      expect(bridge.source.snapshot(natives(["ses_ok"])).lookups.get("ses_ok")).toEqual({ lookup: "absent", cur: null })
+      expect(reads).toBe(2)
       on = true
       expect(same(bridge.source.snapshot(natives(["ses_ok"])).lookups.get("ses_ok")?.cur?.fp, expectedFp("ses_ok").fp)).toBe(true)
+      expect(reads).toBe(3)
+      expect(rec.statements.filter(sql => sql === LOOKUP_SQL)).toHaveLength(2) // the first and the third snapshot, never the second
+      // Nothing to place needs no snapshot, and so no key.
+      expect(bridge.source.snapshot([]).placement).toEqual({ available: true, admitted: new Set() })
+      expect(reads).toBe(3)
+    })
+
+    test(`a placement-only snapshot is unavailable exactly where the lookup one is: a refused or contradicted placement, a latched or disposed reader, too many Sessions${TAG}`, async () => {
+      const unavailable: RootsSnapshot = { placement: { available: false }, lookups: new Map() }
+      const { bridge, rec, reader } = await setup(DEFAULT_ROWS, () => null)
+      // A row older than its native record voids the snapshot, whichever operation read it.
+      expect(bridge.source.snapshot([native("ses_ok", { updated: 5_000 })])).toEqual(unavailable)
+      const many = Array.from({ length: 51 }, (_, i) => native(`ses_many_${i}`, { created: 1 }))
+      const before = rec.statements.length
+      expect(bridge.source.snapshot(many)).toEqual(unavailable)
+      expect(rec.statements).toHaveLength(before)
+      reader.dispose()
+      const afterDispose = rec.statements.length
+      expect(bridge.source.snapshot(natives())).toEqual(unavailable)
+      expect(rec.statements).toHaveLength(afterDispose) // a disposed reader runs no statement
     })
 
     test(`slug, mismatch and absent are told apart, and a mismatch has no evidence${TAG}`, async () => {
@@ -861,6 +899,75 @@ describe("the snapshot over a scripted reader", () => {
     expectFixed(thrownBy(() => bridgeOver(store(), boom).source.snapshot([record("ses_a")])))
     expectFixed(thrownBy(() => bridgeOver(store(), () => readerStub(boom)).source.snapshot([record("ses_a")])))
     expectFixed(thrownBy(() => bridgeOver(store(), () => readerStub(() => ({ placement: placement("ses_a"), lookup: { available: true, results: new Map([["ses_a", { state: "slug", slug: "s" }]]) } })), boom).source.snapshot([record("ses_a")])))
+  })
+})
+
+describe("which reader operation a snapshot takes (ARS-025 section 12.3), over a scripted reader that counts both", () => {
+  const rows = (...ids: string[]): PlacementRow[] => ids.map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: WORK, timeUpdated: 100 }))
+  const placement = (...ids: string[]) => ({ available: true as const, rows: rows(...ids), evidence: {} })
+  const record = (id: string) => native(id, { created: 1, updated: 100 })
+  const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>([["ses_a", { state: "slug", slug: "s" }]])
+  /** The two operations of one reader, each counted; the lookup half can be made to say anything. */
+  const counting = (lookup: LookupRead["lookup"] = { available: true, results }, given: LookupRead["placement"] = placement("ses_a")) => {
+    const calls = { reads: [] as string[][], lookups: 0 }
+    const reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
+      state: () => "ready",
+      read: ids => { calls.reads.push([...ids]); return given },
+      readLookup: () => { calls.lookups++; return { placement: given, lookup } },
+    }
+    return { calls, reader }
+  }
+  const store = () => openStore().connection
+  const unavailable: RootsSnapshot = { placement: { available: false }, lookups: new Map() }
+
+  test("a lent key takes the lookup and never the placement-only read; no key takes the placement-only read and never the lookup", () => {
+    const lent = counting()
+    const withKey = bridgeOver(store(), () => lent.reader, () => KEY).source.snapshot([record("ses_a")])
+    expect([lent.calls.lookups, lent.calls.reads.length]).toEqual([1, 0])
+    expect(withKey.lookups.get("ses_a")?.lookup).toBe("slug")
+    const none = counting()
+    const without = bridgeOver(store(), () => none.reader, () => null).source.snapshot([record("ses_a")])
+    expect([none.calls.lookups, none.calls.reads]).toEqual([0, [["ses_a"]]])
+    expect(without).toEqual({ placement: { available: true, admitted: new Set(["ses_a"]) }, lookups: new Map([["ses_a", { lookup: "absent", cur: null }]]) })
+  })
+
+  test("no lookup failure can make a placement-only snapshot unavailable, while the same failure with a key does (the lookup is optional only when it is not asked for)", () => {
+    for (const failure of [{ available: false, reason: "native-records-conflict" }, { available: false, reason: "placement-unavailable" }] as const) {
+      const off = counting(failure)
+      expect(bridgeOver(store(), () => off.reader, () => null).source.snapshot([record("ses_a")]).placement).toEqual({ available: true, admitted: new Set(["ses_a"]) })
+      expect(off.calls.lookups).toBe(0)
+      const on = counting(failure)
+      expect(bridgeOver(store(), () => on.reader, () => KEY).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    }
+  })
+
+  test("placement-only is as strict as the lookup path about placement: an unavailable read, a row older than its record and a row for an unasked Session are unavailable", () => {
+    const refused = counting({ available: true, results }, { available: false, reason: "busy", latched: false, evidence: {} })
+    expect(bridgeOver(store(), () => refused.reader, () => null).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    const stale = counting(undefined, { available: true, rows: [{ ...rows("ses_a")[0]!, timeUpdated: 5 }], evidence: {} })
+    expect(bridgeOver(store(), () => stale.reader, () => null).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    const extra = counting(undefined, placement("ses_a", "ses_unasked"))
+    expect(bridgeOver(store(), () => extra.reader, () => null).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    // A Session the placement did not return a row for is simply not admitted: no entry, and the answer is still available.
+    const missing = counting(undefined, placement())
+    expect(bridgeOver(store(), () => missing.reader, () => null).source.snapshot([record("ses_a")])).toEqual({ placement: { available: true, admitted: new Set() }, lookups: new Map() })
+  })
+
+  test("an unbound or disposed reader runs nothing and does not consult the key's lookup; a latched one is unavailable for either operation", () => {
+    let keyReads = 0
+    const key = () => { keyReads++; return null }
+    expect(bridgeOver(store(), () => undefined, key).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    expect(keyReads).toBe(0) // no reader, so no snapshot is begun and nothing needs deciding
+    const latched = counting(undefined, { available: false, reason: "latched", latched: true, evidence: {} } as never)
+    expect(bridgeOver(store(), () => latched.reader, key).source.snapshot([record("ses_a")])).toEqual(unavailable)
+    expect(bridgeOver(store(), () => latched.reader, () => KEY).source.snapshot([record("ses_a")])).toEqual(unavailable)
+  })
+
+  test("a placement-only read that throws, or a reader without one, is the same fixed refusal and names nothing", () => {
+    const boom = (): never => { throw new Error(CANARY) }
+    const reader: Pick<SharedReader, "read" | "readLookup" | "state"> = { state: () => "ready", read: boom, readLookup: boom }
+    expectFixed(thrownBy(() => bridgeOver(store(), () => reader, () => null).source.snapshot([record("ses_a")])))
+    expectFixed(thrownBy(() => bridgeOver(store(), () => ({ state: () => "ready", readLookup: boom }) as never, () => null).source.snapshot([record("ses_a")])))
   })
 })
 
