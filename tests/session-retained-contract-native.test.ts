@@ -189,6 +189,31 @@ test("1 the recorded-time rule is one rule: the rows SQL keeps are exactly the o
   })
 })
 
+test("1a hour 24 is not a recorded time: rows stamped with it are left out like any other unreadable row, and the journal stays available with every readable row", async () => {
+  // SQLite 3.53.2 (Bun 1.4.2) leaves hour 24 unnormalized, so `strftime` alone round-trips these and SQL would keep rows the page then
+  // refuses to read (a gap that makes the whole journal unavailable). 3.54.1 (Bun 1.4.5) normalizes them, so SQL drops them anyway.
+  const hour24 = ["2026-12-10T24:00:00.000Z", "2026-12-10T24:30:15.123Z", "2026-12-31T24:00:00.000Z", "2024-02-29T24:00:00.000Z", "0000-01-01T24:00:00.000Z"]
+  const readable = ["2026-12-10T00:00:00.000Z", "2026-12-10T12:00:00.000Z", "2026-12-10T23:59:59.999Z"] // Nearby permitted: hours 00 and 23.
+  const shown = async (o: RetainedOwner) => {
+    const { facts, unavailable } = await o.walk("ses_a")
+    expect(unavailable).toBeUndefined()
+    return facts.map(fact => fact.recorded_at as string)
+  }
+  await withOwner([{ id: "ses_a" }], async o => {
+    for (const time of readable.slice(0, 2)) rawRow(o, { session: "ses_a", kind: "claim", at: time, data: claimData("readable") })
+    const baseline = await o.answer("ses_a"), baselineStatistics = await o.statistics("ses_a")
+    expect(await shown(o)).toEqual(readable.slice(0, 2))
+    for (const time of hour24) rawRow(o, { session: "ses_a", kind: "claim", at: time, data: claimData("hour 24") })
+    expect(await shown(o)).toEqual(readable.slice(0, 2))
+    expect(await o.answer("ses_a")).toBe(baseline) // Byte for byte the answer without them: no flag, count or position.
+    expect(await o.statistics("ses_a")).toBe(baselineStatistics)
+    // A readable row recorded after them is still shown: they hid nothing.
+    rawRow(o, { session: "ses_a", kind: "claim", at: readable[2]!, data: claimData("readable") })
+    expect(await shown(o)).toEqual(readable)
+    expect(o.inventory.reports).toEqual([])
+  })
+})
+
 test("15 a handle has one text: the same sealed bytes in any other base64url spelling are refused like an altered handle", async () => {
   const codec = createEntryHandles(new AbortController().signal)
   const sealed = codec.seal({ session: "ses_x", seq: 7, record_id: randomUUID(), sha256: "cd".repeat(32) })!
