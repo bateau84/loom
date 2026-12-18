@@ -53,10 +53,24 @@ attribution clear. Use the private Session fingerprint authorized by OC-003.
 - A move alone is not a replacement. For a valid issued reference, preserve
   independently eligible, title-neutral Actions and Plans without fresh
   placement admission until restart (O2); fresh reporter links still require
-  current admission. Preserve the serving instance's original-occurrence
-  witness fallback and eligible witness family links without fresh placement
-  admission (O3), never a title or retained substitute. Neither exception
-  grants access by reused identifier or survives restart as an issued right.
+  current admission. Neither O2 nor O3 grants access by reused identifier
+  or survives restart as an issued right.
+- **Witness fallback (O3).** When normal Session admission is lost, preserve
+  eligible original occurrences witnessed by the serving instance for the
+  valid issued reference, never a title or retained substitute. This adds
+  no access, capture reads or retention and bypasses no other restrictions.
+  - **Tracking off (default).** Show only those occurrences inside the
+    reference's observed lifetime window. Leave verified attribution absent
+    (`null`): a witness proves activity, not membership in that generation.
+    Exclude rows bound elsewhere and, on a known refused replacement,
+    exclude unbound rows even inside the window. Link a family target only
+    if independently admitted afresh in the same answer. A moved target
+    stays unlinked; preserve the eligible activity.
+  - **Tracking on.** Preserve eligible witness family links without fresh
+    placement admission. A missing fingerprint is not tracking off. Within
+    the window, when the reference has no fingerprint, qualify rows bound
+    to that generation and exclude unbound rows even if they carry their
+    own mark (V17b). Never include rows bound to another generation.
 
 ## Verification semantics
 
@@ -70,12 +84,26 @@ verify preserved records, no guessed joins and usable qualified history.
 Exercise all surfaces above in browser and equivalent permitted reads,
 including O2/O3 before restart and fresh historical reads after restart.
 
+With tracking off, compare otherwise eligible local witnesses inside and
+outside the window with another instance's activity. Only the local
+in-window activity appears, without verified attribution. Repeat with a
+known refused replacement to check unbound exclusion. Compare a freshly
+admitted family target with one admitted only in a prior answer and a
+moved target: only the first can link. Check unchanged capture reads,
+access and retention. With tracking on, repeat the missing-fingerprint
+case with bound and unbound rows (V17b) and verify eligible moved links.
+
 ## Depends on
 
 - [Private fingerprint authority (OC-003)](../../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md).
 - [Occurrence and dispatch provenance (OC-001)](../../obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md).
 
 ## Derived from
+
+- Operator choice A, 2026-12-18, thread `7b46c5bd-069d-4224-81e4-40050503f66a`,
+  answer `7a815ba3-01b4-4c6b-82f0-5677b0702467`, qualifies O3 only with
+  tracking off. [ARS-024 §7.2 and V17b](../../../architecture/spec/ars-024-session-reference-registry.md)
+  remain applicable with tracking on.
 
 - Operator's 2026-12-18 adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3`
   replaces absolute separation with best-effort tracking and permits only

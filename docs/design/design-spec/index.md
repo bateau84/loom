@@ -4,7 +4,7 @@ For Session names, late title changes and returning to the right link, see
 [Session titles and lookalikes (DS-004)](ds-004-loom-ltd-journal.md#session-titles-and-lookalikes).
 This design replaces the numbered names in the historical slices below.
 See also [root order and refresh](ds-004-loom-ltd-journal.md#root-order-and-refresh)
-and [moves versus replacements](ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced).
+and [moves, replacements and witness eligibility by tracking mode](ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced).
 See [start-only and paired calls](ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients),
 [fixed coverage wording](ds-004-loom-ltd-journal.md#fixed-coverage-wording)
 and [family navigation and reported recipients](ds-004-loom-ltd-journal.md#family-path-and-reported-recipients).

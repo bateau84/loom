@@ -108,11 +108,26 @@ by identifier. A qualified record is not itself authority for a new tie.
 A move alone is not replacement. Until restart, a valid issued reference
 can still show separately eligible Actions and Plans without a fresh
 placement check or Session title (O2). Fresh reporter links still need
-current admission. The serving instance can still show its original
-witnessed occurrences and eligible witness family links without fresh
-placement (O3), never a title, retained substitute or retained statistics
-on that basis. Neither exception transfers to a replacement or survives
+current admission. Neither O2 nor O3 transfers to a replacement or survives
 restart as an issued right. Recheck each return under the applicable rule.
+
+When normal Session access is lost, a valid issued reference can still show
+eligible original activity witnessed by this running instance (O3). This
+grants no new access, capture reads or retention. Never supply a title,
+retained substitute or retained statistics on that basis. Exclude activity
+bound to another lifetime. Omit unsupported links without explaining why.
+
+- **Tracking off (default):** Show only activity inside the reference’s
+  observed lifetime window. Witnessing activity does not verify which
+  lifetime it belongs to (attribution stays `null`). On a known refused
+  replacement, also exclude unbound activity. Link a family target only
+  when independently admitted afresh in the same answer. A moved target
+  stays unlinked; keep the eligible activity.
+- **Tracking on:** Keep eligible witness family links without fresh
+  placement admission. A missing fingerprint does not turn tracking off.
+  If the reference lacks one, show only eligible in-window activity bound
+  to that lifetime, never unbound activity even if it has its own mark
+  (BR-013, V17b).
 
 ## Project and Session navigation
 
@@ -408,7 +423,8 @@ material and starts fresh. Never append a different account to an old one.
 #### Instance-only family navigation (O3)
 
 Keep “Showing only what this OpenCode instance itself recorded for this
-Session.” Within **Timeline**, after the loaded entries and their paging
+Session.” Apply the [witness eligibility rules for the current tracking
+mode](#when-a-session-moves-or-is-replaced). Within **Timeline**, after the loaded entries and their paging
 control, show **Family links · time unknown** only for supplied witness
 links. Use one compact vertical list in reading order, not a header grid,
 rail, Plan panel or another copy of the retained notes. Say “Family

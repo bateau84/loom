@@ -14,7 +14,8 @@ A reported recipient is not proof of delivery. [Attribution is best effort
 detected replacements stay separate, but a match cannot prove uniqueness.
 An old call without reliable recipient evidence stays unbound. A separate
 family link can still lead to the child. [Private metadata limits (OC-003)](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#private-session-fingerprint-exception)
-apply even after restart.
+apply even after restart. For [witness fallback by tracking mode](../requirements/learning-retrospectives/br-013-separate-session-generations.md#acceptance-criteria),
+tracking off can leave witnessed activity visible but a moved child unlinked.
 
 **Status:** Draft requirements authored against the user-accepted architecture in [PR #233](https://github.com/bateau84/loom/pull/233), for independent requirements assessment. No requirements are claimed implemented. The concept's independent architecture GO does not constitute implementation or requirements acceptance.
 
