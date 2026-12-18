@@ -1163,8 +1163,8 @@ test("the Store constructor creates no private object by default and no producti
   expect(importers("session-mark-owner")).toEqual([])
   // Three readers of the private rows exist, all isolated and read-only: the retained Timeline projection (ARS-025), the family statistics owner
   // (ADR-013 rule 7) and the reference reader (ARS-024 section 7 inputs). None holds a writer, key access, a copy or a schema installer. Nothing but
-  // `EngineeringHistory` (which no route calls) imports the Timeline, nothing at all imports the statistics owner (no route, listener or plugin), and
-  // only the three isolated O2/O3 owner modules import the reference reader. Any other reader or writer fails here; the only writer is the
+  // `EngineeringHistory` (which no route calls) imports the Timeline, only the isolated statistics owner imports the family statistics owner and nothing
+  // imports that (no route, listener or plugin), and only the three isolated O2/O3 owner modules import the reference reader. Any other reader or writer fails here; the only writer is the
   // reported-child module above.
   expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "reported-child-mark.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts"), join("src", "session-reference-marks.ts")])
   for (const reader of ["retained-timeline.ts", "family-statistics.ts"]) {
@@ -1173,7 +1173,8 @@ test("the Store constructor creates no private object by default and no producti
   }
   expect(readFileSync(join(root, "src/session-reference-marks.ts"), "utf8")).toMatch(/import \{ inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE \} from "\.\/session-lifetime-marks\.js"/)
   expect(importers("retained-timeline")).toEqual([join("src", "engineering-history.ts")])
-  expect(importers("family-statistics")).toEqual([])
+  expect(importers("family-statistics")).toEqual([join("src", "session-statistics-owner.ts")])
+  expect(importers("session-statistics-owner")).toEqual([])
   expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
   for (const isolated of ["session-reference-controls", "session-reference-ties", "session-witness-access"]) expect(importers(isolated)).toEqual([])
   // The one shared helper of the reporter-controls and O3 modules (exact repeats of one read) is imported by those two alone.

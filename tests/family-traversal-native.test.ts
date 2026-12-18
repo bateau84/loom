@@ -574,10 +574,10 @@ describe("one unavailable result, whatever the cause, and nothing private in any
 })
 
 describe("disconnected until merged", () => {
-  test("only the owner's family statistics module uses the walk or its settlement, nothing imports that module, and the walk reaches no Store, host, database or tally of its own", async () => {
+  test("only the owner's family statistics module uses the walk or its settlement, only the isolated statistics owner imports that module, and the walk reaches no Store, host, database or tally of its own", async () => {
     const root = new URL("..", import.meta.url).pathname
-    const own = ["src/family-traversal.ts", "src/family-settlement.ts"], owner = "src/family-statistics.ts"
-    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => !own.includes(file) && file !== owner)
+    const own = ["src/family-traversal.ts", "src/family-settlement.ts"], owner = "src/family-statistics.ts", statisticsOwner = "src/session-statistics-owner.ts"
+    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => !own.includes(file) && file !== owner && file !== statisticsOwner)
     expect(files.length).toBeGreaterThan(50)
     for (const file of files) {
       const text = await Bun.file(root + file).text()
@@ -585,6 +585,9 @@ describe("disconnected until merged", () => {
       expect(text, file).not.toMatch(/family-statistics/) // the owner module is not wired to any route, listener, page or plugin
     }
     const importsOf = async (file: string) => [...(await Bun.file(root + file).text()).matchAll(/^import .* from "(.+)"$/gm)].map(match => match[1]).sort()
+    // The isolated statistics owner uses the statistics module alone: never the walk or its settlement, and nothing imports the owner (no route, listener, page or plugin).
+    expect(await importsOf(statisticsOwner)).toContain("./family-statistics.js")
+    expect(await Bun.file(root + statisticsOwner).text()).not.toMatch(/family-traversal|family-settlement/)
     expect(await importsOf("src/family-traversal.ts")).toEqual(["./family-settlement.js", "./native-family-inventory.js", "./session-catalog.js"])
     expect(await importsOf("src/family-settlement.ts")).toEqual(["./consolidated-statistics.js"])
   })
