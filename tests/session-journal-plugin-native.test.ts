@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import { releasedFact } from "../src/engineering-history.js"
 import type { SessionJournal } from "../src/session-journal.js"
-import type { SessionCatalog } from "../src/session-catalog.js"
+import { ENTRY_HANDLE_CHARS, type SessionCatalog } from "../src/session-catalog.js"
 import type { SessionWitness } from "../src/session-witness.js"
 import { coreWithPlacement } from "./helpers/placement.js"
 import { NativeRejection, registeredLoom } from "./helpers/registered-loom.js"
@@ -17,6 +17,13 @@ import { SessionNotFoundError } from "@opencode/protocol/errors"
 
 const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:\n    roles: [research]\ninstructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {incremental: false}\n"
 const pageOf = (data: unknown[], next: string | null = null) => ({ data, cursor: { next } })
+
+// An `entry` is a sealed handle (ADR-007): canonical base64url of ciphertext under a per-owner random key, so any three characters, `seq`
+// included, occur in one by chance. The sealed sequence number is not a field of the answer, so `seq` is checked everywhere except inside
+// a handle that has the handle's own shape; every other forbidden text is still checked on the whole response.
+const isHandle = (value: unknown): value is string => typeof value === "string" && value.length >= 40 && value.length <= ENTRY_HANDLE_CHARS
+  && /^[A-Za-z0-9_-]+$/.test(value) && Buffer.from(value, "base64url").toString("base64url") === value
+const withoutHandles = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "entry" && isHandle(value) ? "<handle>" : value)
 
 async function freePort() {
   const probe = createServer()
@@ -93,12 +100,40 @@ test("the browser sees the Session's retained facts: what the owner's witness pr
     expect(body.facts[6]).toMatchObject({ skill: "alpha" })
     expect(body.facts[7]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
     // Never a tool input, output or error text, skill text, a digest, a native identifier or a path.
-    for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "seq", "\"id\"", "digest", "sha256"])
+    for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "\"id\"", "digest", "sha256"])
       expect(answer.text).not.toContain(secret)
+    expect(withoutHandles(answer.text)).not.toContain("seq")
     // Programmatic and browser readers also agree after more activity.
     await o.call("ses_main", "author", "c4")
     const later = JSON.parse((await o.post("/catalog/session/timeline", { handle: handle.handle })).text)
     expect(later.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
+  } finally { await o.close() }
+})
+
+test("the sequence check passes a real handle that happens to spell it, and still fails a seq field at any depth or any other seq text", async () => {
+  const o = await owner()
+  try {
+    const rows = await o.list("ses_main")
+    await o.call("ses_main", "author", "c1")
+    const text = (await o.post("/catalog/session/timeline", { handle: rows.get("ses_main")!.handle })).text
+    const body = JSON.parse(text), entry: string = body.facts[0].entry
+    expect(isHandle(entry)).toBe(true)
+    expect(withoutHandles(text)).not.toContain("seq") // The real response.
+    // Positive control: a handle of the same length and alphabet that spells `seq`. A plain substring test rejects it; this one does not.
+    const spelled = "seq" + entry.slice(3)
+    expect(isHandle(spelled)).toBe(true)
+    const collision = text.replace(entry, spelled)
+    expect(collision).toContain("seq")
+    expect(withoutHandles(collision)).not.toContain("seq")
+    // Negative controls on the same real body: each real handle stays in place, and one `seq` is added where it must not be.
+    const inject = (change: (copy: any) => void) => { const copy = JSON.parse(text); change(copy); return withoutHandles(JSON.stringify(copy)) }
+    for (const [shape, change] of [
+      ["a field of a fact", (copy: any) => { copy.facts[0].seq = 7 }],
+      ["a field nested in an array in a fact", (copy: any) => { copy.facts[0].extra = { list: [{ seq: 7 }] } }],
+      ["a field of the answer", (copy: any) => { copy.seq = 7 }],
+      ["a fact's text value", (copy: any) => { copy.facts[0].tool = "seq" }],
+      ["an entry that is not shaped like a handle", (copy: any) => { copy.facts[0].entry = "seq" }],
+    ] as const) expect([shape, inject(change).includes("seq")]).toEqual([shape, true])
   } finally { await o.close() }
 })
 
