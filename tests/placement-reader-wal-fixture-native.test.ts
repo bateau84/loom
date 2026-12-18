@@ -13,7 +13,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
 import { HOST_PROFILES } from "../src/host-version.js"
-import { PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable } from "../src/placement-reader.js"
+import { isPlacementSql, PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable } from "../src/placement-reader.js"
 import {
   ASKED, buildDatabaseFile, createFixture, DEFAULT_SESSIONS, descriptorsOf, disposeAllFixtures, evaluateGate, fileState, hashFiles, HOST_VERSIONS, inventoryOf, MIGRATION_IDS,
   MIGRATION_IDS_2_6_1, NEWEST_MIGRATION_ID, ownLocks, PIN, PROJECT, recorder, useHostVersion, WORK, type Column, type Fixture, type FixtureOptions, type Recorder, type SessionSeed,
@@ -535,7 +535,8 @@ suite(`SUPPLEMENTARY (not a K case): consistency of one snapshot, effects on the
     expect(rows.ses_null).toEqual({ id: "ses_null", projectID: null, workspaceType: "null", directory: null, timeUpdated: 7 })
     expect(rows[hostile]!.timeUpdated).toBe(8)
     expect(Object.keys(rows).sort()).toEqual([hostile, "ses_null"].sort())
-    expect(rec.statements.every(sql => (Object.values(PLACEMENT_SQL) as string[]).includes(sql) || sql.startsWith("SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN ("))).toBe(true)
+    expect(rec.statements.every(isPlacementSql)).toBe(true) // exactly the placement-connection list: ADR-011 section 4 plus the row arities, never the :memory: connection's `sqlite_version()`
+    expect(rec.statements).not.toContain(PLACEMENT_SQL.engineVersion)
     fixture.write("UPDATE session_v2 SET time_updated = 9007199254740993 WHERE id = 'ses_big'")
     expectUnavailable(fixture, reader, "row-shape", false, ["ses_big"])
     expect(rowsOf(reader, ["ses_null"]).result.available).toBe(true) // not latched
