@@ -14,11 +14,37 @@ timestamp: 2026-12-18T00:00:00Z
   `de01e8a7` (session `ses_d75ce2e9dffe7C79elXWeHSYi4`).
 - It extends the containment ruling `6deb66de` (decision `156cf669`).
 
-Documentation only: not implemented, not activated. The SQLite behavior it
-relies on was checked on synthetic in-memory databases (Bun 1.4.5, SQLite
-3.54.1). The critic reproduced the entry-path counterexample in memory with
-the real entry owner, registry, bridge and Store at `79d6c05`. No file-backed
-WAL database, host or live data was used.
+**Implementation status** (local, unpublished branch
+`impl/store-owner-read-adr016-e3d57090`; reviewed by nobody yet, not
+activated):
+
+- **Implemented:**
+  - The neutral core `ownedReadTransaction` (`src/session-mark-capture.ts`).
+  - `Store.ownerRead` (`src/store.ts`), bound to the core.
+  - The roots source bridge's `decide` (`src/roots-source-bridge.ts`), bound
+    to the same core. `BEGIN`/`COMMIT` are gone from the bridge, and
+    `marksSince` is scoped to its call.
+- **Not implemented — the owners still to be wired** (they are not yet routed
+  through `Store.ownerRead`, so the owner-level parts of Confirmation cases 2, 9
+  and 10 and the owner-level mutants of case 11 stay open):
+  - The Timeline's final read (`RetainedTimeline.page` / `unread`).
+  - O2: `session-reference-ties.ts` and `session-reference-controls.ts`.
+  - O3: `session-witness-access.ts`, and the move of `remember` after the
+    owned read.
+  - Statistics: `family-statistics.ts`.
+- **Evidence for the implemented parts:** file-backed WAL databases with a
+  second connection and synthetic data only. This includes the critic's entry
+  counterexample with the real entry owner, registry, bridge and Store; it is
+  red against the bridge at `79d6c05` and green now. See the Confirmation
+  section for what each case proves.
+
+The ADR text below states the whole contract, including the parts not yet
+wired. Read it as the accepted target, and the list above as what exists.
+
+The SQLite behavior it relies on was first checked on synthetic in-memory
+databases (Bun 1.4.5, SQLite 3.54.1). The critic reproduced the entry-path
+counterexample in memory with the real entry owner, registry, bridge and Store
+at `79d6c05`.
 
 ## Decision
 

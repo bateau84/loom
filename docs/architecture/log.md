@@ -8,6 +8,10 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Reconciled the status of [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) (concern `d85d90f8`: the ADR said "not implemented" next to a documented primitive). The ADR now separates what exists on the local, unpublished branch `impl/store-owner-read-adr016-e3d57090` from what is still to be wired:
+  - Implemented, not reviewed, not activated: the neutral core `ownedReadTransaction`, `Store.ownerRead`, and the roots source bridge's `decide`, with `marksSince` scoped to its call.
+  - Not implemented: the Timeline final read, O2 ties and controls, O3 (with the `remember` move) and statistics, so the owner-level parts of Confirmation cases 2, 9 and 10 and the owner-level mutants of case 11 stay open.
+  - The decision text and ARS-025 section 1 are unchanged: they describe the accepted target.
 - Revised [ADR-016](/docs/architecture/decisions/adr-016-owner-read-transaction-containment.md) for critic concern `c05bf3ac` and QA `de01e8a7` at `79d6c05`. On the entry path, a transaction lost in a swallowed direct-mark read and reopened by a nested cited-finish read passed the bridge's `inTransaction` check and was committed by its `COMMIT`. The changes:
   - The bridge's `decide` now runs on the same exact-name owned-read core as `Store.ownerRead`, and `BEGIN`/`COMMIT` leave the bridge.
   - `marksSince` works only during its call.
