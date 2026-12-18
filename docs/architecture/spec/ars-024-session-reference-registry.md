@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-024 — Session reference registry: issuance, old and new references, and bounded windows"
-description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T6, the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V21 that a pure model must pass before further prose revision."
+description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T6, the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V27 that a pure model must pass before further prose revision."
 tags: [loom, history, identity, sessions, dashboard, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -52,8 +52,10 @@ cannot carry it safely either.
 - Memory grows by one record per distinct lifetime named, until restart.
 - A lifetime whose first issuance had an optional miss stays unverified
   for the life of the instance (L2).
-- Mentions of a Session that the answer did not read natively need an owner
-  ruling (section 9, Q1).
+- A cross-Session control (a question link or a Plan task reporter) needs
+  the target's current independent admission **and** the linked record's
+  own matching mark (section 9). Without tracking, such controls are
+  withheld; the content stays.
 
 ## 1. Can the contract be stateless? No.
 
@@ -109,7 +111,7 @@ cannot carry it safely either.
 ```text
 Registry   = { gens: Map<SessionID, Gen[]>, byHandle: Map<Handle64, { id, g }>, nextObs: uint }
 Gen        = { g: uint, handle: Handle64,
-               created: SafeInt | null,          // native time.created; null only for Q1 mentions
+               created: SafeInt,                 // native time.created
                fp: Bytes32 | null, keyId: KeyId | null,
                issuedHw: SafeInt,                // set at creation
                obs: uint,                        // startObs of the creating answer
@@ -121,10 +123,10 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
 **Invariants.** Tests check these after every transition.
 - **I1.** `g` equals the index of the generation in `gens[id]`. Only the
   last generation of an ID has `closeHw = null`.
-- **I2.** `created`, `fp`, `keyId`, `issuedHw` and `openHw` are written
-  once, when the generation is created. The only exception is T5: a
-  generation created with `created = null` has `created`, `fp` and `keyId`
-  written once more. `closeHw` is written once.
+- **I2.** `created`, `fp`, `keyId`, `issuedHw`, `obs` and `openHw` are
+  written once, when the generation is created. `closeHw` is written once.
+  No generation exists without a native creation time: there is no bare-ID
+  or provisional generation (BR owner, Q1).
 - **I3.** Handles are unique and are never reused or deleted before
   restart. A restart (the owner's abort signal) clears everything.
 - **I3a.** `nextObs` only increases. Each answer takes `startObs :=
@@ -166,7 +168,6 @@ observed (stricter).
 
 | Condition, in order | Result |
 | --- | --- |
-| `G.created = null` | `unanchored` (T5) |
 | `created ≠ G.created` | `changed` |
 | `G.fp`, `cur` both non-null, `G.keyId = keyId`, `cur ≠ G.fp` | `changed` |
 | `G.fp`, `cur` both non-null, `G.keyId = keyId`, `cur = G.fp` (constant-time) | `same` |
@@ -188,8 +189,8 @@ native read. It is the only writer of the registry.
 | T2 | last G | `same` | none | `G.handle` |
 | T3 | last G | `unverified` | none. `fp` is **never filled in later** (I2) | `G.handle` |
 | T4 | last G, `startObs > G.obs` | `changed` | `G.closeHw := hPre`; append G′ = {g+1, created, fp: cur, keyId, issuedHw: hPre, obs: startObs, openHw: hPost} | new |
-| T6 | last G, `startObs < G.obs` | `changed` | none: this answer's native read began before the observation that created G, so it is stale | none: the **whole answer is unavailable**, as for ADR-011's "older than native" rule. A retry takes a new `startObs` |
-| T5 | last G, `created = null` | `unanchored` | `G.created, G.fp, G.keyId := created, cur, keyId`, once; `issuedHw` is unchanged | `G.handle` |
+| T6 | last G, `startObs < G.obs` | `changed` | none: this answer's native read began before the observation that created G, so it is stale | none. For the answer's own Session or a list row, the **whole answer is unavailable**, as for ADR-011's "older than native" rule, and a retry takes a new `startObs`. For a cross-Session control target (section 9), only that control is withheld |
+| T5 | — | — | **Withdrawn** (BR owner, Q1: no bare-ID provisional control). The number is kept so the other numbers stay stable | — |
 
 Capture (ADR-014 rule 3.1) calls `issue` for the author, using the same
 admitted row and fingerprint. The witness binding of that write is
@@ -207,7 +208,6 @@ calls `issue` (section 5). Let `H → (id, g)` be the request's handle.
 | Current, and `issue` gives T4 now | As superseded (the handle was superseded in this request) | — | — | — |
 | Current, T2 (`same`) | Serve the current lifetime | Existing journal rule (O3 or unavailable) | W(G) | As above |
 | Current, T3 (`unverified`) | Serve the current lifetime. Native admission is independent proof of access. Attribution only under fresh classification (section 7.3) | Same | W(G) with continuity unverified (7.2) | As above |
-| Current, T5 (anchored now) | Serve the current lifetime | — | W(G) | As above |
 | Any, and `issue` gives T6 | Unavailable body; the page retries | — | — | — |
 
 - **Handle-only routes** follow this table, with nothing extra from the
@@ -282,14 +282,19 @@ different, and unbound is unmarked.
 - A null `fp` makes every mark contrary, so the window can only shrink and
   nothing is attributed.
 - Repeated issuance (T2, T3) changes no field.
-- T5 sets `fp` once, on a generation that until then claimed no lifetime.
+- O2 and O3 never issue a cross-Session control, and never take
+  authority from another Session's control or admission (section 9).
 
 ### 7.3 Fresh classification (no reference)
 
 This is ADR-014 section 4's table against the current fingerprint c, plus
-one **live downgrade**: when the ID's current generation has g ≥ 1, an item
-matched only by fingerprint with position ≤ `openHw` is **unestablished**.
-That covers the A→B→A case (V7).
+one **live downgrade**. It applies when the ID's current generation has
+g ≥ 1 and some earlier generation of the ID has a fingerprint equal to c,
+or null, or under another key, so that marks cannot tell the two
+generations apart. An item matched only by fingerprint, with position ≤
+`openHw`, is then **unestablished**. That covers the A→B→A case (V7).
+When every earlier generation has a known, comparable and different
+fingerprint, marks already separate them and there is no downgrade (V25).
 
 A recurrence in history [A, B, A] with current A gives unestablished, as
 today. A delayed finish matched exactly to its start takes the start's
@@ -391,34 +396,61 @@ LookupResult  = Map<id, { slug }>   // present entries only; absence carries no 
   requires that `gc` is still c's last generation. Otherwise
   `recipientLifetime` is **unestablished** and there is no link.
 
-**Q1, for the BR owner. It blocks only F5 for these positions.** Journal
-links (`src/session-journal.ts:209`) and Plan reporters
-(`src/session-actions.ts:164`) name Sessions that the answer did not read
-natively. Today they take a handle by native ID, which is bare-ID
-continuity (X2 forbids it). `79c8f60` left this gap too. The two options
-that stay within the current grants:
-- **(a) Supported only.** The mention takes the ID's current generation
-  handle only when:
-  - the generation is anchored;
-  - the mentioned record's direct author mark is comparable and equal to
-    its fingerprint;
-  - the record's position lies inside its window.
+**Cross-Session controls** (BR owner ruling on Q1,
+`ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`). The assumption of
+`e6a6cf9` was wrong: these positions **are** admitted in the same answer.
+- **Question links.** The entry route admits the question's Session with
+  its own native read (`src/session-journal.ts:294–304`). The question is
+  released only for an admitted, eligible Session
+  (`src/retained-journal.ts:567–577`), and `wireLink` names it
+  (`src/session-journal.ts:205–210`, `:318–321`).
+- **Plan task reporters.** The Plan route admits each roster Session
+  (`src/session-actions.ts:145–150`) through `createSessionAdmission`
+  (`src/session-catalog.ts:143–158`), and `taskTargets` links only admitted,
+  eligible reporters (`src/retained-journal.ts:619–635`).
 
-  Otherwise there is no Session control, and the existing no-handle path
-  applies (the link is omitted, `src/session-journal.ts:210`).
-- **(b) Unanchored generation (T5).** The mention creates or uses a
-  generation with `created = null`, with an empty-baseline window. The
-  first fresh admission anchors it. This keeps the controls, but from the
-  mention until anchoring the handle names an ID and not a lifetime.
+**Rules.**
+1. **Same-Session exact record links are unchanged:** `session: null` with
+   the sealed entry (`src/session-journal.ts:208`). No registry
+   involvement.
+2. **A cross-Session control** for target t and linked record r is
+   released only when all of these hold in **this** answer:
+   - t is independently admitted by this answer's own native read, and
+     `issue` for t gives T1, T2, T3 or T4. No previously issued handle is
+     required: T1 creates the generation. T6 withholds the control;
+   - `cur(t)` is known, and r's **own direct author mark** (the question
+     record's author, or the task report's actor) is comparable and equal
+     to `cur(t)`;
+   - t's direct history is established, and section 7.3 classifies r as
+     **matched**: no conflict, no recurrence, and no live downgrade.
 
-The recommendation is **(a)**, because it never makes a bare-ID claim. The
-owner must accept that fewer links carry a Session control. T5 stays in the
-table so that (b) can be tested if it is chosen.
+   The control is then t's returned generation handle.
+3. **Otherwise the control is withheld** through the existing no-handle
+   path. Only the cross-Session link object is omitted
+   (`src/session-journal.ts:209–210`); the Plan position "stays exactly as
+   read" (`src/session-actions.ts:162–166`). The answer's own content and
+   history stay readable. Unmarked and legacy records, K off and an
+   optional miss all withhold the control. That is a consequence of the
+   ruling, not a new failure.
+4. **No bare-ID provisional control.** T5 is withdrawn, and a generation
+   always has a native creation time (I2).
+5. **No borrowed authority.**
+   - O2 and O3 (no fresh admission) never issue a cross-Session control.
+   - A control's admission or handle never widens the viewing Session's
+     window or classification.
+   - A reporter's handle, once used, follows its own generation's rules
+     only (sections 6 and 7).
+
+**Model input facts per control** (for V22–V27):
+- t's admission in this answer: admitted or not, `created`, `cur`, `keyId`,
+  `hPre`, `hPost`, `startObs`;
+- r's `seq` and r's direct author mark (`fp`, `keyId`) or none;
+- t's history M(t) and the registry state for t.
 
 ## 10. Executable test vectors
 
 A pure model, with no I/O (`issue`, `resolve`, `window`, `classify`,
-`releaseCheck`), must pass V1–V21 before any further prose revision of
+`releaseCheck`), must pass V1–V27 before any further prose revision of
 ADR-014 sections 4–6. Notation:
 - `X@s` is a direct author mark with fingerprint X at `seq` s for ID i;
 - `iss(created, cur, hPre[, hPost])` is a call to `issue` for i;
@@ -447,6 +479,12 @@ ADR-014 sections 4–6. Notation:
 | V19 caller X superseded before release | N_X gives `gX` = 0. Another answer runs `iss` for X → T4. Then the release | Established loss: journal rule, chain ends |
 | V20 recipient superseded before release | `gc` = 0 bound, then c gets T4 before the release | `recipientLifetime` unestablished, no link |
 | V21 out-of-order answers | G0 (created 100). Answer P takes startObs 7 and reads 100; answer Q takes startObs 8 and reads 200. Q completes first (T4 → G1, obs 8), then P, with `hPre` equal for both | P gives T6: P unavailable and no G2. A new answer that reads 100 again (startObs 9) gives T4 → G2 (the real A→B→A) |
+| V22 question link, first sight | t never issued before. t admitted with created 300, `cur` = Q. r has direct mark Q @12. History [Q@12] | T1 creates G0 for t. Control released with G0's handle |
+| V23 question link without support | As V22, but r unmarked, or K off, or `cur` = null | Control withheld: link object omitted. The answer's own entry released unchanged |
+| V24 question link with a conflict | t history [Q@3, P@8], `cur` = Q, r = Q@3 | Conflict, so withheld. And r = P@8 with `cur` = Q gives different: withheld |
+| V25 reporter after a real replacement | t has current G0 with fp P. The answer admits t with created 400, `cur` = R, `hPre` 20, `hPost` 22 (T4: G0 `closeHw` 20; G1 `openHw` 22). Report r = R@18 | No live downgrade (G0's fp is known and different), so r is matched and the control is G1's handle. Variant: G0 fp = R or null → r is unestablished → withheld |
+| V26 same-Session link | r belongs to the viewed Session | `session: null` with the sealed entry, as today |
+| V27 no borrowed authority | The viewer's handle on O2, with a Plan whose reporter was controlled in an earlier fresh answer | O2 releases no reporter control. The viewer's W(G) is unchanged by the reporter. The reporter's own handle on O2 uses only its own W(G) |
 
 **F2 conformance** (fixture, both profiles):
 - the eight rules of section 8;
@@ -528,13 +566,15 @@ ADR-014 sections 4–6. Notation:
 - **ARS-022 P1:** one handle per lifetime between detected live changes
   (T2, T3, V3).
 - **BR owner X1–X3 and the O2 ruling:** section 1.
+- BR owner ruling on Q1 (`ses_d77b995adffeGs6zx0rkGMS02e`): section 9,
+  V22–V27.
 - Critic QA `d8db8b65`: concerns `1b356114` (V1–V6) and `eb77a495` (V9,
   V19; the length finding is moot because there is no sealed wire).
 
 ## Confirmation
 
 **Ready for downstream work** when this spec is accepted by critic review
-and the pure model passes V1–V21. F2 may build section 8 now, in its
+and the pure model passes V1–V27. F2 may build section 8 now, in its
 isolated fixture.
 
 **Implemented conformance** additionally needs:

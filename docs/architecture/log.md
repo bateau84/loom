@@ -8,6 +8,16 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Reconciled [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 with the BR owner's ruling on Q1 (`ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`):
+  - Cross-Session question links and Plan task reporters are already admitted in the same answer, so the earlier premise was wrong.
+  - A cross-Session control now needs the target's current independent admission, the linked record's own direct author mark equal to the current fingerprint, and no known conflict. No previously issued handle is required.
+  - Otherwise the existing no-handle path withholds only the link object.
+  - Same-Session record links are unchanged. T5 and generations without a creation time are withdrawn. O2 and O3 never borrow a control's authority.
+  - The live downgrade now applies only when marks cannot separate the generations.
+  - Added model input facts and vectors V22–V27. The model gate is now V1–V27.
+
+  Documentation only.
+
 - Added [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (proposed) for critic QA `d8db8b65` (concerns `1b356114`, `eb77a495`). Changes:
   - It shows that a stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need.
   - It replaces client-carried evidence with an in-memory, uncapped registry of Session generations, with set-once baselines and today's 64-hex handles.
