@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import { injectPlacementFault } from "../src/placement-qualification.js"
 import { HOST_PROFILES, hostCapability, hostProfile } from "../src/host-version.js"
 import {
-  bindPlacementReader, bindPlacementReaderOnHost, databaseFileName, isPlacementSql, PLACEMENT_SQL, placementRowsSql,
+  bindPlacementReader, bindPlacementReaderOnHost, databaseFileName, isMemorySql, isPlacementSql, PLACEMENT_SQL, placementRowsSql,
   type FileFacts, type FileIdentity, type HostLabels, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable, type SnapshotBinding,
 } from "../src/placement-reader.js"
 
@@ -308,6 +308,15 @@ describe("one snapshot (ADR section 4)", () => {
     expect(f.log.filter(entry => entry === "open:memory")).toHaveLength(1)
     expect(f.log.filter(entry => entry.startsWith("prepare:memory:"))).toHaveLength(1)
     expect(f.hostSql()).not.toContain(PLACEMENT_SQL.engineVersion)
+    // ADR-011 section 8, both directions on what the engine was actually asked: the :memory: connection ran `sqlite_version()` and nothing else, the placement connection ran
+    // placement statements and never `sqlite_version()`.
+    const memorySql = f.log.filter(entry => entry.startsWith("prepare:memory:")).map(entry => entry.slice("prepare:memory:".length))
+    expect(memorySql).toEqual([PLACEMENT_SQL.engineVersion])
+    expect(memorySql.every(isMemorySql)).toBe(true)
+    expect(memorySql.some(isPlacementSql)).toBe(false)
+    expect(f.hostSql().length).toBeGreaterThan(0)
+    expect(f.hostSql().every(isPlacementSql)).toBe(true)
+    expect(f.hostSql().some(isMemorySql)).toBe(false)
     expect(reader.read(IDS)).toMatchObject({ available: true, evidence: { sqliteVersion: "3.53.4" } })
   })
 
@@ -1132,8 +1141,14 @@ describe("static constraints on the module", () => {
       sessionColumns: "SELECT name, type, pk FROM pragma_table_info('session_v2')", journalMode: "PRAGMA journal_mode", commit: "COMMIT", rollback: "ROLLBACK",
     })
     expect(placementRowsSql(2)).toBe("SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (?, ?)")
-    for (const sql of Object.values(PLACEMENT_SQL)) expect(isPlacementSql(sql)).toBe(true)
+    // The placement (file) connection: every section 4 statement and ROLLBACK, the 50 row arities, and NOT the engine-version query (ADR-011 section 8: that is the :memory: connection's only statement).
+    for (const [name, sql] of Object.entries(PLACEMENT_SQL)) expect(isPlacementSql(sql), name).toBe(name !== "engineVersion")
     for (let count = 1; count <= 50; count++) expect(isPlacementSql(placementRowsSql(count))).toBe(true)
+    // The :memory: connection: that one statement, and none of the file connection's (the other direction).
+    expect(isMemorySql(PLACEMENT_SQL.engineVersion)).toBe(true)
+    for (const [name, sql] of Object.entries(PLACEMENT_SQL)) if (name !== "engineVersion") expect(isMemorySql(sql), name).toBe(false)
+    for (let count = 1; count <= 50; count++) expect(isMemorySql(placementRowsSql(count))).toBe(false)
+    for (const sql of ["", "select sqlite_version()", "SELECT sqlite_version() ", "SELECT sqlite_version();", "SELECT sqlite_version(), 1", "SELECT 1", "SELECT * FROM session_v2", "PRAGMA journal_mode", "BEGIN", "ROLLBACK"]) expect(isMemorySql(sql), sql).toBe(false)
     for (const sql of [
       placementRowsSql(0), placementRowsSql(51), "SELECT * FROM session_v2", "SELECT id FROM migration", "PRAGMA journal_size_limit = 0", "PRAGMA journal_size_limit=-1",
       "PRAGMA journal_mode = DELETE", "PRAGMA journal_mode = wal", "PRAGMA query_only = 0", "PRAGMA wal_checkpoint(TRUNCATE)", "PRAGMA wal_autocheckpoint = 0",
@@ -1147,7 +1162,9 @@ describe("static constraints on the module", () => {
     expect(code).toContain("if (!allowed(sql)) throw")
     expect(code.indexOf("if (!allowed(sql)) throw")).toBeLessThan(code.indexOf("db.prepare(sql)"))
     expect(code).toContain("const placementOnly: Allowed = isPlacementSql")
-    expect([...code.matchAll(/withConnection\(([^,]+), (\w+),/g)].map(match => match[2])).toEqual(["placementOnly", "allowed"]) // the engine-version probe, and the one snapshot
+    expect([...code.matchAll(/withConnection\(([^,]+), (\w+),/g)].map(match => match[2])).toEqual(["memoryOnly", "allowed"]) // the engine-version probe on :memory: only, and the one snapshot on the file
+    expect(code).toContain("const memoryOnly: Allowed = isMemorySql")
+    expect(code).toMatch(/withConnection\(host\.sqlite\.openMemory, memoryOnly,/)
     expect([...code.matchAll(/snapshot(?:<RecipientBatch>)?\(([^,]+), ([^,]+),/g)].map(match => `${match[1]} / ${match[2]}`)).toEqual(["ids / placementOnly", "[] / placementOnly", "lookup.ids / withLookup(request.kind)", "undefined / forRecipients"])
     for (const forbidden of [/\.query\(/, /\.run\(/, /\.serialize\(/, /Database\.deserialize/, /openSync|readFile\(|\.promises|writeFile|appendFile|unlink|rename|truncate|mkdir|chmod|copyFile|createWriteStream|\bfs\.open/, /immutable|nolock|ATTACH|wal_checkpoint|wal_autocheckpoint/, /environ/]) expect(code).not.toMatch(forbidden)
     expect(code.match(/new Database\(/g)).toHaveLength(2)

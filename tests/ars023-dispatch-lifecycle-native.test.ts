@@ -53,7 +53,7 @@ describe("ARS-023 lifecycle composition: sources, allowlist and static surface (
       expect(allowed(sql)).toBe(true)
       expect(isPlacementSql(sql)).toBe(false) // R1-R4 are not placement statements: the recipients list is what lets them in
     }
-    for (const sql of Object.values(PLACEMENT_SQL)) expect(allowed(sql)).toBe(true)
+    for (const [name, sql] of Object.entries(PLACEMENT_SQL)) expect(allowed(sql), name).toBe(name !== "engineVersion") // the engine-version query is the :memory: connection's, never a recipients statement
     // N_B reads no row of the selected Session: step 6 is not in this operation, so neither is its statement (any arity).
     for (let count = 1; count <= 51; count++) expect(allowed(placementRowsSql(count))).toBe(false)
     for (const sql of [
@@ -435,6 +435,8 @@ for (const version of HOST_VERSIONS) {
         expectMandatory(result, reason, latched)
         // The lookup really ran first, so a result WAS provisionally available and was discarded (the answer above has no batch); except where the fault is a lookup statement's own finalize.
         if (!name.includes("R3")) expect(lookupPrepared(context)).toEqual(LOOKUP_STATEMENTS)
+        // A finalize failure on a lookup statement is an ABORT: nothing after it is prepared except the rollback of the open transaction.
+        if (/\bR[34]\b/.test(name)) { expect(context.rec.statements).not.toContain(PLACEMENT_SQL.journalMode); expect(context.rec.statements).not.toContain(PLACEMENT_SQL.commit); expect(context.rec.statements.at(-1)).toBe(PLACEMENT_SQL.rollback) }
         // A post-close finding is found AFTER R4 ran and its result existed: the host's post-close samples were reached, and still nothing was released.
         if (["post-close-locks", "close-residue", "post-close-identity"].includes(reason)) expect(context.postCloseSamples()).toBeGreaterThanOrEqual(1)
         if (reason === "close-residue" && name.startsWith("both closes")) {
@@ -531,27 +533,45 @@ for (const version of HOST_VERSIONS) {
       expect(context.rec.statements).toEqual(HEALTHY_STATEMENTS) // the refused reads prepared nothing
     })
 
-    test(`an optional statement whose finalize throws is a latch at THAT instant, even when the next statement cannot be prepared at all: lifecycle-failure, latched, and the next read refuses without opening a connection${TAG}`, async () => {
-      // The compound the helper this suite used to need could not show: R4's finalize throws, and the very next statement (PRAGMA journal_mode) is refused at prepare,
-      // so no later finalize of the reader's own exists to report it. The reader's tracked finalize marked the connection when R4's threw.
+    // A finalize that throws on a lookup statement ABORTS the snapshot at that instant: the tracked finalize marks the connection faulted, the component reports lifecycle-failure, and the
+    // reader stops: `PRAGMA journal_mode` and COMMIT are never prepared, ROLLBACK is attempted on the open transaction, the connection is closed, and the latch persists. The faults the two
+    // cases arm on those later steps are therefore NEVER reached; each case counts them and asserts zero, so a pass cannot be mistaken for "two faults fired and combined".
+    const abortedAt = (context: Context, last: string) => {
+      const statements = context.rec.statements
+      expect(statements, "the statements up to the failed one, then only the rollback").toEqual([...HEALTHY_STATEMENTS.slice(0, HEALTHY_STATEMENTS.indexOf(last) + 1), PLACEMENT_SQL.rollback])
+      expect(statements).not.toContain(PLACEMENT_SQL.journalMode)
+      expect(statements).not.toContain(PLACEMENT_SQL.commit)
+      expect(context.rec.closes).toBe(1)
+    }
+
+    test(`a finalize that throws on R4 aborts the snapshot: journal_mode and COMMIT are skipped, ROLLBACK is attempted, the connection is closed, the result is lifecycle-failure and the latch persists; the faults armed on the skipped steps never fire${TAG}`, async () => {
       const context = await setup(version)
+      const before = walCounts(context.fixture)
+      const reached = { journalPrepare: 0, commitValues: 0, rollbackValues: 0 }
       context.faults.failFinalize = sql => (sql === DISPATCH_SQL.lookup ? "after" : undefined)
-      context.faults.failPrepare = sql => (sql === PLACEMENT_SQL.journalMode ? Object.assign(new Error(`${CANARY} database is locked`), { code: "SQLITE_BUSY" }) : undefined)
-      expectMandatory(context.go(), "lifecycle-failure", true) // not "busy" (which does not latch): the finalize failure is the more serious finding
-      expect(context.rec.statements).not.toContain(PLACEMENT_SQL.journalMode) // it really was refused at prepare
+      context.faults.failPrepare = sql => (sql === PLACEMENT_SQL.journalMode ? (reached.journalPrepare++, Object.assign(new Error(`${CANARY} database is locked`), { code: "SQLITE_BUSY" })) : undefined)
+      context.faults.failValues = sql => (sql === PLACEMENT_SQL.commit ? (reached.commitValues++, Object.assign(new Error(CANARY), { code: "SQLITE_BUSY" })) : sql === PLACEMENT_SQL.rollback ? (reached.rollbackValues++, undefined) : undefined)
+      expectMandatory(context.go(), "lifecycle-failure", true) // not "busy": nothing busy was ever asked
+      abortedAt(context, DISPATCH_SQL.lookup)
       expect(lookupPrepared(context)).toEqual(LOOKUP_STATEMENTS)
-      context.faults.failFinalize = undefined
-      context.faults.failPrepare = undefined // the host is healthy again, the reader still must not read
+      expect(reached).toEqual({ journalPrepare: 0, commitValues: 0, rollbackValues: 1 }) // the armed faults are unreachable; the rollback ran once
+      expect(walCounts(context.fixture)).toEqual(before)
+      context.faults.failFinalize = context.faults.failPrepare = context.faults.failValues = undefined // the host is healthy again; the reader must still not read
       expectLatchedForGood(context)
     })
 
-    test(`the same compound for R3 (finalize throws without finalizing) and a busy COMMIT: latched at the finalize, and nothing is left open by the reader's own cleanup${TAG}`, async () => {
+    test(`the same abort for R3 (its finalize throws WITHOUT finalizing): nothing after R3 is prepared, ROLLBACK is attempted and its own failure changes nothing, the forced close releases the leaked statement, and the latch persists${TAG}`, async () => {
       const context = await setup(version)
       const before = walCounts(context.fixture)
+      const reached = { commitValues: 0, rollbackValues: 0 }
       context.faults.failFinalize = sql => (sql === DISPATCH_SQL.sessionColumns ? "leak" : undefined)
-      context.faults.failValues = sql => (sql === PLACEMENT_SQL.commit ? Object.assign(new Error(CANARY), { code: "SQLITE_BUSY" }) : undefined)
+      context.faults.failValues = sql => (sql === PLACEMENT_SQL.commit ? (reached.commitValues++, new Error(CANARY)) : sql === PLACEMENT_SQL.rollback ? (reached.rollbackValues++, new Error(CANARY)) : undefined)
       expectMandatory(context.go(), "lifecycle-failure", true)
+      abortedAt(context, DISPATCH_SQL.sessionColumns)
+      expect(lookupPrepared(context)).toEqual([DISPATCH_SQL.partColumns, DISPATCH_SQL.partIndex, DISPATCH_SQL.sessionColumns]) // R4 was never prepared
+      expect(reached).toEqual({ commitValues: 0, rollbackValues: 1 }) // COMMIT never reached; the rollback was attempted and failed, which neither hides nor changes the outcome
       expect(walCounts(context.fixture)).toEqual(before) // the forced close released the leaked statement and the connection
+      context.faults.failFinalize = context.faults.failValues = undefined
       expectLatchedForGood(context)
     })
 

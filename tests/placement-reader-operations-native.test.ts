@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { DISPATCH_SQL } from "../src/dispatch-recipient-lookup.js"
 import { CHILD_SQL, LOOKUP_SQL } from "../src/placement-lookup.js"
-import { isPlacementSql, isSnapshotBinding, PLACEMENT_SQL, placementRowsSql, SNAPSHOT_ALLOWLISTS } from "../src/placement-reader.js"
+import { isMemorySql, isPlacementSql, isSnapshotBinding, PLACEMENT_SQL, placementRowsSql, SNAPSHOT_ALLOWLISTS } from "../src/placement-reader.js"
 
 const root = new URL("..", import.meta.url).pathname
 const source = (path: string) => readFileSync(root + path, "utf8")
@@ -38,14 +38,36 @@ describe("what may be bound: a string, null or a safe integer, and nothing else"
 })
 
 describe("the closed statement list of each operation", () => {
-  const placement = [...Object.values(PLACEMENT_SQL), ...Array.from({ length: 50 }, (_, index) => placementRowsSql(index + 1))]
+  const ENGINE = PLACEMENT_SQL.engineVersion
+  /** The file connection's section 4 statements and the 50 row arities: NOT the engine-version query, which belongs to the :memory: connection alone (ADR-011 2b1d7dc section 8). */
+  const placement = [...Object.values(PLACEMENT_SQL).filter(sql => sql !== ENGINE), ...Array.from({ length: 50 }, (_, index) => placementRowsSql(index + 1))]
   const dispatch = Object.values(DISPATCH_SQL)
   const neither = ["", "SELECT 1", "SELECT slug FROM session_v2", `${LOOKUP_SQL};`, `${CHILD_SQL} `, LOOKUP_SQL.toLowerCase(), "INSERT INTO session_v2 (id) VALUES ('x')", "PRAGMA wal_checkpoint", "ATTACH DATABASE 'x' AS y", placementRowsSql(51)]
+
+  test("memory: `SELECT sqlite_version()` and nothing else; every file statement, F2 statement and dispatch statement is refused on it (ADR-011 section 8, one direction)", () => {
+    const allowed = SNAPSHOT_ALLOWLISTS.memory
+    expect(allowed(ENGINE)).toBe(true)
+    for (const sql of [...placement, LOOKUP_SQL, CHILD_SQL, ...dispatch, ...neither]) expect(allowed(sql), sql).toBe(false)
+    expect(allowed).toBe(isMemorySql)
+  })
+
+  test("the engine-version query is on NO file-connection list (the other direction): not placement, not lookup of either kind, not recipients", () => {
+    expect(SNAPSHOT_ALLOWLISTS.placement(ENGINE)).toBe(false)
+    expect(SNAPSHOT_ALLOWLISTS.lookup("ordinary")(ENGINE)).toBe(false)
+    expect(SNAPSHOT_ALLOWLISTS.lookup("reported-child")(ENGINE)).toBe(false)
+    expect(SNAPSHOT_ALLOWLISTS.recipients(ENGINE)).toBe(false)
+    expect(isPlacementSql(ENGINE)).toBe(false)
+    // and no statement is on a file list and the memory list at once
+    for (const sql of [ENGINE, ...placement, LOOKUP_SQL, CHILD_SQL, ...dispatch]) {
+      const file = [SNAPSHOT_ALLOWLISTS.placement(sql), SNAPSHOT_ALLOWLISTS.lookup("ordinary")(sql), SNAPSHOT_ALLOWLISTS.lookup("reported-child")(sql), SNAPSHOT_ALLOWLISTS.recipients(sql)].some(Boolean)
+      expect(file && SNAPSHOT_ALLOWLISTS.memory(sql), sql).toBe(false)
+    }
+  })
 
   test("placement: ADR-011's statements and the 50 placement-rows arities, and no F2 or dispatch statement", () => {
     const allowed = SNAPSHOT_ALLOWLISTS.placement
     for (const sql of placement) expect(allowed(sql), sql).toBe(true)
-    for (const sql of [LOOKUP_SQL, CHILD_SQL, ...dispatch, ...neither]) expect(allowed(sql), sql).toBe(false)
+    for (const sql of [ENGINE, LOOKUP_SQL, CHILD_SQL, ...dispatch, ...neither]) expect(allowed(sql), sql).toBe(false)
     expect(allowed).toBe(isPlacementSql) // the plain read is exactly the statement list ADR-011 pinned
   })
 
@@ -54,14 +76,14 @@ describe("the closed statement list of each operation", () => {
     for (const sql of placement) { expect(ordinary(sql), sql).toBe(true); expect(child(sql), sql).toBe(true) }
     expect([ordinary(LOOKUP_SQL), ordinary(CHILD_SQL)]).toEqual([true, false])
     expect([child(LOOKUP_SQL), child(CHILD_SQL)]).toEqual([false, true])
-    for (const sql of [...dispatch, ...neither]) { expect(ordinary(sql), sql).toBe(false); expect(child(sql), sql).toBe(false) }
+    for (const sql of [ENGINE, ...dispatch, ...neither]) { expect(ordinary(sql), sql).toBe(false); expect(child(sql), sql).toBe(false) }
   })
 
   test("recipients: ADR-011's statements WITHOUT the placement-rows statement, plus R1-R4 and nothing else", () => {
     const allowed = SNAPSHOT_ALLOWLISTS.recipients
     for (const sql of placement) expect(allowed(sql), sql).toBe(sql.startsWith("SELECT id, project_id") ? false : true)
     for (const sql of dispatch) expect(allowed(sql), sql).toBe(true)
-    for (const sql of [LOOKUP_SQL, CHILD_SQL, ...neither]) expect(allowed(sql), sql).toBe(false)
+    for (const sql of [ENGINE, LOOKUP_SQL, CHILD_SQL, ...neither]) expect(allowed(sql), sql).toBe(false)
   })
 })
 

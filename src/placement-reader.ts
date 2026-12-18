@@ -85,8 +85,15 @@ export const PLACEMENT_SQL = Object.freeze({
 export const placementRowsSql = (count: number) =>
   `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})`
 const ROWS_SQL: ReadonlySet<string> = new Set(Array.from({ length: MAX_IDS }, (_, index) => placementRowsSql(index + 1)))
-const ALLOWED_SQL: ReadonlySet<string> = new Set([...Object.values(PLACEMENT_SQL), ...ROWS_SQL])
-export const isPlacementSql = (sql: string) => ALLOWED_SQL.has(sql)
+/**
+ * ADR-011 section 8, "SQL allowlist, complete": on the placement (file) connection exactly the section 4 statements and ROLLBACK, and NOT the engine-version query; on the
+ * separate `:memory:` connection `SELECT sqlite_version()` only. The two lists are disjoint, so neither connection can run the other's statements.
+ */
+const FILE_SQL: ReadonlySet<string> = new Set([...Object.values(PLACEMENT_SQL).filter(sql => sql !== PLACEMENT_SQL.engineVersion), ...ROWS_SQL])
+/** The placement-connection list of ADR-011 section 4 (the `sqlite_version()` query is the memory connection's, not this one's). */
+export const isPlacementSql = (sql: string) => FILE_SQL.has(sql)
+/** The `:memory:` connection's one statement. */
+export const isMemorySql = (sql: string) => sql === PLACEMENT_SQL.engineVersion
 
 /**
  * The closed statement list of each operation (ADR-011 section 8). The placement operation admits ADR-011's own statements. `readLookup` adds exactly ONE of the two F2
@@ -94,14 +101,15 @@ export const isPlacementSql = (sql: string) => ALLOWED_SQL.has(sql)
  * separate snapshot: it adds exactly R1-R4 and removes the placement rows statement, which it never runs. Nothing else reaches SQLite through any operation.
  */
 type Allowed = (sql: string) => boolean
+const memoryOnly: Allowed = isMemorySql
 const placementOnly: Allowed = isPlacementSql
 const withLookup = (kind: LookupRequest["kind"]): Allowed => {
   const lookup = kind === "ordinary" ? LOOKUP_SQL : CHILD_SQL
   return sql => isPlacementSql(sql) || sql === lookup
 }
 const forRecipients: Allowed = sql => (isPlacementSql(sql) && !ROWS_SQL.has(sql)) || isDispatchSql(sql)
-/** The three closed lists, exported so a test can state each one exactly. The reader applies them at its one prepare; nothing else uses them. */
-export const SNAPSHOT_ALLOWLISTS = Object.freeze({ placement: placementOnly, lookup: withLookup, recipients: forRecipients })
+/** The four closed lists (the `:memory:` connection's and the three file operations'), exported so a test can state each one exactly. The reader applies them at its one prepare; nothing else uses them. */
+export const SNAPSHOT_ALLOWLISTS = Object.freeze({ memory: memoryOnly, placement: placementOnly, lookup: withLookup, recipients: forRecipients })
 
 export type FileIdentity = Readonly<{ dev: bigint; ino: bigint }>
 export type FileFacts = FileIdentity & Readonly<{ regular: boolean; uid: number; mode: number; size: bigint }>
@@ -579,7 +587,7 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
   if (owner.lifetime.aborted) return unbound("stopped")
   const inventory = inventoryOf(profile)
 
-  const probe = withConnection(host.sqlite.openMemory, placementOnly, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
+  const probe = withConnection(host.sqlite.openMemory, memoryOnly, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
   const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
   const failure: PlacementUnavailable | undefined =
     probe.closure === "close-failed" ? "close-failed"

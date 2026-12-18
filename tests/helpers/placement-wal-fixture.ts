@@ -36,7 +36,7 @@ export const PIN = Object.freeze({
    * migration inventories from) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  readerSha256: "33516afff2e1ad9a683443b490d1e99ee4d8d3fcccbdc2ee9049f6740362eb48",
+  readerSha256: "a8b6697ddd3fc0ad833e11a6cde08171fb668dded678106ece0f2e5cfb0bed51",
   hostVersionSha256: "0b865ba03feb20a6f61fd6bb2dd195d81df829a42580311b8e8e8be2f3138b5c",
   consumerSha256: "a60d58dc1a6df1fa2492a53cae2f1588a35eb72902eafae688561031e41c7c50",
 })
