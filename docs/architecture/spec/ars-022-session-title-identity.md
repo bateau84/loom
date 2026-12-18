@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-022 — Session identity with the exact native title"
-description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof. Amendment A1 (proposed, held with ADR-014 F5) replaces the 64-hex Session handle with a stateless sealed identity handle (66–226 base64url characters, one per lifetime between detected live changes) and optional sealed evidence (67–110), within the unchanged 1,024-byte request limit."
+description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof. Amendment A1 (proposed, held with ADR-014 F5) replaces the 64-hex Session handle with a stateless sealed identity handle (67–226 base64url characters, one per lifetime between detected live changes) and optional sealed evidence (67–110), within the unchanged 1,024-byte request limit."
 tags: [loom, dashboard, sessions, titles, disclosure, specification]
 timestamp: 2026-12-17T00:00:00Z
 ---
@@ -318,6 +318,13 @@ response headers. Responses keep `Cache-Control: no-store` and
 
 ### 8. Amendment A1: Session handles and evidence (proposed)
 
+**Superseded in part, pending review.** If
+[ARS-024](ars-024-session-reference-registry.md) is accepted, A1's sealed
+wire (8.1–8.5 and 8.7–8.9) is withdrawn and the 64-hex Session handle
+stays. Issuance becomes per generation, and the server-side
+`HANDLE_BOUND` cap is removed. **8.6 "Pinning" stays required** under
+either design. The length minimum below was corrected to 67 (`eb77a495`).
+
 **Status:** Proposed with the amended ADR-014 (BR owner X2, critic
 `30fb03e9`). Held with ADR-014's slice F5; not implemented.
 
@@ -328,7 +335,7 @@ the title-state rules and every other field are unchanged.
 #### 8.1 Two values: identity handle and optional evidence
 
 ```
-SessionHandle   = string matching ^[A-Za-z0-9_-]{66,226}$
+SessionHandle   = string matching ^[A-Za-z0-9_-]{67,226}$
 SessionEvidence = string matching ^[A-Za-z0-9_-]{67,110}$
 ```
 
@@ -339,7 +346,7 @@ SessionEvidence = string matching ^[A-Za-z0-9_-]{67,110}$
   `src/session-catalog.ts:166–198`), with distinct AAD and version bytes
   (ADR-014 section 6).
 - **Handle:** the live generation, the creation-time tag and the native ID
-  (plaintext 21–141 bytes). It is the Session's **identity**.
+  (plaintext 22–141 bytes). It is the Session's **identity**.
 - **Evidence:** the strength class, issued count, slug tag and O2 match tag,
   bound to one handle (plaintext 22–54 bytes). It is never identity, and
   the page never compares it.
@@ -470,7 +477,7 @@ handle belongs to an earlier page epoch and is rejected as today.
 
 #### 8.9 Conformance owed
 
-- Patterns, canonical form, and the length extremes (66 and 226; 67 and
+- Patterns, canonical form, and the length extremes (67 and 226; 67 and
   110).
 - Every position of 8.2 carries a handle, and evidence where 8.2 says;
   continuations, entry handles and Action handles are unchanged.

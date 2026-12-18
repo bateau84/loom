@@ -32,7 +32,7 @@ critic follow-up `fb647e69` with concern `30fb03e9`).
   depend on a descendant join through that parent become own-only.
 - **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
   proposals.
-- **Handles.** ADR-014's stateless sealed Session handles (66–226
+- **Handles.** ADR-014's stateless sealed Session handles (67–226
   characters) with optional evidence (67–110; BR owner X2; ARS-022
   amendment A1): one handle per lifetime between detected live changes,
   no owner map and no capacity cutoff.
@@ -242,7 +242,8 @@ product qualification):
        control's target. The target is the destination's Session token,
        which changes when a change for the destination is detected (ADR-014
        section 6), or `unbound`;
-     - a note: (`family-note`, child ID, the child's lifetime tags, its
+     - a note: (`family-note`, child ID, the child's **handle** (its
+       generation; never optional tags: ARS-024, proposed), its
        change **epoch**, its **conflict** state, and its attribution
        qualification).
 
@@ -302,11 +303,18 @@ product qualification):
      family links if the parent is still over the limit.
    - **Known loss or change**, where the read completed and established a
      difference:
-     - X is no longer admitted, or X's current lifetime tags differ from
-       the chain's: the existing journal rule applies (the O3 fallback,
+     - X is no longer admitted, or X's generation differs from the
+       chain's (ARS-024 section 9): the existing journal rule applies (the O3 fallback,
        filtered by ADR-014 section 5, or the single unavailable answer), and
        the chain ends;
      - a consumed occurrence changed: a changed read, which starts fresh.
+
+     **Precedence** (ARS-023 B8 precedence 1). A loss is established when
+     N_X completes with another generation of X, or when a completed
+     admission refuses X. Then the journal rule applies **even if** F, the
+     Store or another read failed in the same request. A failed placement
+     establishes nothing by itself. Interrupted applies only when no loss
+     is established.
 
      Stale controls are never replayed.
    - **Witness fallback.** Family notes and inclusive figures exist only on
@@ -371,7 +379,7 @@ product qualification):
    - **Server.** Session handles are sealed with the existing entry-handle
      construction and carry only the live generation, the creation-time
      tag and the ID. Optional strength travels as separate evidence
-     (ADR-014 section 6). Handles are 66–226 characters, and the same for
+     (ADR-014 section 6). Handles are 67–226 characters, and the same for
      one lifetime between detected live changes on every route, whatever
      an optional read did. Nothing is stored
      per Session or per visit, so there is no capacity cutoff. Every
@@ -401,7 +409,7 @@ product qualification):
      DS-004's "This view changed" and nearest-control rule applies. A link is
      never replayed.
    - **ARS-022.** The Session-handle wire changes from 64 hexadecimal
-     characters to the sealed base64url handle (66–226 characters), with
+     characters to the sealed base64url handle (67–226 characters), with
      optional evidence (ARS-022 amendment A1). The owner and the page ship together.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
@@ -527,10 +535,13 @@ states.
   - a consumed child that is no longer eligible.
 
   Each starts fresh. A note strictly after the boundary does not.
-- **K4** Interrupted (F, placement or Store failure, **or F over C on a later
-  page**) means Retry on the same continuation with rows kept, and the
-  answers are byte-identical apart from tokens. X no longer admitted, or its
-  lifetime tags changed, means the existing journal rule applies. A chain whose first
+- **K4** Established loss first: a completed admission that refuses X, or
+  N_X showing another generation of X, applies the existing journal rule
+  and ends the chain, **also when** F or the Store failed in the same
+  request. Only
+  without an established loss, Interrupted (F, placement or Store failure,
+  **or F over C on a later page**) means Retry on the same continuation
+  with rows kept, and the answers are byte-identical apart from handles. A chain whose first
   page had no family links never adds a note or a link.
 - **K3b Ties:** a new equal-time note joining a fully shown tie group, and a
   change inside a group split across pages, each start fresh.

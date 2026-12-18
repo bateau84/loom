@@ -8,6 +8,19 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Added [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (proposed) for critic QA `d8db8b65` (concerns `1b356114`, `eb77a495`). Changes:
+  - It shows that a stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need.
+  - It replaces client-carried evidence with an in-memory, uncapped registry of Session generations, with set-once baselines and today's 64-hex handles.
+  - It specifies an executable transition table (T1–T6; same, changed and unverified), route behavior for old and new references, per-item windows, caller and recipient release checks, the single F2 lookup semantics, and vectors V1–V21.
+  - Journal-link and Plan-reporter mentions are routed to the BR owner (Q1).
+
+  Pointer and status edits:
+  - [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md): sections 4–6 superseded in part, pending review; time mismatch is an ordinary absence; N1 release check; E1 delayed finish needs exact pairing; codec draft `5995831` obsolete; F4 and F5 blocked.
+  - [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) A1: pinning kept; minimum length corrected to 67.
+  - [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md): note identity by handle; K4 and rule 6 put established loss before interruption.
+
+  Documentation only.
+
 - Corrected [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) amendment A1 for critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`). Changes:
   - the Session handle holds only the live generation, creation-time tag and ID; strength class, issued count, slug tag and O2 match tag move to separate optional evidence;
   - four failure classes: permanent absence, optional failure (null evidence, handle and Session kept), positive incoherence, mandatory ADR-011 latch;

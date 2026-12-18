@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-014 — Best-effort Session lifetime attribution with private keyed fingerprints per role and occurrence
-description: "Realizes BR-013, BR-010 (reported recipient, amended), BR-012 (attribution) and OC-003's private fingerprint exception at ed95113b, with the BR owner's X1–X3 resolutions and critic follow-up fb647e69. Where ADR-011's reader is bound, Loom keeps a keyed private fingerprint of slug and creation time per record role, read only for Sessions admitted independently inside the same native snapshot at the event, never by a later or arbitrary lookup. Records are never dropped. Normal selection and recording are preserved; only a comparable, different focus mark and author fingerprint for that particular selection block inheriting it, decided before ordinary validation; focus triggers remove stale marks from any writer; missing tracking preserves scoped citations and a valid reselection works. Readers classify attributions as matched, different or unestablished from a ledger-only direct history with the current fingerprint kept separate. Historical Action and Plan navigation stays qualified and is never a new tie. Live mismatches invalidate associations until restart. Session handles and evidence are stateless and sealed with the existing entry-handle construction (66–226 and 67–110 characters, no capacity cutoff); O2 and O3 keep only independently eligible historical items, with change points per evidence basis that are necessary but never proof; no total order is invented. A Session handle carries only the live generation, the creation-time tag and the ID, so it is stable between detected live changes; optional strength travels as separate evidence, and an optional miss never weakens a handle. O2 and O3 apply per-item lower and upper bounds, from marks and live generations, so a matched item after an intervening lifetime is not transferred. F1 increments dedc9ccf and 6fb52eeb are reconciled with named corrections; F3a author, selection and key writes are isolated from handle resolution. Family edges never depend on dispatch. The fingerprint read is advisory and keeps ADR-011's latches."
+description: "Realizes BR-013, BR-010 (reported recipient, amended), BR-012 (attribution) and OC-003's private fingerprint exception at ed95113b, with the BR owner's X1–X3 resolutions and critic follow-up fb647e69. Where ADR-011's reader is bound, Loom keeps a keyed private fingerprint of slug and creation time per record role, read only for Sessions admitted independently inside the same native snapshot at the event, never by a later or arbitrary lookup. Records are never dropped. Normal selection and recording are preserved; only a comparable, different focus mark and author fingerprint for that particular selection block inheriting it, decided before ordinary validation; focus triggers remove stale marks from any writer; missing tracking preserves scoped citations and a valid reselection works. Readers classify attributions as matched, different or unestablished from a ledger-only direct history with the current fingerprint kept separate. Historical Action and Plan navigation stays qualified and is never a new tie. Live mismatches invalidate associations until restart. Session handles and evidence are stateless and sealed with the existing entry-handle construction (67–226 and 67–110 characters, no capacity cutoff); O2 and O3 keep only independently eligible historical items, with change points per evidence basis that are necessary but never proof; no total order is invented. A Session handle carries only the live generation, the creation-time tag and the ID, so it is stable between detected live changes; optional strength travels as separate evidence, and an optional miss never weakens a handle. O2 and O3 apply per-item lower and upper bounds, from marks and live generations, so a matched item after an intervening lifetime is not transferred. F1 increments dedc9ccf and 6fb52eeb are reconciled with named corrections; F3a author, selection and key writes are isolated from handle resolution. Family edges never depend on dispatch. The fingerprint read is advisory and keeps ADR-011's latches."
 tags: [architecture, history, identity, sessions, store, dashboard, dispatch]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -22,9 +22,27 @@ Critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`) is folded
 in, with the ruling on F1 increment `6fb52eeb` and ARS-023 `6269c6e`'s
 interfaces N1–N4 (findings in section 10, "Critic follow-up `b09ab709`";
 N1–N4 in section 7).
-Only the bounded F1 and F2 inputs in
-"Implementation slices" may proceed. Everything else is held
-until this amendment is reviewed. Not implemented, installed or activated.
+**Superseded in part, pending review (critic QA `d8db8b65`, concerns
+`1b356114`, `eb77a495`).** A stateless handle cannot keep one handle per
+lifetime and also carry the issuance baseline that O2 and O3 need, and
+client-carried evidence lets omission widen them.
+[ARS-024](../spec/ars-024-session-reference-registry.md) (proposed)
+replaces, if accepted:
+- section 4, "Live generations" through E5;
+- section 5's O2 and O3 rows;
+- section 6.
+
+It does so with an in-memory per-lifetime registry, today's 64-hex
+handles and an executable transition table. Until then, section 6's sealed
+handle and evidence must not be built.
+- ARS-024 section 8 is the **single F2 lookup semantics**. It overrides
+  rule 3.1's and section 6's statements where they differ.
+- ARS-024 section 9 adds the release checks for caller X and recipient c
+  to N1 and `recipientLifetime`.
+
+Only F1, F2 (per ARS-024 section 8) and F3a isolated preparation may
+proceed. Everything else is held until this amendment and ARS-024 are
+reviewed. Not implemented, installed or activated.
 The held first design is kept at `df7d053`.
 
 **Authority.**
@@ -526,7 +544,11 @@ live bounds apply, and items are at most unestablished and qualified.
   history [A@5] and n = 0. A peer then writes B@6 and an A-like mark @7,
   and A's delayed finish commits @8, copying its start's mark. Here up = 6.
   - @7 is outside, so it is excluded and not transferred.
-  - @8 has position 5 and is shown attributed.
+  - @8 takes position 5 and is attributed **only** when it is a finish
+    matched exactly to that start. An equal fingerprint alone never joins
+    the two. On a fresh route, the recurrence [A, B, A] makes the start,
+    and so the finish, qualified (ARS-024 V4–V6). The record is always
+    kept under its Action.
   - B@6 is different, so it is excluded.
 - **E1′.** The same case, but with no prior mark: the token is issued at
   empty history, then B@1 and A-like@2. Here up = 1 and @2 is excluded.
@@ -606,7 +628,7 @@ evidence, if any, that the page holds for it.
 - **Handle plaintext:** version (1 byte), live generation g (4, unsigned
   big-endian; 0 unless the ID has a live record, section 4), `tag_t` (16),
   and the ID (1–120 bytes; the `uid` alphabet, `src/model.ts:11–14`, is
-  ASCII). That is 21 to 141 bytes.
+  ASCII). That is 22 to 141 bytes.
   - `tag_t = HMAC(K_mac, "loom.tag.t.v1" ‖ id ‖ time_created)[0..16]`, with
     the canonical encoding of section 1. It comes from the native record's
     `time.created`, which every native list and get row carries, so it
@@ -626,7 +648,7 @@ evidence, if any, that the page holds for it.
   `loom.evidence-nonce.v1`, distinct AAD and version bytes, and canonical
   unpadded base64url. The keys are random per instance and zeroed on
   shutdown. No new construction, no dependency, no AES-SIV (`45ed49c7`).
-  - **Sizes:** a handle is 49–169 sealed bytes, which is **66–226
+  - **Sizes:** a handle is 50–169 sealed bytes, which is **67–226
     characters**. Evidence is 50–82 sealed bytes, which is **67–110
     characters**.
 
@@ -642,15 +664,12 @@ unavailable (ADR-011 "Complete latch set"; `src/placement-reader.ts:333–338`,
 | **Permanent absence**: a missing column declaration, or the row's slug invalid (`slug` is written only at creation at both pins, `projector.ts:192,997` / `:193,1025`) | Issued | Class S1 (`tag_t` only), with n over every entry |
 | **K off for the instance** (decided once, section 1) | Issued | Class S0: `tag_s` when valid, no `m`, n = 0 |
 | **Optional failure**: the fingerprint statement fails with a non-latching error while placement succeeded | Issued, **unchanged** | `null` in this answer. The page keeps the evidence it already holds (ARS-022 section 8.6). No weaker class is ever issued |
-| **Positive incoherence**: the row exists, but its `time_created` differs from the native `time.created` | As ADR-011's contradiction rule: a list answer (catalog page, family read) is unavailable; on a single-Session route that Session is unavailable | — |
+| **Time mismatch** (withdrawn as a separate class; ARS-024 section 8, rule 3): the row exists, but its `time_created` differs from the native `time.created`, or is NULL | An ordinary absence: no slug and no extra gate. A real replacement is detected at the next read whose native `created` differs | — |
 | **Mandatory latch** (ADR-011 lifecycle or engine contract) | No answer | — |
 
-The coherent statement distinguishes positive incoherence from a missing
-row without projecting a slug for an incoherent row:
-
-```sql
-SELECT time_created = ?, CASE WHEN time_created = ? THEN slug END FROM session_v2 WHERE id = ?
-```
+The lookup is rule 3.1's statement, `SELECT slug FROM session_v2 WHERE
+id = ? AND time_created = ?`. The `CASE` form of `79c8f60` is withdrawn
+(ARS-024 section 8).
 
 **Issued count n.** The number of collapsed direct-history entries that are
 not L at issuance:
@@ -804,7 +823,12 @@ tag or evidence value.
 ARS-023's V and Y tables are approved by QA `66064575`. Its integration
 still depends on these four answers.
 
-- **N1, the author class of a row inside L_f: confirmed.**
+- **N1, the author class of a row inside L_f: confirmed, with a release
+  check** (`eb77a495`). `authorContext` records X's generation from N_X.
+  The final synchronous release requires that generation to be still X's
+  last one. Otherwise X was superseded after N_X, which is an established
+  loss (ARS-024 section 9, V19). The same check applies to recipient c
+  (V20).
   - **Context.** `authorContext(X, coherentRow(X), L_f)` is built once per
     L_f snapshot. It holds X's current fingerprint from N_X, X's direct
     history read in L_f's Store snapshot, and X's live generations.
@@ -987,7 +1011,7 @@ mark; legacy ones without a position are shown only while no bound exists.
   admitting read, and a private key whose loss makes every older mark
   unestablished.
 - **Changed by this amendment:**
-  - a one-time ARS-022 wire change: sealed handles of 66–226 characters,
+  - a one-time ARS-022 wire change: sealed handles of 67–226 characters,
     plus optional evidence of 67–110 characters;
   - in-memory live generations, which grow only on detection;
   - 32 bytes of binding per witnessed row, within the witness's existing
@@ -1088,6 +1112,13 @@ and is a correct subset of F1:
 Its header should cite this amendment once committed. Nothing else in
 `dedc9ccf` or `6fb52eeb` conflicts with the pending corrections.
 
+**Under ARS-024 (proposed):**
+- `issuedCount` and `ledgerChangePoint` of `6fb52eeb` are superseded by
+  ARS-024's window W(G). They may be reused only if they reproduce its V1,
+  V3, V11 and V14.
+- The sealed handle and evidence codec draft `5995831` is **obsolete**. It
+  has no production authority and must not be frozen.
+
 **F3a: author and selection writes and private keys, isolated
 preparation.** It depends on F1 and F2 only, never on handles, evidence,
 classification, routes or `recipientLifetime`.
@@ -1122,7 +1153,9 @@ classification, routes or `recipientLifetime`.
   3. **Verifier tests** with empty and with non-empty private tables.
 
 **F2 Isolated P1 reader fixture.** A reader operation on synthetic
-fixtures only, with no capability and no production binding (`1cf29c30`:
+fixtures only, with no capability and no production binding. Its lookup
+semantics, request shapes, failure classes and parity rule are ARS-024
+section 8, which controls where this list differs (`1cf29c30`:
 this list controls):
 - **Inputs:** IDs with their already-local, validated native facts
   (project, directory, update time, `time.created`) and the owner's
@@ -1159,8 +1192,8 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | F1, F2 | As above | **Allowed** |
 | F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
-| F4 | Routes (section 5), with section 4's bounds | Held for review of this amendment |
-| F5 | Handles and evidence, coherence, live generations, witness bindings, return; ARS-022 amendment A1; ADR-013 family identity | Held for review of this amendment |
+| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V21 |
+| F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; the journal-link and Plan-reporter positions also need the BR owner's answer to ARS-024 Q1 |
 | F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation; no journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 
 ## Confirmation
@@ -1178,7 +1211,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
   A `seq` of 0, a non-integer, an unsafe integer, a malformed `fp` or a
   duplicate `seq` gives unestablished.
 - **V5:** handles and evidence round-trip a 120-character ID; handle
-  lengths are 66 to 226 characters and evidence lengths 67 to 110;
+  lengths are 67 to 226 characters and evidence lengths 67 to 110;
   tampered, non-canonical, wrong-AAD, other-key and mismatched-binding
   values are refused. The same inputs give the **same** handle; a
   different g, `tag_t` or ID gives a different one; strength class, n,
