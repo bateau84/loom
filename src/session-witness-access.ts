@@ -17,7 +17,9 @@
  * Verification. Every admitted row of the Session is verified against the committed ledger BEFORE any row is excluded (ADR-005 section A,
  * `SessionWitness.timeline`): the classification only decides what is shown, so an excluded row that changed still makes the page
  * unavailable. The marks, the paired starts, the whole-witness verification, the family eligibility and the pages are read in one owner
- * snapshot, in one synchronous block; nothing here is `async` and no snapshot is held across an await.
+ * snapshot (`Store.ownerRead`, ADR-016), in one synchronous block; nothing here is `async` and no snapshot is held across an await. A page is
+ * released only after that snapshot's exact-name end is confirmed; a refusal (the connection is in another transaction or cannot say) and a failed
+ * end are the one unavailable answer. The continuation table is written only after that end, so a dropped page stores nothing and evicts nothing.
  *
  * Three entries, named by the caller (ARS-025 sections 4.1 and 4.2), because the body differs and the module must not infer it:
  *  - `first`: an ordinary first O3 page. It carries the witness-only family links when the caller supplies the owner's reads of the parent and
@@ -37,13 +39,12 @@
 import { randomBytes } from "node:crypto"
 import type { SessionTimelinePosition } from "./engineering-history.js"
 import { releasedFact } from "./engineering-history.js"
-import { withOwnerSnapshots } from "./semantic-reader.js"
 import { directAuthorMarks, marksSinceFromStore, pairedStarts } from "./session-reference-marks.js"
 import { distinctReads } from "./session-reference-reads.js"
 import type { AdmittedRead, Handle64, Reference, SessionRegistry } from "./session-registry.js"
 import type { AdmittedRow, SessionWitness } from "./session-witness.js"
 import { classifyWitnessRow, prepareSession, type WitnessRow } from "./session-window.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 export const WITNESS_PAGE_LIMIT = 50
 /** O3 continuations are revisitable; the oldest is forgotten first (as the journal's). */
@@ -88,8 +89,12 @@ export interface WitnessAccess {
 
 type Shown = ReadonlyMap<number, "attributed" | "qualified">
 type Position = Readonly<{ handle: string; after: SessionTimelinePosition }>
+type Served = Readonly<{ status: "read"; entry: WitnessEntry; body: Omit<WitnessPage, "continuation">; next: Position | null }>
+/** What the owned read returns: a plain answer, or a page that still lacks its continuation. */
+type Read = Exclude<WitnessAnswer, { status: "page" }> | Served
 
-export function createWitnessAccess(deps: { db: SQL; registry: SessionRegistry; witness: SessionWitness; tracking: () => boolean }): WitnessAccess {
+/** `store` is the Store whose connection is `db` (and the witness's): its `ownerRead` is the page's one outermost read (ADR-016). */
+export function createWitnessAccess(deps: { db: SQL; store: Pick<Store, "ownerRead">; registry: SessionRegistry; witness: SessionWitness; tracking: () => boolean }): WitnessAccess {
   const positions = new Map<string, Position>()
   const forget = () => positions.clear()
   if (deps.registry.signal.aborted) forget(); else deps.registry.signal.addEventListener("abort", forget, { once: true })
@@ -152,7 +157,8 @@ export function createWitnessAccess(deps: { db: SQL; registry: SessionRegistry; 
   }
 
   const unavailable: WitnessAnswer = { status: "unavailable" }
-  const serve = (input: WitnessRequest): WitnessAnswer => {
+  /** A page is returned without its continuation, and with the position the continuation will name. Nothing is stored inside the read. */
+  const serve = (input: WitnessRequest): Read => {
     if (!deps.registry.live()) return unavailable
     const reference = deps.registry.resolve(input.handle)
     if (reference === undefined || typeof input.handle !== "string") return unavailable
@@ -181,14 +187,19 @@ export function createWitnessAccess(deps: { db: SQL; registry: SessionRegistry; 
     const family = input.entry === "first" ? familyLinks(reference.id, input.family ?? undefined) : { parent: null, children: [] as WitnessIdentity[] }
     // The final guard, in the block that releases: a link whose generation was superseded meanwhile is dropped, never replaced by the new one.
     const current = (link: WitnessIdentity | null) => link !== null && deps.registry.current(link.handle) ? link : null
-    const body: WitnessPage = { session: { handle, title: null }, scope: "this-instance", tracking, parent: current(family.parent),
-      children: family.children.filter(link => current(link) !== null), facts,
-      continuation: page.next_after === null ? null : remember({ handle, after: page.next_after }) }
-    return deps.registry.live() ? { status: "page", entry: input.entry, body } : unavailable
+    const body: Omit<WitnessPage, "continuation"> = { session: { handle, title: null }, scope: "this-instance", tracking, parent: current(family.parent),
+      children: family.children.filter(link => current(link) !== null), facts }
+    return { status: "read", entry: input.entry, body, next: page.next_after === null ? null : { handle, after: page.next_after } }
   }
   return {
     page(input) {
-      try { return withOwnerSnapshots([deps.db], () => serve(input)) } catch { return unavailable }
+      let served: Read
+      // ADR-016: the answer is the owned read's value only when its exact-name end is confirmed. A refusal (the connection is not free) and a failed end are the
+      // one unavailable answer. A continuation is an owner-table entry, so it is stored only now: a dropped answer stores none and evicts no live one.
+      try { served = deps.store.ownerRead(() => serve(input)) } catch { return unavailable }
+      if (served.status !== "read") return served
+      if (!deps.registry.live()) return unavailable
+      return { status: "page", entry: served.entry, body: { ...served.body, continuation: served.next === null ? null : remember(served.next) } }
     },
   }
 }

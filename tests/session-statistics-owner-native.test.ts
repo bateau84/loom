@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { STATISTICS_PAGE } from "../src/family-statistics.js"
 import type { LookupRead, SharedReader } from "../src/placement-reader.js"
 import { RetainedJournal } from "../src/retained-journal.js"
@@ -66,7 +66,24 @@ function world(options: Options) {
   const db = new Database(f.file)
   db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL")
   const owner = sqliteConnection(db)
-  const store = new Store(owner)
+  // The statistics' own snapshots are `Store.ownerRead` (ADR-016): each opens `SAVEPOINT loom_owner_txn_<n>` on the Store's connection, so the Store is built over
+  // a seam that counts exactly those: the walk's pre-check levels and the one final snapshot. Nested `loom_owner_read` savepoints are the journal's own and are not counted.
+  const spy = { decide: 0, snapshots: [] as string[][], rows: [] as Array<{ boundary: number; rows: number }>, boundaries: 0, journalDecide: [] as number[], savepoints: 0 }
+  /** While true every owned read's `RELEASE` fails, as an external SQLite failure at the end of the snapshot would. */
+  const fault = { release: false }
+  const seam = new Proxy(owner, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop)
+      if (typeof value !== "function") return value
+      if (prop === "exec") return (sql: string) => {
+        if (/^SAVEPOINT loom_owner_txn_\d+$/.test(sql)) spy.savepoints++
+        if (fault.release && /^RELEASE loom_owner_txn_\d+$/.test(sql)) throw new Error(CANARY)
+        return value.call(target, sql)
+      }
+      return value.bind(target)
+    },
+  })
+  const store = new Store(seam)
   expect(installSessionMarkSchema(owner)).toBe("intact")
   assertClassification(owner)
   const journal = new RetainedJournal(store, owner, { rows: options.journalRows ?? 100_000, page: STATISTICS_PAGE })
@@ -106,7 +123,6 @@ function world(options: Options) {
     },
   }
   const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (tracking ? KEY : null), store: owner, contain: () => store.containUnclosedTransaction() })
-  const spy = { decide: 0, snapshots: [] as string[][], rows: [] as Array<{ boundary: number; rows: number }>, boundaries: 0, journalDecide: [] as number[], savepoints: 0 }
   const source: RootsSource = {
     snapshot: records => { spy.snapshots.push(records.map(record => record.id as string)); return bridge.source.snapshot(records) },
     decide: run => { spy.decide++; return (options.decide ? options.decide(bridge.source.decide) : bridge.source.decide)(run) },
@@ -155,17 +171,8 @@ function world(options: Options) {
     },
     statisticStarts: (...args: Parameters<RetainedJournal["statisticStarts"]>) => journal.statisticStarts(...args),
   }
-  // The statistics' own connection, where each owner snapshot (`SAVEPOINT loom_owner_read`) is counted: the walk's pre-check levels and the one final snapshot.
-  const seam = new Proxy(owner, {
-    get(target, prop) {
-      const value = Reflect.get(target, prop)
-      if (typeof value !== "function") return value
-      if (prop === "exec") return (sql: string) => { if (sql === "SAVEPOINT loom_owner_read") spy.savepoints++; return value.call(target, sql) }
-      return value.bind(target)
-    },
-  })
   const stats = createSessionStatisticsOwner({
-    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, ...(options.hostVersion ? { hostVersion: () => options.hostVersion!.value } : {}), source, journal: spied, db: seam,
+    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, ...(options.hostVersion ? { hostVersion: () => options.hostVersion!.value } : {}), source, journal: spied, db: seam, store,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
     fingerprints: options.fingerprints ?? (() => (tracking ? { status: "on", keyId: options.keyId ?? KEY_ID } : { status: "off" })),
     report: message => reports.push(message),
@@ -185,7 +192,7 @@ function world(options: Options) {
   const ledgerIds: string[] = []
 
   const w = {
-    db, owner, store, writer, journal, host, reports, spy, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
+    db, owner, store, writer, journal, host, reports, spy, fault, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
     /** The fingerprint a tracked Session has now: what the placement reader's slug and the native creation time give. */
     now: (id: string): Mark => evidenceOf(KEY, id, `slug-${id}`, created(options.rows.find(row => row.id === id)!)),
     old: (id: string): Mark => evidenceOf(KEY, id, `old-${id}`, created(options.rows.find(row => row.id === id)!)),
@@ -815,5 +822,54 @@ describe("failures, fallbacks and the active lifetime", () => {
       expect(await w.read(w.handleOf(FAMILY.root))).toEqual(UNAVAILABLE)
       expect(w.reports).toEqual([message])
     }
+  })
+})
+
+describe("ADR-016: the statistics' reads are Store.ownerRead on the shared connection", () => {
+  test("a transaction somebody else owns is never joined, committed or rolled back: no Store statement at all, the hPre read included, and the answer is unavailable", async () => {
+    const w = world({ rows: familyRows() })
+    w.load(FAMILY.root, 2); w.load(FAMILY.kid, 1)
+    const handle = w.handleOf(FAMILY.root)
+    const committed = (w.db.query("SELECT count(*) AS n FROM actions").get() as { n: number }).n
+    w.owner.exec("BEGIN IMMEDIATE")
+    w.owner.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}")
+    const statements: string[] = []
+    const exec = w.owner.exec.bind(w.owner), prepare = w.owner.prepare.bind(w.owner)
+    ;(w.owner as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
+    ;(w.owner as { prepare: (sql: string) => unknown }).prepare = (sql: string) => { statements.push(sql); return prepare(sql) }
+    const contained = spyOn(w.store, "containUnclosedTransaction")
+    try {
+      expect(await w.read(handle)).toEqual(UNAVAILABLE)
+      expect(statements).toEqual([])
+      expect(contained).not.toHaveBeenCalled()
+    } finally {
+      ;(w.owner as { exec: unknown }).exec = exec
+      ;(w.owner as { prepare: unknown }).prepare = prepare
+    }
+    expect(w.owner.inTransaction).toBe(true) // still the other owner's, and ended only by it
+    const peer = new Database(w.db.filename)
+    try { expect((peer.query("SELECT count(*) AS n FROM actions").get() as { n: number }).n).toBe(committed) } finally { peer.close(true) }
+    w.owner.exec("ROLLBACK")
+    const answer = await w.read(handle)
+    expect(answer.status).toBe("ok")
+  })
+
+  test("a final read whose end fails is dropped: no figure, no body, the issuance it made stays and the next answer finds the same generations", async () => {
+    const w = world({ rows: familyRows() })
+    w.load(FAMILY.root, 2); w.load(FAMILY.kid, 1)
+    const handle = w.handleOf(FAMILY.root)
+    const first = counted(await w.read(handle))
+    const handles = new Set(w.issued.handles)
+    w.fault.release = true
+    w.spy.rows.length = 0
+    const dropped = await w.read(handle)
+    expect(dropped).toEqual(UNAVAILABLE)
+    expect(w.spy.rows.length).toBeGreaterThan(0) // the figures WERE read: it is the failed end that makes them not an answer
+    expect(JSON.stringify(dropped)).not.toMatch(/CANARY|SECRET|[0-9a-f]{64}/)
+    expect(w.owner.inTransaction).toBe(false)
+    expect(w.reports.join()).not.toMatch(/SECRET|CANARY|ses_/)
+    w.fault.release = false
+    expect(counted(await w.read(handle)).tools).toEqual(first.tools) // the same figures, and nothing was retired
+    expect(w.issued.handles).toEqual(handles) // a repeated visit finds the same generations: nothing new was allocated for the dropped answer
   })
 })

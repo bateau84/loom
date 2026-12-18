@@ -11,14 +11,14 @@ import { attributionContext, directHistory } from "./session-fingerprint.js"
 import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"
 import type { Evidence, Reference } from "./session-registry.js"
 import { classifyFresh, classifyRecipientLifetime, prepareSession, type Item, type SessionSnapshot } from "./session-window.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 // The retained Timeline's backend projection (ARS-025 section 3 and 4.1 steps 5b to 10), over the ONE Loom Store snapshot of the answer.
 //
 // ISOLATED: nothing imports it except `EngineeringHistory`, which only exposes it. No route, listener, catalog, handle table, registry or
 // startup uses it; activation and integration stay held (ADR-014 F4 and F5, ARS-024 Confirmation, ARS-025 "Not unblocked here").
 //
-// What it owns. Inside one `withOwnerSnapshots` it reads the Session's facts by the journal's ONE fact rule (so a classified, `system`,
+// What it owns. Inside one `Store.ownerRead` (ADR-016: its exact-name end is confirmed, or the shared connection is contained) it reads the Session's facts by the journal's ONE fact rule (so a classified, `system`,
 // unreadable or malformed row is not input: ARS-023 Y3 and Y4), the marks written with those facts, and the direct histories ADR-014 section 4
 // classifies from; classifies every fact against the Session's current fingerprint (ARS-024 section 7.3, with a finish matched exactly to its
 // start taking the start's seat and class); hands the result, with the caller's family and lookup reads, to the reviewed `releaseDispatchPage`
@@ -41,8 +41,10 @@ import type { SQL } from "./store.js"
 // Note identity (ADR-013 rule 4). A note's epoch, conflict state and qualification are bound into the consumed prefix and every tie group; the
 // epoch survives a null current fingerprint because it is read from the stored direct history, not from the current read.
 //
-// Failures. A read that fails inside the snapshot, a child's own history read, or the snapshot itself is a failed L_f, decided by the same
-// release block as every other: X's loss first, a superseded generation next, then Interrupted (later page) or unavailable (first page).
+// Failures. A read that fails inside the snapshot, a child's own history read, or the snapshot itself (refused before any statement because the
+// connection is not free, or not confirmed closed) is a failed L_f, decided by the same release block as every other: X's loss first, a
+// superseded generation next, then Interrupted (later page) or unavailable (first page). A Session that is not admitted (`reads.owner` lost or
+// failed) never reads the Store at all: `page` hands it to `unread` (ADR-016; ARS-025 section 4.1 steps 5a to 6 need no Store fact).
 //
 // Private handling (OC-003). Nothing returned or thrown here carries a fingerprint, key, ledger `seq`, record ID, digest, native ID or count.
 
@@ -175,7 +177,8 @@ const underKey = (cur: Evidence, key: Uint8Array | undefined): Evidence =>
 const UNREAD_NOTE: NoteEvidence = { epoch: null, conflict: null, qualified: false }
 
 export class RetainedTimeline {
-  constructor(private journal: RetainedJournal, private db: SQL, private limits: { page: number }) {}
+  /** `store` is the Store whose connection `db` is: the one outermost read of an answer is `store.ownerRead` (ADR-016), never a top-level snapshot of its own. */
+  constructor(private journal: RetainedJournal, private db: SQL, private store: Pick<Store, "ownerRead">, private limits: { page: number }) {}
 
   /**
    * The base read L0 (ARS-023 B2 step 1): the provisional candidates the host lookup is to be asked about, from the Store's facts at `boundary`
@@ -195,19 +198,23 @@ export class RetainedTimeline {
   /** One Timeline answer: ARS-025 section 3 and the outcomes of section 4.1 from step 5a on, in one Store snapshot at `input.boundary`. */
   page(input: TimelineInput): TimelineAnswer {
     this.check(input)
+    // A Session that is not admitted has no page and its answer needs no Store fact: no statement is issued for it (ADR-016, ARS-025 section 4.1).
+    if (input.reads.owner.status !== "admitted") return this.unread(input)
     const later = input.after !== undefined
-    // A failure of the snapshot itself (opening, reading outside the journal's own guards, releasing) is a failed L_f like any other: the same
-    // release block decides it, so an established loss of X still outranks it and a stale generation is never read as a failure (ARS-024 section 9).
-    const read = contained(() => withOwnerSnapshots([this.db], () => this.read(input))) ?? this.failedRead(input)
+    // A failure of the snapshot itself (refused before any statement, opening, reading outside the journal's own guards, releasing) is a failed L_f
+    // like any other: the same release block decides it, so an established loss of X still outranks it and a stale generation is never read as a
+    // failure (ARS-024 section 9).
+    const read = contained(() => this.store.ownerRead(() => this.read(input))) ?? this.failedRead(input)
     if (read.kind === "stopped") return { status: read.status }
     const body = this.body(input, read)
     return body === undefined ? { status: later ? "interrupted" : "unavailable" } : { status: "page", body }
   }
 
   /**
-   * The outcome of a request whose Store snapshot was refused BEFORE any read (a transaction that is not ours, a latched bridge, an unclosable snapshot): the
-   * release block's own decision over a failed L_f with X's loss and generation first, exactly as `page` decides a failed read, but without running any Store
-   * statement. `reads.owner`, `generations`, `after` and the other inputs are the same ones `page` takes; no page can result.
+   * The outcome of a request that reads no Store fact: a Session that is not admitted (`reads.owner` lost or failed), or a Store snapshot that was refused
+   * BEFORE any read (a transaction that is not ours, a latched bridge, an unclosable snapshot). The release block's own decision over a failed L_f with X's
+   * loss and generation first, exactly as `page` decides a failed read, but without running any Store statement. `reads.owner`, `generations`, `after` and the
+   * other inputs are the same ones `page` takes; no page can result.
    */
   unread(input: TimelineInput): Exclude<TimelineAnswer, { status: "page" }> {
     this.check(input)

@@ -24,14 +24,16 @@
  * its own report. Reads with different observations are distinct and all stay; an inconsistent repeat is refused by the registry.
  *
  * Everything this reads from the Store (the reporters' marks, each report's own author mark and the intervening-mark probe) is read in ONE
- * owner snapshot, in this synchronous block: no snapshot is held across an await, and no part sees a commit the others do not.
+ * owner snapshot, in this synchronous block: no snapshot is held across an await, and no part sees a commit the others do not. The snapshot is
+ * ADR-016's `Store.ownerRead`: refused with no statement when the connection is in another transaction or cannot say, and released only after
+ * its exact-name end is confirmed. Either failure withholds every control (`answer-unavailable`). Registry issuance made inside a dropped answer
+ * stays, and no control from it is released.
  */
 import { directAuthorMarks, ledgerAuthorMark, marksSinceFromStore } from "./session-reference-marks.js"
 import { distinctReads } from "./session-reference-reads.js"
-import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { AdmittedRead, Handle64, SessionRegistry } from "./session-registry.js"
 import { decideControl, prepareSession, releaseControl, type ControlDecision, type ControlWithheld } from "./session-window.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 /** One Plan task's deciding report: the reporter's own fresh read in this answer and the report's ledger `seq`. */
 export type ReporterCandidate = Readonly<{ read: AdmittedRead; seq: number; eligible: boolean }>
@@ -47,7 +49,8 @@ export interface ReporterControls {
   release(decision: ReporterDecision): "released" | "withheld"
 }
 
-export function createReporterControls(deps: { db: SQL; registry: SessionRegistry }): ReporterControls {
+/** `store` is the Store whose connection is `db`: its `ownerRead` is the answer's one outermost read (ADR-016). */
+export function createReporterControls(deps: { db: SQL; store: Pick<Store, "ownerRead">; registry: SessionRegistry }): ReporterControls {
   const withheld = (reason: ReporterWithheld): ReporterDecision => ({ kind: "withheld", reason })
   const decideInSnapshot = (candidates: readonly ReporterCandidate[], hPost: number): readonly ReporterDecision[] => {
     let answer: ReturnType<SessionRegistry["issueAnswer"]>
@@ -72,7 +75,7 @@ export function createReporterControls(deps: { db: SQL; registry: SessionRegistr
   return {
     decide({ candidates, hPost }) {
       if (candidates.length === 0) return []
-      try { return withOwnerSnapshots([deps.db], () => decideInSnapshot(candidates, hPost)) } catch { return candidates.map(() => withheld("answer-unavailable")) }
+      try { return deps.store.ownerRead(() => decideInSnapshot(candidates, hPost)) } catch { return candidates.map(() => withheld("answer-unavailable")) }
     },
     release: decision => (decision.kind === "decided" && releaseControl(decision, handle => deps.registry.current(handle)) === "released" ? "released" : "withheld"),
   }

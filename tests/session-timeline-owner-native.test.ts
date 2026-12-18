@@ -183,7 +183,7 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
   test("step 5a: a completed read that refuses X is the journal rule, on a first and a later page; nothing is released and nothing here builds an O3 body", async () => {
     const w = open(), hx = paged(w)
     const first = await w.page(hx)
-    const releases = w.calls.releases
+    const releases = w.calls.releases, unread = w.unread.length
     w.hidden.add(X)
     expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
     expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
@@ -192,8 +192,9 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
     w.unplaced.delete(X)
     expect((await w.ask(hx)).status).toBe("page")
-    // A refused X is no family read: the projection was asked only to decide the outcome, never for a page.
-    expect(w.seen.slice(releases).filter(input => input.reads.owner.status === "lost")).toHaveLength(3)
+    // A refused X is no family read and reads no Store fact (ADR-016): the release block alone decides each refusal through `unread`, and the projection is never asked for a page of it.
+    expect(w.unread.slice(unread).filter(input => input.reads.owner.status === "lost")).toHaveLength(3)
+    expect(w.seen.slice(releases).filter(input => input.reads.owner.status !== "admitted")).toEqual([])
     expect(w.reported).toEqual([])
   })
 
@@ -306,13 +307,15 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       w.hostVersion = cell.host
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
-      const releases = w.calls.releases
+      const releases = w.calls.releases, unread = w.unread.length
       // First page, and an O3 continuation: the journal rule either way.
       expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
       expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
       // A retained continuation with the request's handle current: a refusal ends the chain, a transient failure is Interrupted and keeps the rows.
       expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: cell.absent ? "journal-rule" : "interrupted" })
-      expect(w.seen.slice(releases).every(input => input.reads.owner.status === (cell.absent ? "lost" : "failed"))).toBe(true)
+      // The first page and the retained page are decided by `unread` from the admission's own verdict (the O3 continuation reads nothing); no page is asked of the projection.
+      expect(w.unread.slice(unread).map(input => input.reads.owner.status)).toEqual(cell.absent ? ["lost", "lost"] : ["failed", "failed"])
+      expect(w.seen.slice(releases)).toEqual([])
       expect(w.reported.every(message => message === TIMELINE_FAILED_MESSAGE)).toBe(true)
       expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
       // Supersession outranks interruption: once the request's handle is no longer current, neither class is Interrupted.

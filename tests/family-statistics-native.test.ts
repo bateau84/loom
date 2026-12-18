@@ -8,11 +8,12 @@ import { assertClassification } from "../src/semantic-reader.js"
 import { SESSION_LIFETIME_MARK_TABLE, installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { captureFingerprint, createSessionRegistry, type Evidence } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
-import { Store } from "../src/store.js"
+import { Store, type RetirableSQL } from "../src/store.js"
 import type { NativeRow } from "./helpers/fake-native-inventory.js"
 import { childRows, fanOut } from "./helpers/family-fixtures.js"
 import { familyHost } from "./helpers/family-host.js"
 import { admitAllPlacement } from "./helpers/placement.js"
+import { hookedAdapter, ownerReadScenarios, spyContainment, type Hooked, type OwnerFixture } from "./helpers/owner-read-faults.js"
 import { actor, at, iso, ledgerFile } from "./helpers/retained-owner.js"
 
 // ADR-013 rule 7, BR-012 and ARS-025 section 7, end to end through `createFamilyStatistics`: the REAL native family inventory (only the host's
@@ -45,13 +46,39 @@ afterEach(() => { while (opened.length) opened.pop()!() })
 type Mark = NonNullable<Evidence>
 type World = ReturnType<typeof world>
 
-function world(options: { rows: NativeRow[]; journalRows?: number; budget?: number; onRead?: (parent: string) => void | Promise<void> } ) {
+/** `adapter` (ADR-016 fault injection) puts the Store, the journal and the statistics' own reads on one wrapper of the real connection; absent, the journal reads the connection directly. */
+function world(options: { rows: NativeRow[]; journalRows?: number; budget?: number; onRead?: (parent: string) => void | Promise<void>; adapter?: (raw: RetirableSQL) => RetirableSQL } ) {
   const f = ledgerFile()
   const db = new Database(f.file), owner = sqliteConnection(db)
-  const store = new Store(owner)
+  // The seam between the owner and its Loom connection, where two faults are injected and what is read is counted. `release.next` makes the NEXT
+  // `RELEASE` of an owned read (`Store.ownerRead`, ADR-016) fail, as for a real failed close: the core rolls back, confirms the end and drops the answer. The
+  // Store is built over this seam, so the statistics' own snapshots are the ones faulted. `marks` counts rows of the private mark table by statement (direct
+  // history is `LIMIT`ed, a page's marks go through `json_each`).
+  const release = { next: false }
+  const marks = { direct: [] as number[], rows: [] as number[] }
+  const seam = new Proxy(options.adapter ? options.adapter(owner) : owner, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop)
+      if (typeof value !== "function") return value
+      if (prop === "exec") return (sql: string) => { if (release.next && /^RELEASE loom_owner_txn_\d+$/.test(sql)) { release.next = false; throw new Error("SECRET release failed") } return value.call(target, sql) }
+      if (prop === "prepare") return (sql: string) => {
+        const statement = value.call(target, sql)
+        return new Proxy(statement, {
+          get(inner, name) {
+            const member = Reflect.get(inner, name)
+            if (name !== "all" || typeof member !== "function" || !sql.includes(`FROM ${SESSION_LIFETIME_MARK_TABLE} AS m`)) return typeof member === "function" ? member.bind(inner) : member
+            return (...args: unknown[]) => { const rows = member.apply(inner, args) as unknown[]; (sql.includes("json_each") ? marks.rows : marks.direct).push(rows.length); return rows }
+          },
+        })
+      }
+      return value.bind(target)
+    },
+  })
+  const store = new Store(seam)
   expect(installSessionMarkSchema(owner)).toBe("intact")
   assertClassification(owner) // A schema change moves the generation; the owner re-admits the classification after its startup DDL, before any reader.
-  const journal = new RetainedJournal(store, owner, { rows: options.journalRows ?? 100_000, page: 50 })
+  if (options.adapter) assertClassification(seam) // The admission is per connection object, and the journal reads through the wrapper.
+  const journal = new RetainedJournal(store, options.adapter ? seam : owner, { rows: options.journalRows ?? 100_000, page: 50 })
   const writerDb = new Database(f.file)
   const writer = new Store(sqliteConnection(writerDb))
   const abort = new AbortController()
@@ -86,30 +113,7 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
     },
     statisticStarts: (...args: Parameters<RetainedJournal["statisticStarts"]>) => { spy.starts.push(args[1]); return journal.statisticStarts(...args) },
   }
-  // The seam between the owner and its Loom connection, where two faults are injected and what is read is counted. `release.next` makes the NEXT
-  // `RELEASE` of an owner snapshot fail (the work is rolled back by `withOwnerSnapshots`, as for a real failed close); `marks` counts rows of the
-  // private mark table by statement (direct history is `LIMIT`ed, a page's marks go through `json_each`).
-  const release = { next: false }
-  const marks = { direct: [] as number[], rows: [] as number[] }
-  const seam = new Proxy(owner, {
-    get(target, prop) {
-      const value = Reflect.get(target, prop)
-      if (typeof value !== "function") return value
-      if (prop === "exec") return (sql: string) => { if (release.next && sql === "RELEASE loom_owner_read") { release.next = false; throw new Error("SECRET release failed") } return value.call(target, sql) }
-      if (prop === "prepare") return (sql: string) => {
-        const statement = value.call(target, sql)
-        return new Proxy(statement, {
-          get(inner, name) {
-            const member = Reflect.get(inner, name)
-            if (name !== "all" || typeof member !== "function" || !sql.includes(`FROM ${SESSION_LIFETIME_MARK_TABLE} AS m`)) return typeof member === "function" ? member.bind(inner) : member
-            return (...args: unknown[]) => { const rows = member.apply(inner, args) as unknown[]; (sql.includes("json_each") ? marks.rows : marks.direct).push(rows.length); return rows }
-          },
-        })
-      }
-      return value.bind(target)
-    },
-  })
-  const stats = createFamilyStatistics({ journal: spied, db: seam, ...(options.budget === undefined ? {} : { budget: options.budget }), signal: abort.signal, report: message => reports.push(message) })
+  const stats = createFamilyStatistics({ journal: spied, db: seam, store, ...(options.budget === undefined ? {} : { budget: options.budget }), signal: abort.signal, report: message => reports.push(message) })
 
   let clock = 0
   const time = () => iso(clock += 1)
@@ -120,7 +124,7 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
   }
 
   const w = {
-    db, owner, release, marks, store, writer, journal, host, reports, spy, lifetimes, registry, admit, seqOf, mark, abort, stats,
+    file: f.file, db, owner, release, marks, store, writer, journal, host, reports, spy, lifetimes, registry, admit, seqOf, mark, abort, stats,
     /** `count` skill-load receipts. `by` is the Store that commits (the owner, or the late writer). `by` marks are direct author marks. */
     load(session: string, count = 1, o: { agent?: string; by?: Store; focus?: { action_id: string; node_id?: string }; skill?: string; present?: boolean; mark?: Mark } = {}) {
       for (let i = 0; i < count; i++) {
@@ -747,4 +751,24 @@ describe("what an answer costs: the budget bounds the facts HELD, not the rows a
     counted(await off.read({ tracking: false }))
     expect([off.marks.direct, off.marks.rows]).toEqual([[], []]) // tracking off reads no mark at all
   })
+})
+
+// ADR-016: the pre-check and the final read are `Store.ownerRead`, and so is the selected Session's own read. The scenarios are the Confirmation's, run over a real WAL
+// Store with a second connection as the writer. A read that is refused or dropped never yields a combined figure: the answer is the unavailable one, or the selected
+// Session's own figures read whole in a snapshot of their own (a pre-check that was dropped chooses nothing, so the own read is what is left).
+ownerReadScenarios("family statistics", (): OwnerFixture => {
+  let hooked!: Hooked
+  const w = world({ rows: FAMILY, adapter: raw => { hooked = hookedAdapter(raw); return hooked.shared } })
+  const containment = spyContainment(w.store)
+  w.load("ses_root", 2); w.load("ses_a", 1); w.load("ses_b", 2); w.load("ses_b1", 1)
+  const own = 2
+  return {
+    file: w.file, hooked, store: w.store, containment,
+    path: {
+      run: () => w.read(),
+      served: answer => { const body = counted(answer); expect([body.scope, body.tools.skill_loads]).toEqual(["inclusive", 6]) },
+      refused: answer => { if (answer !== null) { const body = counted(answer); expect([body.scope, body.tools.skill_loads]).toEqual(["own", own]) } },
+    },
+    close: () => {}, // the file's own afterEach closes the connection and removes the directory
+  }
 })

@@ -14,7 +14,7 @@ const claim = { kind: "claim", statement: "WITNESSED-TEXT-SECRET" } as const
 const write = (f: World, session: string, who: ReturnType<typeof lifetime> | null, binding: WitnessBinding | null | undefined) =>
   f.witness.bound(session, () => f.store.record(actor(session), undefined, claim, who === null ? undefined : { author: authorOf(who), provenance: "explicit" }), binding)
 const access = (f: World, options: { tracking?: boolean; registry?: SessionRegistry } = {}) =>
-  createWitnessAccess({ db: f.connection, registry: options.registry ?? f.registry, witness: f.witness, tracking: () => options.tracking ?? true })
+  createWitnessAccess({ db: f.connection, store: f.store, registry: options.registry ?? f.registry, witness: f.witness, tracking: () => options.tracking ?? true })
 const page = (answer: WitnessAnswer): WitnessPage => {
   if (answer.status !== "page") throw new Error("not a page: " + answer.status)
   return answer.body

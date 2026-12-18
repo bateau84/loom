@@ -42,7 +42,9 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      the lookups whole; no batch is retried, and nothing claims that two batches agree. No Store transaction is open across any await.
  *   6. L_f and the release: ONE synchronous `sessionRetainedTimeline` call, with the registry's `current` as the generation guard evaluated in that
  *      call's own turn. The projection decides eligibility, classification, the recipient lifetime, notes, order and the release table of ARS-024
- *      section 9, and calls `remember` once for a released page. This module adds no eligibility rule and no fallback.
+ *      section 9, and calls `remember` once for a released page. This module adds no eligibility rule and no fallback. The projection reads the Store
+ *      through `Store.ownerRead` (ADR-016) and only for an admitted X: every answer for an X that is not admitted (a refusal, a failed read, a refused
+ *      L0 snapshot) is decided by `sessionTimelineUnread`, with no Store statement.
  *
  * What it does not own, and passes through unchanged. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable
  * body) is the journal owner's: the answer `{ status: "journal-rule" }` is returned untouched and nothing here builds an O3 body.
@@ -242,8 +244,11 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     let boundary = 0
     const generations = { callerCurrent: () => registry.current(handle), handleCurrent: (other: string) => registry.current(other) }
 
-    /** The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released. */
-    const stopped = (owner: { status: "failed" } | { status: "lost" }, snapshotRefused = false): TimelineAnswer => {
+    /**
+     * The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released
+     * and no Store statement is run for it, whatever the reason X is not admitted, including a refused L0 snapshot (ADR-016).
+     */
+    const stopped = (owner: { status: "failed" } | { status: "lost" }): TimelineAnswer => {
       if (scope === "instance") return JOURNAL_RULE
       const input: TimelineInput = {
         session: id, self: { handle, title: null }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking: false, fingerprints,
@@ -251,8 +256,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
         identity: () => { throw new RangeError("no member is read for a Session that is not admitted") }, entry: () => undefined,
         remember: () => { throw new RangeError("no page is released for a Session that is not admitted") },
       }
-      // A Store snapshot that was refused (L0) runs no Store statement at all, not even the projection's own savepoint: the release block alone decides.
-      return snapshotRefused ? history.sessionTimelineUnread(input) : history.sessionRetainedTimeline(input)
+      return history.sessionTimelineUnread(input)
     }
 
     // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates come from ONE real Store read transaction, taken here before any await. It is the
@@ -266,7 +270,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
         const l0 = source.decide(({ hPost }) => ({ hPost, base: wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary: hPost, tracking: true }) : undefined }))
         boundary = l0.hPost
         base = l0.base
-      } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }, true) }
+      } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
     }
     // X's own observation (hPre) follows b, so b <= hPre: the registry's mark window covers at least every row the page can show. Still before X's native read.
     let observation: Observation | undefined

@@ -18,7 +18,7 @@ const explicit = (f: World, session: string, actionId: string, who: ReturnType<t
 const action = (f: World, title: string) => f.store.create(title, "goal", actor("ses_creator"))
 /** A ledger row of the Session that names no Action: it moves the high-water mark and writes the lifetime's direct author mark, and ties nothing. */
 const noise = (f: World, session: string, who: ReturnType<typeof lifetime>) => f.store.record(actor(session), undefined, claim, { author: authorOf(who), provenance: "explicit" })
-const make = (f: World) => createSessionReferenceTies({ db: f.connection, registry: f.registry, history: f.store.engineeringHistory })
+const make = (f: World) => createSessionReferenceTies({ db: f.connection, store: f.store, registry: f.registry, history: f.store.engineeringHistory })
 const available = (list: ReferenceActionList) => {
   if (list.status !== "available") throw new Error("list unavailable: " + list.reason)
   return list

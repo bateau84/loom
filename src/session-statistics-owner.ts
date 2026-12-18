@@ -6,7 +6,7 @@ import { SNAPSHOT_IDS } from "./placement-admission.js"
 import { releasedTitle, type PlacementCheck, type SessionIdentity } from "./session-catalog.js"
 import { admittedReadsConflict, representativeRead, type AdmittedRead, type Evidence, type Observation, type SessionRegistry } from "./session-registry.js"
 import type { RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 /**
  * The owner side of the Session's Recorded activity (ARS-025 section 7; ARS-024 sections 3, 6 and 13; ADR-013 rule 7; BR-012), as ONE method over the real
@@ -51,7 +51,7 @@ import type { SQL } from "./store.js"
  *   - `registry`      the owner's one registry, made over `bridge.ledgerBoundary`;
  *   - `inventory`     `NativeFamilyInventory`; `get`, `isLocal`  X's admission read and the owner's path check;
  *   - `source`        `RootsSource` of the SAME bridge, whose `store` is `db`;
- *   - `journal`, `db` the Store's retained journal and the connection both the journal and the bridge read;
+ *   - `journal`, `db` the Store's retained journal and the connection both the journal and the bridge read; `store` that Store (ADR-016's `ownerRead`);
  *   - `fingerprints`  the owner's one decision per instance (ADR-014 section 1, "Decided once"). It must be the key the bridge's `key()` supplies, or a
  *                     tracked Session whose evidence is under another key fails its read (the statistics' own check), never silently counts.
  */
@@ -100,6 +100,9 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   journal: FamilyStatisticsDeps["journal"]
   /** The connection the journal reads and the bridge's `source.decide` runs on. */
   db: SQL
+  /** The Store whose connection is `db`: its `ownerRead` opens the statistics' two snapshots, the pre-check's and the final one (ADR-016). */
+  store: Pick<Store, "ownerRead">
+
   /** B, as `createFamilyStatistics` takes it. Defaults to ARS-020's row budget. */
   budget?: number
   /** Read once per request and never kept (ADR-014 section 1, "Decided once"). */
@@ -159,7 +162,7 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   }
 
   const statistics: FamilyStatistics = createFamilyStatistics({
-    journal: deps.journal, db: deps.db, ...(deps.budget === undefined ? {} : { budget: deps.budget }), signal,
+    journal: deps.journal, db: deps.db, store: deps.store, ...(deps.budget === undefined ? {} : { budget: deps.budget }), signal,
     report: message => { if (live()) deps.report(message) },
   })
 

@@ -13,6 +13,7 @@ import { installSessionMarkSchema, writeSessionMarks } from "../src/session-life
 import { createSessionRegistry, type Evidence, type IssueOutcome, type MarksSince } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store, type RetirableSQL } from "../src/store.js"
+import { hookedAdapter, ownerReadScenarios, spyContainment, type Hooked, type OwnerFixture } from "./helpers/owner-read-faults.js"
 import { rawRow } from "./helpers/retained-owner.js"
 
 // ARS-025 sections 3, 4.1 (from step 5a) and 5, over a REAL Store: real mark capture, real ledger rows, the real retained-journal fact rule, the
@@ -55,7 +56,7 @@ class World {
   /** A statement matching this fails as a whole: the snapshot's own SAVEPOINT, for instance. */
   failExec: RegExp | undefined
   /** Retirable like the production adapter: since the shared containment (ADR-014 F3a) a Store carries mark capture only over an adapter that can retire. */
-  readonly connection: RetirableSQL = {
+  private readonly base: RetirableSQL = {
     get inTransaction() { return world.raw.inTransaction },
     // Mark capture stands only on a retirable adapter (ADR-014 F3a): the injected failures wrap the real adapter and never replace its retirement.
     retire: () => this.raw.retire(),
@@ -67,6 +68,8 @@ class World {
         all: (...p) => { if (failRun()?.(sql, p)) throw ioFailure(); return statement.all(...p) } }
     },
   }
+  /** What the Store runs on: the adapter above, or `options.adapter` over it (ADR-016 fault injection). */
+  readonly connection: RetirableSQL
   readonly store: Store
   readonly hist: Store["engineeringHistory"]
   readonly members: FamilyMember[] = []
@@ -79,8 +82,9 @@ class World {
   private readonly abort = new AbortController()
   readonly registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: () => this.hw, mint: () => (++this.counter).toString(16).padStart(64, "0") })
 
-  constructor(options: { marks?: boolean } = {}) {
+  constructor(options: { marks?: boolean; adapter?: (base: RetirableSQL) => RetirableSQL } = {}) {
     world = this
+    this.connection = options.adapter ? options.adapter(this.base) : this.base
     // The private objects move the schema generation, and the journal reads only under a classification admitted for the CURRENT one. So, as for
     // every Store that gets them (`session-marks-private-state.ts`), they are installed into a stopped Store and the Store is opened again.
     new Store(this.connection)
@@ -120,7 +124,7 @@ class World {
   guard(): GenerationGuard { return { callerCurrent: () => this.registry.current(this.x.handle), handleCurrent: handle => this.registry.current(handle) } }
   close() { this.abort.abort(); this.db.close(true); rmSync(this.dir, { recursive: true, force: true }) }
 }
-const open = (options: { marks?: boolean } = {}) => new World(options)
+const open = (options: { marks?: boolean; adapter?: (base: RetirableSQL) => RetirableSQL } = {}) => new World(options)
 
 const claim = (w: World, seconds: number, statement: string, fp = CURRENT, session = X) =>
   at(seconds, () => w.store.record(actor(session), undefined, { kind: "claim", statement }, { provenance: "explicit", author: ev(fp) }))
@@ -1084,7 +1088,7 @@ describe("failures outside the journal's own guards are failed reads, never exce
     try {
       const { after, reads } = recipientChain(w)
       table.length = 0
-      w.failExec = /^SAVEPOINT loom_owner_read/
+      w.failExec = /^SAVEPOINT loom_owner_(read|txn_\d+)$/ // the base read's snapshot and the final read's owned transaction alike
       expect(ask(w, { reads })).toEqual({ status: "unavailable" })
       expect(ask(w, { after, reads })).toEqual({ status: "interrupted" })
       expect(ask(w, { after, reads: { ...reads, owner: { status: "lost" } } })).toEqual({ status: "journal-rule" })
@@ -1097,12 +1101,69 @@ describe("failures outside the journal's own guards are failed reads, never exce
     } finally { w.close() }
   })
 
+  test("the final read's own owned transaction failing to open (ADR-016) is the same failed L_f, with X's loss and a stale generation still first, while the base read L0 still answers", () => {
+    const w = open()
+    try {
+      const { after, reads } = recipientChain(w)
+      table.length = 0
+      const candidates = w.hist.sessionTimelineCandidates({ session: X, boundary: w.boundary(), tracking: true })
+      w.failExec = /^SAVEPOINT loom_owner_txn_\d+$/
+      expect(ask(w, { reads })).toEqual({ status: "unavailable" })
+      expect(ask(w, { after, reads })).toEqual({ status: "interrupted" })
+      expect(ask(w, { after, reads: { ...reads, owner: { status: "lost" } } })).toEqual({ status: "journal-rule" })
+      expect(ask(w, { after, reads, generations: lostGuard(w) })).toEqual({ status: "changed" })
+      expect(w.hist.sessionTimelineCandidates({ session: X, boundary: w.boundary(), tracking: true })).toEqual(candidates)
+      expect(candidates.status).toBe("available")
+      expect(table).toHaveLength(0)
+      w.failExec = undefined
+      expect(page(ask(w, { after, reads })).occurrences.length).toBeGreaterThan(0)
+    } finally { w.close() }
+  })
+
+  test("an X that is not admitted reads nothing from the Store (ADR-016): no statement of any kind, for either verdict, on a first and a later page", () => {
+    let hooked!: Hooked
+    const w = open({ adapter: base => { hooked = hookedAdapter(base); return hooked.shared } })
+    try {
+      const { after, reads } = recipientChain(w)
+      const cases: Array<[OwnerRead, boolean, string]> = [
+        [{ status: "lost" }, false, "journal-rule"], [{ status: "lost" }, true, "journal-rule"],
+        [{ status: "failed" }, false, "journal-rule"], [{ status: "failed" }, true, "interrupted"],
+      ]
+      const boundary = w.boundary() // the fixture's own read of the boundary is not the projection's
+      for (const [owner, later, status] of cases) {
+        hooked.trace.length = 0
+        expect(ask(w, { boundary, ...(later ? { after } : {}), reads: { ...reads, owner } }), `${owner.status}${later ? ", later" : ""}`).toEqual({ status } as TimelineAnswer)
+        expect(hooked.trace).toEqual([])
+      }
+      // The same request for an admitted X does read the Store, so the empty traces above are not an artifact of the fixture.
+      hooked.trace.length = 0
+      expect(page(ask(w, { boundary, after, reads })).occurrences.length).toBeGreaterThan(0)
+      expect(hooked.trace.length).toBeGreaterThan(0)
+    } finally { w.close() }
+  })
+
   test("a broken contract is still the caller's bug while the Store is failing: it is thrown, never turned into an unavailable answer", () => {
     const w = open()
     try {
       const { reads } = recipientChain(w)
-      w.failExec = /^SAVEPOINT loom_owner_read/
+      w.failExec = /^SAVEPOINT loom_owner_(read|txn_\d+)$/
       expect(() => ask(w, { reads, limit: 51 })).toThrow(/limit/)
     } finally { w.close() }
   })
+})
+
+// ADR-016: the final read L_f is `Store.ownerRead`. The scenarios are the Confirmation's, run through the projection over a real WAL Store with a second connection as the writer.
+ownerReadScenarios("retained Timeline final read", (): OwnerFixture => {
+  let hooked!: Hooked
+  const w = open({ adapter: base => { hooked = hookedAdapter(base); return hooked.shared } })
+  const containment = spyContainment(w.store)
+  w.admitX(); claim(w, 0, "Plan"); claim(w, 1, "Next")
+  let input: Ask = {}
+  const before = () => { const boundary = w.boundary(); input = { boundary, reads: { owner: { status: "admitted", lifetime: w.x.handle }, family: { status: "ok", members: w.members }, lookups: w.lookups(boundary) } } }
+  before()
+  return {
+    file: join(w.dir, "ledger.sqlite"), hooked, store: w.store, containment,
+    path: { before, run: () => ask(w, input), served: answer => expect(kinds(page(answer))).toEqual(["claim", "claim"]), refused: answer => expect(answer).toEqual({ status: "unavailable" }) },
+    close: () => { try { w.close() } catch { rmSync(w.dir, { recursive: true, force: true }) } },
+  }
 })

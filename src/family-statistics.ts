@@ -5,13 +5,12 @@ import type { FamilySettlement, LifetimeVerdict, Snapshot, SnapshotView } from "
 import { traverseFamily } from "./family-traversal.js"
 import type { FamilyRead } from "./native-family-inventory.js"
 import type { RetainedJournal, StatisticRow } from "./retained-journal.js"
-import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { PlacementCheck } from "./session-catalog.js"
 import { attributionContext, directHistory } from "./session-fingerprint.js"
 import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"
 import type { Evidence, Reference } from "./session-registry.js"
 import { classifyFresh, prepareSession, type Item } from "./session-window.js"
-import type { SQL } from "./store.js"
+import type { SQL, Store } from "./store.js"
 
 // The owner's consolidated Recorded activity for one Session and its eligible descendants (ADR-013 rule 7, BR-012, ARS-025 section 7).
 //
@@ -20,10 +19,11 @@ import type { SQL } from "./store.js"
 // they decide: the native family read and placement (supplied), the walk (`family-traversal.ts`), its final settlement (`family-settlement.ts`), the
 // Store's journal reads (`RetainedJournal`) and the pure tally (`consolidated-statistics.ts`). Its own work is the three things only an owner can do:
 //
-//  1. ONE snapshot. The final decision opens exactly one `withOwnerSnapshots` on the Loom Store and takes ONE `ledgerBoundary()` inside it. B1 for the
+//  1. ONE snapshot. The final decision opens exactly one `Store.ownerRead` (ADR-016) on the Loom Store and takes ONE `ledgerBoundary()` inside it. B1 for the
 //     selected Session and every member, the lifetime qualification, the marks and every fact are read at that boundary and nowhere else, so who
-//     contributes and what they contributed cannot come from two moments. (The walk's own B1 pre-check is a separate, earlier read that only chooses what
-//     to read; it decides nothing that counts.)
+//     contributes and what they contributed cannot come from two moments. (The walk's own B1 pre-check is a separate, earlier `ownerRead` that only
+//     chooses what to read; it decides nothing that counts.) Both are refused with no statement when the connection is in another transaction or cannot
+//     say, and neither releases a value until its exact-name end is confirmed; a refusal or a failed end is a failed read, never a figure.
 //  2. B1 in three answers. "eligible" and "refused" are decisions; a Store that cannot decide THROWS (`RetainedJournal.decide`), which the settlement
 //     reports as a failed read and turns into unavailable. A failure is never an omission, and never a prefix.
 //  3. A bounded fact read with ONE budget. B counted entries cover team, tools and loads over ALL Sessions together, and are spent on every eligible fact
@@ -80,8 +80,11 @@ export type LifetimeInput = Readonly<{
 
 export type FamilyStatisticsDeps = Readonly<{
   journal: Pick<RetainedJournal, "ledgerBoundary" | "decide" | "statisticRows" | "statisticStarts">
-  /** The connection the journal reads: the one the owner snapshot opens, and where the private mark rows are read. */
+  /** The connection the journal reads, and where the private mark rows are read. */
   db: SQL
+  /** The Store whose connection is `db`: its `ownerRead` opens each of this module's snapshots (ADR-016). */
+  store: Pick<Store, "ownerRead">
+
   /** B, the counted eligible entries over all Sessions together. Defaults to ARS-020's row budget. */
   budget?: number
   /** The owner's lifetime. */
@@ -273,9 +276,9 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
     return { view, own }
   }
 
-  /** The one final snapshot: one `withOwnerSnapshots`, one boundary taken inside it. */
+  /** The one final snapshot: one `ownerRead`, one boundary taken inside it. */
   const inSnapshot = <Result>(request: FamilyStatisticsRequest, inside: (read: ReturnType<typeof readAt>) => Result): Result =>
-    withOwnerSnapshots([db], () => inside(readAt(journal.ledgerBoundary(), request)))
+    deps.store.ownerRead(() => inside(readAt(journal.ledgerBoundary(), request)))
 
   const contributor = (member: { session: QualifiedSession; facts: readonly EligibleFact[] }): Contributor => ({ session: member.session, facts: member.facts })
 
@@ -289,7 +292,7 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
         eligibility: {
           place: request.place,
           // The B1 pre-check: its own earlier snapshot and boundary. It only chooses what the walk reads; the final decision is `inSnapshot`.
-          preCheck: ids => withOwnerSnapshots([db], () => {
+          preCheck: ids => deps.store.ownerRead(() => {
             const boundary = journal.ledgerBoundary()
             return new Set(ids.filter(id => journal.decide(id, boundary) === "eligible"))
           }),
