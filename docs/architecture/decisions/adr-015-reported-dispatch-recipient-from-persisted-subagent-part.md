@@ -7,8 +7,9 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
-- Amendment 5: failed calls never link. On both pinned builds no stock
-  failure carries `error.metadata` (ARS-023 H15), so an error finish is
+- Amendment 5: failed calls never link. In the inspected stock package
+  sources of both pinned versions, no failure carries `error.metadata`
+  (ARS-023 H15, which makes no binary claim), so an error finish is
   never a candidate and keeps family navigation only, proven by stock
   proof S-C1e instead of a positive error proof. The recipient check uses
   ARS-024's `sep(G)`, so an earlier generation whose fingerprint is unknown
@@ -339,9 +340,9 @@ fail closed everywhere else, without a second capture.
   and the finish hook. They are qualified, not excluded.
 - **Coverage (ADR-014 L2):** only calls finished where the fingerprint
   reader was bound (P1 today) can link. Legacy calls never link.
-- **Failed calls** never link (amendment 5). No stock failure on either
-  pin reports a child in `error.metadata` (ARS-023 H15), so nothing
-  observable is lost. Revisit when a pinned build does, with a positive
+- **Failed calls** never link (amendment 5). In the inspected stock
+  package sources of either pin, no failure reports a child in
+  `error.metadata` (ARS-023 H15), so no supported link is lost. Revisit when a pinned build does, with a positive
   S-C1e.
 - **Cost:**
   - each page re-reads all candidates, ⌈N / 50⌉ snapshots per page;

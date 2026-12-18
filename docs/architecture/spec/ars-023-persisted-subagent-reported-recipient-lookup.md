@@ -9,9 +9,14 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
-- Amendment 5 (failed calls and `sep(G)`): on both pinned builds no stock
-  path sets `error.metadata`, so a positive error report cannot occur
-  (H15). Failed calls are therefore **never candidates** (B1 condition 2)
+- Qualification closure (critic approval of `ee077e9`): H15 is scoped to
+  the inspected stock package sources and makes no claim about binary
+  bytes. D12 and the fixture handoff now follow amendment 2's recipient
+  guard: raw R4 never returns a child ID with a raw U+0000. ADR-012
+  section 6 cites H1–H15, D1–D27, S-C1 and S-C1e.
+- Amendment 5 (failed calls and `sep(G)`): in the inspected stock package sources of both pinned versions, no
+  path sets `error.metadata`, so a positive error report is not produced
+  there (H15). Failed calls are therefore **never candidates** (B1 condition 2)
   and never bind; they keep family navigation only. Stock proof S-C1e
   replaces the positive error proof. B9 condition 3 now uses ARS-024's
   `sep(G)` at `d6bf809`, so an earlier generation whose fingerprint is
@@ -213,8 +218,9 @@ Out of scope, owned elsewhere:
 ## Host facts relied on
 
 Read at OpenCode `v2.5.1` (`d98c6c18`) and `v2.6.1` (`a16cfc23`). Lines are
-under `packages/core/src/`. None has been observed on an installed host;
-stock proof S1–S6 does that.
+under `packages/core/src/`, except H15, which was read in the published
+package builds (its own row). None has been observed on an installed host;
+stock proofs S1–S6 and S-C1e do that.
 
 | # | Fact | 2.5.1 | 2.6.1 |
 | --- | --- | --- | --- |
@@ -231,7 +237,7 @@ stock proof S1–S6 does that.
 | H11 | A fork copies parts with the same `call_id` and has `parent_id: null` | `projector.ts:301–316` | `:303–317` |
 | H12 | Parts are rewritten or deleted when content is replaced | `projector.ts:544–559,788` | `:548–559,789` |
 | H13 | `subagent` has `codemode: false`; nested calls have their own IDs and no part | `subagent.ts:76`; `tool.ts:389–407` | `:88`; `tool.ts:829–841` |
-| H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. Read in the `@opencode/core` and `@opencode/schema` package builds of each version; that these builds match the reviewed binaries byte for byte is **[unverified]**, and S-C1e checks it | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80` | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80` |
+| H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So, in these sources, `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. **Scope:** read only in the `@opencode/core` and `@opencode/schema` package builds of each version listed here. H15 makes **no claim about the reviewed binaries' bytes**, other builds, or non-stock plugins. S-C1e records what the installed binaries showed for the failures it exercised, and nothing more. B1 condition 2 does not depend on H15; H15 only explains why no supported link is lost | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80` | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80` |
 | H14 | Progress is published as the ephemeral server event `session.tool.progress` `{ sessionID, assistantMessageID, id, metadata }`. It is in `SessionEvent.Definitions`, so a plugin can subscribe to it through `event.subscribe`. Delivery is an asynchronous stream, not ordered against the after-hook | `runner/publish-stream-event.ts:585–596`; `schema/src/session-event.ts:550–557,722`; `plugin/host.ts:706–722` | `schema/src/session-event.ts:551–558,724`; `plugin/host.ts:710` |
 
 Paths in H14 under `schema/` are under `packages/schema/src/`, not
@@ -261,8 +267,8 @@ after all of them (H6). So:
   (H9). Capturing the progress value (H14) is not granted (B9, C2). So
   such a call has a mark only if its hook-visible `error.metadata` carries a
   string `sessionID`. ADR-014 section 7 at `02ffa95` covers that case (C1).
-- **Stock reality (H15).** On both pins, no stock failure carries
-  `error.metadata`, so the hook-visible `error.metadata.sessionID` is
+- **Stock sources (H15).** In the inspected stock package sources of both
+  pinned versions, no failure carries `error.metadata`, so the hook-visible `error.metadata.sessionID` is
   never a string. Only a non-stock hook running before Loom's could supply
   one, and that is not a supported source.
 - **Result (amendment 5).**
@@ -1334,8 +1340,8 @@ here. It is routed to the generation architect and is not a blocker.
 
 **Routed I8 (generation architect, ADR-014 section 7 rule 1 and
 Confirmation).** Rule 1's error branch (`error.metadata.sessionID`) and
-the "C1 success and error finishes" confirmation item have no stock source
-on either pin (H15). ARS-023 consumes no error-finish mark (amendment 5),
+the "C1 success and error finishes" confirmation item have no source in
+the inspected stock package sources of either pinned version (H15). ARS-023 consumes no error-finish mark (amendment 5),
 so a mark written on an error finish would keep a fingerprint that nothing
 may use (OC-003). Proposed alignment: rule 1 reads only a completed
 finish's `result.metadata.sessionID`, and S-C1 covers that field plus
@@ -1413,7 +1419,7 @@ dispatch: null | { outcome: "completed" | "error" | null,
 | Child recreated with a different slug or creation time | `different`; unbound; the replacement's note per ADR-013 |
 | Child recreated with identical ID, slug and creation time | Matched residual (ADR-014 L1); qualified |
 | Child replaced between selection and the finish hook | Mark describes the replacement (ADR-014 L4); residual |
-| Failed call, any kind, even with a reported-child mark | Not a candidate (B1 condition 2); unbound; family navigation. A string `error.metadata.sessionID` does not occur on either pin (H15) |
+| Failed call, any kind, even with a reported-child mark | Not a candidate (B1 condition 2); unbound; family navigation. The inspected stock sources of either pin produce no string `error.metadata.sessionID` (H15) |
 | Failed call after progress | Persisted progress `sessionID`, no mark, unbound (C2 rejected) |
 | Pre-progress refusal | Unbound; no child |
 | Start without finish; unpaired; other observer epoch | No candidate; A1 outcome `null` |
@@ -1585,9 +1591,13 @@ These are obligations; none has run.
   - a `dispatch-error` is produced only by injected engine or source faults
     (for example an interrupt or an I/O error), never by part content;
   - per-call acceptance (AMB-4): a `session_v2` child of X whose ID has 201
-    code units, or contains U+0000, named by an otherwise valid part, gives
-    that call unbound and leaves the rest of the batch bound; it is not
-    `dispatch-result`;
+    code units, named by an otherwise valid part, gives that call unbound
+    and leaves the rest of the batch bound; it is not `dispatch-result`;
+  - a child ID with a **raw** U+0000 never leaves raw R4: the B4 recipient
+    guard gives `NULL` in-engine (D6). Loom's per-call U+0000 rule is
+    defence in depth and is asserted only with a reader double that
+    returns such an ID: that call is unbound, the rest of the batch is
+    bound, and it is not `dispatch-result`;
   - a structural violation injected through a test double of the reader
     (a missing `i`, a non-integer `part_rows`) is `dispatch-result`;
   - a sparse R4 row array (an index deleted, length kept), and a row array
@@ -1719,8 +1729,8 @@ These are obligations; none has run.
       `HMAC-SHA256(K, "loom.session-fp.v1" ‖ c ‖ slug ‖ time_created)`, and
       its `subject_id` is the finish insert's own row ID.
     - W2: an `error` finish gives no mark and is still written (amendment
-      5). On both pins this matches ADR-014 at `d6bf809`, because no stock
-      failure carries `error.metadata` (H15). If ADR-014 keeps its error
+      5). For stock sources this matches ADR-014 at `d6bf809`, because the
+      inspected stock sources set no `error.metadata` (H15). If ADR-014 keeps its error
       branch (I8), W2 for a non-stock value is ADR-014's test, and R11
       still holds.
     - W3: no mark, and the finish still written, for each of: a non-string
@@ -1830,9 +1840,13 @@ follows. It stays test-only, with no native or live database.
 3. **AMB-5 becomes a pass.** JSON5 parts give `NULL` (D6).
 4. **AMB-4.**
    - R3 asserts ordered rows (D11).
-   - Raw R4 returns an over-long or NUL-containing child ID unchanged. The
-     per-call rejection is Loom's, after close, so it is asserted with a
-     reader double, not in raw SQLite (D12).
+   - Raw R4 returns an over-long child ID unchanged. The per-call
+     rejection is Loom's, after close, so it is asserted on the reader's
+     output, not in raw SQLite (D12).
+   - Raw R4 never returns a child ID with a raw U+0000: the recipient
+     guard `instr(CAST(s.id AS BLOB), x'00') = 0` gives `NULL` in-engine
+     (B4 "Recipient guard", amendment 2, D6). Loom's per-call U+0000 rule
+     is asserted only with a reader double (D12).
 5. **AMB-3 stays a characterization.** Raw `part_rows` differs, and D9's
    wire equivalence stays an integration case.
 6. **AMB-1 and AMB-2.**
@@ -1932,14 +1946,18 @@ component. Until then, `dispatch-input` is the component's only defence.
   - Code Mode in the same message.
 - **S-C1e failed calls (amendment 5), per build, at Loom's shipped
   hook.** This is the honest replacement for a positive error proof,
-  which cannot occur on either pin (H15). It needs no fabricated metadata,
+  which the inspected stock sources of either pin do not produce (H15).
+  It is **qualification** evidence for the candidate build only. It
+  satisfies none of the release conditions by itself (ADR-012 section 6). It needs no fabricated metadata,
   no progress subscription and no source beyond the existing after-hook
   event.
-  - **Static tie to the binary.** In each reviewed binary, by its
-    SHA-256, the embedded subagent tool has no failure constructor with
-    `metadata`, and the error path and bundled after-hooks add none (H15).
-    If the bundle cannot be inspected inside the binary, the reviewer
-    records that, and H15 stays tied to the package build only.
+  - **Static check of each binary, recorded as found.** For each reviewed
+    binary, by its SHA-256, the reviewer checks whether the embedded
+    subagent tool has a failure constructor with `metadata`, and whether
+    the error path or the bundled after-hooks add any (H15's items). The
+    result is recorded for that binary only. If the bundle cannot be
+    inspected, the reviewer records that. H15 then stays a statement about
+    the package sources, with no binary claim.
   - **Genuine failures.** Each supported pre-progress refusal (depth limit,
     unknown agent, primary agent, permission denial, missing Session, not
     X's child), and a failure after progress if a supported trigger
