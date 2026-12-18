@@ -583,7 +583,12 @@ test("the Store constructor still creates no private object and no production so
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   expect(importers("session-mark-capture")).toEqual([join("src", "store.ts")])
-  expect(importers("session-lifetime-marks")).toEqual([join("src", "session-mark-capture.ts")])
+  // The one reader is the isolated family statistics owner (ADR-013 rule 7), which only reads the private rows: it holds no writer, no key access and no
+  // schema installer, and nothing imports it (no route, listener or plugin). A second reader or any writer fails here.
+  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "session-mark-capture.ts")])
+  expect(readFileSync(join(root, "src", "family-statistics.ts"), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "))
+    .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
+  expect(importers("family-statistics")).toEqual([])
   // The callers outside the Store pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "collaboration.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)

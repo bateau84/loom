@@ -5,7 +5,7 @@ import { createFamilyStatistics, STATISTICS_PAGE, type LifetimeInput } from "../
 import { FAMILY_CHILD_LIMIT } from "../src/native-family-inventory.js"
 import { RetainedJournal } from "../src/retained-journal.js"
 import { assertClassification } from "../src/semantic-reader.js"
-import { installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
+import { SESSION_LIFETIME_MARK_TABLE, installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { captureFingerprint, createSessionRegistry, type Evidence } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store } from "../src/store.js"
@@ -27,6 +27,14 @@ const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
 const created = (row: NativeRow) => row.created ?? 1
 const evidence = (id: string, slug: string, time = 1): NonNullable<Evidence> => {
   const result = captureFingerprint(KEY, "slug", { id, slug, timeCreated: time })
+  if (result === null) throw new Error("fixture: no fingerprint")
+  return result
+}
+
+const KEY2 = Uint8Array.from({ length: 32 }, (_, i) => 101 + i)
+/** A fingerprint under ANOTHER instance key: incomparable with every fingerprint of the active key. */
+const foreign = (id: string, slug: string, time = 1): Mark => {
+  const result = captureFingerprint(KEY2, "slug", { id, slug, timeCreated: time })
   if (result === null) throw new Error("fixture: no fingerprint")
   return result
 }
@@ -60,7 +68,7 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
     for (const read of reads) {
       const issued = outcome.byId.get(read.id)
       if (issued?.kind !== "issued") throw new Error("fixture: no handle")
-      lifetimes.set(read.id, { reference: registry.resolve(issued.handle)!, cur: read.cur })
+      lifetimes.set(read.id, { reference: registry.resolve(issued.handle)!, cur: read.cur, keyId: read.cur.keyId })
     }
   }
   admit(options.rows)
@@ -78,7 +86,30 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
     },
     statisticStarts: (...args: Parameters<RetainedJournal["statisticStarts"]>) => { spy.starts.push(args[1]); return journal.statisticStarts(...args) },
   }
-  const stats = createFamilyStatistics({ journal: spied, db: owner, ...(options.budget === undefined ? {} : { budget: options.budget }), signal: abort.signal, report: message => reports.push(message) })
+  // The seam between the owner and its Loom connection, where two faults are injected and what is read is counted. `release.next` makes the NEXT
+  // `RELEASE` of an owner snapshot fail (the work is rolled back by `withOwnerSnapshots`, as for a real failed close); `marks` counts rows of the
+  // private mark table by statement (direct history is `LIMIT`ed, a page's marks go through `json_each`).
+  const release = { next: false }
+  const marks = { direct: [] as number[], rows: [] as number[] }
+  const seam = new Proxy(owner, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop)
+      if (typeof value !== "function") return value
+      if (prop === "exec") return (sql: string) => { if (release.next && sql === "RELEASE loom_owner_read") { release.next = false; throw new Error("SECRET release failed") } return value.call(target, sql) }
+      if (prop === "prepare") return (sql: string) => {
+        const statement = value.call(target, sql)
+        return new Proxy(statement, {
+          get(inner, name) {
+            const member = Reflect.get(inner, name)
+            if (name !== "all" || typeof member !== "function" || !sql.includes(`FROM ${SESSION_LIFETIME_MARK_TABLE} AS m`)) return typeof member === "function" ? member.bind(inner) : member
+            return (...args: unknown[]) => { const rows = member.apply(inner, args) as unknown[]; (sql.includes("json_each") ? marks.rows : marks.direct).push(rows.length); return rows }
+          },
+        })
+      }
+      return value.bind(target)
+    },
+  })
+  const stats = createFamilyStatistics({ journal: spied, db: seam, ...(options.budget === undefined ? {} : { budget: options.budget }), signal: abort.signal, report: message => reports.push(message) })
 
   let clock = 0
   const time = () => iso(clock += 1)
@@ -89,7 +120,7 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
   }
 
   const w = {
-    db, owner, store, writer, journal, host, reports, spy, lifetimes, registry, admit, seqOf, mark, abort, stats,
+    db, owner, release, marks, store, writer, journal, host, reports, spy, lifetimes, registry, admit, seqOf, mark, abort, stats,
     /** `count` skill-load receipts. `by` is the Store that commits (the owner, or the late writer). `by` marks are direct author marks. */
     load(session: string, count = 1, o: { agent?: string; by?: Store; focus?: { action_id: string; node_id?: string }; skill?: string; present?: boolean; mark?: Mark } = {}) {
       for (let i = 0; i < count; i++) {
@@ -504,5 +535,161 @@ describe("work groups stay distinct, in ARS-020's order, with only a shown task 
     expect(shown).toHaveLength(1)
     expect(shown[0]!.work).toBeNull()
     expect(JSON.stringify(shown)).not.toContain("hidden-task")
+  })
+})
+
+describe("same-key direct history is inspected whether or not this request's own read produced a fingerprint", () => {
+  /** The Session's lifetime input as the owner supplies it when the fresh read missed: no `cur`, the active key supplied separately. */
+  const missed = (w: World, id: string, patch: Partial<LifetimeInput> = {}): LifetimeInput => ({ ...w.lifetimes.get(id)!, cur: null, ...patch })
+
+  test("stored [A, B] under the active key with cur null is a known replacement at a member: the answer is the selected Session's own", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 2); w.load("ses_a", 1, { mark: w.old("ses_a") }); w.load("ses_a", 1, { mark: w.now("ses_a") }); w.load("ses_b", 3)
+    const lifetime = (id: string) => (id === "ses_a" ? missed(w, id) : w.lifetimes.get(id))
+    const body = split(await w.read({ tracking: true, lifetime }))
+    expect(body.scope).toBe("own") // `ses_a`'s epoch is 1: no inclusive figure, even though this request has no fingerprint of its own for it
+    expect(body.tools.attributed.skill_loads + body.tools.provisional.skill_loads).toBe(2) // the root's own, not root + a + b
+    expect(w.reports).toEqual([])
+    // The discriminating contrast: the same Store and a request whose read DID produce the current fingerprint reaches the same decision.
+    expect(split(await w.read({ tracking: true })).scope).toBe("own")
+  })
+
+  test("the same at the selected Session; its own figures are all provisional (no fingerprint, nothing is established), never attributed", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 1, { mark: w.old("ses_root") }); w.load("ses_root", 2, { mark: w.now("ses_root") }); w.load("ses_a", 4)
+    const body = split(await w.read({ tracking: true, lifetime: id => (id === "ses_root" ? missed(w, id) : w.lifetimes.get(id)) }))
+    expect(body.scope).toBe("own")
+    expect(body.tools.attributed.skill_loads).toBe(0)
+    expect(body.tools.provisional.skill_loads).toBe(3)
+  })
+
+  test("a single-entry history [A] with cur null is no replacement: the family stays inclusive, every fact provisional", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 1); w.load("ses_a", 2, { mark: w.now("ses_a") }); w.load("ses_b", 1)
+    const body = split(await w.read({ tracking: true, lifetime: id => (id === "ses_a" ? missed(w, id) : w.lifetimes.get(id)) }))
+    expect(body.scope).toBe("inclusive")
+    expect(body.tools.provisional.skill_loads).toBe(4) // a's two marked loads are provisional: no current fingerprint to match against
+    expect(body.tools.attributed.skill_loads).toBe(0)
+  })
+
+  test("the key is the one the owner supplies, never inferred: marks under a FOREIGN key are incomparable, and a supplied foreign key is what makes them history", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 1)
+    w.load("ses_a", 1, { mark: foreign("ses_a", "one") }); w.load("ses_a", 1, { mark: foreign("ses_a", "two") }) // [A, B] under another key
+    const active = w.lifetimes.get("ses_a")!.keyId!
+    const other = foreign("ses_a", "x").keyId
+    expect(Buffer.from(other).equals(Buffer.from(active))).toBe(false)
+    // Under the active key the foreign marks are not part of any history: no replacement, inclusive (and nothing is guessed from the marks' own key).
+    const inclusive = split(await w.read({ tracking: true, lifetime: id => (id === "ses_a" ? missed(w, id) : w.lifetimes.get(id)) }))
+    expect(inclusive.scope).toBe("inclusive")
+    expect(inclusive.tools.provisional.skill_loads).toBe(3)
+    // Supplied as the active key, the same marks ARE the history [A, B]: a replacement. The only thing that changed is what the owner said the key is.
+    const own = split(await w.read({ tracking: true, lifetime: id => (id === "ses_a" ? missed(w, id, { keyId: other }) : w.lifetimes.get(id)) }))
+    expect(own.scope).toBe("own")
+    expect(own.tools.provisional.skill_loads).toBe(1)
+  })
+
+  test("a tracked Session with no usable active key, or one that contradicts its fresh fingerprint, fails that read; with tracking off the key is not asked", async () => {
+    const broken: Array<[string, (w: World) => (id: string) => LifetimeInput | undefined]> = [
+      ["no key", w => id => (id === "ses_a" ? missed(w, id, { keyId: null }) : w.lifetimes.get(id))],
+      ["no key although the fresh fingerprint has one", w => id => (id === "ses_a" ? { ...w.lifetimes.get(id)!, keyId: null } : w.lifetimes.get(id))],
+      ["malformed key", w => id => (id === "ses_a" ? { ...w.lifetimes.get(id)!, keyId: new Uint8Array(3) } : w.lifetimes.get(id))],
+      ["key not the fresh fingerprint's", w => id => (id === "ses_a" ? { ...w.lifetimes.get(id)!, keyId: foreign(id, "x").keyId } : w.lifetimes.get(id))],
+    ]
+    for (const [name, make] of broken) {
+      const w = world({ rows: FAMILY })
+      w.load("ses_root", 2); w.load("ses_a", 1)
+      const body = split(await w.read({ tracking: true, lifetime: make(w) }))
+      expect([name, body.scope, body.tools.provisional.skill_loads]).toEqual([name, "own", 2]) // never joined, never a smaller family
+      expect(w.reports.every(message => /^Family (traversal|statistics) read failed \([a-z]+\)$/.test(message))).toBe(true)
+      expect(w.reports.join()).not.toMatch(/key|ses_/)
+      const off = world({ rows: FAMILY })
+      off.load("ses_root", 2); off.load("ses_a", 1)
+      expect(counted(await off.read({ tracking: false, lifetime: id => (id === "ses_a" ? missed(off, id, { keyId: null }) : off.lifetimes.get(id)) })).scope).toBe("inclusive")
+    }
+  })
+})
+
+describe("what is read inside a snapshot whose release fails is not released", () => {
+  /** A lifetime callback that arms the failing release the first time the FINAL snapshot asks for one (the walk's pre-check never does). */
+  const armed = (w: World, unusable?: string) => (id: string) => { w.release.next = true; return id === unusable ? undefined : w.lifetimes.get(id) }
+
+  test("a combined answer that cannot be supported and whose snapshot closes is the selected Session's own; if the close fails it is the unavailable answer", async () => {
+    // `ses_a` has no usable lifetime, so the settlement is unavailable and the selected Session's own figures are read in the same snapshot.
+    const closed = world({ rows: FAMILY })
+    closed.load("ses_root", 2); closed.load("ses_a", 1)
+    const ok = counted(await closed.read({ lifetime: id => (id === "ses_a" ? undefined : closed.lifetimes.get(id)) }))
+    expect([ok.scope, ok.tools.skill_loads]).toEqual(["own", 2]) // successful fallback keeps its semantics
+    const failing = world({ rows: FAMILY })
+    failing.load("ses_root", 2); failing.load("ses_a", 1)
+    const body = await failing.read({ lifetime: armed(failing, "ses_a") })
+    expect(failing.release.next).toBe(false) // the release really was attempted, and failed, in the snapshot that read the own figures
+    expect(body).toBeNull()
+    expect(failing.spy.rows.length).toBeGreaterThan(0) // the own figures WERE read: it is the close that makes them not an answer
+    expect(failing.reports).toContain("Family traversal read failed (snapshot)")
+    expect(JSON.stringify(failing.reports)).not.toMatch(/SECRET|release|ses_/)
+  })
+
+  test("a known replacement is unsupported-as-combined; the own figures are read in the same snapshot and are likewise lost with a failed close", async () => {
+    for (const closes of [true, false]) {
+      const w = world({ rows: FAMILY })
+      w.load("ses_root", 1); w.load("ses_a", 1, { mark: w.old("ses_a") }); w.load("ses_a", 1, { mark: w.now("ses_a") })
+      const body = await w.read({ tracking: true, lifetime: closes ? id => w.lifetimes.get(id) : armed(w) })
+      if (closes) expect(split(body).scope).toBe("own")
+      else expect(body).toBeNull()
+    }
+  })
+
+  test("a settled answer is lost with a failed close too, and the selected Session's own figures are not offered in its place", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 2); w.load("ses_a", 1)
+    expect(await w.read({ lifetime: armed(w) })).toBeNull()
+    expect(w.release.next).toBe(false)
+  })
+
+  test("a retry never carries an earlier snapshot's own figures: the opener clears them before it runs again", async () => {
+    // Release fails once for the unavailable settlement; nothing retries inside the module, so a NEW request is a new walk and a new snapshot and sees a clean answer.
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 2); w.load("ses_a", 1)
+    expect(await w.read({ lifetime: armed(w, "ses_a") })).toBeNull()
+    const again = counted(await w.read({ lifetime: id => (id === "ses_a" ? undefined : w.lifetimes.get(id)) }))
+    expect([again.scope, again.tools.skill_loads]).toEqual(["own", 2])
+  })
+
+  test("when the walk never settled, the selected Session's own snapshot is also lost with a failed close", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 2); w.load("ses_a", 1)
+    const family = async (parent: string) => { if (parent === "ses_b") throw new Error("host failure"); return w.host.inventory.family(parent) }
+    expect(counted(await w.read({ family })).scope).toBe("own")
+    expect(await w.read({ family, lifetime: armed(w) })).toBeNull()
+    expect(w.release.next).toBe(false)
+  })
+})
+
+describe("what an answer costs: the budget bounds the facts HELD, not the rows and marks READ", () => {
+  test("rows of another lifetime are read and skipped for free: with B = 5 only 3 facts are held, and 43 ledger rows and 43 direct marks were read", async () => {
+    const w = world({ rows: FAMILY, budget: 5 })
+    w.load("ses_root", 40, { mark: w.old("ses_root") }); w.load("ses_root", 3, { mark: w.now("ses_root") })
+    const body = split(await w.read({ tracking: true }))
+    expect(body.scope).toBe("own") // [old, now]: a replacement, so the selected Session's own
+    expect(body.tools.attributed.skill_loads).toBe(3) // held and counted: within B
+    const read = w.spy.rows.reduce((sum, call) => sum + call.rows, 0)
+    expect(read).toBe(43) // MEASURED: every row of the Session; skipped rows spend nothing, so this exceeds B + 1 = 6
+    expect(read).toBeGreaterThan(5 + 1)
+    expect(w.marks.direct).toEqual([43, 43]) // MEASURED: `qualify` read the history, then the own-only read read it again; nothing is cached
+    expect(w.spy.rows.every(call => call.rows <= STATISTICS_PAGE)).toBe(true)
+  })
+
+  test("direct history is read once by `qualify` and once by `facts` for each counted Session; page marks are bounded by the page", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 7, { mark: w.now("ses_root") }); w.load("ses_a", 3, { mark: w.now("ses_a") })
+    const body = split(await w.read({ tracking: true }))
+    expect(body.scope).toBe("inclusive")
+    expect([...w.marks.direct].sort((a, b) => a - b)).toEqual([0, 0, 0, 0, 3, 3, 7, 7]) // four Sessions, two reads each (ses_b and ses_b1 have no marks)
+    expect(Math.max(...w.marks.rows)).toBeLessThanOrEqual(2 * STATISTICS_PAGE)
+    const off = world({ rows: FAMILY })
+    off.load("ses_root", 7, { mark: off.now("ses_root") })
+    counted(await off.read({ tracking: false }))
+    expect([off.marks.direct, off.marks.rows]).toEqual([[], []]) // tracking off reads no mark at all
   })
 })

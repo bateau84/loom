@@ -27,9 +27,17 @@ import type { SQL } from "./store.js"
 //     reports as a failed read and turns into unavailable. A failure is never an omission, and never a prefix.
 //  3. A bounded fact read with ONE budget. B counted entries cover team, tools and loads over ALL Sessions together, and are spent on every eligible fact
 //     whatever its attribution label. Facts are read in `PAGE`-row pages and each Session's read stops one past what is left, so no more than B + 1
-//     facts are ever held for the whole answer, and a Session that does not fit is the first omission: it and everything after it is left out, exactly as
+//     facts are ever HELD for the whole answer, and a Session that does not fit is the first omission: it and everything after it is left out, exactly as
 //     the tally decides. The partitions are made by the tally AFTER the budget; a fact's label never decides eligibility, membership or budget. Nothing is
 //     tallied here, so no Session is counted twice: the tally runs once, over what this module supplies.
+//
+//     B + 1 bounds the facts held, NOT what is read. What is read besides them (all synchronous, in the one snapshot, none of it kept across Sessions):
+//       - ledger rows that are skipped as another lifetime's (tracking on) spend no budget, so the rows READ per Session are bounded by the journal's
+//         own B1 row bound (a Session over it is refused before any of its rows are read), not by B;
+//       - direct author marks of a tracked Session, up to `ENGINEERING_HISTORY_LIMITS.records` + 1 each time (the +1 proves an overflow and fails the read).
+//         They are read once by `qualify` and once by `facts` (a third time by the own-only read after a failed settlement), never cached, so they are
+//         bounded per Session by 2 (3 with the own-only read) times that cap, and not by B;
+//       - per page, the marks of the page's rows and of the starts of its finishes: at most 2 * STATISTICS_PAGE rows.
 //
 // Attribution (ADR-014 section 4, ARS-025 section 7). With `tracking` off no mark is read and every fact is `provisional` (the tally serializes one
 // `recorded` block). With it on, each fact is classified against its own Session's CURRENT fingerprint with the reviewed window classification: a
@@ -45,8 +53,10 @@ import type { SQL } from "./store.js"
 //
 // Outcomes. `null` is the one unavailable answer. `scope: "own"` is the selected Session's own figures with descendant coverage unknown: it answers every
 // case where the combined figures cannot be supported (a limit, a failed or refused descendant read, a known replacement, a second arrival, N_max or the
-// budget lost to a hidden member) while the selected Session itself can still be counted. It is read in the SAME snapshot as a failed settlement (never
-// a second one), and in its own snapshot when the walk never reached a settlement. Unknown is never zero: an own answer carries no descendant figure.
+// budget lost to a hidden member) while the selected Session itself can still be counted. It is read in the SAME snapshot as an unavailable settlement
+// (never a second one) and is part of that snapshot's result, so it is used only if the snapshot closed successfully: a snapshot whose release fails
+// yields the unavailable answer, not what was read in it. It is read in its own snapshot when the walk never reached a settlement. Unknown is never
+// zero: an own answer carries no descendant figure.
 //
 // Private handling (OC-003). Nothing here carries a native ID, record ID, ledger position, fingerprint, key, count of a hidden row or the reason for
 // a limit. Failures are reported once, as a fixed message naming only the stage.
@@ -59,6 +69,12 @@ export type LifetimeInput = Readonly<{
   reference: Reference
   /** The fingerprint of the native read that admitted this Session in this request; null (K off, or an optional miss) establishes nothing. */
   cur: Evidence
+  /**
+   * The instance's ACTIVE fingerprint key ID, supplied by the owner and never taken from `cur` or from a stored mark (ADR-014 section 4). Direct history is
+   * judged under this key alone, so a Session whose fresh read missed (`cur` null) still has its same-key history inspected for a replacement. Required
+   * whenever tracking is on (a missing or malformed one fails that Session's read); when `cur` is present it must be the same key. Ignored with tracking off.
+   */
+  keyId: Uint8Array | null
 }>
 
 export type FamilyStatisticsDeps = Readonly<{
@@ -154,6 +170,13 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
       if (request.current(reference.generations[reference.g]!.handle) !== true) throw new TypeError("the Session's generation was superseded")
       return input
     }
+    /** The owner-supplied active key of a tracked Session, or a failed read. Never defaulted from `cur`, which may be null, nor from any mark. */
+    const activeKeyOf = (life: LifetimeInput): Uint8Array => {
+      const key = life.keyId
+      if (!(key instanceof Uint8Array) || directHistory("probe", key, []).kind !== "history") throw new TypeError("no usable active key for a tracked Session")
+      if (life.cur !== null && !Buffer.from(key).equals(Buffer.from(life.cur.keyId))) throw new TypeError("the fresh fingerprint is not under the active key")
+      return key
+    }
     const keyOf = (id: string): QualifiedSession => {
       const reference = lifetimeOf(id).reference
       return reference.generations[reference.g]!.handle as QualifiedSession
@@ -204,8 +227,10 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
       eligible,
       qualify(id): LifetimeVerdict {
         const life = lifetimeOf(id)
-        if (tracking && life.cur !== null) {
-          const context = attributionContext(directHistory(id, life.cur.keyId, directMarks(id)), life.cur)
+        if (tracking) {
+          // The direct history is inspected under the ACTIVE key whether or not this request's own read produced a fingerprint: `cur` null adds nothing to
+          // the history, but a stored [A, B] under the active key is a replacement all the same (epoch >= 1). The key is never inferred from `cur` or marks.
+          const context = attributionContext(directHistory(id, activeKeyOf(life), directMarks(id)), life.cur)
           if (context.kind === "context" && context.knownReplacement) return { kind: "known-replacement" }
         }
         return { kind: "qualified", session: keyOf(id) }
@@ -263,13 +288,18 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
       let settlement: FamilySettlement<readonly EligibleFact[]> | undefined
       if (walk.status === "walked") {
         // `settle` turns a failed Loom read into the unavailable settlement and throws only the owner's abort or a broken contract (a defect).
-        const opener: Snapshot<readonly EligibleFact[]> = inside => inSnapshot(request, read => {
+        const opener: Snapshot<readonly EligibleFact[]> = inside => {
           selectedOnly = undefined // A snapshot the opener runs again starts from nothing.
-          const result = inside(read.view)
-          // A combined answer that cannot be supported still has the selected Session's own, read in THIS snapshot at THIS boundary.
-          if ((result as FamilySettlement<readonly EligibleFact[]>).status === "unavailable") selectedOnly = read.own()
-          return result
-        })
+          // A combined answer that cannot be supported still has the selected Session's own, read in THIS snapshot at THIS boundary. It travels WITH the
+          // snapshot's result and is taken only once the snapshot has closed: a snapshot whose release fails is a failed read, and nothing read in it survives.
+          const completed = inSnapshot(request, read => {
+            const result = inside(read.view)
+            const own = (result as FamilySettlement<readonly EligibleFact[]>).status === "unavailable" ? read.own() : undefined
+            return { result, own }
+          })
+          selectedOnly = completed.own
+          return completed.result
+        }
         settlement = walk.settle(opener)
       } else {
         try { selectedOnly = inSnapshot(request, read => read.own()) } catch (error) {
