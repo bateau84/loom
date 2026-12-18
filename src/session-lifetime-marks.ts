@@ -8,8 +8,8 @@
  * startup or live Store is migrated, and no route, handle, evidence, witness, receipt or capability uses it. The caller supplies
  * fingerprints (F1 computes them, the qualification-only owner binding reads their inputs through the shared reader) and the Store
  * connection, and decides what to write: this module owns only the private rows, their shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
- * mark (`readSessionMark`) written again with kind `copied`; a missing mark copies as missing. The reported-child mark is F3b and is not
- * written here, although the table keeps its role so that F3b does not need a table rebuild.
+ * mark (`readSessionMark`) written again with kind `copied`; a missing mark copies as missing. The reported-child mark (F3b) is written
+ * only through `writeReportedChildSessionMark`, called by `src/reported-child-mark.ts`; `writeSessionMarks` still refuses that role.
  *
  * Private handling (OC-003). A result, a thrown message or a log line produced here never carries a key, a fingerprint, a Session ID, a
  * slug or a creation time. Failures are fixed codes. SQLite's own messages for the failures rethrown here name no value.
@@ -329,9 +329,10 @@ const usableId = (value: unknown): value is string => {
 }
 /**
  * Pure; mirrors the table's CHECKs so an invalid mark is refused before any statement runs. `stored` accepts what the table can hold
- * (including the F3b `reported-child` role and a `ledgerHw`); a write accepts only the F3a roles and never a caller-supplied `ledgerHw`.
+ * (including the F3b `reported-child` role and a `ledgerHw`); a write accepts only the F3a roles and never a caller-supplied `ledgerHw`,
+ * except that `reportedChild` (set only by `writeReportedChildSessionMark`) also accepts the one `reported-child` shape.
  */
-function validMark(mark: unknown, stored = false): mark is SessionMark {
+function validMark(mark: unknown, stored = false, reportedChild = false): mark is SessionMark {
   if (typeof mark !== "object" || mark === null) return false
   const { subject, subjectId, role, sessionId, fp, keyId, kind, basis, ledgerHw } = mark as Partial<Record<keyof SessionMark, unknown>>
   if (!isBytes(fp, FP_BYTES) || !isBytes(keyId, KEY_ID_BYTES) || (kind !== "direct" && kind !== "copied")) return false
@@ -342,7 +343,7 @@ function validMark(mark: unknown, stored = false): mark is SessionMark {
     if (typeof subjectId !== "number" || !Number.isSafeInteger(subjectId) || subjectId < 1 || !hwOk(false)) return false
     if (role === "author") return sessionId !== null && basis !== null
     if (role === "selection" || ROLE_REFERENCE.test(role)) return kind === "copied" && sessionId !== null && basis === null
-    return stored && role === "reported-child" && kind === "direct" && sessionId === null && basis === null
+    return (stored || reportedChild) && role === "reported-child" && kind === "direct" && sessionId === null && basis === null
   }
   if (subject === "plan") return typeof subjectId === "string" && subjectId.length <= 140 && PLAN_SUBJECT.test(subjectId) && role === "author" && kind === "direct" && sessionId !== null && basis === null && hwOk(true)
   if (subject === "focus") return usableId(subjectId) && role === "author" && kind === "direct" && sessionId === subjectId && basis === null && hwOk(true)
@@ -386,10 +387,26 @@ function subjectCheck(db: SQL, mark: SessionMarkInput): "ok" | "subject-missing"
  * Optional failures return `skipped` with a fixed reason and leave nothing behind; the caller keeps its record. Mandatory SQLite
  * failures are rethrown after the savepoint is rolled back. If the rollback or release itself fails, `SessionMarkCleanupError` is
  * thrown instead, never a `skipped` result, and the caller must roll its transaction back. Existing rows are never replaced. Call it once per
- * group of marks that must stand or fall together; independent marks use separate calls. The F3b `reported-child` mark is refused.
+ * group of marks that must stand or fall together; independent marks use separate calls. The F3b `reported-child` mark is refused here:
+ * its one entry point is `writeReportedChildSessionMark`.
  */
 export function writeSessionMarks(db: SQL, marks: readonly SessionMarkInput[]): MarkWriteResult {
-  if (!Array.isArray(marks) || marks.length < 1 || marks.length > MAX_MARKS_PER_CALL || !marks.every(mark => validMark(mark))) return { status: "skipped", reason: "invalid-mark" }
+  return writeMarkGroup(db, marks, false)
+}
+
+/**
+ * ADR-014 F3b: the one `reported-child` mark of a finish row, through the same savepoint, schema check, subject check and failure
+ * classes as every other mark. The mark is `direct`, names no Session (`session_id` NULL, so the child appears only inside `fp`) and has no
+ * `basis` or `ledger_hw`. Any other role is refused (`invalid-mark`), so this is not a way to write an F3a role. The caller is
+ * `src/reported-child-mark.ts`, which decides whether the row is an exact `subagent` finish.
+ */
+export function writeReportedChildSessionMark(db: SQL, mark: SessionMarkInput): MarkWriteResult {
+  if (typeof mark !== "object" || mark === null || mark.role !== "reported-child") return { status: "skipped", reason: "invalid-mark" }
+  return writeMarkGroup(db, [mark], true)
+}
+
+function writeMarkGroup(db: SQL, marks: readonly SessionMarkInput[], reportedChild: boolean): MarkWriteResult {
+  if (!Array.isArray(marks) || marks.length < 1 || marks.length > MAX_MARKS_PER_CALL || !marks.every(mark => validMark(mark, false, reportedChild))) return { status: "skipped", reason: "invalid-mark" }
   const keys = marks.map(mark => `${mark.subject}\0${typeof mark.subjectId}\0${mark.subjectId}\0${mark.role}`)
   if (new Set(keys).size !== keys.length) return { status: "skipped", reason: "invalid-mark" }
   const needsHighWater = marks.some(mark => mark.subject !== "ledger")
