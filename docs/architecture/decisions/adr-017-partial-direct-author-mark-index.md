@@ -16,6 +16,17 @@ activated.
   `4eb11f2c` then measured the tested batch shape and the partial index
   alone on matched inputs. This revision rejects the batch and decides the
   index.
+- **Qualification correction** of `f840ac8` (critic QA `62e9c47a`, which
+  approved the decision for isolated opt-in implementation only, and
+  concern `aa8d72d9`). No decision, policy or scope change. It
+  corrects:
+  - the failure wording;
+  - exact-six validation at a fresh install;
+  - the statement table, which now lists every direct-mark consumer;
+  - Confirmation I1, I2, I3 and I7.
+
+  The batch concerns `26e5ac6d` and `905fba3b` are retired by rejecting
+  the batch, not by proving it safe.
 - It amends [ADR-014](adr-014-session-generations.md) section 2 (one more
   private object) and the schema inspection of F3a, and
   [ARS-024](../spec/ars-024-session-reference-registry.md) L6. It changes
@@ -37,12 +48,16 @@ That string is the stored definition, as `sqlite_schema.sql` holds it.
 The installer runs it with `IF NOT EXISTS` like the other objects.
 
 1. **What it is.**
-   - **Non-unique**, so it adds no constraint and no new write failure.
+   - **Non-unique**, so it adds no uniqueness or other constraint
+     rejection. Maintaining it can still fail as any write can (I/O, full,
+     busy, corruption); those failures stay in ADR-014's mandatory class
+     (rule 3.2).
    - **Not covering.** It holds `session_id` and `subject_id` only. No
      fingerprint, key or basis is copied into it.
    - **Partial.** It holds only direct ledger author marks, the rows that
-     the continuity probe and two other reads select. Focus, Plan, copied,
-     selection, reference and reported-child marks are not in it.
+     the continuity probe and the other direct-mark reads select (see
+     "Statement semantics"). Focus, Plan, copied, selection, reference and
+     reported-child marks are not in it.
 2. **Where it exists.** Only in a project Loom Store prepared by the
    qualification-only opt-in `{ sessionMarks: "install" }`
    (`src/store.ts:127–131`). The packaged plugin reaches that opt-in only
@@ -54,9 +69,21 @@ The installer runs it with `IF NOT EXISTS` like the other objects.
 3. **When it is created.** Only by `installSessionMarkSchema` on an
    **absent** Store, together with the five existing objects, all or
    nothing, in the same savepoint and the same Store-constructor
-   transaction. The result is validated against all six definitions
-   before release (ADR-014 integration hold 1, "Where installation
-   runs").
+   transaction (ADR-014 integration hold 1, "Where installation runs").
+   - **Validation.** Before the install savepoint is released, the
+     result must be **exactly the six-object shape**. The five-object
+     shape is intact for an existing Store, but it is not a successful
+     fresh install: an install that ends with five objects rolls back
+     whole.
+   - **Failure classes**, unchanged from `installSessionMarkSchema`:
+     - a local DDL failure, or a result that does not validate, rolls
+       the whole install back and is `defective`;
+     - a mandatory failure (busy, I/O, full, corruption) is rethrown
+       after the rollback;
+     - a failed rollback or release is `SessionMarkCleanupError`.
+
+     These install classes are distinct from the failure classes of a
+     later mark write (ADR-014 rule 3.2).
 4. **Two intact shapes.** `inspectSessionMarkSchema` reports `intact` for
    either shape:
    - the five existing objects exactly as defined, with no index (a
@@ -78,9 +105,9 @@ The installer runs it with `IF NOT EXISTS` like the other objects.
 6. **Statements stay as they are.** No statement text changes. SQLite may
    use the index only for statements whose `WHERE` contains the literal
    terms `subject = 'ledger'`, `role = 'author'` and `kind = 'direct'`
-   together with `session_id = ?`. Each Session's rows are then visited
-   in `subject_id` order, the same order the primary-key walk gives for
-   one Session. The statements concerned are listed under "Statement
+   together with `session_id = ?`. Such a statement selects the same rows.
+   Its row order is fixed only where it has an `ORDER BY`. The statements
+   concerned, and the consumers of each, are listed under "Statement
    semantics".
 
 **One normal example.** At 100,000 marks written by 21 Sessions, a family
@@ -167,8 +194,10 @@ there.
 
 ## Decision drivers
 
-- **Exact results** in every state the probe can see: the same rows, in
-  the same order and multiplicity, for every statement on the table; the
+- **Exact results** in every state the probe can see: the same rows and
+  multiplicity for every statement on the table, in the same order where
+  the statement has an `ORDER BY`; the same consumer outcome, overflow
+  refusals included; the
   same `contrary`, `clear` or `unknown`; malformed, ambiguous and
   other-key marks handled as today; refusal of a foreign, leaked or
   unknown transaction before any statement; V1–V43 and C1–C9.
@@ -199,29 +228,43 @@ there.
 - **Rows.** SQLite uses a partial index only for a statement whose `WHERE`
   implies the index's `WHERE`. Such a statement selects the same rows
   through either path.
-- **Order.** The index orders by `(session_id, subject_id)`. A statement
-  that also fixes `session_id = ?` therefore sees `subject_id` order, as
-  the primary-key walk does.
-- **Constraints.** A non-unique index adds no constraint, so no write can
-  newly fail on it. An index error during a write is SQLite corruption,
-  I/O or full, which is already the mandatory failure class (ADR-014
-  rule 3.2).
+- **Order.** Only `ORDER BY` fixes an order. `MARKS_SQL` has one, so it
+  gives `subject_id` order through either path. The other direct-mark
+  reads have none, so their row order is plan order and may differ by
+  design. Their consumers must not depend on it, and Confirmation I3
+  checks consumer results rather than row order.
+- **Constraints.** A non-unique index adds no uniqueness or other
+  constraint rejection. A failure while maintaining it during a mark
+  write is SQLite I/O, full, busy or corruption, already the mandatory
+  failure class: the whole write fails as it would without tracking
+  (ADR-014 rule 3.2).
 
 ## Statement semantics
 
-Every statement on `session_lifetime_mark` at `94aade3`, and whether the
-index can serve it:
+Every statement on `session_lifetime_mark` at `94aade3`, whether the index
+can serve it, and what its consumer depends on. Where the index is usable
+the query plan differs **by design**. What must not differ is the row
+multiset and, for consumers, their outcome (Confirmation I3).
 
-| Statement | Index usable | Result order | Note |
+| Statement | Index usable | Order and bound | Consumer |
 | --- | --- | --- | --- |
-| Bridge probe `MARKS_SQL` (`src/roots-source-bridge.ts:123–124`) | Yes | `ORDER BY subject_id` | The L6 target |
-| Entry `DIRECT_SQL` (`src/entry-question-link.ts:80`) | Yes | No `ORDER BY`, `LIMIT ?` | Today's order is the primary-key walk (`subject_id` for one Session); with the index it is the same. With no `ORDER BY` this is plan order, so it must be verified, including truncation at the limit |
-| `directAuthorMarks` (`src/session-reference-marks.ts:41`) | Yes | No `ORDER BY`, `LIMIT ?` | As for `DIRECT_SQL` |
-| `marksSinceFromStore` (`src/session-reference-marks.ts:160–162`) | Yes | Order-insensitive verdict; `LIMIT 100001` | Faster. Its 100,000-row cutoff (concern `e1b19bf9`) is unchanged and is still reconciled separately |
-| Session's marks across subjects (`src/session-reference-marks.ts:97–99`) | No: its `WHERE` does not imply `kind = 'direct'` | Unchanged | Verify the plan is unchanged |
+| Bridge probe `MARKS_SQL` (`src/roots-source-bridge.ts:123–124`) | Yes | `ORDER BY subject_id`; no bound | `directHistory`, then the contrary check (the L6 target) |
+| Entry `DIRECT_SQL` (`src/entry-question-link.ts:80`, read at `:96–97`) | Yes | No `ORDER BY`. Reads `ENTRY_MARK_READ_LIMIT + 1` and answers `unavailable` above the limit; a truncated prefix is never used | The entry answer's viewer and target marks (`src/entry-question-link.ts:211,250`) |
+| `directAuthorMarks` (`src/session-reference-marks.ts:36–43`) | Yes | No `ORDER BY`. Reads `REFERENCE_READ_LIMITS.marks + 1` and answers `limit` above it | Reporter controls (`src/session-reference-controls.ts:87`), O2 ties (`src/session-reference-ties.ts:145`), O3 witness access (`src/session-witness-access.ts:110`) |
+| `marksSinceFromStore` (`src/session-reference-marks.ts:156–173`) | Yes | No `ORDER BY`; `LIMIT 100001`, `unknown` above 100,000; an order-insensitive verdict | The O3 and reporter-control probe. Its key filtering and limit are unchanged: concern `e1b19bf9` stays separate |
+| Family statistics `directMarks` (`src/family-statistics.ts:150–156`) | Yes | No `ORDER BY`. Reads `ENGINEERING_HISTORY_LIMITS.records + 1` and throws `RangeError` above it, so the read fails | `prepareSession` and `directHistory` (`src/family-statistics.ts:230,258`) |
+| Retained Timeline `directMarks` (`src/retained-timeline.ts:324–328`) | Yes | No `ORDER BY`; no bound | `prepareSession` and the Timeline's direct history (`src/retained-timeline.ts:243,306`) |
+| Session's marks across subjects (`src/session-reference-marks.ts:97–99`) | No: its `WHERE` does not imply `kind = 'direct'` | Unchanged | — |
+| Row marks joined to the ledger (`src/family-statistics.ts:160–165`, `src/retained-timeline.ts:310–321`) | No: neither `WHERE` implies `kind = 'direct'`, and the Session is bound on `ledger`, not on the mark | Unchanged | — |
 | Point reads by `(subject, subject_id, role)` (`src/session-lifetime-marks.ts:454`, `src/entry-question-link.ts:81`, `src/session-reference-marks.ts:181`) | No: the primary key is the better path | Unchanged | — |
 | Focus triggers (`src/session-lifetime-marks.ts:80–88`) | No | — | Focus rows are not in the index, so the triggers do no index maintenance |
 | Mark inserts (`writeSessionMarks`, `writeReportedChildSessionMark`) | Maintained | — | One index insert for each direct ledger author mark only |
+
+`directHistory` sorts what it keeps by `subject_id`, and its malformed and
+uniqueness checks do not depend on input order
+(`src/session-fingerprint.ts:132–160`). Whether every other consumer above
+is equally order-insensitive is not established by reading; I3 checks it
+by outcome.
 
 ## Compatibility
 
@@ -231,10 +274,10 @@ index can serve it:
 | Five-object Store (made by earlier qualification builds), current build | `intact`. No DDL, no generation move, no repair, no row change. Today's access path and cost |
 | Six-object Store, current build | `intact` |
 | Six-object Store, earlier qualification build (`94aade3` definitions) | The index is a stray object, so the Store is `defective` and that process's tracking is off. Nothing is created, dropped or rewritten, and the Store opens and records without marks (today's rule for a defective Store). Pre-release qualification only |
-| Any Store, released `5d84e8b` or older | Unaffected: those builds know no private object, and the semantic check inspects only `ledger_semantic_*` objects (`src/semantic-reader.ts:52,64–72`). `user_version` is unchanged. ADR-014's boundary of no downgrade support stands |
+| Any Store, released `5d84e8b` or older | Unaffected: those builds know no private object, and the semantic check inspects only `ledger_semantic_*` objects (`src/semantic-reader.ts:52,64–72`). `user_version` is unchanged. A frozen version-compatible earlier writer (`5d84e8b`, `168b104d`) on a six-object Store must behave exactly as on an unmarked control (I2). ADR-014's boundary of no downgrade support stands |
 | A connection open across a fresh install | As hold 1: it sees a new schema generation once; its bounded readers fail closed until they revalidate. The index adds no extra generation step, because it is created in the same transaction |
-| Paired backup and restore (`tools/learning-state-backup.py`) | The manifest schema hash covers every `sqlite_schema` row, so a six-object Store hashes differently from a five-object one, once. Rows do not change it. `PRAGMA integrity_check` also checks the index |
-| Manual verifier (`docs/user-docs/manual-backup-restore.md`) | Its schema comparison includes the index. The private-table list is unchanged and still covers only tables. The index is not a table, so it is neither row-compared nor printed |
+| Paired backup and restore (`tools/learning-state-backup.py`) | The manifest schema hash covers every `sqlite_schema` row, so a six-object Store hashes differently from a five-object one, once. Rows do not change it. `PRAGMA integrity_check` also checks the index. This binds a backup to its source and detects later change; it does not authenticate the intended definitions (I7) |
+| Manual verifier (`docs/user-docs/manual-backup-restore.md`) | Its schema comparison between the two copies includes the index; it does not compare either copy with the intended definition (I7). The private-table list is unchanged and still covers only tables. The index is not a table, so it is neither row-compared nor printed |
 
 ## Consequences
 
@@ -290,34 +333,75 @@ After is `94aade3` plus the index definition and the two-shape inspection,
 and nothing else.
 
 - **I1. Schema inspection and install.**
-  - An absent Store gets all six objects and inspects as `intact`. A
-    fault injected at the index DDL rolls back all six; the failure is
-    then `defective` or rethrown, per ADR-014's failure classes.
-  - A five-object Store inspects as `intact` and runs no DDL: `PRAGMA
-    schema_version` is unchanged on a second open, and its marks are
-    written and read as before.
-  - A six-object Store inspects as `intact`.
-  - Each of these is `defective` with nothing changed: the index with
-    other columns, `UNIQUE`, without or with another `WHERE`, under
-    another name, or with any other extra object.
-  - `94aade3`'s inspection on a six-object Store gives `defective`. The
-    Store opens and records normally without marks.
-- **I2. Hold 1.** A Store created by `5d84e8b` and reopened by the
-  candidate with the opt-in gets the six objects. `user_version` and the
-  semantic classification check are unchanged. A connection open across
-  the install behaves as hold 1 states.
-- **I3. Statement semantics.**
-  - For every statement in the table above, record `EXPLAIN QUERY PLAN` on
-    3.53.4, before and after.
-  - Results are byte-identical before and after: all columns including
-    BLOB bytes, order and multiplicity. Use `4eb11f2c`'s fixtures and
-    edge cases: exclusive and inclusive endpoints, disjoint and empty
-    windows, a valid other-key mark skipped, a malformed other-key mark
-    making only its ID `unknown`, unrelated rows absent, and the exact
-    upper endpoint flipping to `contrary`.
-  - For `DIRECT_SQL` and `directAuthorMarks`, cover counts below, at and
-    above the limit, and a mark whose row was inserted after a mark with
-    a higher `subject_id`.
+  - **Fresh install.** An absent Store gets **exactly** the six objects,
+    which are validated as the six-object shape before the install
+    savepoint is released, and the Store then inspects as `intact`.
+    Faults injected at the index DDL, and at the validation:
+    - a local DDL failure, or an install that would end with only five
+      objects, rolls all six back and is `defective`;
+    - a mandatory failure (busy, I/O, full, corruption) rolls all six
+      back and is rethrown;
+    - a failed rollback or release is `SessionMarkCleanupError`.
+
+    No partial shape remains after any of these.
+  - **Five-object Store.** It inspects as `intact` and runs no DDL:
+    `PRAGMA schema_version` is unchanged on a second open, and its marks
+    are written and read as before.
+  - **Six-object Store.** It inspects as `intact`.
+  - **Defective shapes.** Each of these is `defective` with nothing
+    changed: the index with other columns, `UNIQUE`, without or with
+    another `WHERE`, under another name, or with any other extra object.
+  - **Earlier inspection.** `94aade3`'s inspection on a six-object Store
+    gives `defective`; the Store opens and records normally without
+    marks.
+  - **Mark writes on a six-object Store.** A duplicate subject is still
+    refused only by the primary key, as at `94aade3`. The index adds no
+    new uniqueness rejection. A mandatory storage failure injected during
+    a mark write that maintains the index fails the whole write, as
+    ADR-014 rule 3.2 requires.
+- **I2. Hold 1, both directions.**
+  - **Earlier Store, current build.** A Store created by `5d84e8b` and
+    reopened by the candidate with the opt-in gets the six objects.
+    `user_version` and the semantic classification check are unchanged.
+    A connection open across the install behaves as hold 1 states.
+  - **Six-object Store, frozen earlier writer.** The existing test
+    `tests/session-mark-install-native.test.ts:817–883` is extended to a
+    six-object Store. Each frozen version-compatible earlier writer
+    (`5d84e8b` and `168b104d`) reopens a six-object Store and an unmarked
+    control, and writes both. The test shows that:
+    - both give the same results, ledger rows and Store content;
+    - its focus writes invalidate exactly the marks they replace;
+    - the six objects, including the index definition, the key and
+      every mark its focus writes do not replace are unchanged by it;
+    - the current build then reopens the Store with no DDL, the same
+      schema generation and objects, `intact`, and records.
+- **I3. Statement semantics.** For every statement and consumer in
+  "Statement semantics", before and after:
+  - **Plans.** Record `EXPLAIN QUERY PLAN` on 3.53.4. The index-eligible
+    statements are expected to change plan, by design, to the partial
+    index. Every other statement's plan must be unchanged.
+  - **Ordered statement** (`MARKS_SQL`). The rows are byte-identical,
+    in order: all columns including BLOB bytes, with multiplicity.
+  - **Unordered statements, within their bound.** The complete row
+    multisets are equal: all columns including BLOB bytes, with
+    multiplicity. Row order is not compared, because it is plan order.
+  - **Over the bound.** Compare the consumer's overflow outcome, never
+    a truncated prefix: `unavailable` for the entry read, `limit` for
+    `directAuthorMarks`, `unknown` for `marksSinceFromStore`, and a
+    failed read for family statistics. Cover counts below, at and above
+    each bound.
+  - **Consumer outcomes.** Each consumer's results are equal: probe
+    verdicts, entry answers, O2 ties, O3 witness access, reporter
+    controls, statistics and Timeline direct history. That shows none of
+    them depends on row order.
+  - **Fixtures.** Use `4eb11f2c`'s fixtures and edge cases: exclusive
+    and inclusive endpoints, disjoint and empty windows, a valid
+    other-key mark skipped, a malformed other-key mark making only its ID
+    `unknown`, unrelated rows absent, the exact upper endpoint flipping
+    to `contrary`. Add a mark whose row was inserted after a mark with a
+    higher `subject_id`.
+  - `marksSinceFromStore` keeps its key filtering and its limit
+    unchanged. Concern `e1b19bf9` is not addressed here.
 - **I4. Write cost and footprint.**
   - The capture write path (ledger insert and mark savepoint) p50, p95,
     p99 and maximum, before and after, with 0, 10,000 and 100,000
@@ -336,15 +420,22 @@ and nothing else.
   Session that owns all direct marks at 100,000, before and after, and
   report it. It must not be claimed as improved. It remains ARS-024 L6's
   limit.
-- **I7. Backup paths.**
+- **I7. Backup paths: preservation, not authentication.** These checks
+  show that a backup preserves the index and that a change after the
+  manifest is detected. They do not show that the private definitions are
+  the intended ones: that is the schema inspection's job when a Store is
+  opened (I1).
   - The `learning-state-backup.py` round trip (closed and residual WAL)
-    on a six-object Store restores the index. Its manifest schema hash
-    differs from a five-object Store's once and not with rows.
+    on a six-object Store restores the six objects unchanged. Its
+    manifest schema hash differs from a five-object Store's once and not
+    with rows.
   - A backup whose index was dropped or altered after its manifest is
     refused, without disclosure.
   - The manual `verify-ledger.py` passes identical six-object copies,
-    fails when the index differs, prints no private row, and keeps
-    `integrity_check` `ok`.
+    fails when the two copies' index definitions differ, prints no
+    private row, and keeps `integrity_check` `ok`. Two copies that
+    share the same wrong definition pass it; the restored Store's
+    inspection then reports `defective`.
   - Five-object backups behave exactly as at `94aade3`.
 - **I8. Results and privacy.** V1–V43 and C1–C9 pass. `PRAGMA
   index_xinfo` shows only `session_id`, `subject_id` and the rowid. No
@@ -353,7 +444,8 @@ and nothing else.
   opened read-only, and its file bytes are unchanged across every run.
 
 **Reconsider** if:
-- any statement's result or plan differs in I3;
+- any statement's row multiset or ordered result, any consumer's outcome,
+  or a non-eligible statement's plan differs in I3;
 - write cost or footprint in I4 is judged unacceptable by the
   requirements owner;
 - the hot-author cost (I6) is not accepted: that needs a different
