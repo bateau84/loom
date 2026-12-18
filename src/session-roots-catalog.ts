@@ -28,6 +28,10 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
  * Both are synchronous. Until they exist, a caller can supply `lookup: "absent"` and null evidence: every generation is then unverified (T3)
  * and every handle stays valid until a creation time changes (ARS-024 L2).
  *
+ * Continuations (ARS-025 section 1, "A dropped answer writes no continuation"). `heldPage` mints the key an answer names but writes no owner table: its
+ * caller's `release()` stores it, and evicts the oldest past `CONTINUATION_BOUND`, as the last step of its final guarded release. `page` is `heldPage`
+ * released at once, for a caller with nothing to guard between the answer and the write.
+ *
  * Owner lifetime (I3). One registry, one `AbortSignal`: after it aborts, every page and select answers unavailable, every continuation is
  * dropped, and an answer that was in flight is abandoned before it issues a handle or stores a continuation.
  *
@@ -53,10 +57,27 @@ export type RootsPage = Readonly<{
 
 export type SelectedSession = Readonly<{ title: string | null }>
 
+/**
+ * A roots page whose continuation is minted but NOT yet stored (ARS-025 section 1: "A dropped answer writes no continuation"). `page.continuation` is the
+ * key the answer names; until `release()` runs, the owner table holds no such key, so a page that is never sent has stored nothing and evicted nothing.
+ */
+export type HeldRootsPage = Readonly<{
+  page: RootsPage
+  /**
+   * Synchronous: stores the continuation and evicts the oldest past `CONTINUATION_BOUND`, and nothing else. The caller runs it as the LAST step of its final guarded
+   * release, after its own guards passed and with no `await` between it and the write. Returns false, storing nothing, when the lifetime has ended or when it has
+   * already run; a page with no continuation stores nothing and returns true while live. It never throws.
+   */
+  release(): boolean
+}>
+
 export interface RootsCatalog {
   /** True until the owner lifetime ends. Callers check it again when they write a response. */
   live(): boolean
+  /** `heldPage` released at once: for a caller with no guard between the answer and the write. */
   page(continuation?: string): Promise<RootsPage | "unavailable">
+  /** One roots page, its continuation not yet stored. Same reads, bounds and outcomes as `page`. */
+  heldPage(continuation?: string): Promise<HeldRootsPage | "unavailable">
   /**
    * Three outcomes, which the route sends as exactly three status bodies: `{ title }` (ok), `"changed"` and `"unavailable"`.
    * `{ title }` for a handle whose generation is current and whose Session this read admitted (ARS-024 section 6, T2 and T3).
@@ -109,11 +130,10 @@ export function createRootsCatalog(deps: Readonly<{
   if (signal.aborted) continuations.clear()
   else signal.addEventListener("abort", () => continuations.clear(), { once: true })
 
-  const remember = (cursor: string) => {
-    const key = randomBytes(32).toString("hex")
+  /** The only writer of the continuation table, and only ever called from a held page's `release`. */
+  const remember = (key: string, cursor: string) => {
     continuations.set(key, cursor)
     if (continuations.size > CONTINUATION_BOUND) continuations.delete(continuations.keys().next().value!)
-    return key
   }
   /**
    * Every dependency failure (the host, the path check, the supplied source, the registry, the Store probes) reports this one fixed message. It
@@ -128,74 +148,93 @@ export function createRootsCatalog(deps: Readonly<{
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
   }
 
+  const heldPage: RootsCatalog["heldPage"] = async continuation => {
+    if (!live()) return "unavailable"
+    let cursor: string | undefined
+    if (continuation !== undefined) {
+      cursor = typeof continuation === "string" ? continuations.get(continuation) : undefined
+      if (cursor === undefined) return "unavailable"
+    }
+    const reads: AdmittedRead[] = []
+    const shown: Array<{ id: string; title: string | null }> = []
+    const seen = new Set<string>()
+    let firstReadEmpty = false
+    let coverage: CatalogCoverage
+    let next: string | null
+    try {
+      for (let scanned = 1; ; scanned++) {
+        // One observation per native read (I3a), taken in the same synchronous step that starts it.
+        const observation = registry.observe()
+        const native = await inventory.roots(cursor)
+        signal.throwIfAborted()
+        if (scanned === 1) firstReadEmpty = native.empty
+        // One snapshot per native page, acquired after every native read of it. An unavailable source makes the WHOLE request unavailable,
+        // even for a page with no admitted row: otherwise unavailability would tell whether the page had rows. A refused row is only omitted.
+        const snapshot = source.snapshot(native.rows.map(row => row.record))
+        if (!snapshot.placement.available) return "unavailable"
+        for (const row of native.rows) {
+          if (!snapshot.placement.admitted.has(row.id)) continue
+          // Every admitted read counts for the registry, including a repeat of an ID on a later page (I3b): a root that changed between
+          // pages is a conflict, not two Sessions. It is shown once, named by the first record that admitted it in this request.
+          reads.push({ id: row.id, created: row.created, ...lookupOf(snapshot, row.id), observation })
+          if (!seen.has(row.id)) {
+            seen.add(row.id)
+            shown.push({ id: row.id, title: releasedTitle(row.record as Record<string, unknown>) })
+          }
+        }
+        next = native.next
+        if (next === null) { coverage = "end-reached"; break }
+        if (shown.length >= ROW_TARGET) { coverage = "more-available"; break }
+        if (scanned >= SCAN_PAGE_BOUND) { coverage = "scan-incomplete"; break }
+        cursor = next
+      }
+      // One issuance for the whole answer, after every read (section 3): hPost, the probes and the decision share one Store snapshot, opened and
+      // closed inside this synchronous call. A failed read or source issues nothing, and nothing below is released unless it closed cleanly.
+      signal.throwIfAborted()
+      const answer = reads.length === 0 ? undefined
+        : source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
+      if (answer?.kind === "aborted") return "unavailable"
+      if (answer?.kind === "unavailable") return failed()
+      const rows: SessionIdentity[] = []
+      for (const row of shown) {
+        const issued = answer?.kind === "issued" ? answer.byId.get(row.id) : undefined
+        // T6 and T7: this observation is stale, so the whole answer is unavailable and the page retries (ARS-024 section 5).
+        if (issued === undefined || issued.kind !== "issued") return "unavailable"
+        rows.push(Object.freeze({ handle: issued.handle, title: row.title }))
+      }
+      if (!live()) return "unavailable"
+      // The key is minted now and stored only by `release`: nothing of this answer is in an owner table until its caller has passed its final guards.
+      const key = next === null ? null : randomBytes(32).toString("hex")
+      const page = Object.freeze({
+        status: "ok" as const,
+        rows: Object.freeze(rows),
+        continuation: key,
+        coverage,
+        empty: continuation === undefined && firstReadEmpty && next === null,
+      })
+      const cursorOfKey = next
+      let released = false
+      return Object.freeze({
+        page,
+        release: () => {
+          if (released || !live()) return false
+          released = true
+          if (key !== null && cursorOfKey !== null) remember(key, cursorOfKey)
+          return true
+        },
+      })
+    } catch {
+      return failed()
+    }
+  }
+
   return {
     live,
     async page(continuation) {
-      if (!live()) return "unavailable"
-      let cursor: string | undefined
-      if (continuation !== undefined) {
-        cursor = typeof continuation === "string" ? continuations.get(continuation) : undefined
-        if (cursor === undefined) return "unavailable"
-      }
-      const reads: AdmittedRead[] = []
-      const shown: Array<{ id: string; title: string | null }> = []
-      const seen = new Set<string>()
-      let firstReadEmpty = false
-      let coverage: CatalogCoverage
-      let next: string | null
-      try {
-        for (let scanned = 1; ; scanned++) {
-          // One observation per native read (I3a), taken in the same synchronous step that starts it.
-          const observation = registry.observe()
-          const native = await inventory.roots(cursor)
-          signal.throwIfAborted()
-          if (scanned === 1) firstReadEmpty = native.empty
-          // One snapshot per native page, acquired after every native read of it. An unavailable source makes the WHOLE request unavailable,
-          // even for a page with no admitted row: otherwise unavailability would tell whether the page had rows. A refused row is only omitted.
-          const snapshot = source.snapshot(native.rows.map(row => row.record))
-          if (!snapshot.placement.available) return "unavailable"
-          for (const row of native.rows) {
-            if (!snapshot.placement.admitted.has(row.id)) continue
-            // Every admitted read counts for the registry, including a repeat of an ID on a later page (I3b): a root that changed between
-            // pages is a conflict, not two Sessions. It is shown once, named by the first record that admitted it in this request.
-            reads.push({ id: row.id, created: row.created, ...lookupOf(snapshot, row.id), observation })
-            if (!seen.has(row.id)) {
-              seen.add(row.id)
-              shown.push({ id: row.id, title: releasedTitle(row.record as Record<string, unknown>) })
-            }
-          }
-          next = native.next
-          if (next === null) { coverage = "end-reached"; break }
-          if (shown.length >= ROW_TARGET) { coverage = "more-available"; break }
-          if (scanned >= SCAN_PAGE_BOUND) { coverage = "scan-incomplete"; break }
-          cursor = next
-        }
-        // One issuance for the whole answer, after every read (section 3): hPost, the probes and the decision share one Store snapshot, opened and
-        // closed inside this synchronous call. A failed read or source issues nothing, and nothing below is released unless it closed cleanly.
-        signal.throwIfAborted()
-        const answer = reads.length === 0 ? undefined
-          : source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
-        if (answer?.kind === "aborted") return "unavailable"
-        if (answer?.kind === "unavailable") return failed()
-        const rows: SessionIdentity[] = []
-        for (const row of shown) {
-          const issued = answer?.kind === "issued" ? answer.byId.get(row.id) : undefined
-          // T6 and T7: this observation is stale, so the whole answer is unavailable and the page retries (ARS-024 section 5).
-          if (issued === undefined || issued.kind !== "issued") return "unavailable"
-          rows.push(Object.freeze({ handle: issued.handle, title: row.title }))
-        }
-        if (!live()) return "unavailable"
-        return Object.freeze({
-          status: "ok" as const,
-          rows: Object.freeze(rows),
-          continuation: next === null ? null : remember(next),
-          coverage,
-          empty: continuation === undefined && firstReadEmpty && next === null,
-        })
-      } catch {
-        return failed()
-      }
+      const held = await heldPage(continuation)
+      return held === "unavailable" || !held.release() ? "unavailable" : held.page
     },
+    heldPage,
     async select(handle) {
       if (!live() || typeof handle !== "string") return "unavailable"
       const reference = registry.resolve(handle)
