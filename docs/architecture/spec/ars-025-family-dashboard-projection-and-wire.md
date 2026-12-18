@@ -58,6 +58,18 @@ section.
 | An empty placement reader slot and a missing mark owner were described together | An empty slot is unavailable on every route. A ready reader with no lending mark owner is placement-only: served, unestablished, rule 1 links kept, cross-Session controls withheld | 12.3, Confirmation |
 | The Plan wording did not bound what issuance may change, or separate a withheld control from a failed answer | Issuance may only narrow by T4. A withheld control removes one task's link and the Plan is still sent. The cases where the whole answer fails are listed | 11.3 |
 
+**Consumer clarification for the page at `06cf0ce`**, which also aligns the
+summary flagged by minor concern `e6ac940e`. This changes no access or
+server behavior and no O3 section.
+
+| Question | Ruling | Where |
+| --- | --- | --- |
+| Can `action.attribution` differ between the list and a later Plan read? | Yes, in either direction, legitimately. The page shows the changed view for that Plan, never two labels and never an unexpected answer | 11.2, 11.4 |
+| `tracking` differing, or a task link with `tracking: false` | Impossible under 12.3, so the answer is malformed, not changed | 11.2, 11.4 |
+| Interior ADR-006 key order | Not normative: closed sets, no order | 11.2 |
+| O2 under a superseded handle versus the page's no-repost rule | Both hold: the server serves O2, and the page does not post a handle it knows is superseded | 11.4 |
+| `e6ac940e`: the task-links summary said a reporter never changes the viewer | Issuance may narrow by T4 before classification; nothing afterwards changes the viewer | 11.3 |
+
 ## What this does and why
 
 The family dashboard needs one wire contract that the owner and the page
@@ -1270,6 +1282,29 @@ type PlanAnswer = {                      // /catalog/session/plan; no "status" k
   otherwise `"provisional"` (`bestOf` in `src/session-reference-ties.ts`).
   It qualifies the Plan's association with this Session, not the Plan's
   text or progress.
+- **Key order applies to the objects this section defines:** the two
+  bodies, `session`, `action`, each `ActionSummary`, each tie, and a task
+  link's `{ session, entry }`. Inside `plan` (its nodes, `progress` and
+  `last_report`), ADR-006's contract is unchanged. Those are closed key
+  sets, with optional keys present only when saved, and ADR-006 fixes no
+  key order. `entry` is the one added key of `last_report`. A consumer
+  validates the set and must not reject an order it does not expect.
+- **What may differ between answers.** The list and a later Plan answer
+  are separate reads, so their attributions can legitimately differ in
+  either direction:
+  - higher: a mark or record committed between the two reads newly
+    attributes a tie;
+  - lower: the reference narrowed by T4 between the reads or in the Plan
+    answer's own issuance (11.3 step 7.1), or the mark owner stopped
+    lending a key, so its ties are unestablished.
+
+  Neither is a fault. `tracking` cannot differ between successful answers
+  for one handle. It is decided once per lifetime (12.3), the mark
+  owner's binding is decided when it binds and can only turn off
+  afterwards (`src/session-mark-owner.ts:11–21` at `35a03b8`), and no
+  handle outlives its lifetime. For the same reason `tracking: false`
+  never comes with a task link: no key is ever lent, so ARS-024 rule 2
+  cannot hold.
 - **Unavailable.** Every `ReferenceTiesUnavailable` reason (`unknown-handle`,
   `no-window`, `untied`, `classified`, `limit`, `defective`, `read-error`,
   `drift`), every `sessionActions` or `sessionPlan` unavailability, a full
@@ -1402,7 +1437,9 @@ final synchronous release (V27b):
   the entry route under that reporter handle (section 4.4);
 - otherwise the key is absent and the position stays exactly as read
   (rule 3). No placeholder, reason or count is sent.
-- The reporter's admission and class never widen or change the viewer's
+- The answer's issuance may narrow the viewer **only** by T4, and only
+  before the viewer is classified (step 7.1). After that, a reporter's
+  admission, decision and class never widen or change the viewer's
   window, tie classes or `action.attribution` (rule 5).
 
 **Behavior that replaces the legacy Plan route.** These follow from
@@ -1440,7 +1477,29 @@ the wire.
 - **Validation.** `tracking` is a boolean. Every `attribution` is `null`
   exactly when `tracking` is false, and otherwise one of the two strings.
   Each tie object has exactly `tie` and `attribution`. Any other shape is
-  handled as today's malformed Actions or Plan answer.
+  handled as today's malformed Actions or Plan answer. These are also
+  malformed, because the contract cannot produce them (11.2):
+  - a `last_report.entry` in a body with `tracking: false`;
+  - a Plan answer, or a later Actions page, whose `tracking` differs from
+    the list it follows.
+
+  They are not "This view changed", which would tell the reader that the
+  evidence moved. Interior ADR-006 objects are checked as sets, not by
+  order (11.2).
+- **A Plan whose attribution differs from the list.** When a successful
+  Plan answer's `action.attribution` differs from the best of that
+  Action's ties in the list it was opened from, the page does not show
+  the two labels side by side. It shows the changed view for that Plan
+  panel, as DS-004 does for a Plan that moved, and the reload reads the
+  list and the Plan again. The difference is legitimate (11.2), so it is
+  never an unexpected answer.
+- **A handle the page knows is superseded.** The server still answers
+  O2 under a superseded handle (11.1). The page's own rule still holds on
+  every route, the Actions and Plan routes included: once a fresh answer
+  told it a handle is superseded (sections 4.1 and 4.4), it does not post
+  that handle again, and shows the changed view without a read. That
+  withholds content the server would allow, and is permitted. The server
+  keeps answering for any client or page that has not learned it.
 - **Title-neutral.** No answer of these routes, including the unavailable
   body, is a title observation (section 1).
 

@@ -8,6 +8,8 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Clarified [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 11 for the page at `06cf0ce` and minor concern `e6ac940e` (no access, server behavior or O3 section changed). List and Plan `action.attribution` may differ in either direction, and the page shows the changed view. A differing `tracking`, or a task link with `tracking: false`, cannot occur and is malformed. ADR-006 interior objects are closed sets with no normative order. O2 still answers a superseded handle, while the page keeps its no-repost rule. The task-links summary now says issuance may narrow the viewer only by T4, before classification.
+
 - Narrow follow-up to [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) at `8fd96b7` for critic QA `303718c0` and concern `78531b22` (review pending; no access added; no O3 section changed).
   - Section 12.6: a null `cur` forbids only the cross-Session question control; the eligible own question is decided by ARS-024 rule 1 under X's boundary; an X that is not admitted ends the route before any probe of the question's Session.
   - Section 12.3 and Confirmation: an empty placement reader slot (pending, unsupported, failed, disposed) is unavailable on every route; a ready reader with no lending mark owner is placement-only and still served.
