@@ -67,7 +67,7 @@ configuration.
 | --- | --- | --- |
 | Fresh admission of O3 targets lost links when they moved, and the creation-time inequalities were not V35 | Tracking on: ARS-024 section 7.4 at `3899d94`, with no fresh placement or issuance for targets, target evidence from its own capture binding through `handleOf`, and equality only | 12.5 |
 | A new child of a refused replacement could point at the old, still-current handle | X's guard applies to both directions. A refused replacement, a superseded reference, or no record gives no links. Unbound rows on a refused replacement are not sent | 4.2, 12.5 |
-| With tracking off, the V17b rule excluded every witness row | The user's Option A. Unbound rows inside the live window are sent with `attribution: null`, except on a refused replacement. Links go only to targets admitted fresh and issued in the same answer, so moved targets stay unlinked | 4.2, 12.5 |
+| With tracking off, the V17b rule excluded every witness row | The user's Option A, as ARS-024 at `7bb8e39` realizes it. Unbound rows inside the live window are sent with `attribution: null`. On a refused replacement no row is left, and the answer is unavailable. Links go only to targets admitted fresh, issued in the same answer and with a row shown, so moved targets stay unlinked | 4.2, 12.5 |
 | (with the above) | Guard and `send` in one synchronous block; O3 tokens bound exactly to their handle; no fallback substitution between modes, generations or tables | 4.2, 12.4, 12.5, 12.9 |
 
 **Consumer clarification for the page at `06cf0ce`**, which also aligns the
@@ -548,14 +548,14 @@ type WitnessFact = {
   the lifetime, so a row is never judged under the other mode as a
   fallback.
 
-  | Row | Tracking on (ARS-024 section 7.2 at `3899d94`) | Tracking off (user decision `7a815ba3`, Option A) |
+  | Row | Tracking on (ARS-024 section 7.2 at `7bb8e39`) | Tracking off (ARS-024 section 7.2 at `7bb8e39`, "Instances with K off"; user decision `7a815ba3`, Option A) |
   | --- | --- | --- |
-  | Outside the live window W(G) (ARS-024 section 7.1) | not sent | not sent |
+  | Outside W(G) (ARS-024 section 7.1) | not sent | not sent. With tracking off W(G) has only its live bounds, `lo = openHw` for g ≥ 1 and `up = closeHw` (ADR-014 L9) |
   | Bound to another generation | not sent | not sent (no row is bound with tracking off, ARS-024 section 14.6) |
   | Bound to `{X, g}`, effective mark matched inside W(G) | `"best-effort"` ("shown" in V17) | — |
   | Bound to `{X, g}` otherwise, including a null fingerprint (V17, V31) | `"provisional"` | — |
   | Unbound, inside W(G), with `G.fp` known | `"provisional"` | — |
-  | Unbound, inside W(G), with `G.fp` null | not sent (V17b) | sent, `attribution: null` |
+  | Unbound, inside W(G), with `G.fp` null | not sent (V17b, including a row captured before the reader binding settled) | sent, `attribution: null`: shown qualified, never attributed and never authority for a new tie |
   | Unbound, on a **refused replacement** (below) | not sent | not sent |
 
   - **Refused replacement** (ARS-024 section 7.2, "Refused replacement
@@ -563,8 +563,9 @@ type WitnessFact = {
     record with `id = X` and a `time.created` different from `G.created`.
     Then every unbound row is excluded under H, whatever the tracking
     state, because nothing particular to G's lifetime places it there.
-    With the same `time.created`, or with no record, the table applies
-    unchanged.
+    With tracking off every row is unbound, so no row is left, and the
+    journal rule gives the unavailable body (section 4.1). With the same
+    `time.created`, or with no record, the table applies unchanged.
   - With tracking off, every `attribution` is `null` and no row is
     claimed as attributed or provisional. The rows are "this instance's
     witnessed activity inside the observed lifetime window, without
@@ -1739,15 +1740,14 @@ send under H → (X, g), and which reads make them, in each tracking mode.
 The mode is the lifetime's one tracking decision (12.3). It is never
 chosen per Session, per target or per failure, so neither mode is a
 fallback for the other.
-- **Tracking on:** ARS-024 section 7.4 at `3899d94` is the authority. A
+- **Tracking on:** ARS-024 section 7.4 at `7bb8e39` (unchanged from
+  `3899d94`) is the authority. A
   moved parent or child keeps its link, through the target's own capture
   binding.
-- **Tracking off:** the user's decision `7a815ba3` (Option A, question
-  `7b46c5bd`) is the authority. Links go only to targets admitted fresh
-  in the same answer, so a moved target is not linked.
-
-ARS-024 section 7.2 at `3899d94` still records tracking off as open. Its
-owner is asked to align it with Option A (Confirmation).
+- **Tracking off:** ARS-024 section 7.4 at `7bb8e39`, "Instances with K
+  off", is the authority. It realizes the user's decision `7a815ba3`
+  (Option A, question `7b46c5bd`). Links go only to targets admitted
+  fresh in the same answer, so a moved target is not linked.
 
 **When links are considered (both modes).** All of these must hold.
 Otherwise the route passes `family: null`, and the body has `parent: null`
@@ -1789,7 +1789,7 @@ section 7.4, "What this does not use").
 | | Tracking on (ARS-024 section 7.4) | Tracking off (Option A) |
 | --- | --- | --- |
 | Reads for T beyond its `get` | none: no `observe()`, `isLocal`, placement snapshot or issuance | `registry.observe()` immediately before T's `get`, then the identity check and `isLocal`, then one placement-only `bridge.source.snapshot` for every such candidate (12.3) |
-| Evidence | a witness row bound to `{T, gT}`; `HT = registry.handleOf({ id: T, g: gT })` (ARS-024 section 13 at `3899d94`) is current; its generation's `created` equals T's `time.created`; and at least one row bound to `{T, gT}` is shown under `HT`. If T has rows bound to more than one generation, only the current one can qualify | T is admitted by that snapshot, and the answer's one issuance (below) gives T `issued` (T1, T2, T3 or T4). T6, T7, an unavailable or throwing issuance, or no admission: no link |
+| Evidence | a witness row bound to `{T, gT}`; `HT = registry.handleOf({ id: T, g: gT })` (ARS-024 section 13) is current; its generation's `created` equals T's `time.created`; and at least one row bound to `{T, gT}` is shown under `HT`. If T has rows bound to more than one generation, only the current one can qualify | T is admitted by that snapshot; the answer's one issuance (below) gives T `issued` (T1, T2, T3 or T4); and at least one row of T is shown under its issued reference (section 4.2's tracking-off column). T6, T7, an unavailable or throwing issuance, no admission, unavailable placement or no shown row: no link |
 | A target that moved | keeps its link | no link: a target that is not admitted fresh has no lifetime evidence except its ID |
 | A target without that evidence | no link, for example one seen only on T3 or before the reader binding settled; never a fresh admission instead | no link; never a bare-ID join or a `handleOf` lookup instead |
 | Link sent | `{ handle: HT, title: null }` | `{ handle: <the handle this answer issued for T>, title: null }` |
@@ -1939,7 +1939,7 @@ defined in one place.
 | `SessionMarkOwner.lend()` and the exported `keyId` derivation | 12.3 |
 | The Timeline owner hands X's refused admission record beside `journal-rule` (route-only) | 12.5 |
 | `WitnessFamilyReads` carries the candidates' plain native records (`id`, `parentID`, fork, `time.created`) and X's refused record. With tracking off it also carries the admitted reads; with tracking on, no admitted read | 12.5 |
-| `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `3899d94`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
+| `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `7bb8e39`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
 | An in-snapshot form of `WitnessAccess.page`, run inside one `bridge.source.decide` after the tracking-off family issuance | 12.5 |
 | `EngineeringHistory`'s read-only journal accessor | 12.7 |
 | `tiesOf`, `sessionPlan` and the control decision callable inside the Plan answer's one final owned read (`bridge.source.decide`) | 11.3 |
@@ -1966,16 +1966,15 @@ the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
 
 **O3 (critic QA `a4779e9c` findings 1–3, concern `0c357582`).** Sections
-4.2, 12.4 and 12.5 now follow two authorities:
-- tracking on: ARS-024 section 7.4 at `3899d94`;
-- tracking off: the user's Option A (`7a815ba3`).
+4.2, 12.4 and 12.5 follow ARS-024 sections 7.2 and 7.4 at `7bb8e39`
+(branch `docs/f5-witness-binding-e3d57090`):
+- tracking on: the lifetime rule;
+- tracking off: "Instances with K off", which realizes the user's Option
+  A (`7a815ba3`).
 
-ARS-024 section 7.2 at `3899d94` still records tracking off as open. Its
-owner (Session `ses_d75c8231affe841TStnYqt9cU7`) is asked to align
-sections 7.2 and 7.4 with Option A. Until that alignment is reviewed, the
-tracking-off rows of sections 4.2 and 12.5 are this specification's
-reading of the user's decision, not a reviewed ARS-024 rule. Their review
-is pending.
+Owed, in order: critic review of both documents together, then the O3
+tests in the list below. The BR-013 wording is the specifier's. Nothing
+here lifts a hold or activates O3.
 
 **Implemented conformance** needs:
 - owner route tests, for each body above, that the bytes have exactly the
@@ -2062,8 +2061,10 @@ is pending.
   - **tracking off:**
     - an unbound row inside W(G) is sent with `attribution: null`;
     - an unbound row on a refused replacement is not sent;
-    - a target admitted fresh and issued in this answer is linked with
-      that answer's handle;
+    - a target admitted fresh, issued in this answer and with a row
+      shown under its issued reference is linked with that answer's
+      handle;
+    - a refused replacement leaves no row, so the answer is unavailable;
     - a moved, unadmitted, T6 or T7 target is not linked;
     - no `handleOf` or fingerprint lookup runs;
   - an O3 continuation posted with another handle is unavailable at
@@ -2117,6 +2118,6 @@ is pending.
   `src/engineering-history.ts`, `src/family-statistics.ts`,
   `src/host-version.ts`, `src/session-fingerprint.ts`, `src/plugin.ts`.
 - O3 (sections 4.2, 12.4, 12.5): ARS-024 sections 7.2, 7.4 and 13 at
-  `3899d94` (branch `docs/f5-witness-binding-e3d57090`; ruling
-  `f73dd708`, answer `641de461`); the user's decision `7a815ba3` on
+  `7bb8e39` (branch `docs/f5-witness-binding-e3d57090`; ruling
+  `f73dd708`, answer `641de461`, notice `ef5387ba`); the user's decision `7a815ba3` on
   question `7b46c5bd` (Option A), from the decision request `964e9505`.
