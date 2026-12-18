@@ -209,6 +209,17 @@ class World {
   close() { worlds.delete(this); this.abort.abort(); try { this.db.close(true) } catch { /* already closed */ } rmSync(this.dir, { recursive: true, force: true }) }
 }
 
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+/**
+ * A sealed handle with ONE character changed to the next of the base64url alphabet: always a different text, of the same length and alphabet, and
+ * canonical (it re-encodes to itself), so only the codec's authentication can refuse it, never its cheap shape checks. It never touches the last
+ * character: that one carries unused bits, and changing it could give another text for the same bytes, or a non-canonical one.
+ */
+const tampered = (handle: string, at: number): string => {
+  if (at < 0 || at >= handle.length - 1) throw new RangeError("fixture: tamper position")
+  return handle.slice(0, at) + BASE64URL[(BASE64URL.indexOf(handle[at]!) + 1) % BASE64URL.length] + handle.slice(at + 1)
+}
+
 const parse = (body: string) => JSON.parse(body) as { session: { handle: string; title: string | null }; entry: Record<string, any> }
 
 describe("the entry route's reads (ARS-025 section 12.6)", () => {
@@ -269,8 +280,20 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
     const foreign = w.entryHandle(T, w.ask(T, X).id) // sealed for the other Session
     const cases: Array<[string, unknown, unknown]> = [
       ["malformed handle", "not-a-handle", entry], ["never issued", "0".repeat(64), entry], ["no handle", undefined, entry],
-      ["entry sealed for another Session", handle, foreign], ["forged entry", handle, entry.slice(0, -2) + "AA"], ["no entry", handle, undefined], ["entry of the wrong type", handle, 7],
+      ["entry sealed for another Session", handle, foreign], ["no entry", handle, undefined], ["entry of the wrong type", handle, 7],
+      // The same handle with one character altered in each region of the sealed bytes (nonce, ciphertext, tag): distinct from it, canonical, and refused by the codec.
+      ["forged entry (nonce)", handle, tampered(entry, 3)], ["forged entry (ciphertext)", handle, tampered(entry, Math.floor(entry.length / 2))], ["forged entry (tag)", handle, tampered(entry, entry.length - 8)],
     ]
+    // Positive control, and what makes the forgeries honest: the genuine handle opens for X, each forgery is not the genuine text and is a canonical base64url text of the
+    // same length, and the codec itself refuses it: the zero-read refusals below come from the authentication, not from a malformed text.
+    expect(w.entries.open(entry, X)).toMatchObject({ record_id: answer.id })
+    for (const [name, , forged] of cases.filter(([name]) => name.startsWith("forged entry"))) {
+      expect(forged, name).not.toBe(entry)
+      expect((forged as string).length, name).toBe(entry.length)
+      expect(forged as string, name).toMatch(/^[A-Za-z0-9_-]+$/)
+      expect(Buffer.from(forged as string, "base64url").toString("base64url"), name).toBe(forged as string)
+      expect(w.entries.open(forged, X), name).toBeUndefined()
+    }
     for (const [name, h, e] of cases) {
       w.reset()
       expect(await w.open(h, e), name).toBe(ENTRY_UNAVAILABLE_BODY)
