@@ -279,7 +279,7 @@ const CONTENT_CHECKS = new Map([["included", "Included the installed skill text 
 const OBSERVATIONS = ["tool-started", "tool-finished", "skill-loaded", "review-lens-loaded"]
 // The keys each kind adds to the list fact and to the entry detail (ADR-007 tables), besides the keys every one has.
 const FACT_FIELDS = new Map([
-  ["tool-started", ["tool"]], ["tool-finished", ["tool", "status"]], ["skill-loaded", ["skill"]], ["review-lens-loaded", ["lens", "skill"]],
+  ["tool-started", ["tool", "dispatch"]], ["tool-finished", ["tool", "status", "dispatch"]], ["skill-loaded", ["skill"]], ["review-lens-loaded", ["lens", "skill"]],
   ["claim", ["excerpt", "truncated"]], ["result", ["excerpt", "truncated"]], ["concern", ["excerpt", "truncated"]],
   ["completion-reported", ["excerpt", "truncated"]], ["reopened", ["excerpt", "truncated"]], ["question", ["excerpt", "truncated"]],
   ["assessment", ["verdict", "excerpt", "truncated"]], ["qa", ["verdict", "excerpt", "truncated"]], ["answer", ["excerpt", "truncated"]],
@@ -636,6 +636,12 @@ function readFact(fact, scope) {
     else if (key === "lens") { if (!LENSES.has(value)) return null }
     else if (key === "verdict") { if (!VERDICTS.includes(value)) return null }
     else if (key === "truncated") { if (typeof value !== "boolean") return null }
+    else if (key === "dispatch") {
+      // ARS-023 A2: null, except on an exact "subagent" start, which carries the host status of its finish (null: unknown) and, in Part A, no recipient.
+      const dispatch = fact.kind === "tool-started" && fact.tool === "subagent"
+      if (value === null ? dispatch : !(dispatch && keysAre(value, ["outcome", "reported_recipient"]) && value.reported_recipient === null
+        && (value.outcome === null || value.outcome === "completed" || value.outcome === "error"))) return null
+    }
     else if (key === "excerpt") {
       // Only an answer's excerpt can be absent: a selected choice is shown with its question, never in the list.
       if (!(value === null ? fact.kind === "answer" && fact.truncated === false : textOf(value, EXCERPT * 2) && codePoints(value) <= EXCERPT)) return null
@@ -1073,10 +1079,10 @@ function entryLink(text, link, key, name) {
 }
 
 const linkText = link => KINDS.get(link.kind)[0] + " · " + stamp.format(new Date(link.at))
-// DS-004 "Isolated Part A": the Timeline row of a retained start whose tool is exactly "subagent" (no other spelling) says it is a dispatch
-// attempt that started. Only the row's label changes. A finish, an entry's detail and its links keep the kind's own name, and nothing
-// is joined to another entry, inferred or added: only a retained fact carries a tool, so a witnessed fact is never relabelled.
-const rowName = fact => fact.kind === "tool-started" && fact.tool === "subagent" ? "Tool call · Dispatch started" : KINDS.get(fact.kind)[0]
+// DS-004 "Isolated Part A": the Timeline row of a retained start the owner marked as a dispatch (its tool is exactly "subagent", no other
+// spelling: readFact checks the mark against the tool) says it is a dispatch attempt that started. A finish, an entry's detail and its links
+// keep the kind's own name, and only a retained fact carries the mark, so a witnessed fact is never relabelled.
+const rowName = fact => fact.dispatch ? "Tool call · Dispatch started" : KINDS.get(fact.kind)[0]
 const inline = (parent, label, value) => { parent.appendChild(make("span", "", label)); parent.appendChild(make("bdi", "", value)); return parent }
 
 // What the list says of one entry beyond its kind and agent, from the closed keys of its kind: the tool, skill or lens, the
@@ -1085,7 +1091,11 @@ const inline = (parent, label, value) => { parent.appendChild(make("span", "", l
 function summaryOf(fact) {
   const box = make("div", "what")
   switch (fact.kind) {
-    case "tool-started": box.appendChild(inline(make("h3"), "Tool: ", fact.tool)); break
+    case "tool-started":
+      box.appendChild(inline(make("h3"), "Tool: ", fact.tool))
+      // DS-004 A1: the host status of its finish, or unknown. Plain text in the row: no control, no tab stop, and never a claim about the work.
+      if (fact.dispatch) box.appendChild(make("p", "", "Host outcome: " + (fact.dispatch.outcome ?? "unknown")))
+      break
     case "tool-finished": { const line = inline(make("h3"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host status: " + fact.status)); box.appendChild(line); break }
     case "skill-loaded": box.appendChild(inline(make("h3"), "Skill requested: ", fact.skill)); break
     case "review-lens-loaded": box.appendChild(inline(make("h3"), "Lens: " + LENSES.get(fact.lens) + " · Skill: ", fact.skill)); break

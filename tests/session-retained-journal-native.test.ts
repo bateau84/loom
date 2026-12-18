@@ -482,7 +482,7 @@ test("17 a tool's host status is the host's own for that call: an error call in 
 
 test("18 start and finish pairing: both directions agree on the same predicate, the stored `matched` stays a historical report, and a hidden start looks like a missing one", async () => {
   await withOwner([{ id: "ses_a" }], async o => {
-    const { started, finished } = call(o, "ses_a", "coder", "c1", "bash", 0)
+    const { started, finished } = call(o, "ses_a", "coder", "c1", "subagent", 0)
     const startID = started.id, finishID = finished.id
     const originals = { start: dataOf(o, startID), finish: dataOf(o, finishID) }
     const startSeq = (o.db.query("SELECT seq FROM ledger WHERE id=?").get(startID) as { seq: number }).seq
@@ -491,10 +491,13 @@ test("18 start and finish pairing: both directions agree on the same predicate, 
     const both = async () => {
       const facts = (await o.walk("ses_a")).facts
       const [s, f] = [facts.find(fact => fact.kind === "tool-started"), facts.find(fact => fact.kind === "tool-finished")]
-      return { start: s ? (await o.open("ses_a", s.entry)).entry : undefined, finish: f ? (await o.open("ses_a", f.entry)).entry : undefined, entries: { s: s?.entry as string, f: f?.entry as string } }
+      return { start: s ? (await o.open("ses_a", s.entry)).entry : undefined, finish: f ? (await o.open("ses_a", f.entry)).entry : undefined, entries: { s: s?.entry as string, f: f?.entry as string },
+        // ARS-023 A2: the list's paired outcome is decided by the same predicate as the entry's `finish` link, in every case below.
+        outcome: s?.dispatch?.outcome ?? null }
     }
     const control = await both()
     expect([control.start.finish?.kind, control.finish.start?.kind, control.finish.matched, control.finish.unmatched, control.start.capture_gap]).toEqual(["tool-finished", "tool-started", true, null, false])
+    expect(control.outcome).toBe("completed")
     expect([control.finish.start.entry, control.start.finish.entry]).toEqual([control.entries.s, control.entries.f]) // Each names the other's handle.
     expect((await o.open("ses_a", control.finish.start.entry)).entry.kind).toBe("tool-started")
     const patch = (id: string, path: string, value: unknown) => o.db.query("UPDATE ledger SET data=json_set(data,?,json(?)) WHERE id=?").run(path, JSON.stringify(value), id)
@@ -516,16 +519,19 @@ test("18 start and finish pairing: both directions agree on the same predicate, 
       ["the finish naming another start", () => patch(finishID, "$.data.start_id", "some-other-start")],
       ["the finish no longer captured at start", () => patch(finishID, "$.data.attribution", "missing-start; not assigned to current work")],
       ["a second start with the same correlation key", () => extras.push(rawRow(o, { session: "ses_a", kind: "observation", at: iso(50), data: { ...JSON.parse(originals.start).data } }))],
+      ["a second start of another tool with the same correlation key", () => extras.push(rawRow(o, { session: "ses_a", kind: "observation", at: iso(52), data: { ...JSON.parse(originals.start).data, tool: "bash" } }))],
       ["a second finish naming the start", () => extras.push(rawRow(o, { session: "ses_a", kind: "observation", at: iso(51), data: { ...JSON.parse(originals.finish).data } }))],
     ]
     for (const [label, change] of broken) {
       change()
       const state = await both()
-      expect([label, state.start?.finish, state.finish?.start]).toEqual([label, null, null])
+      expect([label, state.start?.finish, state.finish?.start, state.outcome]).toEqual([label, null, null, null])
       // Whatever the finish was recorded as stays the historical report; it is not a current link.
       if (label !== "the finish no longer captured at start" && state.finish) expect([label, state.finish.matched]).toEqual([label, true])
       restore()
-      expect((await both()).finish.start).not.toBeNull() // Back to paired.
+      const back = await both()
+      expect(back.finish.start).not.toBeNull() // Back to paired.
+      expect(back.outcome).toBe("completed")
     }
     // A start that is classified, removed or unreadable is a hidden or missing start: the finish is byte for byte the same.
     const asRead = async () => JSON.stringify((await both()).finish)
@@ -553,6 +559,139 @@ test("18 start and finish pairing: both directions agree on the same predicate, 
       expect(JSON.stringify(entry)).not.toContain("must not leak")
     }
   })
+})
+
+// ARS-023 A2 / DS-004 "Isolated Part A": the paired host outcome of a retained `subagent` start, on the journal list only.
+/** Only the host's start of a call, as the real observer records it; `ended` records only its end. */
+const begun = (o: RetainedOwner, session: string, agent: string, id: string, tool: string, time: number) =>
+  at(iso(time), () => o.observer.before({ sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } } as never))!
+const ended = (o: RetainedOwner, session: string, agent: string, id: string, tool: string, time: number, status: "completed" | "error" = "completed") =>
+  at(iso(time), () => o.observer.after({ sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" }, status,
+    ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))!
+const DISPATCH = (outcome: "completed" | "error" | null) => ({ outcome, reported_recipient: null })
+
+test("A1 outcome: only a retained subagent start carries `dispatch`; its outcome is the paired finish's host status, and every absent, unpaired, ambiguous or differently spelled case is null", async () => {
+  await withOwner([{ id: "ses_a" }], async o => {
+    call(o, "ses_a", "coder", "b1", "bash", 0)
+    call(o, "ses_a", "general", "d1", "subagent", 10, "completed")
+    call(o, "ses_a", "general", "d2", "subagent", 20, "error")
+    call(o, "ses_a", "general", "d3", "subagent", 30, "completed") // Repeated attempts stay distinct.
+    begun(o, "ses_a", "general", "d4", "subagent", 40)             // Started and never finished.
+    ended(o, "ses_a", "general", "orphan", "subagent", 50)         // Finished with no start of its own.
+    for (const [id, tool, time] of [["m1", "Subagent", 60], ["m2", "SUBAGENT", 70], ["m3", "subagents", 80]] as const) call(o, "ses_a", "general", id, tool, time)
+    begun(o, "ses_a", "general", "amb", "subagent", 100); begun(o, "ses_a", "general", "amb", "subagent", 101) // Two starts for one host call:
+    ended(o, "ses_a", "general", "amb", "subagent", 102)                                                      // the finish cannot name its start.
+    claim(o, "ses_a", "coder", 200)
+    const { facts } = await o.walk("ses_a")
+    expect(facts.map(fact => [fact.kind, fact.tool ?? null, "dispatch" in fact ? fact.dispatch : "absent"])).toEqual([
+      ["tool-started", "bash", null], ["tool-finished", "bash", null],
+      ["tool-started", "subagent", DISPATCH("completed")], ["tool-finished", "subagent", null],
+      ["tool-started", "subagent", DISPATCH("error")], ["tool-finished", "subagent", null],
+      ["tool-started", "subagent", DISPATCH("completed")], ["tool-finished", "subagent", null],
+      ["tool-started", "subagent", DISPATCH(null)],
+      ["tool-finished", "subagent", null],
+      ["tool-started", "Subagent", null], ["tool-finished", "Subagent", null], ["tool-started", "SUBAGENT", null], ["tool-finished", "SUBAGENT", null],
+      ["tool-started", "subagents", null], ["tool-finished", "subagents", null],
+      ["tool-started", "subagent", DISPATCH(null)], ["tool-started", "subagent", DISPATCH(null)], ["tool-finished", "subagent", null],
+      ["claim", null, "absent"]])
+    // The finish keeps its own status in the same list, and its dispatch is never non-null: a finish is not a second dispatch.
+    expect(facts.filter(fact => fact.kind === "tool-finished").map(fact => fact.status)).toEqual(["completed", "completed", "error", "completed", "completed", "completed", "completed", "completed", "completed"])
+    // Nothing else changes the closed key set: `dispatch` follows the kind's own keys.
+    expect(Object.keys(facts[2]!)).toEqual(["kind", "recorded_at", "agent", "entry", "tool", "dispatch"])
+    expect(Object.keys(facts[2]!.dispatch)).toEqual(["outcome", "reported_recipient"])
+    // The entry route has no `dispatch` key, for a start or a finish (ARS-023 A3 P5).
+    for (const fact of [facts[2]!, facts[3]!]) expect(Object.keys((await o.open("ses_a", fact.entry)).entry)).not.toContain("dispatch")
+    // A finish whose stored status is neither completed nor error is not a journal fact, so it pairs with nothing; a hidden finish the same.
+    const finishOf = (id: string) => (o.db.query("SELECT id FROM ledger WHERE json_extract(data,'$.data.phase')='finished' AND json_extract(data,'$.data.call_id')=?").get(id) as { id: string }).id
+    const outcomesOf = async () => (await o.walk("ses_a")).facts.filter(fact => fact.dispatch).map(fact => fact.dispatch.outcome)
+    const control = await outcomesOf()
+    expect(control).toEqual(["completed", "error", "completed", null, null, null])
+    // A hidden row is indistinguishable from an absent one: a classified copy of d1's start (same host call) leaves d1 paired and counts for nothing.
+    const d1Start = (o.db.query("SELECT data FROM ledger WHERE json_extract(data,'$.data.phase')='started' AND json_extract(data,'$.data.call_id')='d1'").get() as { data: string }).data
+    classify(o, rawRow(o, { session: "ses_a", kind: "observation", agent: "general", at: iso(55), data: JSON.parse(d1Start).data }))
+    expect(await outcomesOf()).toEqual(control)
+    o.db.query("UPDATE ledger SET data=json_set(data,'$.data.status','running') WHERE id=?").run(finishOf("d3"))
+    expect(await outcomesOf()).toEqual(["completed", "error", null, null, null, null])
+    o.db.query("UPDATE ledger SET data=json_set(data,'$.data.status','completed') WHERE id=?").run(finishOf("d3"))
+    classify(o, finishOf("d2"))
+    expect(await outcomesOf()).toEqual(["completed", null, "completed", null, null, null])
+  })
+})
+
+test("A1 outcome is read from the whole snapshot, so a start at the end of page 1 shows the outcome of its finish on page 2, in order and with each finish at its own time", async () => {
+  await withOwner([{ id: "ses_a" }], async o => {
+    for (let i = 0; i < 49; i++) claim(o, "ses_a", "coder", i)
+    begun(o, "ses_a", "general", "d1", "subagent", 100); begun(o, "ses_a", "general", "d2", "subagent", 101) // Page 1 ends at 50 facts, inside the pair.
+    ended(o, "ses_a", "general", "d1", "subagent", 102); ended(o, "ses_a", "general", "d2", "subagent", 103, "error")
+    begun(o, "ses_a", "general", "d3", "subagent", 104)
+    const first = await o.parse("ses_a")
+    expect(first.facts).toHaveLength(50)
+    expect(first.facts.slice(-1).map((fact: { dispatch: unknown }) => fact.dispatch)).toEqual([DISPATCH("completed")])
+    const second = await o.parse("ses_a", first.continuation)
+    expect(second.facts.map((fact: { kind: string; dispatch?: unknown }) => [fact.kind, fact.dispatch])).toEqual([
+      ["tool-started", DISPATCH("error")], ["tool-finished", null], ["tool-finished", null], ["tool-started", DISPATCH(null)]])
+  })
+})
+
+test("A1 outcome is bound into the consumed prefix: a finish that pairs, or a second start that unpairs, a start already read makes the next page revised, and an unrelated later record does not", async () => {
+  const pageOne = async (o: RetainedOwner, finish: boolean) => {
+    for (let i = 0; i < 49; i++) claim(o, "ses_a", "coder", i)
+    begun(o, "ses_a", "general", "d1", "subagent", 100)  // The 50th fact: the last of page 1.
+    if (finish) ended(o, "ses_a", "general", "d1", "subagent", 101)
+    claim(o, "ses_a", "coder", 200); claim(o, "ses_a", "coder", 201)
+    const first = await o.parse("ses_a")
+    expect(first.facts.at(-1).dispatch).toEqual(DISPATCH(finish ? "completed" : null))
+    expect(first.continuation).not.toBeNull()
+    return first.continuation as string
+  }
+  // P4: an unfinished start on page 1 whose finish arrives (recorded between the start and the later records) is a changed read.
+  await withOwner([{ id: "ses_a" }], async o => {
+    const next = await pageOne(o, false)
+    ended(o, "ses_a", "general", "d1", "subagent", 101)
+    expect(await o.answer("ses_a", next)).toBe(UNAVAILABLE_BODY)
+    expect((await o.parse("ses_a")).facts.find((fact: { dispatch?: unknown }) => fact.dispatch).dispatch).toEqual(DISPATCH("completed")) // A fresh read shows it.
+  })
+  // The same finish arriving AFTER every other fact is also a changed read: the start's outcome is what changed, not the order of what follows.
+  await withOwner([{ id: "ses_a" }], async o => {
+    const next = await pageOne(o, false)
+    ended(o, "ses_a", "general", "d1", "subagent", 500)
+    expect(await o.answer("ses_a", next)).toBe(UNAVAILABLE_BODY)
+  })
+  // A pairing that stops: a second start with the same host call turns a completed start ambiguous (condition 7), so page 1's outcome is stale.
+  await withOwner([{ id: "ses_a" }], async o => {
+    const next = await pageOne(o, true)
+    begun(o, "ses_a", "general", "d1", "subagent", 300)
+    expect(await o.answer("ses_a", next)).toBe(UNAVAILABLE_BODY)
+  })
+  // Controls: an unrelated record, a finish of another call, and a start of another call change no consumed outcome, so the continuation reads on.
+  for (const [label, write] of [["an unrelated claim", (o: RetainedOwner) => claim(o, "ses_a", "coder", 300)],
+    ["another call's finish", (o: RetainedOwner) => { begun(o, "ses_a", "general", "e1", "subagent", 150); ended(o, "ses_a", "general", "e1", "subagent", 151) }]] as const) {
+    await withOwner([{ id: "ses_a" }], async o => {
+      const next = await pageOne(o, false)
+      write(o)
+      const second = await o.parse("ses_a", next)
+      expect(second.facts, label).not.toBeUndefined()
+      expect(second.facts.length, label).toBeGreaterThanOrEqual(2)
+    })
+  }
+})
+
+test("A1 outcome adds no statement per start and no host statement: a page costs the same statements for 3 dispatches and for 40, and the native reads and placement checks equal those of the same journal of ordinary calls", async () => {
+  const statements = async (calls: number, tool: string) => withOwner([{ id: "ses_a" }], async o => {
+    for (let i = 0; i < calls; i++) call(o, "ses_a", "general", `d${i}`, tool, i * 2)
+    const prepared: string[] = []
+    const prepare = o.db.prepare.bind(o.db)
+    o.db.prepare = ((sql: string) => { prepared.push(sql); return prepare(sql) }) as never
+    const first = await o.parse("ses_a")
+    const hostReads = JSON.stringify([o.inventory.reads, o.inventory.listed, o.inventory.placement.state.calls])
+    return { prepared: prepared.length, facts: first.facts.length, hostReads }
+  })
+  const small = await statements(3, "subagent"), large = await statements(40, "subagent")
+  expect([small.facts, large.facts]).toEqual([6, 50])
+  expect(large.prepared).toBe(small.prepared) // One pass over the snapshot, whatever the number of starts.
+  const ordinary = await statements(40, "bash")
+  expect(ordinary.hostReads).toBe(large.hostReads) // A2 issues no host statement of its own (ARS-023 A3 P8).
+  expect(ordinary.prepared).toBe(large.prepared)
 })
 
 test("20 family eligibility: a real child links both ways; a fork, a child elsewhere, a child over the row bound and a failed read each omit only their own link; an unqualified host reads nothing", async () => {
@@ -613,7 +752,7 @@ async function everyKind(o: RetainedOwner) {
   return { action: a, pair, asked }
 }
 const LIST_KEYS: Record<string, string[]> = {
-  "tool-started": ["tool"], "tool-finished": ["tool", "status"], "skill-loaded": ["skill"], "review-lens-loaded": ["lens", "skill"],
+  "tool-started": ["tool", "dispatch"], "tool-finished": ["tool", "status", "dispatch"], "skill-loaded": ["skill"], "review-lens-loaded": ["lens", "skill"],
   claim: ["excerpt", "truncated"], result: ["excerpt", "truncated"], concern: ["excerpt", "truncated"], "completion-reported": ["excerpt", "truncated"],
   reopened: ["excerpt", "truncated"], question: ["excerpt", "truncated"], assessment: ["verdict", "excerpt", "truncated"], qa: ["verdict", "excerpt", "truncated"],
   answer: ["excerpt", "truncated"] }

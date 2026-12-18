@@ -906,10 +906,10 @@ for (const width of [1280, 320]) {
   })
 }
 
-// DS-004 "Isolated Part A", existing wire only: a retained `tool-started` fact whose tool is exactly `subagent` is relabelled in its own row at
-// its own place. Nothing is paired, inferred or added: a finish keeps its own words and status, an unfinished or unmatched call says nothing
-// more, and entry details, other tools, other spellings and the wire stay as they were.
-test("a retained subagent start reads Tool call · Dispatch started in place; finishes, other tools, other spellings, orphans and unfinished starts keep their own words", async () => {
+// DS-004 "Isolated Part A" (A0 label, A1 outcome): a retained `tool-started` fact whose tool is exactly `subagent` is relabelled in its own row
+// at its own place and says the host outcome of its paired finish. Nothing is inferred: a finish keeps its own words and status, an unfinished,
+// unpaired or ambiguous call says "unknown", and entry details, other tools, other spellings and the family and entry controls stay as they were.
+test("a retained subagent start reads Tool call · Dispatch started with its paired Host outcome; finishes, other tools, other spellings and orphans keep their own words, and unfinished or ambiguous starts say unknown", async () => {
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
     begin(site, "ses_0", "coder", "bash1", "bash", 0); finish(site, "ses_0", "coder", "bash1", "bash", 1)
     for (const [id, time, status] of [["d1", 10, "completed"], ["d2", 20, "completed"], ["d3", 30, "error"]] as const) { // Repeated and failed attempts stay distinct.
@@ -926,29 +926,35 @@ test("a retained subagent start reads Tool call · Dispatch started in place; fi
     expect(kindsOf(tab)).toEqual(["Tool started", F, S, F, S, F, S, F, S, F, "Tool started", F, "Tool started", F, "Tool started", F, S, S, F])
     expect(entriesOf(tab).map(item => within(item, "div", "what")!.textContent)).toEqual([
       "Tool: bash", "Tool: bash · Host status: completed",
-      "Tool: subagent", "Tool: subagent · Host status: completed", "Tool: subagent", "Tool: subagent · Host status: completed", "Tool: subagent", "Tool: subagent · Host status: error",
-      "Tool: subagent", "Tool: subagent · Host status: completed",
+      "Tool: subagentHost outcome: completed", "Tool: subagent · Host status: completed", "Tool: subagentHost outcome: completed", "Tool: subagent · Host status: completed",
+      "Tool: subagentHost outcome: error", "Tool: subagent · Host status: error",
+      "Tool: subagentHost outcome: unknown", "Tool: subagent · Host status: completed",
       "Tool: Subagent", "Tool: Subagent · Host status: completed", "Tool: SUBAGENT", "Tool: SUBAGENT · Host status: completed", "Tool: subagents", "Tool: subagents · Host status: completed",
-      "Tool: subagent", "Tool: subagent", "Tool: subagent · Host status: completed"])
-    // Only the failed finish is set apart, and no row says anything of an outcome, a recipient, a running call or a pairing.
+      "Tool: subagentHost outcome: unknown", "Tool: subagentHost outcome: unknown", "Tool: subagent · Host status: completed"])
+    // Only the failed finish is set apart, and no row says anything of a recipient, a running call, a refusal, success or a pairing.
     expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 7))
     for (const item of entriesOf(tab)) {
-      expect(item.textContent).not.toMatch(/outcome|recipient|running|refus|assign|Dispatch finished|paired/i)
-      // The same single control as every entry: one Entry details button, no link and no added tab stop.
+      expect(item.textContent).not.toMatch(/recipient|running|refus|assign|succe|Dispatch finished|paired/i)
+      // The same single control as every entry: one Entry details button, no link and no added tab stop (the outcome is plain text).
       expect(item.descendants().filter(node => node.tag === "a")).toHaveLength(0)
       expect(item.descendants().filter(node => node.tag === "button").map(node => node.textContent)).toEqual(["Entry details"])
     }
+    // One outcome line per dispatch start, inside the start's own description, and none anywhere else.
+    expect(entriesOf(tab).map(item => item.descendants().filter(node => /^Host outcome: /.test(node.textContent) && node.children.length === 0).map(node => [node.tag, node.textContent])))
+      .toEqual(kindsOf(tab).map((kind, index) => kind !== S ? [] : [["p", "Host outcome: " + ["completed", "completed", "error", "unknown", "unknown", "unknown"][[2, 4, 6, 8, 16, 17].indexOf(index)]!]]))
     // The disclosure is still named by what it opens, which now includes the row's own label.
     expect(buttonOf(tab, 2).getAttribute("aria-labelledby")).toBe("eb-2 ek-2")
     expect(within(entriesOf(tab)[2]!, "span", "kind")!.getAttribute("id")).toBe("ek-2")
     expect(within(entriesOf(tab)[2]!, "span", "kind")!.textContent).toBe(S)
-    // Entry details are unchanged: their words and their links keep the entry kinds' own names.
+    // Reading is quiet: the one polite status says what it always said, and the outcome line adds no announcement of its own.
+    expect(tab.dom.text("announce")).toBe("Session. 19 entries shown.")
+    // Entry details are unchanged: their words and their links keep the entry kinds' own names, and say nothing of an outcome.
     await openEntry(tab, 2)
     expect(detailOf(tab, 2).textContent).toContain("Tool: subagent")
-    expect(detailOf(tab, 2).textContent).not.toMatch(/Dispatch/)
+    expect(detailOf(tab, 2).textContent).not.toMatch(/Dispatch|Host outcome/)
     expect(anchorsIn(detailOf(tab, 2)).map(link => link.textContent.split(" · ")[0])).toEqual([F])
     await openEntry(tab, 3)
-    expect(detailOf(tab, 3).textContent).not.toMatch(/Dispatch/)
+    expect(detailOf(tab, 3).textContent).not.toMatch(/Dispatch|Host outcome/)
     expect(anchorsIn(detailOf(tab, 3)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
     // The fixed coverage passage ends the one note, and the wire is the same one request: its handle and nothing else.
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
@@ -970,8 +976,30 @@ test("dispatch starts keep their label on every appended page, and a finish on a
     tab.click("more")
     await until("second page", () => entriesOf(tab).length === 53)
     expect(kindsOf(tab).slice(-5)).toEqual([DISPATCH_START, DISPATCH_START, "Tool finished", "Tool finished", DISPATCH_START])
-    expect(entriesOf(tab).slice(-3).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent · Host status: completed", "Tool: subagent · Host status: error", "Tool: subagent"])
+    expect(entriesOf(tab).slice(-3).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent · Host status: completed", "Tool: subagent · Host status: error", "Tool: subagentHost outcome: unknown"])
+    // The two starts read on page 1 already said what their finishes on page 2 later showed; page 2 appended and replaced nothing.
+    expect(entriesOf(tab).slice(48, 50).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed", "Tool: subagentHost outcome: error"])
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
+  })
+})
+
+test("a start already read says unknown until its finish is recorded: the next page is then the changed view, nothing is appended, and a fresh read says the outcome", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 49; i++) claim(site, "ses_0", i, `Fact ${i}`)
+    begin(site, "ses_0", "general", "p1", "subagent", 100) // The 50th fact: the last of page 1.
+    claim(site, "ses_0", 200, "Later 1"); claim(site, "ses_0", 201, "Later 2")
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 50)
+    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown"])
+    finish(site, "ses_0", "general", "p1", "subagent", 101) // Its finish pairs after the page was shown.
+    tab.click("more")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.get("journal").children).toHaveLength(0) // The stale control is gone, not kept above or appended to.
+    tab.click("restart")
+    await until("fresh", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("fresh journal", () => entriesOf(tab).length === 50)
+    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed"])
   })
 })
 

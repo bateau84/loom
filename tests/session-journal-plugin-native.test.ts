@@ -83,11 +83,13 @@ test("the browser sees the Session's retained facts: what the owner's witness pr
     // The owner's witness and the retained journal name the same facts, in the same order.
     expect(body.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
     expect(body.facts.map((fact: object) => Object.keys(fact))).toEqual([
-      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
-      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
-      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
+      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
+      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
+      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
       ["kind", "recorded_at", "agent", "entry", "skill"], ["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"]])
     expect(body.facts[3]).toMatchObject({ tool: "TOOL-NAME-SECRET", status: "error" })
+    // None of these tools is exactly `subagent`, so none is a dispatch and none carries an outcome.
+    expect(body.facts.filter((fact: { dispatch?: unknown }) => "dispatch" in fact).map((fact: { dispatch: unknown }) => fact.dispatch)).toEqual(Array(6).fill(null))
     expect(body.facts[6]).toMatchObject({ skill: "alpha" })
     expect(body.facts[7]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
     // Never a tool input, output or error text, skill text, a digest, a native identifier or a path.

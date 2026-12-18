@@ -510,6 +510,7 @@ const headingsOf = (tab: Tab) => tab.dom.get("journal").children.filter(node => 
 const ownTime = (iso: string) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(iso))
 const dayOf = (iso: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date(iso))
 // ADR-007 section 5's fixed coverage note, whose last four sentences are the fixed Dispatch passage of DS-004 "Isolated Part A".
+const DISPATCH_START = "Tool call · Dispatch started"
 const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
   "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
   "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
@@ -1399,6 +1400,48 @@ test("the page accepts only the exact journal answer: every other shape is one p
     await until("changed on a different Session", () => tab.dom.views()[0] === "changed")
     expect(entriesOf(tab)).toEqual([])
   })
+})
+
+// ARS-023 A2: a retained tool call carries `dispatch`, null or (on an exact `subagent` start only) the closed object. Anything else is the one plain failure.
+test("the page accepts only the exact dispatch wire of a retained tool call, and shows an outcome line only for an accepted dispatch start", async () => {
+  const entry = (letter: string) => letter.repeat(40)
+  const start = { kind: "tool-started", recorded_at: "2026-12-10T12:00:00.000Z", agent: "general", entry: entry("a"), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: null } }
+  const finished = { kind: "tool-finished", recorded_at: "2026-12-10T12:00:01.000Z", agent: "general", entry: entry("b"), tool: "subagent", status: "completed", dispatch: null }
+  const retained = (...facts: unknown[]) => ({ scope: "retained", facts })
+  const answer = async (body: Record<string, unknown>) => withSite(nativeInventory(rowsOf(1)), async origin => {
+    const tab = await openTab(origin, crafted("Session 1", body))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("answer", () => tab.dom.views()[0] === "unavailable" || tab.dom.views()[0] === "session" && (entriesOf(tab).length > 0 || tab.dom.visible("journal-empty")))
+    return { views: tab.dom.views()[0], lines: entriesOf(tab).map(item => within(item, "div", "what")?.textContent ?? ""), kinds: entriesOf(tab).map(item => within(item, "span", "kind")!.textContent) }
+  })
+  // The accepted forms: every outcome of a dispatch start, a null outcome as "unknown", and a finish or another tool's start with `dispatch: null`.
+  for (const [outcome, line] of [["completed", "completed"], ["error", "error"], [null, "unknown"]] as const) {
+    const read = await answer(retained({ ...start, dispatch: { outcome, reported_recipient: null } }, finished, { ...start, entry: entry("c"), recorded_at: "2026-12-10T12:00:02.000Z", tool: "bash", dispatch: null }))
+    expect(read.views, String(outcome)).toBe("session")
+    expect(read.kinds, String(outcome)).toEqual([DISPATCH_START, "Tool finished", "Tool started"])
+    expect(read.lines, String(outcome)).toEqual(["Tool: subagentHost outcome: " + line, "Tool: subagent · Host status: completed", "Tool: bash"])
+  }
+  const bad: Array<[string, unknown[]]> = [
+    ["a tool start with no dispatch key", [{ ...start, dispatch: undefined }]],
+    ["a tool finish with no dispatch key", [{ ...finished, dispatch: undefined }]],
+    ["a subagent start with a null dispatch", [{ ...start, dispatch: null }]],
+    ["a dispatch on another tool's start", [{ ...start, tool: "bash" }]],
+    ["a dispatch on a differently spelled start", [{ ...start, tool: "Subagent" }]],
+    ["a dispatch on a finish", [{ ...finished, dispatch: { outcome: "completed", reported_recipient: null } }]],
+    ["a dispatch on another kind", [{ kind: "claim", recorded_at: start.recorded_at, agent: "general", entry: entry("d"), excerpt: "x", truncated: false, dispatch: null }]],
+    ["an outcome that is a status of another word", [{ ...start, dispatch: { outcome: "running", reported_recipient: null } }]],
+    ["an outcome spelled unknown on the wire", [{ ...start, dispatch: { outcome: "unknown", reported_recipient: null } }]],
+    ["a missing outcome", [{ ...start, dispatch: { reported_recipient: null } }]],
+    ["a missing reported recipient", [{ ...start, dispatch: { outcome: "completed" } }]],
+    ["a recipient that is not null", [{ ...start, dispatch: { outcome: "completed", reported_recipient: { handle: "a".repeat(32), title: "Session 2" } } }]],
+    ["an extra key", [{ ...start, dispatch: { outcome: "completed", reported_recipient: null, reason: "x" } }]],
+    ["a dispatch that is not an object", [{ ...start, dispatch: "completed" }]], ["a dispatch that is an array", [{ ...start, dispatch: [] }]],
+  ]
+  for (const [name, facts] of bad) expect((await answer(retained(...facts))).views, name).toBe("unavailable")
+  // The witness fallback has no outcome and takes no `dispatch` key (ARS-023 A3 P7).
+  expect((await answer({ scope: "this-instance", facts: [{ kind: "tool-started", recorded_at: start.recorded_at, agent: "general", dispatch: null }] })).views).toBe("unavailable")
+  expect((await answer({ scope: "this-instance", facts: [{ kind: "tool-started", recorded_at: start.recorded_at, agent: "general" }] })).lines).toEqual([""])
 })
 
 test("a failed read of a link's destination keeps the reader on the journal with the link focused", async () => {

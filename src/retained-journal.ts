@@ -25,8 +25,15 @@ export type JournalPosition = Readonly<{ recorded_at: string; seq: number; consu
 export type JournalUnavailable = "classified" | "limit" | "row" | "revised" | "read-error"
 /** The per-kind list keys, in wire order. Text only; never a count, digest or identifier. */
 export type JournalFields = Readonly<Record<string, string | boolean | null>>
+/**
+ * The paired host outcome of a retained `subagent` start (ARS-023 A2): the finish's stored host status when ADR-007's full pairing
+ * predicate holds in this snapshot, otherwise null. It says what the host reported for the call, never what the assigned work achieved.
+ */
+export type Dispatch = Readonly<{ outcome: "completed" | "error" | null }>
 export type JournalFact = Readonly<{
   record_id: string; seq: number; sha256: string; kind: SessionTimelineKind; recorded_at: string; agent: string; fields: JournalFields
+  /** Tool-call facts only (absent for every other kind): null, or on an exact `subagent` start its paired outcome. */
+  dispatch?: Dispatch | null
 }>
 /** `family`: of the Sessions the caller named, those whose own journal is eligible in the SAME snapshot as `facts`. */
 export type JournalPage = { status: "available"; facts: JournalFact[]; next_after: JournalPosition | null; family: string[] }
@@ -184,7 +191,11 @@ function listFields(kind: SessionTimelineKind, data: Record<string, unknown>): J
   }
 }
 
-type Meta = { seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; tied: boolean }
+type Meta = { seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; tied: boolean; dispatch?: Dispatch | null }
+/** What `scan` reads of one fact row: its own metadata, and (tool calls only) the evidence the pairing predicate decides from. */
+type ScanRow = { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; phase: unknown; status: unknown
+  subagent: unknown; sig: unknown; gap: unknown; ckey: unknown; sid: unknown }
+type Pairing = { meta: Meta; row: ScanRow }
 /** A fact row read whole (one lookup by identity). The caller has the same rule's guarantees. */
 type Row = { seq: number; id: string; row_kind: RecordKind; kind: SessionTimelineKind; recorded_at: string; agent: string;
   action_id: string | null; node_id: string | null; sha256: string; record: Record<string, unknown>; data: Record<string, unknown> }
@@ -237,8 +248,9 @@ export class RetainedJournal {
       return withOwnerSnapshots([this.db], () => {
         this.requireEligible(session, input.boundary)
         const ordered = this.scan(session, input.boundary)
+        // A start's paired outcome is part of what a page already showed: a finish that pairs or stops pairing with a consumed start revises it.
         const consumedBy = (count: number) => hash(JSON.stringify(ordered.slice(0, count).map(meta =>
-          [meta.seq, meta.recorded_at, meta.tied, meta.id, meta.kind, meta.agent, meta.bytes])))
+          [meta.seq, meta.recorded_at, meta.tied, meta.id, meta.kind, meta.agent, meta.bytes, meta.dispatch?.outcome ?? null])))
         let start = 0
         if (after !== undefined) {
           const index = ordered.findIndex(meta => meta.recorded_at > after.recorded_at || (meta.recorded_at === after.recorded_at && meta.seq > after.seq))
@@ -354,22 +366,67 @@ export class RetainedJournal {
       || (a.work && b.work ? order(a.work.action, b.work.action) : 0) || nullFirst(a.action_id, b.action_id) || nullFirst(a.node_id, b.node_id))
   }
 
-  /** Every fact of the Session at or before `boundary`, ordered; only small metadata crosses the driver. */
+  /**
+   * Every fact of the Session at or before `boundary`, ordered; only small metadata crosses the driver. The same pass reads what ADR-007's
+   * pairing predicate decides from (see `dispatchOutcomes`), so a start's paired outcome costs no statement of its own.
+   */
   private scan(session: string, boundary: number): Meta[] {
+    const phase = "json_extract(data,'$.data.phase')", isTool = `kind='observation' AND ${phase} IN ('started','finished')`
+    const subagent = "json_extract(data,'$.data.tool')='subagent'"
     const rows = this.db.prepare(`SELECT seq,id,kind,octet_length(data) AS bytes,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,
-      CASE WHEN kind='observation' THEN json_extract(data,'$.data.phase') END AS phase,
-      CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status
-      FROM ledger WHERE ${factWhere()} ORDER BY seq`).all(session, boundary) as
-      { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; phase: unknown; status: unknown }[]
+      CASE WHEN kind='observation' THEN ${phase} END AS phase,
+      CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status,
+      CASE WHEN ${isTool} THEN coalesce(${subagent},0) END AS subagent,
+      CASE WHEN ${isTool} AND ${subagent} AND ${PAIRED_FIELDS.map(field => `json_type(data,'$.data.${field}')='text'`).join(" AND ")}
+        THEN json_array(${PAIRED_FIELDS.map(field => `json_extract(data,'$.data.${field}')`).join(",")}) END AS sig,
+      CASE WHEN kind='observation' AND ${phase}='started' THEN json_type(data,'$.data.capture_gap')='true' END AS gap,
+      CASE WHEN kind='observation' AND ${phase}='started' AND json_type(data,'$.data.correlation_key')='text' THEN json_extract(data,'$.data.correlation_key') END AS ckey,
+      CASE WHEN kind='observation' AND ${phase}='finished' AND json_type(data,'$.data.start_id')='text' AND json_extract(data,'$.data.attribution')='captured-at-start'
+        THEN json_extract(data,'$.data.start_id') END AS sid
+      FROM ledger WHERE ${factWhere()} ORDER BY seq`).all(session, boundary) as ScanRow[]
     const metas: Meta[] = []
+    const pairing: Pairing[] = []
     for (const row of rows) {
       // The rule already holds in SQL; a disagreement here would make the bound and the list differ, so it is a failure, never a silent drop.
       const stored: unknown = JSON.parse(row.agent)
       if (!journalTime(row.created_at) || !integer(row.seq) || !integer(row.bytes) || typeof stored !== "string" || stored === "system") throw new JournalGap("row")
-      metas.push({ seq: row.seq, id: row.id, kind: factKind(row.kind, row.phase, row.status), recorded_at: row.created_at, agent: stored, bytes: row.bytes, tied: false })
+      const kind = factKind(row.kind, row.phase, row.status)
+      metas.push({ seq: row.seq, id: row.id, kind, recorded_at: row.created_at, agent: stored, bytes: row.bytes, tied: false })
+      if (kind === "tool-started" || kind === "tool-finished") pairing.push({ meta: metas.at(-1)!, row })
     }
+    this.dispatchOutcomes(pairing)
     metas.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.seq - b.seq)
     return metas.map((meta, index) => ({ ...meta, tied: metas[index - 1]?.recorded_at === meta.recorded_at || metas[index + 1]?.recorded_at === meta.recorded_at }))
+  }
+
+  /**
+   * Sets `dispatch` on every tool-call fact: null, or on an exact `subagent` start its paired outcome (ARS-023 A2).
+   *
+   * This is ADR-007's pairing predicate (`paired`, `finishOf`: "Evidence links" conditions 1-7) decided for all starts in ONE pass over the
+   * facts the page's scan already read, in the same snapshot: the two uniqueness counts become two maps built once, so the cost is linear in
+   * the journal, never a statement or a scan per start. A fact `scan` did not return is no fact for any count, exactly as in the entry route.
+   * Conditions 1-2: the finish is a fact whose phase is `finished` and status `completed` or `error`, and starts later in `seq`. 3: it names
+   * the start and was captured at start. 4: same row agent. 5: the six stored fields are equal strings (`sig`). 6: no capture gap. 7: the start is
+   * the only started fact with its correlation key, and the finish the only captured finish naming it.
+   */
+  private dispatchOutcomes(facts: Pairing[]) {
+    const startsByKey = new Map<string, number>(), finishesByStart = new Map<string, Pairing[]>()
+    for (const fact of facts) {
+      const { row } = fact
+      if (row.phase === "started" && typeof row.ckey === "string") startsByKey.set(row.ckey, (startsByKey.get(row.ckey) ?? 0) + 1)
+      else if (row.phase === "finished" && typeof row.sid === "string") {
+        const named = finishesByStart.get(row.sid)
+        if (named) named.push(fact); else finishesByStart.set(row.sid, [fact])
+      }
+    }
+    for (const { meta, row } of facts) {
+      if (meta.kind === "tool-finished" || row.subagent !== 1) { meta.dispatch = null; continue }
+      const finishes = finishesByStart.get(meta.id), only = finishes?.length === 1 ? finishes[0]! : undefined
+      const paired = row.sig !== null && row.gap !== 1 && startsByKey.get(row.ckey as string) === 1 && only !== undefined
+        && only.meta.seq > meta.seq && only.row.sig === row.sig && only.meta.agent === meta.agent
+      const status = only?.row.status
+      meta.dispatch = { outcome: paired && (status === "completed" || status === "error") ? status : null }
+    }
   }
 
   private bodies(session: string, boundary: number, window: Meta[]): Map<number, JournalFact> {
@@ -386,7 +443,7 @@ export class RetainedJournal {
       const record = JSON.parse(row.data) as Record<string, unknown>, data = record.data as Record<string, unknown>
       this.assertRecord(record, session, row.id, row.kind)
       out.set(meta.seq, { record_id: meta.id, seq: meta.seq, sha256: hash(row.data), kind: meta.kind, recorded_at: meta.recorded_at,
-        agent: agentLabel(record.agent), fields: listFields(meta.kind, data) })
+        agent: agentLabel(record.agent), fields: listFields(meta.kind, data), ...(meta.dispatch === undefined ? {} : { dispatch: meta.dispatch }) })
     }
     return out
   }
@@ -651,9 +708,13 @@ export class RetainedJournal {
 export type WireLink = { session: string | null; entry: string; kind: SessionTimelineKind; recorded_at: string }
 export type LinkIssuer = (target: JournalTarget) => WireLink | undefined
 
-/** The retained list fact: `kind`, `recorded_at`, `agent`, `entry`, then the per-kind keys. */
+/**
+ * The retained list fact: `kind`, `recorded_at`, `agent`, `entry`, then the per-kind keys, and for a tool call `dispatch` (ARS-023 A2): null, or
+ * on a `subagent` start its paired host outcome. `reported_recipient` is the constant null of Part A: no recipient is read or decided here.
+ */
 export const releasedRetainedFact = (fact: JournalFact, entry: string) =>
-  ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields })
+  ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields,
+    ...(fact.dispatch === undefined ? {} : { dispatch: fact.dispatch && { outcome: fact.dispatch.outcome, reported_recipient: null } }) })
 
 /** One statistics member as sent: a closed key set, with the Session as its issued identity (handle and title) and no internal identity. */
 export const releasedSkillStatistics = (member: SkillStatisticsMember, session: SessionIdentity) => member.counted
