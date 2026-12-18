@@ -71,6 +71,21 @@ export type SkillStatisticsMember =
   | { session_id: string; relation: "child"; counted: false }
 export type SkillStatisticsRead = { status: "available"; members: SkillStatisticsMember[] } | { status: "unavailable"; reason: JournalUnavailable }
 
+/**
+ * What ADR-007's pairing predicate and ARS-023 B1 decide from, on every `tool-started` and `tool-finished` fact of any tool. A field is
+ * null unless it is stored as text. `startId` is a finish's `start_id` only when its attribution is `captured-at-start`; `captureGap` is a
+ * start's own flag. It carries no body, digest of a result or mark.
+ */
+export type TimelineCall = Readonly<{
+  phase: "started" | "finished"; tool: string; status: string | null
+  messageId: string | null; callId: string | null; correlationKey: string | null; observerEpoch: string | null; inputDigest: string | null
+  startId: string | null; captureGap: boolean
+}>
+/** One fact of a Session as the Timeline projection reads it (ARS-025 section 3): its place and its call evidence, never its text. */
+export type TimelineRow = Readonly<{ seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; call: TimelineCall | null }>
+export type TimelineRowsRead = { status: "available"; rows: TimelineRow[] } | { status: "unavailable"; reason: JournalUnavailable }
+export type TimelineFactsRead = { status: "available"; facts: Map<number, JournalFact> } | { status: "unavailable"; reason: JournalUnavailable }
+
 /** Task positions with a `last_report` beyond which no task link is offered (ADR-007 section 4). */
 export const TASK_LINK_POSITIONS = 50
 
@@ -271,6 +286,57 @@ export class RetainedJournal {
         return { status: "available", facts: window.map(meta => bodies.get(meta.seq)!), family,
           next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end) } : null }
       })
+    } catch (error) { return failure(error) }
+  }
+
+  /**
+   * Every fact of the Session at or before `boundary` in `seq` order, with the call evidence a Timeline decides pairing and recipients from
+   * (ARS-025 section 3). The ONE fact rule selects them, so a classified, `system`, unreadable or malformed row is not here and can neither
+   * make a key unique nor non-unique (ARS-023 B1, "Hidden rows never decide": examples Y3 and Y4). It is a plain read: the caller holds the
+   * owner snapshot (`withOwnerSnapshots`) that also reads the marks and the facts' bodies, so the three agree.
+   */
+  timelineRows(session: string, boundary: number): TimelineRowsRead {
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const id = uid(session, "session_id")
+        this.requireEligible(id, boundary)
+        const phase = "json_extract(data,'$.data.phase')", isTool = `kind='observation' AND ${phase} IN ('started','finished')`
+        const field = (name: string) => `CASE WHEN ${isTool} AND json_type(data,'$.data.${name}')='text' THEN json_extract(data,'$.data.${name}') END`
+        const rows = this.db.prepare(`SELECT seq,id,kind,octet_length(data) AS bytes,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,
+          CASE WHEN kind='observation' THEN ${phase} END AS phase, CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status,
+          ${field("tool")} AS tool, ${field("message_id")} AS message_id, ${field("call_id")} AS call_id, ${field("correlation_key")} AS correlation_key,
+          ${field("observer_epoch")} AS observer_epoch, ${field("input_digest")} AS input_digest,
+          CASE WHEN kind='observation' AND ${phase}='finished' AND json_extract(data,'$.data.attribution')='captured-at-start' AND json_type(data,'$.data.start_id')='text'
+            THEN json_extract(data,'$.data.start_id') END AS start_id,
+          CASE WHEN kind='observation' AND ${phase}='started' THEN coalesce(json_type(data,'$.data.capture_gap')='true',0) END AS gap
+          FROM ledger WHERE ${factWhere()} ORDER BY seq`).all(id, boundary) as
+          { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; phase: unknown; status: unknown; tool: unknown;
+            message_id: unknown; call_id: unknown; correlation_key: unknown; observer_epoch: unknown; input_digest: unknown; start_id: unknown; gap: unknown }[]
+        const text = (value: unknown) => typeof value === "string" ? value : null
+        return { status: "available" as const, rows: rows.map((row): TimelineRow => {
+          // The rule already holds in SQL; a disagreement here is a failure, never a silent drop (as in `scan`).
+          const stored: unknown = JSON.parse(row.agent)
+          if (!journalTime(row.created_at) || !integer(row.seq) || !integer(row.bytes) || typeof stored !== "string" || stored === "system") throw new JournalGap("row")
+          const kind = factKind(row.kind, row.phase, row.status)
+          const tool = kind === "tool-started" || kind === "tool-finished"
+          if (tool && typeof row.tool !== "string") throw new JournalGap("row")
+          return { seq: row.seq, id: row.id, kind, recorded_at: row.created_at, agent: stored, bytes: row.bytes,
+            call: !tool ? null : { phase: kind === "tool-started" ? "started" : "finished", tool: row.tool as string, status: kind === "tool-finished" ? text(row.status) : null,
+              messageId: text(row.message_id), callId: text(row.call_id), correlationKey: text(row.correlation_key), observerEpoch: text(row.observer_epoch),
+              inputDigest: text(row.input_digest), startId: text(row.start_id), captureGap: row.gap === 1 } }
+        }) }
+      })
+    } catch (error) { return failure(error) }
+  }
+
+  /**
+   * The list facts (kind, time, agent and per-kind keys, never a `dispatch`) of the named rows of `timelineRows`, read by the same rule at the
+   * same boundary. Each row must still be the same row (identity and stored length); a disagreement inside one snapshot is a failure.
+   */
+  timelineFacts(session: string, boundary: number, rows: readonly TimelineRow[]): TimelineFactsRead {
+    try {
+      return withOwnerSnapshots([this.db], () => ({ status: "available" as const,
+        facts: this.bodies(uid(session, "session_id"), boundary, rows.map(row => ({ seq: row.seq, id: row.id, kind: row.kind, recorded_at: row.recorded_at, agent: row.agent, bytes: row.bytes, tied: false }))) }))
     } catch (error) { return failure(error) }
   }
 
@@ -710,11 +776,12 @@ export type LinkIssuer = (target: JournalTarget) => WireLink | undefined
 
 /**
  * The retained list fact: `kind`, `recorded_at`, `agent`, `entry`, then the per-kind keys, and for a tool call `dispatch` (ARS-023 A2): null, or
- * on a `subagent` start its paired host outcome. `reported_recipient` is the constant null of Part A: no recipient is read or decided here.
+ * on a `subagent` start its paired host outcome. `reported_recipient` is null unless the caller bound one (ARS-023 B6, ARS-025 section 3):
+ * this function decides nothing about a recipient, it only places the identity the Timeline projection decided.
  */
-export const releasedRetainedFact = (fact: JournalFact, entry: string) =>
+export const releasedRetainedFact = (fact: JournalFact, entry: string, recipient: SessionIdentity | null = null) =>
   ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields,
-    ...(fact.dispatch === undefined ? {} : { dispatch: fact.dispatch && { outcome: fact.dispatch.outcome, reported_recipient: null } }) })
+    ...(fact.dispatch === undefined ? {} : { dispatch: fact.dispatch && { outcome: fact.dispatch.outcome, reported_recipient: recipient } }) })
 
 /** One statistics member as sent: a closed key set, with the Session as its issued identity (handle and title) and no internal identity. */
 export const releasedSkillStatistics = (member: SkillStatisticsMember, session: SessionIdentity) => member.counted

@@ -3,7 +3,7 @@
  * generation, per-item classification under a reference (O2), per-row classification of witness rows (O3), fresh classification against the
  * current fingerprint, and the evidence side of a cross-Session control and of a same-Session link.
  *
- * ISOLATED PRODUCTION MODULE. Nothing imports it yet: no route, journal, Plan body, capture, release check, Store read or dashboard uses it, and
+ * ISOLATED PRODUCTION MODULE. Only the isolated `src/retained-timeline.ts` imports it, and nothing calls that: no route, journal, Plan body, capture, release check or dashboard uses it, and
  * `src/session-registry.ts` is unchanged. It is pure: every function is a computation over values the caller read. It stores nothing, reads no
  * Store, takes no observation, issues no handle and never changes the registry. Integration stays held (ARS-024 Confirmation).
  *

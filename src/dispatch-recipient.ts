@@ -157,8 +157,8 @@ function population(facts: readonly DispatchFact[], boundary: number): DispatchF
   return rows
 }
 
-/** ADR-007 pairing conditions 1 to 6, decided from the two rows alone. */
-function pairedRowLocal(start: DispatchFact, finish: DispatchFact): boolean {
+/** ADR-007 pairing conditions 1 to 6, decided from the two rows alone. Exported so a finish "matched exactly to its start" (ARS-024 section 7.1) is the same rule. */
+export function pairedRowLocal(start: DispatchFact, finish: DispatchFact): boolean {
   const s = start.call, f = finish.call
   if (!s || !f || s.phase !== "started" || f.phase !== "finished" || start.seq >= finish.seq) return false
   if (f.startId === null || f.startId !== start.id || start.agent !== finish.agent || s.captureGap) return false
