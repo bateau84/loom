@@ -9,12 +9,19 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 4 (critic adjudication on `6a6d824`): `recipientLifetime`
+  follows ADR-014 section 7 at `433ced8`, which is stricter than the
+  general positional downgrade. Equal-tag live generations of c's ID make
+  every case unestablished, before, at or after `openHw`. The finish row
+  is the mark's subject, not its observation time. Classification needs
+  this answer's exact issuance of c. Corrects B9 U3, "Reported-child mark"
+  and D27 R1–R10.
 - Amendment 3 (reported-child interface, F3b and F6): B9 U2 and U3, and
-  "Reported-child mark". The mark's subject is the finish row and its
-  position is the finish's own `seq`. It is classified once, under
-  ARS-024 section 7.3, against c's admission in this answer, and both
+  "Reported-child mark". The mark's subject is the finish row. It is
+  classified once against c's admission in this answer, and both
   currencies are rechecked at release. A raw child ID in a stored mark is
-  forbidden. Adds D27.
+  forbidden. Adds D27. Its use of ARS-024 section 7.3's positional rule is
+  superseded by amendment 4.
 - Amendment 2 (raw U+0000 and release): R4 adds a byte-wise U+0000 guard
   on `data` and on the returned `session_v2.id`, comparisons are dense, and
   acceptance is separated from release after the shared close. It answers
@@ -1199,7 +1206,7 @@ nothing and stores nothing.
 | --- | --- | --- |
 | U1 Author marks and classification | Sections 2–4: matched, different or unestablished against a target, here `coherentRow(X)` from N_X; conflict from direct author marks and the live-mismatch set. Returns the class only | B1 conditions 6 and 9, B2 steps 6.1 and 6.4, B6.3 |
 | U2 Reported-child mark (**C1 covered**) | Section 7 and ARS-024 section 8 (reported-child lookup shape): at `tool.execute.after`, `result.metadata.sessionID` for success and `error.metadata.sessionID` for error, only if a string in `uid`; written only when X and the child are both admitted in one snapshot and the child is X's non-fork child with matching creation times; one direct HMAC mark on the finish's own ledger row, `session_id` null (see "Reported-child mark" below) | B1 condition 5 |
-| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7, with ARS-024 section 7.3: the mark is classified fresh against c's current generation at position `finishSeq`; matched only when comparable and equal, c's history is established, no positional downgrade applies, and c's admitted generation is its last. The HMAC includes the ID | B2 step 6.5, B6.4 |
+| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7 at `433ced8`, which is **stricter** than section 4's general positional downgrade (ARS-024 section 7.3) and is not loosened by it: matched only when the mark is comparable and equal to c's current fingerprint, c's ID has no conflict, c's ID has **no equal-tag live generations** at any position, and c's admitted generation is its last. `finishSeq` identifies the mark; it is not the observation time. The HMAC includes the ID | B2 step 6.5, B6.4 |
 | U4 Session handles | Section 6, the shared handle contract, which is still evolving. ARS-023 relies only on the properties listed in B10, not on an encoding | B6.6, B8 (C_bind), B10 |
 | U5 Route rule | Section 5: different rows are excluded; unestablished rows are shown qualified and never support a link | B1 J(b), condition 9 |
 | U6 Independent family | Section 5 and ADR-013 rule 1: membership on native evidence only; a note yields only to a usable bound link; notes stay under a known replacement | B7 |
@@ -1224,20 +1231,45 @@ mark, and ARS-024 owns classification and currency.
   child ID comes only from R4's persisted report (B4). The mark is found
   by its finish's `seq`, never by a child ID. It is then compared with c's
   current fingerprint. Nothing recovers an ID from it.
-- **Position: the finish's own `seq`.** The mark is a direct mark of the
-  finish row. ARS-024 section 7.1's exception, where a finish matched
-  exactly to its start takes the start's `seq`, applies to the **author**
-  class only, because that author mark is copied from the start. It never
-  applies to the reported-child mark.
-- **Against what: c's admission in this answer.** c's current
-  fingerprint and generation come from the fresh admission that admitted c
-  into E(X) in this answer, the same issuance whose handle the binding
-  uses (ARS-024 section 9, "each `FamilyMember.handle` is the handle this
-  answer's own `issue` returned"). c's direct history is read in L_f's
-  Store snapshot. Classification is ARS-024 section 7.3 at position
-  `finishSeq`, including its positional downgrade and its
-  unestablished-history rule. A child admission that is not its ID's last
-  generation never classifies as matched.
+- **The finish row is the subject, not the observation time.** The mark is
+  a direct mark of the finish row, found by the finish's own `seq`. ARS-024
+  section 7.1's exception, where a finish matched exactly to its start
+  takes the start's `seq`, applies to the copied **author** mark only.
+  - The child was observed during the call, and the capture read happens
+    before the finish row is written (ADR-014 rule 3.2, "Timing"). So
+    `finishSeq` bounds the observation from above. It never shows which of
+    two indistinguishable lifetimes was observed.
+  - **No position test decides the class.** ARS-024 section 7.3's
+    positional downgrade is a general rule for other items. It never turns
+    a reported-child case into matched (ADR-014 section 7 at `433ced8`).
+- **Classification: ADR-014 section 7, all conditions.** It returns
+  matched only when all of these hold:
+  1. the mark is comparable to, and equal with, c's current fingerprint;
+  2. c's direct history is established, with no conflict (ADR-014 section
+     4);
+  3. c's ID has **no equal-tag live generations**: no two generations of
+     the ID, in the live registry, with equal tags (ADR-014 section 4,
+     "Effects until restart"), whatever their positions relative to the
+     finish;
+  4. c's admitted generation is its ID's last generation;
+  5. c's admission is this answer's own issuance (next bullet).
+
+  Otherwise it is unestablished, or different for a comparable unequal
+  mark. A genuine later report of the current lifetime is also
+  unestablished while an equal-tag generation exists, because marks cannot
+  tell the lifetimes apart. This holds until restart, when the registry is
+  empty and matches stay qualified (ADR-014 section 4).
+- **Against what: exactly this answer's issuance.** c's current
+  fingerprint and generation come from the fresh admission that this
+  answer's own `issue` produced when it admitted c into E(X). That is the
+  issuance whose handle the binding uses (ARS-024 section 9). An admission
+  with the same ID, generation or handle value that came from **another
+  read, another answer or another registry** is not this issuance. It
+  never classifies as matched. c's direct history is read in L_f's Store
+  snapshot.
+- **Family-only fallback.** Whenever the class is not matched, the call is
+  unbound and c keeps its family note and navigation (B6, B7; ADR-013
+  rule 1). Nothing else is withheld.
 - **Currency is rechecked separately at release** (ARS-024 section 9).
   Classification does not replace it.
   - X: `current(hX)`, otherwise established loss (V19).
@@ -1664,27 +1696,44 @@ These are obligations; none has run.
       after capture. The pre-existing `result_digest` is a hash and is not
       compared.
     - W7: no subscription to `session.tool.progress` (C2).
-  - **Consumer.** Start at `seq` 40 and finish at 60, matched exactly.
-    c's current generation g = 1 has an earlier generation that marks
-    cannot separate (ARS-024 V7):
-    - R1: c's `openHw` = 50 gives **matched**. A consumer that used the
-      start's `seq` (40 ≤ 50) would downgrade, so this kills that mutant;
-    - R2: `openHw` = 65 gives **unestablished** (60 ≤ 65);
-    - R3: a child admission that is not its ID's last generation gives no
-      match;
-    - R4: c's direct history unestablished (two marks with one `seq`) gives
-      **unestablished** for an equal mark;
-    - R5: the persisted report names c′, whose mark was taken of c (a
-      rewrite after Loom's hook) gives **different**;
-    - R6: a mark under another `key_id` gives **unestablished**;
-    - R7: a child admission whose reference is not the issuance behind the
-      family member's handle, such as another generation or a cached
-      reference, never gives matched;
-    - R8: c superseded after the family read, before release: the answer
-      is not released, with no link and no note for generation 0; X
-      superseded: established loss; both: the caller loss wins;
-    - R9 (static): the consumer reads the reported-child mark only by
-      (`subject`, `subject_id` = finish `seq`, `role`), never by a child ID.
+  - **Consumer.** Start at `seq` 40 and finish at 60, matched exactly;
+    every other binding condition holds. "Equal tags" is as ADR-014
+    section 4 defines it.
+    - R1 (first generation, positive): c has one live generation, g = 0,
+      and the mark equals c's current fingerprint: **matched**, and the
+      start binds.
+    - R2 (separable, positive): c has generations A, then B, whose tags
+      differ, and the current generation is B. A mark of B gives
+      **matched**. A mark of A gives **different**.
+    - R3 (equal-tag generations; the critic's trace): `s` at 40 observes A.
+      The registry then records A, B, A′, with A′'s tags equal to A's,
+      and `openHw` of A′ = 50. The finish commits at 60, with a mark equal
+      to A′'s, and so also to A's, fingerprint: **unestablished**.
+      - Run the finish at 45, 50 and 60, that is before, at and after
+        `openHw`. All three give unestablished.
+      - The same holds when the capture genuinely observed A′.
+      - This catches a consumer that applies ARS-024 section 7.3's
+        positional rule, which would match at 60.
+      - In each case `s` is unbound, and c keeps its family note.
+    - R4: a child admission that is not its ID's last generation gives no
+      match.
+    - R5: c's direct history unestablished (two marks with one `seq`), or a
+      conflict on c's ID, gives **unestablished** for an equal mark.
+    - R6: the persisted report names c′, whose mark was taken of c (a
+      rewrite after Loom's hook), gives **different**.
+    - R7 (exact issuance): give the consumer a child admission with the
+      same ID, generation and handle value as this answer's issuance, but
+      produced by another read, another answer or a second registry. It
+      never gives matched: unestablished, or a refusal of the input. `s`
+      is unbound, and c keeps its family note.
+    - R8: a mark under another `key_id` gives **unestablished**.
+    - R9: c superseded after the family read, before release: the answer
+      is not released, with no link and no note for the superseded
+      generation. X superseded: established loss. Both: the caller loss
+      wins.
+    - R10 (static): the consumer reads the reported-child mark only by
+      (`subject`, `subject_id` = finish `seq`, `role`), never by a child ID,
+      and no position comparison feeds `recipientLifetime`.
 - **D26 exact text across the binding (B4):**
   - two Loom keys that differ only in a lone surrogate (`"c\ud800"`,
     `"c\udbff"`), and one containing U+FFFD (`"c\ufffd"`), with a host

@@ -7,10 +7,15 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
-- Amendment 3: the reported-child mark is consumed at its finish's own
-  `seq`, against the child's admission in the same answer, with caller and
-  child currency rechecked at release; a raw child ID in a stored mark is
-  forbidden (ARS-023 B9, D27).
+- Amendment 4: `recipientLifetime` follows ADR-014 section 7 at `433ced8`.
+  Equal-tag live generations of the child's ID leave the call unbound at
+  any position, the finish row is the mark's subject but not its
+  observation time, and only this answer's own issuance of the child can
+  classify. The call then keeps family navigation only (ARS-023 B9, D27).
+- Amendment 3: the reported-child mark belongs to its finish row, the
+  child is checked against its admission in the same answer, and caller
+  and child currency are rechecked at release; a raw child ID in a stored
+  mark is forbidden. Its positional rule is superseded by amendment 4.
 - Amendment 2: a raw U+0000 in stored `data` or a child ID leaves its own
   call unbound (ARS-023 B4 guard 2, concern `a413586d`); results are used
   only after the shared close reports no latch (concern `77fdb4c8`).
@@ -121,7 +126,11 @@ at `5922dc8a`, and family membership is ADR-013
    the ADR-013 snapshot that independently admitted c into E(X). Each gives
    **matched**, **different** or **unestablished**, with the conflict state
    as it stands at the final release. A conflict downgrades a match, and
-   no class is claimed for any earlier snapshot.
+   no class is claimed for any earlier snapshot. For the recipient, ADR-014
+   section 7 at `433ced8` is stricter: equal-tag live generations of c's
+   ID give unestablished at any position, and only this answer's own
+   issuance of c can classify. An unmatched call keeps family navigation
+   only.
 4. **Binding.** The start shows **Reported recipient** only if all of these
    hold:
    - the classification is **matched**;
