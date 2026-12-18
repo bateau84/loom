@@ -3,11 +3,12 @@ type: Obligation Contract
 title: OC-003 — Protected source and derived-report access
 description: Shared authorization and retention semantics across capture, review, evaluation and report distribution.
 tags: [learning, privacy, authority, contracts]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 # OC-003 — Protected source and derived-report access
 
-**Priority:** Must. **Status:** Proposed for independent requirements assessment; not an implemented or verified runtime capability.
+**Priority:** Must. **Status:** The private fingerprint exception below is
+operator-approved; this contract does not claim runtime verification.
 
 **Participants:** Operator authorizing collection and disclosure, source permission owner, Loom capture/evaluation, protected evidence store or source provider, and derived-report reader.
 
@@ -28,6 +29,33 @@ timestamp: 2026-11-27T00:00:00Z
 
 **Verification semantics:** Derive a report from two differently restricted Sessions. Allow the Evaluator to read both, deny another Session access to one, then verify that all report/readback channels obey the denial before and after access revocation and restore. Confirm legacy capture does not retain newly unauthorized raw data.
 
+## Private Session fingerprint exception
+
+For best-effort Session attribution only, the native source may supply
+the Session's slug and creation time (`time_created`) for narrow read-only
+use. Loom may persist in its own database only the additional keyed private
+fingerprint derived from both values for the author, origin or reference,
+selection and, at dispatch finish, the reported child of that exact call.
+The latter is the sole exception to the prior no-new-receipt rule.
+This does not authorize retention of the raw inputs, a copy of the report,
+prompt or result text, any other new evidence, or writes to OpenCode.
+
+Capture and history readers may use this evidence only for the corresponding
+role and occurrence. Missing or invalid input yields no supported fingerprint,
+not an invented value. Preserve the otherwise authorized record. The reader
+may convey qualified attribution or a permitted link, never the private
+fingerprint, key or raw slug. Do not put these values in responses, logs,
+URLs, browser state or derived reports. No new grant to read or share
+source content follows, even on a match or after recovery.
+
+**Verification:** Compare native reads, retained metadata and all disclosure
+channels for two distinct authors, a referenced origin, changed selection
+and a reported child. Repeat with unavailable input, denied access, restart
+and a stale result. Check correct role use, no additional raw retention,
+no sensitive output or native write, and preservation of valid records.
+
 ## Derived from
+- Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` on Action
+  `e3d57090-6332-4e77-9edf-b81ef452a3a5` (2026-12-18).
 - [BR-005 — Expose source evidence and coverage gaps](../../requirements/learning-retrospectives/br-005-expose-source-evidence-and-gaps.md)
 - [BR-008 — Persist revisable evaluation history](../../requirements/learning-retrospectives/br-008-persist-revisable-evaluation-history.md)

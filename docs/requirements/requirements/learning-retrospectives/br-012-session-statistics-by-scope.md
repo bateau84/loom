@@ -47,6 +47,14 @@ only part of the journal changes what the summary means.
   eligible recorded facts; do not treat results from separate page visits as
   one read. The witness-only journal fallback supplies no retained statistics;
   witnessed entries alone cannot substitute for family totals.
+- **Attribution.** Apply BR-013 to the selected Session, every contributing
+  relationship and its facts. Preserve supported historical measures with
+  their attribution limits visible alongside the affected figures and
+  breakdowns. Do not assign uncertain activity to a current generation,
+  count a reported recipient as family evidence, or merge known replacements.
+  If a necessary join is unsupported, do not claim a tally that depends
+  on it. A stale result cannot restore that tally. A subtotal qualification
+  about membership does not explain uncertain attribution; distinguish both.
 - **What numbers mean.** A number describes Loom’s eligible recorded facts,
   not all activity that occurred. Zero recorded loads means there were
   eligible finished tool calls but no eligible successful load receipt in
@@ -125,6 +133,11 @@ one consistent tally over counted contributors cannot justify a family
 total. At an eligible counting budget exactly filled with nothing left,
 do not claim omission.
 
+Compare older activity lacking fingerprints with a supported descendant
+and a detected replacement. Verify qualified historical figures where
+supported, no transferred counts or stale restoration, and no extra team
+entry or load from fingerprint tracking.
+
 Exercise recorded tool calls with no load, no qualifying facts, a supported
 subtotal at a counting limit, and a descendant read that stops without
 evidence of omission. Distinguish a Session outside the statistics budget
@@ -135,6 +148,9 @@ displayed and serialized answers under the existing disclosure and progressive
 navigation checks; these cases do not replace genuine installed proof.
 
 ## Derived from
+
+- Operator's best-effort attribution adjustment on the same Action,
+  `b5ac80ef-1972-43f0-b3fd-b43269626bf3`; no change to Family A or U2.
 
 - Operator's Family A acceptance, 2026-12-18, recorded by General on the
   Action below in `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`. The successive-read
@@ -150,7 +166,7 @@ navigation checks; these cases do not replace genuine installed proof.
 
 ## Depends on
 
-- [Separate Session generations (BR-013)](br-013-separate-session-generations.md).
+- [Best-effort Session attribution (BR-013)](br-013-separate-session-generations.md).
 
 - [Session discovery and family links (BR-010)](br-010-layered-engineering-history.md).
 - [Protected source and derived-report access (OC-003)](../../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md).

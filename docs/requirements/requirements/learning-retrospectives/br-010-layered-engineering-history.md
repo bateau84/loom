@@ -97,14 +97,23 @@ later outcomes do not add calls. Repeated calls to one Session remain
 distinct, including failed attempts. Reuse does not change the creation parent. Keep child
 journals separate from the caller's events.
 
-**Reported recipient (Dispatch A).** For historical and new persisted
-subagent calls, link the exact eligible retained call to its **Reported
-recipient** when the native report unambiguously identifies an eligible
-immediate creation child under B1 and the family limit above. The sole
-additional native permission is a read-only, in-engine check of that
-persisted report (`session_part`) and the parent and fork evidence for
-this match. No prompt or result text may pass to Loom through this check;
-no retained receipt, raw original, native write or wider access is granted.
+**Reported recipient (Dispatch A, amended).** For historical and new
+persisted subagent calls, link the exact eligible retained call to its
+**Reported recipient** only on a reliable match to the native report and
+an independently eligible immediate creation child under B1 and Family A.
+Keep the read-only, in-engine check of that persisted report (`session_part`)
+and the parent and fork evidence. No prompt or result text may pass to
+Loom through this check.
+
+At dispatch finish, retain the reported child's private fingerprint for
+that call when supported, under OC-003. On a later read, use a compatible
+match with the exact report and current eligible child to offer the link,
+subject to BR-013's best-effort qualification. Do not substitute the
+current holder of a reported identifier for the child at finish. Without
+reliable occurrence evidence, including for older calls lacking a fingerprint,
+keep the tool activity and independently supported family navigation only.
+Never manufacture a historical finish observation. A known mismatch bars
+the recipient link even if the identifier, parent and title still match.
 This label reports what the call named, not actual delivery, execution,
 completion, assignment text or return. Missing, ambiguous, conflicting or
 ineligible evidence leaves the call unbound without disclosing the reason.
@@ -135,9 +144,9 @@ caller's permissions. Where a source is missing, restricted, changed or
 cannot establish attribution, qualify coverage without exposing protected
 contents or their existence, subject only to Family A's accepted effect
 on availability. Do not imply that unrecorded or unavailable work
-did not occur. Beyond the reported-recipient check and forward Session
-separation (BR-013), no
-new access, capture, retention or disclosure is authorized. Make the sequence readable
+did not occur. Beyond the reported-recipient check and OC-003's private
+fingerprint exception, no new access, capture, retention or disclosure is
+authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
 Proximity alone establishes neither overlap nor causation. Preserve native
@@ -226,7 +235,10 @@ differences. Verify no partial child list, substitute route or lost parent
 events above the limit. On both historical and new calls, verify the exact
 reported link, then vary the call, fork, parent or generation. Check for
 unbound calls and independent family notes, no prompt or result text crossing
-the lookup boundary and no new retained receipt. A reported link does not
+the lookup boundary and no new retained receipt beyond the permitted
+fingerprint. Verify a supported future link after restart, an older
+unbound call with family navigation, missing finish evidence and a delayed
+response after a detected replacement. A reported link does not
 meet the separate exact assignment proof.
 
 Compare current and retained Timelines with permitted history: two calls to
@@ -322,12 +334,16 @@ by the site.
 
 ## Depends on
 
-- [Forward Session separation (BR-013)](br-013-separate-session-generations.md).
+- [Best-effort Session attribution (BR-013)](br-013-separate-session-generations.md).
 
 - [BR-011 — Local read-only access](br-011-local-history-startup.md): the title
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` on the same
+  Action permits the reported child's private fingerprint at finish and
+  best-effort attribution. Family A is unchanged.
 
 - Operator acceptance of Family A and Dispatch A on 2026-12-18, recorded
   by General as `9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8` on the Action below.
