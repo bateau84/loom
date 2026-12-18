@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync, copyFileSync, writeFileSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, rmSync, copyFileSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +14,22 @@ const actor = { session_id: 's', agent: 'worker' }
 const event = (extra = {}) => ({ sessionID: 's', agent: 'worker', messageID: 'm', id: 'call', tool: 'read', input: { path: 'identical' }, ...extra })
 const finish = (e, result = 'result') => ({ ...e, status: 'completed', result: { content: result } })
 function memory(t) { const db = new DatabaseSync(':memory:'); t.after(() => db.close()); return { db, store: new Store(db) } }
+/**
+ * Every built module that `entries` reach through relative imports (`from './x.js'`, `import './x.js'`, `import('./x.js')`), entries included.
+ * A new module graph must hold the WHOLE runtime closure, or a module that joins the graph later (a new import of the Store) cannot link.
+ * Types are erased in the build, so this reads exactly what Node would load. The sources are flat, so a name is a file in the build directory.
+ */
+function runtimeClosure(...entries) {
+  const seen = new Set(), todo = [...entries]
+  while (todo.length) {
+    const name = todo.pop()
+    if (seen.has(name)) continue
+    seen.add(name)
+    const text = readFileSync(new URL(`../.test-build/${name}`, import.meta.url), 'utf8')
+    for (const [, next] of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]\.\/([^'"/]+\.js)['"]/g)) todo.push(next)
+  }
+  return [...seen].sort()
+}
 function disk(t) {
   const dir = mkdtempSync(join(tmpdir(), 'loom-reload-review-')); const path = join(dir, 'ledger.sqlite')
   t.after(() => rmSync(dir, { recursive: true, force: true })); return { dir, path }
@@ -82,7 +98,10 @@ for (const failure of ['disabled', 'failed']) test(`${failure} capture survives 
   else { fault.setFailure(true); assert.throws(() => old.before(e), /injected/); fault.setFailure(false) }
   db.close()
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
-  for (const name of ['context', 'store', 'model', 'collaboration', 'history', 'engineering-history', 'session-witness', 'engineering-trajectories', 'review-requests', 'review-issues', 'semantic-reader', 'semantic-github-pin', 'semantic-record', 'semantic-meaning', 'record-labels', 'retained-journal', 'session-catalog', 'native-inventory', 'session-mark-capture', 'session-lifetime-marks']) copyFileSync(new URL(`../.test-build/${name}.js`, import.meta.url), join(dir, name + '.js'))
+  // The fresh graph is the whole closure of the two entries, copied beside a package.json of its own, so none of it is the module instances this file imported.
+  const closure = runtimeClosure('context.js', 'store.js')
+  assert.ok(closure.length > 2, `the closure walk found nothing beyond its entries: ${closure.join(' ')}`)
+  for (const name of closure) copyFileSync(new URL(`../.test-build/${name}`, import.meta.url), join(dir, name))
   const { Observer: ReloadedObserver } = await import(pathToFileURL(join(dir, 'context.js')).href)
   const { Store: ReloadedStore } = await import(pathToFileURL(join(dir, 'store.js')).href)
   db = new DatabaseSync(path)
