@@ -443,8 +443,8 @@ history has an entry; an empty history is never a mismatch.
 | --- | --- |
 | Missing, incomparable, or T has no fingerprint | unestablished |
 | Comparable and unequal | **different** |
-| Comparable and equal, no conflict, and no equal-tag live generations for the ID | matched |
-| Comparable and equal, but the ID has a conflict or equal-tag live generations | unestablished: the evidence overrides the match |
+| Comparable and equal, no conflict, and no live downgrade (ARS-024 section 7.3, positional) | matched |
+| Comparable and equal, but the ID has a conflict or a live downgrade applies (ARS-024 section 7.3) | unestablished: the evidence overrides the match |
 
 Copied marks never enter the direct history, so a delayed copy cannot
 imitate a recurrence. A direct mark that commits late can create a false
@@ -1192,7 +1192,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | F1, F2 | As above | **Allowed** |
 | F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
-| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V27 |
+| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V28 |
 | F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling) |
 | F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation; no journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 

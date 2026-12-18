@@ -8,6 +8,18 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Applied a narrow delta to [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for critic QA `e3bcc96b` and `235c2e8b` (concerns `0e731254`, `1e95c2f4`, `046d8226`, `69ea74f1`):
+  - a separate continuity baseline with an intervening-mark check;
+  - stale-observation rules using `lastObs` (T6) and the private F2 `mismatch` (T7), with the parent's time bound in the child shape;
+  - separable generations, and bounds that are none rather than 0;
+  - the V7 ruling: ADR-014's table now points to the positional downgrade;
+  - witness rows bound only on T1, T2 or T4;
+  - no stale recipient fallback;
+  - control guards, the same-lifetime rule for same-Session links, and no inherited control;
+  - vectors V3, V7, V11, V13, V15, V16, V20, V21, V23 and V25–V27 corrected, and V3b, V15b, V17b, V21b, V21c, V27b and V28 added.
+
+  The model gate is now V1–V28. F3a is unchanged. Documentation only.
+
 - Reconciled [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 with the BR owner's ruling on Q1 (`ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`):
   - Cross-Session question links and Plan task reporters are already admitted in the same answer, so the earlier premise was wrong.
   - A cross-Session control now needs the target's current independent admission, the linked record's own direct author mark equal to the current fingerprint, and no known conflict. No previously issued handle is required.
