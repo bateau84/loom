@@ -1,5 +1,5 @@
 import { agentLabel } from "./record-labels.js"
-import type { SkillGroup } from "./retained-journal.js"
+import type { SkillGroup, SkillWork } from "./retained-journal.js"
 
 /**
  * The consolidated tally of BR-012 / ADR-013 rule 7 ("Tally"): one pure calculation over eligible facts the caller supplies.
@@ -12,6 +12,10 @@ import type { SkillGroup } from "./retained-journal.js"
  *   task, so equal titles never merge, and not counted is never zero;
  * - one budget of eligible entries covers team, tools and loads. A Session is counted whole or not at all, in the order supplied; the
  *   first one that does not fit, and every later one, is left out, and ONLY an entry beyond the budget is evidence of an omission;
+ * - attribution partitions (ARS-025 section 7) are a split of facts ALREADY counted. Contributor and fact deduplication, consistency
+ *   and the budget run once, over every fact whatever its label, and only then is each counted fact tallied into the partition it
+ *   carries. So a Session is counted in both partitions or in neither, and the partitions add up to the unsplit figures. With tracking
+ *   off no label is read into the answer: one `recorded` block, never a fabricated split;
  * - a supported answer is always a subtotal of the counted Sessions (U2); this module never says "complete".
  *
  * The caller supplies the descendants in the order they are to be counted (the walk's level order), and may supply no more than the
@@ -30,11 +34,19 @@ declare const qualifiedSession: unique symbol
  */
 export type QualifiedSession = string & { readonly [qualifiedSession]: true }
 
-type FactBase = { readonly id: string; readonly agent: string }
+/**
+ * The partition an ADMITTED fact is tallied in (ADR-014 section 5). `attributed` is a matched fact; `provisional` is an eligible fact
+ * whose Session attribution is not established, including every legacy or unmarked one. A different fact is never supplied: it is not
+ * eligible, so it has no label here and any other value is a caller defect.
+ */
+export type Attribution = "attributed" | "provisional"
+
+type FactBase = { readonly id: string; readonly agent: string; readonly attribution: Attribution }
 /**
  * One journal entry the owner has already admitted under the fact rule. `id` is the record's identity, unique among all facts of one
  * read. `agent` is the stored agent string; it is shown through `agentLabel`, so an unrecognized one joins the unattributed group.
- * Every kind is a team entry and spends the budget; only the first two carry a tool or load measure.
+ * `attribution` decides only the partition, never eligibility, membership or the budget. Every kind is a team entry and spends the
+ * budget; only the first two carry a tool or load measure.
  */
 export type EligibleFact = FactBase & (
   | { readonly kind: "tool-finished"; readonly tool: string; readonly status: "completed" | "error" }
@@ -59,24 +71,40 @@ export type StatisticsRequest = Readonly<{
     | { readonly status: "unavailable" }
   /** B: the most eligible entries counted, over all Sessions together. */
   budget: number
+  /**
+   * The owner's once-per-instance tracking decision (ARS-025 section 1). True splits every counted figure into `attributed` and
+   * `provisional`. False sends one `recorded` block and reads no label into the answer.
+   */
+  tracking: boolean
 }>
 
-type ContentCheck = SkillGroup["content_check"]
+export type ContentCheck = SkillGroup["content_check"]
 export type SkillRollup = { skill: string; count: number; content_check: ContentCheck }
 export type AgentRollup = { agent: string; count: number; content_check: ContentCheck }
 export type WorkRollup = Pick<SkillGroup, "work" | "action_id" | "node_id" | "count" | "content_check">
 
-/** Not counted: neither a finished tool call nor a load receipt was counted. It is never zero. */
-export type ToolFigures =
-  | { state: "not-counted" }
-  | { state: "counted"; tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number }
-      /** Zero is a recorded zero: finished calls were counted and no receipt. */
-      skill_loads: number
-      /** ARS-020's finest groups (skill, shown agent, recorded work). Each rollup below adds up to `skill_loads`. */
-      groups: SkillGroup[]; by_skill: SkillRollup[]; by_agent: AgentRollup[]; by_work: WorkRollup[] }
-/** Not counted: no entry was counted, which is not zero people. */
-export type TeamFigures = { state: "not-counted" } | { state: "counted"; entries: number; by_agent: { agent: string; entries: number }[] }
-export type StatisticsFigures = { tools: ToolFigures; team: TeamFigures }
+/**
+ * One partition's finished-call and load figures. Zero is a recorded zero. `groups` are ARS-020's finest groups (skill, shown agent,
+ * recorded work), kept in the component's order; their recorded `action_id` and `node_id` key and order them and are PRIVATE: they
+ * never leave the component, and `recordedActivity` is what drops them. Each rollup below adds up to `skill_loads`.
+ */
+export type ToolCounts = { tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number }; skill_loads: number
+  groups: SkillGroup[]; by_skill: SkillRollup[]; by_agent: AgentRollup[]; by_work: WorkRollup[] }
+/** One partition's entries by acting agent. */
+export type TeamCounts = { entries: number; by_agent: { agent: string; entries: number }[] }
+
+/**
+ * Counted figures are split in exactly one of two supported ways, decided by `tracking` alone. A partition that holds no fact of a
+ * counted measure is a proven recorded zero (an object of zeros), never absent and never "not counted"; `recorded` is never a
+ * fabricated stand-in for an unsupported split.
+ */
+export type Split<T> = { attributed: T; provisional: T } | { recorded: T }
+
+/** Not counted: neither a finished tool call nor a load receipt was counted in the whole counted scope. It is never zero. */
+export type ToolFigures = { state: "not-counted" } | ({ state: "counted" } & Split<ToolCounts>)
+/** Not counted: no entry was counted in the whole counted scope, which is not zero people. */
+export type TeamFigures = { state: "not-counted" } | ({ state: "counted" } & Split<TeamCounts>)
+export type StatisticsFigures = { tracking: boolean; tools: ToolFigures; team: TeamFigures }
 
 export type ConsolidatedStatistics =
   /** The recorded subtotal of the `counted_sessions` actually counted (the selected Session included), never a family total. */
@@ -97,11 +125,14 @@ const nullableText = (value: unknown, field: string): string | null => value ===
 function normalizeFact(value: unknown): EligibleFact {
   if (!isRecord(value)) return bad("a fact must be an object")
   const id = nonEmpty(value.id, "fact id"), agent = text(value.agent, "agent")
+  // A label outside the two (a different fact, an unmarked fact left unlabelled) is a caller defect, never repaired or dropped here.
+  const attribution = value.attribution
+  if (attribution !== "attributed" && attribution !== "provisional") return bad("attribution must be attributed or provisional")
   switch (value.kind) {
     case "tool-finished": {
       const status = value.status
       if (status !== "completed" && status !== "error") return bad("a finished tool call has status completed or error")
-      return { id, agent, kind: "tool-finished", tool: text(value.tool, "tool"), status }
+      return { id, agent, attribution, kind: "tool-finished", tool: text(value.tool, "tool"), status }
     }
     case "skill-loaded": {
       const action_id = nullableText(value.action_id, "action_id"), node_id = nullableText(value.node_id, "node_id")
@@ -109,9 +140,9 @@ function normalizeFact(value: unknown): EligibleFact {
       if (action_id === null && action_title !== null) return bad("a title needs the Action it names")
       const present = value.registered_content_present
       if (present !== true && present !== false && present !== null) return bad("registered_content_present must be true, false or null")
-      return { id, agent, kind: "skill-loaded", skill: text(value.skill, "skill"), action_id, node_id, action_title, registered_content_present: present }
+      return { id, agent, attribution, kind: "skill-loaded", skill: text(value.skill, "skill"), action_id, node_id, action_title, registered_content_present: present }
     }
-    case "other": return { id, agent, kind: "other" }
+    case "other": return { id, agent, attribution, kind: "other" }
     default: return bad("a fact has an unknown kind")
   }
 }
@@ -158,6 +189,7 @@ function assemble(list: readonly Normalized[]): Normalized[] | undefined {
 
 const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const nullFirst = (a: string | null, b: string | null) => a === null || b === null ? (a === null ? 0 : 1) - (b === null ? 0 : 1) : order(a, b)
+
 /** ARS-020's order for recorded work: nothing shown last, then shown Action title, recorded Action (none first), recorded task (none first). */
 const byWork = (a: WorkRollup, b: WorkRollup) => (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
   || (a.work && b.work ? order(a.work.action, b.work.action) : 0) || nullFirst(a.action_id, b.action_id) || nullFirst(a.node_id, b.node_id)
@@ -165,38 +197,55 @@ const byWork = (a: WorkRollup, b: WorkRollup) => (a.work === null ? 1 : 0) - (b.
 const emptyCheck = (): ContentCheck => ({ included: 0, not_included: 0, not_checked: 0 })
 const addCheck = (into: ContentCheck, present: boolean | null) => { into[present === true ? "included" : present === false ? "not_included" : "not_checked"] += 1 }
 
-/** The figures of already-counted Sessions. Every fact here is distinct and counted. */
-function figuresOf(counted: readonly Normalized[]): StatisticsFigures {
-  const team = new Map<string, number>(), groups = new Map<string, SkillGroup>()
-  let entries = 0, finishedCalls = 0, loads = 0
-  const skillCalls = { completed: 0, error: 0 }
-  for (const { facts } of counted) for (const fact of facts.values()) {
-    entries += 1
-    const label = agentLabel(fact.agent)
-    team.set(label, (team.get(label) ?? 0) + 1)
-    if (fact.kind === "tool-finished") {
-      finishedCalls += 1
-      if (fact.tool === "skill") skillCalls[fact.status] += 1
-    } else if (fact.kind === "skill-loaded") {
-      loads += 1
-      // The key is what was recorded, not what can be shown: an Action that cannot be shown still keeps its own groups.
-      const key = JSON.stringify([fact.skill, label, fact.action_id, fact.node_id])
-      const group = groups.get(key) ?? { skill: fact.skill, agent: label, work: fact.action_title === null ? null : { action: fact.action_title, task: fact.node_id },
-        action_id: fact.action_id, node_id: fact.node_id, count: 0, content_check: emptyCheck() }
-      group.count += 1
-      addCheck(group.content_check, fact.registered_content_present)
-      groups.set(key, group)
-    }
-  }
-  return {
-    team: entries === 0 ? { state: "not-counted" }
-      : { state: "counted", entries, by_agent: [...team].map(([agent, n]) => ({ agent, entries: n })).sort((a, b) => order(a.agent, b.agent)) },
-    tools: finishedCalls === 0 && loads === 0 ? { state: "not-counted" } : { state: "counted", tool_calls_recorded: finishedCalls, skill_tool_calls: skillCalls, skill_loads: loads, ...rollups(groups) },
+/** One partition's running tally. */
+type Tally = { entries: number; finishedCalls: number; loads: number; skillCalls: { completed: number; error: number }
+  team: Map<string, number>; groups: Map<string, SkillGroup> }
+const newTally = (): Tally => ({ entries: 0, finishedCalls: 0, loads: 0, skillCalls: { completed: 0, error: 0 }, team: new Map(), groups: new Map() })
+
+function tally(into: Tally, fact: EligibleFact) {
+  into.entries += 1
+  const label = agentLabel(fact.agent)
+  into.team.set(label, (into.team.get(label) ?? 0) + 1)
+  if (fact.kind === "tool-finished") {
+    into.finishedCalls += 1
+    if (fact.tool === "skill") into.skillCalls[fact.status] += 1
+  } else if (fact.kind === "skill-loaded") {
+    into.loads += 1
+    // The key is what was recorded, not what can be shown: an Action that cannot be shown still keeps its own groups.
+    const key = JSON.stringify([fact.skill, label, fact.action_id, fact.node_id])
+    const group = into.groups.get(key) ?? { skill: fact.skill, agent: label, work: fact.action_title === null ? null : { action: fact.action_title, task: fact.node_id },
+      action_id: fact.action_id, node_id: fact.node_id, count: 0, content_check: emptyCheck() }
+    group.count += 1
+    addCheck(group.content_check, fact.registered_content_present)
+    into.groups.set(key, group)
   }
 }
 
-/** The finest groups and the three rollups, each a sum of the same loads. */
-function rollups(groups: ReadonlyMap<string, SkillGroup>) {
+/**
+ * The figures of already-counted Sessions. Every fact here is distinct and counted. Each fact goes to exactly one partition, so the
+ * partitions add up to the unsplit figures; `state` is decided over all of them, so a partition with no fact of a counted measure is a
+ * recorded zero. With tracking off the one `recorded` partition holds every fact and no label is read.
+ */
+function figuresOf(counted: readonly Normalized[], tracking: boolean): StatisticsFigures {
+  const names = tracking ? ["attributed", "provisional"] as const : ["recorded"] as const
+  const partitions = new Map<string, Tally>(names.map(name => [name, newTally()]))
+  for (const { facts } of counted) for (const fact of facts.values()) tally(partitions.get(tracking ? fact.attribution : "recorded")!, fact)
+  const all = [...partitions.values()]
+  const entries = all.reduce((sum, part) => sum + part.entries, 0)
+  const toolFacts = all.reduce((sum, part) => sum + part.finishedCalls + part.loads, 0)
+  const split = <T>(make: (part: Tally) => T) => Object.fromEntries(names.map(name => [name, make(partitions.get(name)!)])) as Split<T>
+  return {
+    tracking,
+    tools: toolFacts === 0 ? { state: "not-counted" } : { state: "counted", ...split(toolCounts) },
+    team: entries === 0 ? { state: "not-counted" } : { state: "counted", ...split(teamCounts) },
+  }
+}
+
+const teamCounts = (part: Tally): TeamCounts =>
+  ({ entries: part.entries, by_agent: [...part.team].map(([agent, entries]) => ({ agent, entries })).sort((a, b) => order(a.agent, b.agent)) })
+
+/** One partition's counts: the finest groups and the three rollups, each a sum of the same loads. */
+function toolCounts(part: Tally): ToolCounts {
   const bySkill = new Map<string, SkillRollup>(), byAgent = new Map<string, AgentRollup>(), byWorkKey = new Map<string, WorkRollup>()
   const fold = <T extends { count: number; content_check: ContentCheck }>(map: Map<string, T>, key: string, make: () => T, group: SkillGroup) => {
     const row = map.get(key) ?? make()
@@ -204,14 +253,15 @@ function rollups(groups: ReadonlyMap<string, SkillGroup>) {
     for (const field of ["included", "not_included", "not_checked"] as const) row.content_check[field] += group.content_check[field]
     map.set(key, row)
   }
-  for (const group of groups.values()) {
+  for (const group of part.groups.values()) {
     fold(bySkill, group.skill, () => ({ skill: group.skill, count: 0, content_check: emptyCheck() }), group)
     fold(byAgent, group.agent, () => ({ agent: group.agent, count: 0, content_check: emptyCheck() }), group)
     fold(byWorkKey, JSON.stringify([group.action_id, group.node_id]),
       () => ({ work: group.work, action_id: group.action_id, node_id: group.node_id, count: 0, content_check: emptyCheck() }), group)
   }
   return {
-    groups: [...groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || byWork(a, b)),
+    tool_calls_recorded: part.finishedCalls, skill_tool_calls: part.skillCalls, skill_loads: part.loads,
+    groups: [...part.groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || byWork(a, b)),
     by_skill: [...bySkill.values()].sort((a, b) => order(a.skill, b.skill)),
     by_agent: [...byAgent.values()].sort((a, b) => order(a.agent, b.agent)),
     by_work: [...byWorkKey.values()].sort(byWork),
@@ -220,12 +270,17 @@ function rollups(groups: ReadonlyMap<string, SkillGroup>) {
 
 /**
  * Consolidates the selected Session and its supplied descendants. Throws a TypeError for a request that breaks the input contract (a
- * malformed budget, identity or fact): that is a caller defect, not an answer. A request that is well-formed but cannot be counted
- * returns `selected-only` (the descendants cannot be combined) or `unavailable` (the selected Session cannot be counted either), with
- * no reason, no count of anything left out and no descendant figure.
+ * malformed budget, tracking flag, identity, attribution or fact): that is a caller defect, not an answer. A request that is
+ * well-formed but cannot be counted returns `selected-only` (the descendants cannot be combined) or `unavailable` (the selected
+ * Session cannot be counted either), with no reason, no count of anything left out and no descendant figure.
+ *
+ * The order of work is the contract: every Session and fact is normalized, deduplicated and checked for one consistent read, and the
+ * budget picks WHOLE Sessions, once, over all facts whatever their label. Only then are the counted facts split into partitions.
  */
 export function consolidateStatistics(request: StatisticsRequest): ConsolidatedStatistics {
   if (!Number.isSafeInteger(request.budget) || request.budget < 0) bad("the budget must be a non-negative safe integer")
+  if (typeof request.tracking !== "boolean") bad("tracking must be true or false")
+  const tracking = request.tracking
   const selected = normalizeContributor(request.selected)
   const supply = request.descendants
   let descendants: Normalized[] | undefined, unread = false
@@ -239,7 +294,7 @@ export function consolidateStatistics(request: StatisticsRequest): ConsolidatedS
   // The selected Session alone: it is counted, or nothing is released.
   const own = assemble([selected])?.[0]
   if (!own || own.facts.size > request.budget) return { status: "unavailable" }
-  const ownFigures = figuresOf([own])
+  const ownFigures = figuresOf([own], tracking)
   if (!descendants) return { status: "selected-only", figures: ownFigures }
   const family = assemble([selected, ...descendants])
   // Never turn an inconsistent combined read into a subtotal by dropping a contributor.
@@ -253,5 +308,53 @@ export function consolidateStatistics(request: StatisticsRequest): ConsolidatedS
     remaining -= contributor.facts.size
     counted.push(contributor)
   }
-  return { status: "subtotal", counted_sessions: counted.length, omission: omission ? "established" : "not-established", figures: figuresOf(counted) }
+  return { status: "subtotal", counted_sessions: counted.length, omission: omission ? "established" : "not-established", figures: figuresOf(counted, tracking) }
+}
+
+/** One partition of the wire's tool and load counts (ARS-025 section 7): the finest groups as `by_work`, without recorded identities. */
+export type ActivityToolCounts = { tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number }; skill_loads: number
+  by_skill: SkillRollup[]; by_agent: AgentRollup[]
+  by_work: { skill: string; agent: string; work: SkillWork | null; count: number; content_check: ContentCheck }[] }
+
+/**
+ * The statistics body ARS-025 section 7 puts on the wire, without `session` (the owner issues that handle). Every object is rebuilt
+ * field by field in the wire's key order, so nothing else can reach it: no Session key, fact, recorded Action or task identity,
+ * `counted_sessions`, `omission`, limit or reason.
+ * - `by_work` is the component's finest `groups`, one row per group, in the component's order. Two groups that show the same work stay
+ *   two rows. The component's own work-only rollup is not sent.
+ * - `by_skill`, `by_agent` and the team's `by_agent` keep the component's order; nothing is re-sorted here.
+ */
+export type RecordedActivity = {
+  scope: "inclusive" | "own"
+  tracking: boolean
+  tools: { state: "not-counted" } | ({ state: "counted" } & Split<ActivityToolCounts>)
+  team: TeamFigures
+}
+
+const content = (check: ContentCheck): ContentCheck => ({ included: check.included, not_included: check.not_included, not_checked: check.not_checked })
+const activityTools = (counts: ToolCounts): ActivityToolCounts => ({
+  tool_calls_recorded: counts.tool_calls_recorded,
+  skill_tool_calls: { completed: counts.skill_tool_calls.completed, error: counts.skill_tool_calls.error },
+  skill_loads: counts.skill_loads,
+  by_skill: counts.by_skill.map(row => ({ skill: row.skill, count: row.count, content_check: content(row.content_check) })),
+  by_agent: counts.by_agent.map(row => ({ agent: row.agent, count: row.count, content_check: content(row.content_check) })),
+  by_work: counts.groups.map(group => ({ skill: group.skill, agent: group.agent, work: group.work === null ? null : { action: group.work.action, task: group.work.task },
+    count: group.count, content_check: content(group.content_check) })),
+})
+const activityTeam = (counts: TeamCounts): TeamCounts => ({ entries: counts.entries, by_agent: counts.by_agent.map(row => ({ agent: row.agent, entries: row.entries })) })
+/** Maps each partition of one counted figure, keeping the split exactly as the component decided it. */
+const partitions = <T, U>(figure: { state: "counted" } & Split<T>, map: (part: T) => U) =>
+  "recorded" in figure ? { state: "counted" as const, recorded: map(figure.recorded) }
+    : { state: "counted" as const, attributed: map(figure.attributed), provisional: map(figure.provisional) }
+
+/** `null` is the unavailable answer: the caller sends its one unavailable body and nothing else. */
+export function recordedActivity(result: ConsolidatedStatistics): RecordedActivity | null {
+  if (result.status === "unavailable") return null
+  const { tracking, tools, team } = result.figures
+  return {
+    scope: result.status === "subtotal" ? "inclusive" : "own",
+    tracking,
+    tools: tools.state === "not-counted" ? { state: "not-counted" } : partitions(tools, activityTools),
+    team: team.state === "not-counted" ? { state: "not-counted" } : partitions(team, activityTeam),
+  }
 }
