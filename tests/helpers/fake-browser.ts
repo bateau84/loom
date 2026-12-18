@@ -325,15 +325,18 @@ export type Intercept = (path: string, body: string) => Promise<Response> | Resp
  *  - witnessed journal: `tracking` false, `attribution` null on every fact;
  *  - entry detail: `attribution` null after `work` (ARS-025 section 4.4, tracking off), and nothing else, on the earlier body exactly;
  *  - Related Actions: `tracking` false, each tie an object with `attribution` null, in the section 11.2 key order, on the earlier body exactly;
- *  - Plan: `tracking` false and `attribution` null on the Action, in the section 11.2 key order; the Plan body is untouched.
+ *  - Plan: `tracking` false and `attribution` null on the Action, in the section 11.2 key order; the Plan body is untouched except that it carries NO task link: the earlier owner
+ *    linked the viewer's own reports, and an untracked answer never links (section 11.3), so a link here would be false.
+ * A test whose subject is a task link through the real owner and Store opts in with `openTab(..., { tracked: true })`: both routes are then restated as a TRACKED answer with
+ * every tie and the Action "provisional" (the weakest claim, the only one that adds no information), and the links the earlier owner sent are kept.
  * It is not evidence of the owner's behaviour. Delete it when the owner emits ARS-025 itself; fixture tests (family-fixtures) do not use it.
  */
 const lastTimes = new Map<string, string | undefined>()
-export function bridgeOwnerWire(path: string, request: string, data: any, children: Map<string, any[]> = new Map()): any {
+export function bridgeOwnerWire(path: string, request: string, data: any, children: Map<string, any[]> = new Map(), tracked = false): any {
   if (!data || typeof data !== "object" || data.status === "unavailable") return data
   if (path === "/catalog/session/entry") return bridgeEntryWire(data)
-  if (path === "/catalog/session/actions") return bridgeActionsWire(data)
-  if (path === "/catalog/session/plan") return bridgePlanWire(data)
+  if (path === "/catalog/session/actions") return bridgeActionsWire(data, tracked)
+  if (path === "/catalog/session/plan") return bridgePlanWire(data, tracked)
   // Only the earlier roots page exactly (its four keys, a handle-form continuation) is restated; anything else stays as it is.
   if (path === "/catalog/sessions" && Object.keys(data).sort().join() === "continuation,coverage,rows,status" && data.status === "ok" && Array.isArray(data.rows)
       && (data.continuation === null || /^[a-f0-9]{64}$/.test(data.continuation))) {
@@ -368,26 +371,34 @@ function bridgeEntryWire(data: any): any {
 }
 
 /** The earlier Actions body exactly (three keys; every Action with six keys and its ties as names) is restated untracked: `tracking` false and every tie `{ tie, attribution: null }`. */
-function bridgeActionsWire(data: any): any {
+function bridgeActionsWire(data: any, tracked: boolean): any {
   const plain = (value: any) => value && typeof value === "object" && !Array.isArray(value)
   if (Object.keys(data).sort().join() !== "actions,continuation,session" || !Array.isArray(data.actions)
       || !data.actions.every((item: any) => plain(item) && Object.keys(item).sort().join() === "goal,handle,plan,state,ties,title" && Array.isArray(item.ties) && item.ties.every((tie: unknown) => typeof tie === "string") && plain(item.plan))) return data
   // The Plan summary keeps every key it had (state first, as the new wire lists it), so a malformed one stays malformed.
   const actions = data.actions.map((item: any) => ({ handle: item.handle, title: item.title, goal: item.goal, state: item.state,
-    ties: item.ties.map((tie: string) => ({ tie, attribution: null })), plan: { state: item.plan.state, ...item.plan } }))
-  return { session: data.session, tracking: false, actions, continuation: data.continuation }
+    ties: item.ties.map((tie: string) => ({ tie, attribution: tracked ? "provisional" : null })), plan: { state: item.plan.state, ...item.plan } }))
+  return { session: data.session, tracking: tracked, actions, continuation: data.continuation }
 }
 
-/** The earlier Plan body exactly (`action`, `plan`, `session`; the Action with a handle and a title only) is restated untracked: `tracking` false and `attribution` null on the Action. */
-function bridgePlanWire(data: any): any {
+/** The earlier Plan body exactly (`action`, `plan`, `session`; the Action with a handle and a title only) is restated untracked: `tracking` false and `attribution` null on the Action, and no task link (see below). */
+function bridgePlanWire(data: any, tracked: boolean): any {
   const action = data.action
   if (Object.keys(data).sort().join() !== "action,plan,session" || !action || typeof action !== "object" || Array.isArray(action) || Object.keys(action).sort().join() !== "handle,title") return data
-  return { session: data.session, tracking: false, action: { handle: action.handle, title: action.title, attribution: null }, plan: data.plan }
+  // The earlier owner linked the viewer's own reports, without admission (ARS-025 section 11.3: "Both stop"); the new wire sends no task link without tracking, so this restatement
+  // never carries one: it would be a false link on an untracked answer, and the page refuses it. Every other key of the Plan, malformed ones included, stays as it was.
+  const unlinked = (plan: any) => !plan || !Array.isArray(plan.nodes) ? plan : { ...plan, nodes: plan.nodes.map((node: any) => {
+    const report = node?.progress?.last_report
+    if (!report || typeof report !== "object" || !("entry" in report)) return node
+    const { entry: _entry, ...rest } = report
+    return { ...node, progress: { ...node.progress, last_report: rest } }
+  }) }
+  return { session: data.session, tracking: tracked, action: { handle: action.handle, title: action.title, attribution: tracked ? "provisional" : null }, plan: tracked ? data.plan : unlinked(data.plan) }
 }
 
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean } = {}) {
+export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean; tracked?: boolean } = {}) {
   const page = await fetch(`${origin}/`)
   expect(page.status).toBe(200)
   const html = await page.text()
@@ -407,7 +418,7 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
       const text = await response.text()
       let data: unknown
       try { data = JSON.parse(text) } catch { data = undefined }
-      const bridged = response.status === 200 && data !== undefined ? bridgeOwnerWire(path, body, data, remembered) : data
+      const bridged = response.status === 200 && data !== undefined ? bridgeOwnerWire(path, body, data, remembered, options.tracked === true) : data
       return new Response(bridged === data || bridged === undefined ? text : JSON.stringify(bridged), { status: response.status, headers: { "Content-Type": "application/json" } })
     }
     const injected = intercept?.(path, body)

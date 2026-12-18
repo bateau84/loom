@@ -12,7 +12,7 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 import { A1, A2, ACTIONS_ROUTE, BEST, PLAN_ROUTE, PROVISIONAL, R, wireFiles, wireText, X } from "../helpers/actions-plan-fixtures.js"
-import { ENTRY_ROUTE, entryFixture, timelineWith } from "../helpers/entry-detail-fixtures.js"
+import { ENTRY_ROUTE, entryFixture, rowEntry, rowHandle, timelineRows, timelineWith } from "../helpers/entry-detail-fixtures.js"
 import { railOf } from "../helpers/recorded-activity-fixtures.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
@@ -28,6 +28,8 @@ const ACTIONS_UNAVAILABLE = "actions/valid/unavailable.json", PLAN_UNAVAILABLE =
 
 /** What the fixture "server" answers right now: the file for the Actions route and, per Action handle, the file for the Plan route. */
 const state = { actions: "actions/valid/tracked-mixed-ties.json", plans: {} as Record<string, string>, hold: null as Promise<void> | null,
+  /** When set, the reporter R's Timeline lists this many dated rows (`rowHandle(i)`, each its own entry) instead of the one row of the entry under test. */
+  reporterRows: 0,
   /** Every request the page sent to a Session route since the page opened, in order. */
   trace: [] as Array<{ path: string; body: any }> }
 const asked = (path: string, mark = 0) => state.trace.slice(mark).filter(request => request.path === path)
@@ -69,7 +71,9 @@ async function openPage(width: number, options: { double?: boolean; height?: num
     if (url.pathname.startsWith("/catalog/session/")) state.trace.push({ path: url.pathname, body: request })
     const reply = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: typeof body === "string" ? body : JSON.stringify(body) })
     if (url.pathname === "/catalog/sessions") return reply(railOf(X, TITLE))
+    if (url.pathname === "/catalog/session/timeline" && state.reporterRows && request.handle === R) return reply(timelineRows(R, "Run tests", state.reporterRows))
     if (url.pathname === "/catalog/session/timeline") return reply(timelineWith(request.handle, request.handle === X ? TITLE : "Run tests", claim.entry))
+    if (url.pathname === ENTRY_ROUTE && state.reporterRows && request.handle === R) return reply({ ...claim, session: { handle: R, title: "Run tests" }, entry: rowEntry(Number(String(request.entry)[1])) })
     if (url.pathname === ENTRY_ROUTE) return reply({ ...claim, session: { handle: request.handle, title: request.handle === X ? TITLE : "Run tests" } })
     if (url.pathname === ACTIONS_ROUTE) return reply(wireText(request.handle === X ? state.actions : ACTIONS_UNAVAILABLE))
     if (url.pathname === PLAN_ROUTE) { if (state.hold) await state.hold; return reply(wireText(request.handle === X && state.plans[request.action] ? state.plans[request.action]! : PLAN_UNAVAILABLE)) }
@@ -94,6 +98,11 @@ async function tabTo(page: any, id: string, presses = 250) {
 /** Tab until the focused element is a link inside the element `id`. */
 async function tabToAnchorIn(page: any, id: string, presses = 250) {
   for (let i = 0; i < presses; i++) { await page.keyboard.press("Tab"); if (await page.evaluate((target: string) => document.activeElement?.tagName === "A" && !!document.activeElement.closest("#" + target), id)) return true }
+  return false
+}
+/** Tab until the focused element is the link inside `region` whose words are `words`. */
+async function tabToLink(page: any, region: string, words: string, presses = 250) {
+  for (let i = 0; i < presses; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(([target, label]: string[]) => document.activeElement?.tagName === "A" && document.activeElement.textContent === label && !!document.activeElement.closest("#" + target), [region, words])) return true }
   return false
 }
 /** Layout facts of what this proof is about: nothing scrolls sideways, nothing sticks out of the window, and every control is a real target. */
@@ -233,15 +242,26 @@ try {
       check(tag + `${file} is one plain unexpected answer, with nothing of the Plan shown`, (await text(page, "down-text")) === UNEXPECTED && !(await page.evaluate(() => document.body.textContent!)).includes("Correct TTL") && !problems.length)
       await context.close()
     }
-    // 5. A Plan that does not describe the association the list showed is the changed view, with Start again by keyboard; the unavailable bodies keep their words.
-    for (const [name, actions, plan] of [["a Plan read without tracking", "actions/valid/tracked-mixed-ties.json", "plan/valid/untracked.json"],
-      ["a Plan whose Action is tied differently", "actions/valid/tracked-mixed-ties.json", "plan/valid/tracked-a1-attribution-drift.json"], ["a tracked Plan under an untracked list", "actions/valid/untracked.json", "plan/valid/tracked-linked-task.json"]] as const) {
-      state.actions = actions; state.plans = { [A1]: plan }
+    // 5. A Plan that does not describe the association the list showed (another attribution of its Action, another revision) is the changed view, with Start again by keyboard.
+    for (const [name, plan] of [["a Plan whose Action is tied differently", "plan/valid/tracked-a1-attribution-drift.json"], ["a Plan at another revision than the list offered", "plan/valid/tracked-a1-revision-drift.json"]] as const) {
+      state.actions = "actions/valid/tracked-mixed-ties.json"; state.plans = { [A1]: plan }
       const { context, page, problems } = await openPage(width, { double })
       await openSelf(page)
       await tabTo(page, "go-plan"); await page.keyboard.press("Enter")
       await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
       check(tag + `${name} is the changed view with Start again by keyboard, and none of it is shown`, (await tabTo(page, "restart")) && !(await page.evaluate(() => document.body.textContent!)).includes("Correct TTL") && !problems.length)
+      await context.close()
+    }
+    // 5b. A tracking decision that differs between a Plan and its list is not an answer of the contract: one plain unexpected answer, not the changed view; so is a task link under tracking off.
+    for (const [name, actions, plan] of [["a Plan read without tracking under a tracked list", "actions/valid/tracked-mixed-ties.json", "plan/valid/untracked.json"],
+      ["a tracked Plan under an untracked list", "actions/valid/untracked.json", "plan/valid/tracked-linked-task.json"],
+      ["a task link under tracking off (untracked list)", "actions/valid/untracked.json", "plan/invalid/untracked-task-link.json"]] as const) {
+      state.actions = actions; state.plans = { [A1]: plan }
+      const { context, page, problems } = await openPage(width, { double })
+      await openSelf(page)
+      await tabTo(page, "go-plan"); await page.keyboard.press("Enter")
+      await page.waitForFunction(() => !document.getElementById("view-unavailable")!.hidden)
+      check(tag + `${name} is one plain unexpected answer, with nothing of the Plan shown`, (await text(page, "down-text")) === UNEXPECTED && !(await page.evaluate(() => document.body.textContent!)).includes("Correct TTL") && !problems.length)
       await context.close()
     }
     for (const [name, file, words] of [["the Plan route's unavailable body", PLAN_UNAVAILABLE, "the Plan isn't available right now. That is not a statement that it has no tasks."],
@@ -274,6 +294,36 @@ try {
       await page.waitForTimeout(300)
       check(tag + "a late Plan answer after the reader left changes nothing: still the list, same names, no Plan shown", (await views(page))[0] === "list" && JSON.stringify(await page.evaluate(() => [...document.querySelectorAll("#sessions .name")].map(el => el.textContent))) === JSON.stringify(rail) && !(await page.evaluate(() => document.body.textContent!)).includes("Correct TTL"))
       await context.close()
+    }
+    // 8. Coming back from a task's entry puts focus on the exact task link that was used, by the named return (by keyboard) and by the browser's Back. Two linked tasks of one
+    // Plan go to two different entries of the reporter, so the first or the second may be the one used and neither may stand in for the other.
+    for (const [way, back] of [["the named return, by keyboard", "return"], ["the browser's Back", "history"]] as const) {
+      for (const index of [1, 0]) {
+        state.actions = "actions/valid/tracked-mixed-ties.json"; state.plans = { [A1]: "plan/valid/tracked-two-linked-tasks.json" }; state.reporterRows = 2
+        const { context, page, problems } = await openPage(width, { double })
+        await openSelf(page)
+        await tabTo(page, "go-plan"); await page.keyboard.press("Enter")
+        await page.waitForFunction(() => document.querySelectorAll("#plans a").length === 2)
+        const labels: string[] = await page.evaluate(() => [...document.querySelectorAll("#plans a")].map(link => link.textContent!))
+        const used = labels[index]!, other = labels[1 - index]!
+        const mark = state.trace.length
+        check(tag + `[${way}, link ${index + 1}] the two links read differently, and Tab reaches the one to use`, used !== other && (await tabToLink(page, "plans", used)))
+        await page.keyboard.press("Enter")
+        await page.waitForFunction(() => document.getElementById("return") && !document.getElementById("return")!.hidden && document.querySelectorAll("#journal .events > li").length === 2)
+        // The entry is read after the Timeline arrives: wait for that request (a bounded wait) instead of reading the log at once.
+        for (let i = 0; i < 100 && asked(ENTRY_ROUTE, mark).length === 0; i++) await page.waitForTimeout(50)
+        const entryAsked = asked(ENTRY_ROUTE, mark).map(request => request.body)
+        check(tag + `[${way}, link ${index + 1}] it opened that task's own entry of the reporter, by exact handles`, JSON.stringify(entryAsked) === JSON.stringify([{ handle: R, entry: rowHandle(used.startsWith("Reopening") ? 0 : 1) }]), JSON.stringify(entryAsked))
+        if (back === "return") { check(tag + `[${way}, link ${index + 1}] Tab reaches the named return`, await tabTo(page, "return")); await page.keyboard.press("Enter") } else await page.goBack()
+        await page.waitForFunction(() => !document.getElementById("plan-view")!.hidden && document.querySelectorAll("#plans a").length === 2)
+        await page.waitForFunction(() => document.activeElement && document.activeElement.tagName === "A")
+        const seen = await page.evaluate(([a, b]: string[]) => { const el = document.activeElement as HTMLElement; const box = el.getBoundingClientRect()
+          return { words: el.textContent, inPlans: !!el.closest("#plans"), onOther: el.textContent === b, inWindow: box.width > 0 && box.bottom > 0 && box.top < window.innerHeight, ring: el.matches(":focus-visible"), want: a } }, [used, other])
+        check(tag + `[${way}, link ${index + 1}] focus is on the very link that was used, in the Plan, in the window, with its focus ring`, seen.words === used && seen.inPlans && !seen.onOther && seen.inWindow && seen.ring, JSON.stringify(seen))
+        check(tag + `[${way}, link ${index + 1}] the Plan came back as it was: both links, the label, no problem`, (await panelsOf(page))[0]!.labels.join() === BEST && !problems.length, problems.join("; "))
+        await context.close()
+        state.reporterRows = 0
+      }
     }
     // 7. The page's text really is doubled in the doubled view.
     {

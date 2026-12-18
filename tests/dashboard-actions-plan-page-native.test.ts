@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test"
 import { entriesOf, FakeNode, hex, json, named, openTab, titleOf, until, withSite, withinNode as within, type Tab } from "./helpers/fake-browser.js"
-import { ENTRY_HANDLE, ENTRY_ROUTE, entryFixture, timelineWith } from "./helpers/entry-detail-fixtures.js"
+import { ENTRY_HANDLE, ENTRY_ROUTE, entryFixture, rowEntry, rowHandle, timelineRows, timelineWith } from "./helpers/entry-detail-fixtures.js"
 import { railOf, STATISTICS, unread } from "./helpers/recorded-activity-fixtures.js"
 import { A1, A2, ACTIONS_ROUTE, BEST, C1, PLAN_ROUTE, PROVISIONAL, R, wireFiles, wireFixture, wireText, X } from "./helpers/actions-plan-fixtures.js"
 
@@ -25,6 +25,8 @@ type Config = {
   /** The Plan fixture for each Action handle, or the test's own reply. An Action with none is answered unavailable. */
   plans?: Record<string, string> | ((request: any, count: number) => Reply)
   viewport?: number
+  /** The reporter R's Timeline lists this many dated rows (each with its own sealed handle, `rowHandle(i)`); by default it lists the one row of the entry under test. */
+  reporterRows?: number
 }
 const gate = () => { let release!: () => void; const open = new Promise<void>(resolve => { release = resolve }); return { open, release } }
 
@@ -36,8 +38,10 @@ async function inPage<T>(config: Config, body: (tab: Tab) => Promise<T>) {
     const tab = await openTab(origin, (path, text) => {
       const request = text ? JSON.parse(text) : {}
       if (path === "/catalog/sessions") return json(railOf(X, RAIL_TITLE))
+      if (path === "/catalog/session/timeline" && config.reporterRows && request.handle === R) return json(timelineRows(R, "Run tests", config.reporterRows))
       if (path === "/catalog/session/timeline") return json(timelineWith(request.handle, request.handle === X ? RAIL_TITLE : request.handle === hex("2") ? null : "Run tests", claim.entry))
       if (path === STATISTICS) return unread(path) // Not this test's subject: a read that failed, which says nothing about any title.
+      if (path === ENTRY_ROUTE && config.reporterRows && request.handle === R) return json({ ...claim, session: { handle: R, title: "Run tests" }, entry: rowEntry(Number(String(request.entry)[1])) })
       if (path === ENTRY_ROUTE) return json({ ...claim, session: { handle: request.handle, title: request.handle === X ? RAIL_TITLE : "Run tests" } })
       if (path === ACTIONS_ROUTE) {
         actionReads++
@@ -61,6 +65,7 @@ const posted = (tab: Tab, path: string) => tab.sent.filter(request => request.pa
 const openIt = async (tab: Tab, row = 0) => { tab.openRow(row); await until("session", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1) }
 const showingPlans = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.visible("plan-view")
 const showingTimeline = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.visible("timeline-pane")
+const goPlanAny = async (tab: Tab) => { tab.click("go-plan"); await until("the Plan view or its failure", () => tab.dom.views()[0] === "unavailable" || showingPlans(tab)) }
 const goPlan = async (tab: Tab, panels: number) => { tab.click("go-plan"); await until("plans", () => showingPlans(tab) && tab.dom.get("plans").children.length === panels) }
 
 /** What each Related Actions item says, line by line, in reading order. */
@@ -280,6 +285,50 @@ test("a linked task opens its reporter's entry by the reporter's handle and the 
   }
 })
 
+test("coming back from a task's entry, by Back or by the named return, puts focus on the exact task link that was used, never on another link of the Plan", async () => {
+  const reporterLinks = (tab: Tab, region = "plans") => anchorsIn(tab.dom.get(region))
+  // Two linked tasks of one Plan, to two different entries of the reporter: the first or the second may have been the one used.
+  const expectedEntry = (label: string) => label.startsWith("Reopening") ? rowHandle(0) : rowHandle(1)
+  for (const way of ["history", "return"] as const) {
+    for (const index of [1, 0]) {
+      await inPage({ actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: "plan/valid/tracked-two-linked-tasks.json" }, reporterRows: 2 }, async tab => {
+        await openIt(tab)
+        await goPlan(tab, 1)
+        await until("the Plan", () => reporterLinks(tab).length === 2)
+        const used = reporterLinks(tab)[index]!, label = used.textContent
+        expect(new Set(reporterLinks(tab).map(link => link.textContent)).size, "the two links read differently").toBe(2)
+        used.click()
+        await until("the reporter's entry", () => tab.dom.visible("return") && posted(tab, ENTRY_ROUTE).length === 1)
+        expect(JSON.parse(posted(tab, ENTRY_ROUTE)[0]!.body).entry, `${way} ${index}`).toBe(expectedEntry(label))
+        if (way === "history") tab.history.back(); else tab.click("return")
+        await until("the Plan again", () => showingPlans(tab) && reporterLinks(tab).length === 2)
+        await until("focus", () => tab.dom.active !== null)
+        const [first, second] = reporterLinks(tab)
+        // The Plan was read again, so the links are new nodes: the one that has focus is the one in the same place, with the same words, and no other.
+        expect(tab.dom.active === (index === 0 ? first : second), `${way} ${index}: focus is on the link that was used`).toBe(true)
+        expect(tab.dom.active!.textContent, `${way} ${index}`).toBe(label)
+        expect(tab.dom.active === (index === 0 ? second : first)).toBe(false)
+      })
+    }
+  }
+  // In Plans by Action the same, inside the panel that was open: the link of the second task of the first Plan, with the other Plan's panel closed.
+  await inPage({ actions: "actions/valid/tracked-two-plans.json", plans: { [A1]: "plan/valid/tracked-two-linked-tasks.json", [A2]: "plan/valid/tracked-provisional-withheld.json" }, reporterRows: 2 }, async tab => {
+    await openIt(tab)
+    await goPlan(tab, 2)
+    panels(tab)[0]!.toggle.click()
+    await until("the first Plan", () => reporterLinks(tab).length === 2)
+    const used = reporterLinks(tab)[1]!, label = used.textContent
+    used.click()
+    await until("the reporter's entry", () => tab.dom.visible("return") && posted(tab, ENTRY_ROUTE).length === 1)
+    tab.history.back()
+    await until("Plans by Action again", () => showingPlans(tab) && reporterLinks(tab).length === 2)
+    await until("focus", () => tab.dom.active !== null)
+    expect(panels(tab).map(panel => panel.open)).toEqual([true, false])
+    expect(tab.dom.active === reporterLinks(tab)[1]).toBe(true)
+    expect(tab.dom.active!.textContent).toBe(label)
+  })
+})
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // The closed wire
 
@@ -307,6 +356,33 @@ test("the page accepts only the exact Plan answer: every extra, missing, mistype
       expect(pageText(tab), file).not.toMatch(/Correct TTL|Session attribution/)
     })
   }
+})
+
+test("a Plan body that links a task while tracking is off is not an answer: one plain failure, no task and no link shown, whether or not the list was tracked", async () => {
+  // Without tracking no task is linked (ARS-025 section 11.3); a body that links one is refused whole, and its report is not shown without the link either.
+  const refused = "plan/invalid/untracked-task-link.json"
+  expect(wireFixture(refused).tracking).toBe(false)
+  expect(JSON.stringify(wireFixture(refused).plan.nodes)).toContain('"entry":{"session"')
+  for (const actions of ["actions/valid/untracked.json", "actions/valid/tracked-mixed-ties.json"]) {
+    await inPage({ actions, plans: { [A1]: refused } }, async tab => {
+      await openIt(tab)
+      await goPlanAny(tab)
+      await until(actions, () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text"), actions).toBe(UNEXPECTED)
+      expect(tab.dom.get("plans").children, actions).toHaveLength(0)
+      expect(anchorsIn(tab.dom.get("plans")), actions).toHaveLength(0)
+      expect(pageText(tab), actions).not.toMatch(/Correct TTL|reported by coder/)
+      expect(posted(tab, ENTRY_ROUTE), actions).toEqual([])
+    })
+  }
+  // The same Plan without the link is the valid untracked one: its report is shown, with no control.
+  await inPage({ actions: "actions/valid/untracked.json", plans: { [A1]: "plan/valid/untracked.json" } }, async tab => {
+    await openIt(tab)
+    await goPlanAny(tab)
+    await until("the Plan", () => taskNames(tab).length === 3)
+    expect(anchorsIn(tab.dom.get("plans"))).toHaveLength(0)
+    expect(tab.dom.get("plans").textContent).toContain("Completion reported by coder")
+  })
 })
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -353,17 +429,37 @@ test("the Session is the request's own handle and nothing else: an answer for an
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // A different read is a different view
 
-test("an answer that does not describe the association the list showed is the changed view, never spliced in", async () => {
-  const cases: Array<[string, Config]> = [
-    ["a Plan read without tracking under a tracked list", { actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: "plan/valid/untracked.json" } }],
-    ["a tracked Plan under an untracked list", { actions: "actions/valid/untracked.json", plans: { [A1]: "plan/valid/tracked-linked-task.json" } }],
-    ["a Plan whose Action is tied differently from the list", { actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: "plan/valid/tracked-a1-attribution-drift.json" } }],
+test("a Plan whose Action is tied differently from the list, or at another revision, is the changed view, never spliced in; starting again reads the list afresh", async () => {
+  const cases: Array<[string, string]> = [
+    ["a Plan whose Action is tied differently from the list", "plan/valid/tracked-a1-attribution-drift.json"],
+    ["a Plan at another revision than the list offered", "plan/valid/tracked-a1-revision-drift.json"],
   ]
-  for (const [name, config] of cases) {
-    await inPage(config, async tab => {
+  for (const [name, plan] of cases) {
+    await inPage({ actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: plan } }, async tab => {
       await openIt(tab)
       tab.click("go-plan")
       await until(name, () => tab.dom.views()[0] === "changed")
+      expect(pageText(tab), name).not.toMatch(/Correct TTL|Session attribution/)
+      // Start again is a new read, not a repeat of the old one: the list and then the Session's own Actions are asked for again, from the first page.
+      const reads = posted(tab, ACTIONS_ROUTE).length
+      tab.click("restart")
+      await until(name + ": the list", () => tab.dom.views()[0] === "list")
+      await openIt(tab)
+      expect(posted(tab, ACTIONS_ROUTE).slice(reads).map(request => request.body), name).toEqual([JSON.stringify({ handle: X })])
+    })
+  }
+})
+
+test("a tracking decision that differs between a Plan and its list, or between pages of one list, is not an answer of the contract: one plain failure, nothing of it shown", async () => {
+  for (const [name, config] of [
+    ["a Plan read without tracking under a tracked list", { actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: "plan/valid/untracked.json" } }],
+    ["a tracked Plan under an untracked list", { actions: "actions/valid/untracked.json", plans: { [A1]: "plan/valid/tracked-linked-task.json" } }],
+  ] as Array<[string, Config]>) {
+    await inPage(config, async tab => {
+      await openIt(tab)
+      tab.click("go-plan")
+      await until(name, () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text"), name).toBe(UNEXPECTED)
       expect(pageText(tab), name).not.toMatch(/Correct TTL|Session attribution/)
     })
   }
@@ -372,7 +468,8 @@ test("an answer that does not describe the association the list showed is the ch
     await openIt(tab)
     tab.dom.get("related").open = true
     tab.click("more-actions")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    await until("unexpected", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("down-text")).toBe(UNEXPECTED)
   })
   // The same when the list is read again as far as the reader had read it (a view, Back): the page that continues the first one must decide tracking as it did.
   await inPage({ actions: (_request, count) => json(wireText(["actions/valid/tracked-first-page.json", "actions/valid/tracked-later-page.json", "actions/valid/tracked-first-page.json", "actions/valid/untracked-later-page.json"][count - 1]!)) }, async tab => {
@@ -381,11 +478,14 @@ test("an answer that does not describe the association the list showed is the ch
     tab.click("more-actions")
     await until("the later page", () => related(tab).length === 2)
     tab.click("go-plan")
-    await until("changed", () => tab.dom.views()[0] === "changed")
+    await until("unexpected", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("down-text")).toBe(UNEXPECTED)
     expect(posted(tab, ACTIONS_ROUTE).map(request => request.body)).toEqual([JSON.stringify({ handle: X }), JSON.stringify({ handle: X, continuation: C1 }), JSON.stringify({ handle: X }), JSON.stringify({ handle: X, continuation: C1 })])
     expect(posted(tab, PLAN_ROUTE)).toEqual([])
   })
-  // A Plan state that cannot be given is named in its own place, without saying the Plan has no tasks, and the Session stays usable.
+})
+
+test("a Plan state that cannot be given is named in its own place, without saying the Plan has no tasks, and the Session stays usable", async () => {
   for (const file of ["plan/valid/tracked-state-unavailable.json", PLAN_UNAVAILABLE]) {
     await inPage({ actions: "actions/valid/tracked-mixed-ties.json", plans: { [A1]: file } }, async tab => {
       await openIt(tab)

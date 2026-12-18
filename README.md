@@ -405,9 +405,12 @@ shows that label once after its ties. Each Plan panel's heading, closed or open,
 carries the label for its Action, which is the best of its ties. The label qualifies
 the association, never the Plan's text, progress or a task. Without tracking there
 is no label and the tie line is the earlier one. A Plan whose answer describes the
-association differently from the list it was offered by (another tracking decision,
-or another attribution for the same Action), or a later page of Actions that decides
-tracking differently from the page before it, is "This view changed". Where the owner
+association differently from the list it was offered by (another attribution for the
+same Action, or another revision) is "This view changed", and starting again reads the
+list afresh. A tracking decision that differs between a Plan and its list, or between
+the pages of one list, is not an answer the contract allows: it is "Unexpected answer",
+as is a Plan that links a task while tracking is off and a task link whose keys are not
+`session` then `entry`. Where the owner
 withholds progress the page says "Progress isn't available for this Plan" once and
 still shows the saved Plan; a task whose report has no link just shows the report,
 with no control and no reason. Neither route is a title observation. **Current

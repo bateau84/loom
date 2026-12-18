@@ -924,7 +924,7 @@ function readProgress(value) {
     if (report.recorded_at !== undefined && !(typeof report.recorded_at === "string" && WHEN.test(report.recorded_at) && !Number.isNaN(Date.parse(report.recorded_at)))) return null
     // The report's own journal entry (ADR-007 section 4), present only when the owner could establish it: the reporting
     // Session's handle and the entry's sealed handle, nothing else.
-    if (report.entry !== undefined && !(keysAre(report.entry, ["session", "entry"]) && typeof report.entry.session === "string" && HANDLE.test(report.entry.session) &&
+    if (report.entry !== undefined && !(inOrder(report.entry, ["session", "entry"]) && typeof report.entry.session === "string" && HANDLE.test(report.entry.session) &&
         typeof report.entry.entry === "string" && ENTRY.test(report.entry.entry))) return null
     progress.report = { kind: report.kind, revision: report.revision, agent: report.agent, at: report.recorded_at,
       entry: report.entry === undefined ? undefined : { session: report.entry.session, entry: report.entry.entry } }
@@ -977,6 +977,9 @@ function readPlan(result) {
     ids.add(node.id)
     nodes.push(node)
   }
+  // A task's link to its reporter's entry is a Session association, so the owner gives one only while it tracks (ARS-025 section 11.3): under "tracking": false
+  // a body that carries one is not an answer of this contract, and nothing of it is shown.
+  if (!data.tracking && nodes.some(node => node.progress && node.progress.report && node.progress.report.entry)) return null
   // The saved structure is complete or it is not shown: every parent and dependency is a task of this revision and a
   // parent is always of a higher level (phase, wave, task, subtask), as the Plan tool saves it. That also makes every
   // task reachable from a top-level one, so nothing is dropped from the reading order and nesting stays four deep.
@@ -1708,8 +1711,8 @@ function relatedOf(found, target) {
   return { status: "ok", text: "", tracking: answer.tracking, actions: answer.actions, continuation: answer.continuation, loading: false }
 }
 // The Actions read again as far as the reader had read them: the first page, then continuations until the count Actions are
-// covered or the list ends. A later page that is not the same Session's, repeats a handle or decides tracking differently from the pages before it (the owner
-// decides it once, so another value is a different lifetime of the owner) is the changed view.
+// covered or the list ends. A later page that is not the same Session's, or repeats a handle is the changed view. One that decides tracking differently from the pages before it is not an answer
+// of the contract (the owner decides it once), so it is the unexpected answer.
 async function readRelated(target, count) {
   let found = await post("/catalog/session/actions", { handle: target.handle })
   let related = relatedOf(found, target)
@@ -1719,7 +1722,9 @@ async function readRelated(target, count) {
     const next = readActions(found)
     if (!next) return { related: null, found }
     const known = new Set(related.actions.map(action => action.handle))
-    if (next.unavailable || next.session.handle !== target.handle || next.tracking !== related.tracking || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
+    if (next.unavailable || next.session.handle !== target.handle) return { related: { status: "changed" }, found }
+    if (next.tracking !== related.tracking) return { related: null, found }
+    if (next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
     related = { ...related, actions: related.actions.concat(next.actions), continuation: next.continuation }
   }
   return { related, found }
@@ -2547,7 +2552,8 @@ function renderPlans(plans, expanded = new Map()) {
 
 // One Plan, read fresh for an Action the list offered. It is shown only if it is that Action's saved revision as the
 // list said: a Plan revised or renamed since, or no longer saved, is a different view and is never spliced in. So is one whose association with the Session reads
-// differently from the list's (another tracking decision, or another attribution of the same Action): two labels for one tie would be a splice of two reads. The
+// differently from the list's (another attribution of the same Action): two labels for one tie would be a splice of two reads. Another tracking decision is not a different view but an
+// answer the contract does not allow. The
 // request names the Session by the very handle the list was read for and the Action by the handle that list issued (ARS-025 section 11.1); nothing else is sent.
 // This route is title-neutral (section 1): its answer, the unavailable one included, observes no title.
 async function fetchPlan(target, action, tracking) {
@@ -2558,8 +2564,9 @@ async function fetchPlan(target, action, tracking) {
   if (answer.unavailable) return { failure: "unavailable", result }
   if (answer.session.handle !== target.handle || answer.action.handle !== action.handle) return { failure: "bad", result }
   if (answer.state === "unavailable") return { failure: "unavailable", result }
-  if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title ||
-      answer.tracking !== tracking || answer.action.attribution !== action.attribution) return { failure: "changed", result }
+  // The owner decides tracking once for the whole answer set, so a Plan that decides it differently from the list is not an answer of this contract (ARS-025 section 11.4).
+  if (answer.tracking !== tracking) return { failure: "bad", result }
+  if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title || answer.action.attribution !== action.attribution) return { failure: "changed", result }
   return { plan: answer }
 }
 
@@ -2820,7 +2827,9 @@ async function moreRelated() {
   const answer = readActions(found)
   if (!answer) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   const known = new Set(related.actions.map(action => action.handle))
-  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.tracking !== related.tracking || answer.actions.some(action => known.has(action.handle))) { changed(); return }
+  if (answer.unavailable || answer.session.handle !== owner.target.handle) { changed(); return }
+  if (answer.tracking !== related.tracking) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
+  if (answer.actions.some(action => known.has(action.handle))) { changed(); return }
   el.openStatus.hidden = true
   const before = related.actions.length
   related.actions = related.actions.concat(answer.actions)

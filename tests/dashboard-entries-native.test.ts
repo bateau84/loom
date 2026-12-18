@@ -316,7 +316,7 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     at(iso(200), () => site.store.collaboration.complete(actor("ses_1", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t1"), statement: "Repro done by Session 2" }))
     at(iso(205), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t2"), statement: "Fix done" }))
     at(iso(210), () => site.store.collaboration.reopen(actor("ses_0", "reviewer"), { action_id: action.id, node_id: "t2" }, "Fix does not hold"))
-    const tab = await openTab(origin)
+    const tab = await openTab(origin, undefined, 1280, undefined, { tracked: true })
     await openSession(tab, "Session 1", 2)
     tab.click("go-plan")
     await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "a"))
@@ -587,7 +587,7 @@ test("a Plan answer's last_report accepts only an entry of exactly a Session han
       const action = site.store.create("Linked report", "g", actor("ses_0"))
       site.store.savePlan(action.id, 0, [{ id: "w", kind: "task", title: "Work" }], actor("ses_0"))
       at(iso(1), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "w"), statement: "done" }))
-      const tab = await openTab(origin, mutate(origin, "/catalog/session/plan", body => { const report = body.plan.nodes[0].progress.last_report; report.entry = change(report.entry); return body }))
+      const tab = await openTab(origin, mutate(origin, "/catalog/session/plan", body => { const report = body.plan.nodes[0].progress.last_report; report.entry = change(report.entry); return body }), 1280, undefined, { tracked: true })
       await openSession(tab, "Session 1", 1)
       tab.click("go-plan")
       await until(name, () => tab.dom.views()[0] === "unavailable")
@@ -625,7 +625,7 @@ for (const width of [1280, 320]) {
       const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
       site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
-      const tab = await openTab(origin, undefined, width)
+      const tab = await openTab(origin, undefined, width, undefined, { tracked: true })
       await openSession(tab, "Session 1", 49)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
       // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
@@ -868,7 +868,7 @@ for (const width of [1280, 320]) {
       const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
       site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
-      const tab = await openTab(origin, undefined, width)
+      const tab = await openTab(origin, undefined, width, undefined, { tracked: true })
       await openSession(tab, "Session 1", 49)
       // The entry at the top of the viewport, and how far into it: what the reader is reading.
       const reading = () => { const at0 = entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0); return { index: at0, top: tab.dom.rect(entriesOf(tab)[at0]!).top } }
