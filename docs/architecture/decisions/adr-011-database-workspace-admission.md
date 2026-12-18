@@ -602,7 +602,7 @@ busy, contradiction). "Refused" means a row failed section 6.
 | --- | --- | --- | --- |
 | Catalog page (`src/session-catalog.ts` `page`) | Every row `isLocal` passed, one snapshot per native page | **Whole request unavailable**, so the page shows **Catalog unavailable**. Rows already scanned are dropped. | Row omitted. A page with zero admitted rows keeps today's empty wording, which stays distinct from unavailable. A native page with no `isLocal` row asks for no snapshot (the reader refuses a read of zero IDs), but still needs a source that can answer: an unbound, latched or disposed source makes the request unavailable, never an empty list. A row's title is from the record of the native page whose snapshot admitted it (ARS-022 section 4). |
 | Catalog select (`select`) | The selected Session | Unavailable | Unavailable |
-| Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch). *ADR-015 Part B:* plus `recipients` batches of at most 50 keys for every candidate pair of the selected Session (ARS-023 B1–B2) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. *ADR-015:* an unavailable batch is an optional failure. On a first page there is no recipient in the chain. On a later page it is a changed read and starts fresh. It never makes the journal unavailable or interrupted. A latch raised during a batch latches the reader for every route (section 4). | Same as unavailable |
+| Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch). *ADR-015 Part A* (dispatch outcomes) adds no host statement. *ADR-015 Part B:* plus `recipients` batches of at most 50 keys for every provisional candidate pair of the selected Session (ARS-023 B1–B2) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. *ADR-015:* an unavailable batch is an optional failure. On a first page the chain runs outcomes-only. On a later page of a recipients chain that page is interrupted with Retry in the same mode, with no automatic restart; a changed read needs a mismatched consumed prefix. A mandatory failure in the same answer takes precedence (ARS-023 B8). A latch raised during a batch latches the reader for every route (section 4). | Same as unavailable |
 | Entry (`entry`) | Selected Session; the answer's question Session if different | Selected: unavailable (no fallback, as today). Question Session: not admitted, so no question link. | Same |
 | Statistics (`statistics`, ARS-020) | Selected Session and child-list rows | **Unavailable**, not a smaller count | Child omitted from the count |
 | Plan reporter links (`src/session-actions.ts` `plan`) | Each reporting Session, admitted before the block | Reporter not admitted, so no link for its tasks | Same |
@@ -633,8 +633,9 @@ and nothing else:
 - the fixed lookup statement.
 
 The lookup reads, inside the engine only:
-- the `session_part` columns `session_id`, `message_id`, `call_id` and
-  `type`;
+- the `session_part` columns `session_id`, `message_id`, `ordinal`,
+  `call_id` and `type`. `ordinal` is used only to group and to look up by
+  primary key, and is never returned;
 - the four JSON paths `$.id`, `$.name`, `$.state.status` and
   `$.state.metadata.sessionID` of `data`;
 - the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
