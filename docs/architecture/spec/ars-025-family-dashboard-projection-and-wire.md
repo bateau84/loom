@@ -468,9 +468,13 @@ type WitnessFact = {
   `family` key.
 - **These are witness-only eligible links, not a header-grid exception.**
   Section 3 removes the header grid of family links from the retained
-  Timeline. ARS-025 fixes only these O3 keys and their filtering. It does
-  not authorize a header grid for them, and it does not decide where or
-  how the page presents them. The designer (DS-004) owns their placement.
+  Timeline. ARS-025 fixes only these O3 keys and their filtering. Their
+  presentation is DS-004's "Instance-only family navigation (O3)" at
+  `5b89006`: one **Family links · time unknown** list inside Timeline,
+  after the loaded entries, with **Open parent Session** first and **Open
+  child Session · link n** in supplied order. Empty `parent` and
+  `children` on a later O3 page neither retract nor repeat the first
+  page's links. Their return keys are in section 6.
 - **O3 continuation.** An O3 body's `continuation` continues the O3 chain
   ordinarily (ADR-005 §B paging), and the page **appends** each later O3
   page. Each later O3 page runs steps 1–5b again:
@@ -513,8 +517,10 @@ type WitnessFact = {
   - named returns.
 - **Link cues.** The page numbers the displayed child controls (notes and
   reported recipients) from 1, in reading order across loaded pages:
-  "Open child Session · link n". The rail uses "Sessions · row n on this
-  page". Cues are page-side only and never sent.
+  "Open child Session · link n". O3 witness child links are numbered
+  separately, from 1, in `children` order (DS-004 at `5b89006`). The rail
+  uses "Sessions · row n on this page". Cues are page-side only and never
+  sent.
 - **Return key.** When the reader opens a child control, the page stores
   one of:
 
@@ -532,7 +538,18 @@ type WitnessFact = {
         child: string                          // the child's handle: one note per child lifetime per chain
         attribution: "provisional" | null
         hint: number }
+    | { origin: string                         // the handle of the O3 Session whose list held the control
+        control: "witness"
+        direction: "parent" | "child"          // O3 `parent` or an entry of O3 `children`
+        target: string                         // the destination's handle
+        hint: number }                         // 0-based index in `children`; 0 for the parent; a hint only
   ```
+
+  `parent` in the first two shapes is the originating Session, which for
+  those controls is always the parent. A witness control can lead up as
+  well as down, so its originating Session is named `origin`: following
+  **Open parent Session** stores the child as `origin`, and the return
+  retraces that visit (DS-004 "Open and return").
 
 - **Why these identities are stable.**
   - An entry handle is sealed deterministically: the same row, with the
@@ -544,23 +561,44 @@ type WitnessFact = {
   - The ordinal alone could land on another call with identical text after
     earlier occurrences changed (DS-004 "Distinguish repeated calls ... by
     occurrence, relationship and destination"), so it never identifies.
-- **On Back**, the page posts a fresh first page for `parent` and loads
-  pages in order until it finds the matching occurrence or the chain ends:
-  - **recipient:** a fact with `fact.entry === entry` whose
+- **On Back**, the page posts a fresh first page for the originating
+  Session (`parent` or `origin`) and searches:
+  - **recipient:** in a **retained** chain, loading pages in order until
+    the chain ends: a fact with `fact.entry === entry` whose
     `dispatch.reported_recipient.handle === child`, with equal `outcome`
     and `attribution`;
-  - **note:** a note with `child.handle === child` and equal
-    `attribution`.
+  - **note:** in a **retained** chain, likewise: a note with
+    `child.handle === child` and equal `attribution`;
+  - **witness:** in the **O3** first page only, because witness links come
+    only on a first page: for `direction: "parent"`, `parent.handle ===
+    target`; for `"child"`, an entry of `children` with `handle ===
+    target`. No later page is read for it.
+
+  Each kind matches only its own source. A retained note or recipient never
+  stands in for a witness control, or the reverse, even with an equal
+  handle (DS-004: "Retained notes, reported links and witness controls
+  never substitute for one another").
 
   `hint` only decides which loaded page to reveal first while searching.
   It never accepts an occurrence that does not match. A rename alone is not
   a change. The reader can interrupt the search; delayed focus and scroll
   are then cancelled (DS-004).
-- **No match**, or a parent answer of `changed`: announce "This view
-  changed". Focus goes to the nearest surviving control in that entry,
-  otherwise the Timeline view control. An unavailable or O3 parent answer
-  offers **Back to Sessions**. A replacement is never followed, and a link
-  is never replayed from history.
+- **During the search** (cursors and titles):
+  - each page is an ordinary request under section 4, with its 64-hex
+    continuation; title observations follow section 1 (P3);
+  - `interrupted` keeps the progress made, offers **Retry** with the same
+    continuation and resumes the search, not a restart or a catalog outage;
+  - `changed`, or a fresh fallback that switches scope, ends the search as
+    "no match".
+- **No match**, or an origin answer in the other scope (a retained origin
+  that now answers O3, or an O3 origin that now answers retained): announce
+  "This view changed". Focus goes to the nearest surviving control in that
+  entry, otherwise the Timeline view control. A lost witness control has no
+  entry, so focus goes to the Timeline view control, never to a
+  neighbouring child. Only an **unavailable** origin offers **Back to
+  Sessions**; a usable O3 answer is not an unavailable origin. A
+  replacement is never followed, and a link is never replayed from
+  history.
 
 ## 7. Recorded activity (`/catalog/session/statistics`)
 
