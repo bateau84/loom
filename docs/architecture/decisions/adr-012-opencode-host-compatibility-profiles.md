@@ -408,7 +408,11 @@ unchanged; this addendum records the rulings that follow.
 paging are unchanged. The new `SessionNotFoundError` from the 2.6.1 promise
 adapter is one more thrown error, and Loom's shared admission refuses on any
 thrown error (`src/session-catalog.ts:150–162` at `449df227`). The witness hooks
-carry no new field or phase from the new 2.6.1 producers.
+carry no new field or phase from the new 2.6.1 producers. Which tool-hook
+events each changed producer causes, and component obligations C1–C7 that
+must pass before G2 is settled, are in the 2.6.1 record, "G2:
+producer-to-event map and component obligations" (added on `8b242868` after
+reviewer concern `c330fcba`).
 
 **G3 is adjudicated against ADR-011's stop gate, and the guarantee holds.**
 ADR-011 section 4 promises that a snapshot is one synchronous turn, that the
@@ -463,6 +467,8 @@ qualification, until resolved; none is waived):
 1. The H-items and W-items of the 2.6.1 installed proof are unproven. Any
    failure, or the W3.6 stop showing the host's database closing before the
    placement dispose, returns to the architect.
+   G2 component obligations C1–C7 in the 2.6.1 record are open; G2 is not
+   settled until they pass and are reviewed.
 2. The W5 timestamp-unit assumption is unverified on both versions.
 3. P-1 (anything without a reviewed entry) stays pending; until decided there
    is no fallback.
