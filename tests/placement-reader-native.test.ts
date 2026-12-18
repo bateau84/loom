@@ -1222,7 +1222,10 @@ describe("static constraints on the module", () => {
     const importing = (module: string) => files.filter(file => new RegExp(`from\\s+"[^"]*${module}(\\.js)?"`).test(readFileSync(root + file, "utf8"))).sort()
     expect(importing("placement-qualification")).toEqual([])
     // The dashboard's placement module is the one production importer, and only of `bindPlacementReader` (its own static test pins that).
-    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts"])
+    // The Session roots source bridge names the reader's TYPES only: it is handed a bound reader and has no way to bind one.
+    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/roots-source-bridge.ts"])
+    expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8")).toMatch(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/m)
+    expect(readFileSync(root + "src/roots-source-bridge.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
     expect(files.filter(file => /bindPlacementReaderOnHost/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-qualification.ts", "src/placement-reader.ts"])
     expect(bindPlacementReader.length).toBe(1)
     expect(code).not.toMatch(/placement-qualification|injectPlacementFault|PlacementFault/)

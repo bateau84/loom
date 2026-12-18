@@ -103,7 +103,8 @@ describe("the module graph and the finalize latch, structurally", () => {
     const importing = (module: string) => files.filter(file => file !== `src/${module}.ts` && new RegExp(`from "\\./${module}\\.js"`).test(source(file))).sort()
     expect(importing("placement-lookup")).toEqual(["src/placement-reader.ts"])
     expect(importing("dispatch-recipient-lookup")).toEqual(["src/placement-reader.ts"])
-    expect(importing("placement-admission")).toEqual(["src/dashboard-placement.ts", "src/placement-lookup.ts"])
+    // The one admission predicate: the placement check, the lookup's in-snapshot decision and, after close, the Session roots source bridge (src/roots-source-bridge.ts) that judges the rows the reader returned.
+    expect(importing("placement-admission")).toEqual(["src/dashboard-placement.ts", "src/placement-lookup.ts", "src/roots-source-bridge.ts"])
     for (const module of ["placement-lookup", "dispatch-recipient-lookup", "placement-admission"]) expect(code(`src/${module}.ts`)).not.toMatch(/placement-reader|dashboard-placement/)
   })
 
