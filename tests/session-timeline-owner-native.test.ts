@@ -3,6 +3,8 @@ import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import type { TimelinePage } from "../src/session-timeline-owner.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
+import { HOST_PROFILES } from "../src/host-version.js"
+import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
 import { KEY_ID, X, World, ms, pad } from "./helpers/timeline-owner-world.js"
 
 // The retained parent Timeline OWNER (`src/session-timeline-owner.ts`) over the real Store with its real marks, the real registry, the real roots-source
@@ -243,6 +245,218 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
     expect(w.calls.releases).toBe(before.releases)
     // The issuance of the admitted case named X alone: an O3 continuation reads no family.
     expect(w.calls.issued.slice(before.issued).every(reads => reads.length === 1 && reads[0] === X)).toBe(true)
+  })
+})
+
+// ---- ARS-025 section 4.3: positive absence versus transient failure ----------------------------------------------------------------------
+
+const TAG_251 = "Session.NotFoundError", TAG_261 = "SessionNotFoundError"
+const notFound = (tag: string, extra: Record<string, unknown> = {}) => ({ _tag: tag, name: tag, sessionID: X, message: "Session not found", ...extra })
+
+type Cell = { name: string; host: unknown; rejects?: unknown; setup?: (w: World) => void; absent: boolean }
+/** Every row of the table of 4.3, with the profile it is read under. `absent`: a completed refusal (5a); otherwise a transient failure (5b). */
+const CELLS: Cell[] = [
+  // Completed refusals.
+  { name: "a record of another ID", host: "2.6.1", setup: w => { w.session("ses_other", null, ms(-90)); w.getAs.set(X, "ses_other") }, absent: true },
+  { name: "a record outside this scope (X moved)", host: "2.6.1", setup: w => w.hidden.add(X), absent: true },
+  { name: "a record that placement refuses", host: "2.6.1", setup: w => w.unplaced.add(X), absent: true },
+  { name: "2.6.1 SessionNotFoundError with X's ID", host: "2.6.1", rejects: notFound(TAG_261), absent: true },
+  { name: "2.5.1 Session.NotFoundError with X's ID", host: "2.5.1", rejects: notFound(TAG_251), absent: true },
+  { name: "the tag with no name at all", host: "2.6.1", rejects: { _tag: TAG_261, sessionID: X }, absent: true },
+  { name: "the tag as an Error whose name is the same tag", host: "2.5.1", rejects: Object.assign(new Error("gone"), { _tag: TAG_251, name: TAG_251, sessionID: X }), absent: true },
+  // Transient failures.
+  { name: "another build's tag (2.5.1's on 2.6.1)", host: "2.6.1", rejects: notFound(TAG_251), absent: false },
+  { name: "another build's tag (2.6.1's on 2.5.1)", host: "2.5.1", rejects: notFound(TAG_261), absent: false },
+  { name: "another sessionID", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: "ses_other" }), absent: false },
+  { name: "no sessionID", host: "2.6.1", rejects: { _tag: TAG_261, name: TAG_261 }, absent: false },
+  { name: "a sessionID that is not a string", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: 7 }), absent: false },
+  { name: "a sessionID that only stringifies to X's ID", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: { toString: () => X } }), absent: false },
+  { name: "another build's tag with no name (2.5.1's on 2.6.1)", host: "2.6.1", rejects: { _tag: TAG_251, sessionID: X }, absent: false },
+  { name: "another build's tag with no name (2.6.1's on 2.5.1)", host: "2.5.1", rejects: { _tag: TAG_261, sessionID: X }, absent: false },
+  { name: "a longer tag with no name", host: "2.6.1", rejects: { _tag: `${TAG_261}X`, sessionID: X }, absent: false },
+  { name: "a name that is not the tag", host: "2.6.1", rejects: notFound(TAG_261, { name: "Error" }), absent: false },
+  { name: "an Error with the default name", host: "2.6.1", rejects: Object.assign(new Error("gone"), { _tag: TAG_261, sessionID: X }), absent: false },
+  { name: "the name alone, no _tag", host: "2.6.1", rejects: { name: TAG_261, sessionID: X }, absent: false },
+  { name: "a tag that only contains the tag", host: "2.6.1", rejects: notFound(`${TAG_261}X`), absent: false },
+  { name: "a message that says not found", host: "2.6.1", rejects: new Error("Session not found"), absent: false },
+  { name: "a SchemaError", host: "2.6.1", rejects: { _tag: "SchemaError", sessionID: X, name: "SchemaError" }, absent: false },
+  { name: "an abort", host: "2.6.1", rejects: new DOMException("aborted", "AbortError"), absent: false },
+  { name: "a timeout", host: "2.6.1", rejects: Object.assign(new Error("timeout"), { name: "TimeoutError" }), absent: false },
+  { name: "a storage error", host: "2.6.1", rejects: Object.assign(new Error("disk"), { code: "SQLITE_IOERR" }), absent: false },
+  { name: "a transport error", host: "2.6.1", rejects: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), absent: false },
+  { name: "a string", host: "2.6.1", rejects: TAG_261, absent: false },
+  { name: "null", host: "2.6.1", rejects: null, absent: false },
+  { name: "undefined", host: "2.6.1", rejects: undefined, absent: false },
+  { name: "an object whose fields throw", host: "2.6.1", rejects: new Proxy({}, { get() { throw new Error("CANARY") } }), absent: false },
+  { name: "a host version with no reviewed tag", host: "2.7.0", rejects: notFound(TAG_261), absent: false },
+  { name: "an unknown host version", host: undefined, rejects: notFound(TAG_251), absent: false },
+  { name: "a record without a valid creation time", host: "2.6.1", setup: w => w.noCreated.add(X), absent: false },
+  { name: "an unavailable placement", host: "2.6.1", setup: w => { w.placementDown = true }, absent: false },
+]
+
+describe("ARS-025 section 4.3: X's admission read is a completed refusal or a transient failure, exactly by the table", () => {
+  for (const cell of CELLS) {
+    test(`${cell.absent ? "5a refusal" : "5b transient"}: ${cell.name}`, async () => {
+      const w = open(), hx = paged(w)
+      const first = await w.page(hx)
+      w.hostVersion = cell.host
+      if ("rejects" in cell) w.getError.set(X, cell.rejects)
+      cell.setup?.(w)
+      const releases = w.calls.releases
+      // First page, and an O3 continuation: the journal rule either way.
+      expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
+      expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      // A retained continuation with the request's handle current: a refusal ends the chain, a transient failure is Interrupted and keeps the rows.
+      expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: cell.absent ? "journal-rule" : "interrupted" })
+      expect(w.seen.slice(releases).every(input => input.reads.owner.status === (cell.absent ? "lost" : "failed"))).toBe(true)
+      expect(w.reported.every(message => message === TIMELINE_FAILED_MESSAGE)).toBe(true)
+      expect(JSON.stringify(w.reported)).not.toMatch(/CANARY|secret|ses_/)
+      // Supersession outranks interruption: once the request's handle is no longer current, neither class is Interrupted.
+      w.hidden.clear(); w.unplaced.clear(); w.noCreated.clear(); w.getAs.clear(); w.getError.clear(); w.placementDown = false
+      replace(w, X)
+      w.hostVersion = cell.host
+      if ("rejects" in cell) w.getError.set(X, cell.rejects)
+      cell.setup?.(w)
+      expect(await w.ask(hx, first.continuation), "superseded handle").toEqual({ status: "journal-rule" })
+    })
+  }
+
+  test("a transient failure that repeats is Interrupted each time and the continuation survives; the retry after the host recovers is the page", async () => {
+    const w = open(), hx = paged(w)
+    const first = await w.page(hx)
+    w.getError.set(X, notFound(TAG_251))
+    for (let i = 0; i < 3; i++) expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
+    w.getError.delete(X)
+    expect((await w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("positive absence never leaves a Retry: the chain ends with the journal rule, and X read as absent leaves nothing issued, read or stored", async () => {
+    const w = open(), hx = paged(w)
+    const first = await w.page(hx)
+    const before = { list: w.calls.list.length, batches: w.calls.batches.length, issued: w.calls.issued.length }
+    w.getError.set(X, notFound(TAG_261))
+    expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+    expect(w.calls.list.length).toBe(before.list)
+    expect(w.calls.batches.length).toBe(before.batches)
+    expect(w.calls.issued.length).toBe(before.issued)
+  })
+
+  test("the rule is the reviewed profile table's: one tag per reviewed version, matched exactly, and nothing else", () => {
+    expect(sessionLossVersions().every(version => HOST_PROFILES.some(profile => profile.version === version))).toBe(true)
+    expect(sessionNotFoundTag("2.5.1")).toBe(TAG_251)
+    expect(sessionNotFoundTag("2.6.1")).toBe(TAG_261)
+    for (const version of ["2.5.0", "2.6.0", "2.6.1 ", "v2.6.1", "", undefined, null, 2.6, {}]) expect(sessionNotFoundTag(version), String(version)).toBeUndefined()
+    expect(isEstablishedSessionLoss(notFound(TAG_261), X, "2.6.1")).toBe(true)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), X, "2.5.1")).toBe(false)
+    expect(isEstablishedSessionLoss(notFound(TAG_251), X, "2.5.1")).toBe(true)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), "ses_y", "2.6.1")).toBe(false)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), 7 as never, "2.6.1")).toBe(false)
+  })
+})
+
+// ---- L0: the boundary and the provisional candidates, frozen together before any await ---------------------------------------------------
+
+describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates are frozen together, synchronously, before any asynchronous read", () => {
+  /** X with an earlier call to child a whose finish has NO reported-child mark: not a candidate at L0. */
+  function unmarked(w: World) {
+    w.session("ses_a", X, ms(10.5), "Run tests")
+    const { finished } = w.call(10, "one", "ses_a", null)
+    return { finished, hx: w.issue(X) }
+  }
+  const mark = (w: World, finishId: string, child: string) => {
+    const seq = (w.db.query("SELECT seq FROM ledger WHERE id=?").get(finishId) as { seq: number }).seq
+    w.db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'reported-child',NULL,?,?,'direct',NULL,NULL)").run(seq, w.ev(child).fp, KEY_ID)
+  }
+
+  test("L0 is the first thing the answer does: before the admission read, the family read, the issuance and every host batch, with no Store transaction open at any await", async () => {
+    const w = open(), hx = paged(w)
+    w.order.length = 0; w.openAtAwait.length = 0
+    await w.page(hx)
+    expect(w.order).toEqual(["L0", "get", "list", "batch"])
+    const first = await w.page(hx)
+    w.order.length = 0
+    await w.page(hx, first.continuation)
+    expect(w.order).toEqual(["L0", "get", "list", "batch"])
+    expect(w.openAtAwait.length).toBeGreaterThan(0)
+    expect(w.openAtAwait.every(open => open === false)).toBe(true)
+    // A chain that never asks for recipients takes no L0, and neither does a request that is not tracked or an O3 continuation.
+    const plain = open()
+    plain.keyOn = false
+    plain.session("ses_a", X, ms(10.5)); plain.claim(5, "Fact")
+    const hp = plain.issue(X)
+    plain.order.length = 0
+    await plain.page(hp)
+    expect(plain.order).toEqual(["get", "list"])
+    w.order.length = 0
+    await w.owner.page({ handle: hx, instanceContinuation: true })
+    expect(w.order).toEqual(["get"])
+  })
+
+  test("a finish that gains its reported-child mark AFTER L0 is no candidate: no host result exists for it, so it is unbound and its child keeps its note; the next answer's L0 selects it", async () => {
+    const w = open(), { finished, hx } = unmarked(w)
+    w.hooks.list = () => { w.hooks.list = undefined; mark(w, finished.id, "ses_a") }
+    const body = await w.page(hx)
+    expect(w.calls.batches).toEqual([])
+    expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
+    expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_a"])
+    // A late L0 would have asked and bound here; the next answer's own L0 selects the pair and binds it.
+    const next = await w.page(hx)
+    expect(w.calls.batches).toEqual([1])
+    expect(idOf(w, dispatchOf(next).reported_recipient!.handle)).toBe("ses_a")
+  })
+
+  test("a candidate that becomes protected AFTER L0 is still asked about (the selection is frozen) and then revoked by the final release: unbound, never an error", async () => {
+    const w = open()
+    w.session("ses_a", X, ms(10.5), "Run tests")
+    const { started } = w.call(10, "one", "ses_a")
+    w.claim(20, "Other fact")
+    const hx = w.issue(X)
+    w.hooks.list = () => { w.hooks.list = undefined; w.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(started.id) }
+    const body = await w.page(hx)
+    expect(w.calls.batches).toEqual([1])
+    expect(kinds(body)).toContain("note:Run tests")
+    expect(starts(body)).toEqual([])
+    expect(w.reported).toEqual([])
+  })
+
+  test("a row written after L0 is beyond the boundary and is not in the page", async () => {
+    const w = open(), hx = paged(w)
+    w.hooks.list = () => { w.hooks.list = undefined; w.claim(500, "Written after the boundary") }
+    const pages = await w.walk(hx)
+    expect(JSON.stringify(pages[0])).not.toContain("Written after the boundary")
+    const later = await w.walk(hx)
+    expect(JSON.stringify(later)).toContain("Written after the boundary")
+  })
+})
+
+// ---- changed and retry --------------------------------------------------------------------------------------------------------------
+
+describe("a changed view and its retry", () => {
+  test("after a changed answer the old handle and its continuations stay changed; the new handle's first page is the retry, and its own continuation pages", async () => {
+    const w = open(), h0 = paged(w)
+    const old = await w.page(h0)
+    const h1 = replace(w, X)
+    expect(await w.ask(h0)).toEqual({ status: "changed" })
+    expect(await w.ask(h0, old.continuation)).toEqual({ status: "changed" })
+    // The old continuation belongs to the old lifetime: the new handle cannot continue it.
+    expect(await w.ask(h1, old.continuation)).toEqual({ status: "changed" })
+    // The new lifetime shows only its own facts (the old lifetime's are a different Session's and are never sent).
+    for (let i = 0; i < 55; i++) w.claim(700 + i, `New ${i}`)
+    const fresh = await w.page(h1)
+    expect(fresh.session.handle).toBe(h1)
+    expect(JSON.stringify(fresh)).not.toContain("Claim 0")
+    expect(fresh.continuation).not.toBeNull()
+    expect((await w.page(h1, fresh.continuation)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("a change in flight (X superseded during the host batches) is changed, and the retry on the new handle is a page whose first call is unbound only by evidence", async () => {
+    const w = open(), hx = paged(w)
+    let replacement = ""
+    w.hooks.batch = () => { w.hooks.batch = undefined; replacement = replace(w, X) }
+    expect(await w.ask(hx)).toEqual({ status: "changed" })
+    const retry = await w.page(replacement)
+    expect(retry.session.handle).toBe(replacement)
+    expect(w.reported).toEqual([])
   })
 })
 
@@ -546,7 +760,7 @@ describe("no second eligibility, classification or fallback implementation", () 
     const root = join(import.meta.dir, "..")
     const text = readFileSync(join(root, "src", "session-timeline-owner.ts"), "utf8")
     const imported = [...text.matchAll(/from "\.\/([a-z-]+)\.js"/g)].map(m => m[1]).sort()
-    expect(imported).toEqual(["dispatch-recipient", "dispatch-recipient-lookup", "engineering-history", "native-family-inventory", "placement-admission", "placement-reader",
+    expect(imported).toEqual(["dispatch-recipient", "dispatch-recipient-lookup", "engineering-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
       "session-catalog", "session-journal", "session-registry", "session-roots-catalog"])
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
     expect(code).not.toMatch(/session_lifetime_mark|\.retire\(|createHmac|classifyFresh|classifyRecipientLifetime|session-witness|JournalRule|O3 body/)

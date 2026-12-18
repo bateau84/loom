@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "./dispatch-recipient-lookup.js"
 import type { DispatchPosition, FamilyMember, LookupRead, LookupResult } from "./dispatch-recipient.js"
 import type { EngineeringHistory } from "./engineering-history.js"
+import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
 import type { RecipientsResult } from "./placement-reader.js"
@@ -31,14 +32,19 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      projection's `FamilyMember.handle`, its `child` evidence and its `subject` are all taken from THIS issuance, in the synchronous step that
  *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints.
  *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `DISPATCH_BATCH_SIZE` candidates, asked about
- *      exactly the candidates the projection's own base read L0 selected at b (`sessionTimelineCandidates`). One failed batch fails the lookups
- *      whole; no batch is retried, and nothing claims that two batches agree.
+ *      exactly the candidates the projection's own base read L0 selected at b (`sessionTimelineCandidates`). L0 is taken in the SAME synchronous turn
+ *      as b, before the first await (step 1), so no later change can add a candidate; the final release revalidates every pair. One failed batch fails
+ *      the lookups whole; no batch is retried, and nothing claims that two batches agree. No Store transaction is open across any await.
  *   6. L_f and the release: ONE synchronous `sessionRetainedTimeline` call, with the registry's `current` as the generation guard evaluated in that
  *      call's own turn. The projection decides eligibility, classification, the recipient lifetime, notes, order and the release table of ARS-024
  *      section 9, and calls `remember` once for a released page. This module adds no eligibility rule and no fallback.
  *
  * What it does not own, and passes through unchanged. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable
  * body) is the journal owner's: the answer `{ status: "journal-rule" }` is returned untouched and nothing here builds an O3 body.
+ *
+ * X's admission read follows ARS-025 section 4.3: a record that is not admitted, and the positive absence of this profile's own NotFound tag with X's
+ * `sessionID` (`isEstablishedSessionLoss`), are completed refusals (5a, never Interrupted); every other rejection, a record without a valid creation
+ * time and an unavailable placement are transient failures (5b). A superseded request handle still outranks Interrupted (the release block, step 6).
  *
  * Outcomes of steps 1 to 4 of ARS-025 section 4.1, decided here because they need this answer's issuance: an unknown handle or continuation
  * (including a continuation of another Session) and T6 or T7 for X are `unavailable`; a superseded handle, or one this answer superseded (T4), is
@@ -102,6 +108,7 @@ const UNAVAILABLE: TimelineAnswer = Object.freeze({ status: "unavailable" })
 const CHANGED: TimelineAnswer = Object.freeze({ status: "changed" })
 const JOURNAL_RULE: TimelineAnswer = Object.freeze({ status: "journal-rule" })
 
+type BaseSelection = ReturnType<Projection["sessionTimelineCandidates"]>
 type Stored = Readonly<{ session: string; position: DispatchPosition }>
 /** A native child that placement admitted, with what its snapshot said about it, before any handle exists. */
 type Child = Readonly<{ id: string; created: number; record: Readonly<Record<string, unknown>>; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>
@@ -117,6 +124,11 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The owner's path check (`sessionIsLocal`). */
   isLocal(session: Record<string, unknown>): Promise<boolean>
+  /**
+   * `ctx.app.version` of this instance. Optional: absent, or a version with no reviewed NotFound tag, every rejected `get` is a transient failure (5b),
+   * which is the behaviour before ARS-025 section 4.3.
+   */
+  hostVersion?(): unknown
   source: TimelineSource
   history: Projection
   entries: Pick<EntryHandles, "seal">
@@ -156,7 +168,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   /** X: the record this request's `get` returned, and the placement snapshot's verdict. `refused` is a completed read that did not admit X (5a), `failed` one that did not complete (5b). */
   async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused" | "failed" }>> {
     let record: Record<string, unknown>
-    try { record = await deps.get(id) } catch { signal.throwIfAborted(); return { kind: "failed" } }
+    // ARS-025 section 4.3: only this profile's own positive absence is a completed refusal (5a); every other rejection is a transient failure (5b).
+    try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return { kind: isEstablishedSessionLoss(error, id, deps.hostVersion?.()) ? "refused" : "failed" } }
     signal.throwIfAborted()
     if (record.id !== id) return { kind: "refused" }
     try {
@@ -195,9 +208,12 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     return { status: "ok", children, observation }
   }
 
-  /** N_B1..N_Bk: one independent snapshot per at most 50 of the candidates the projection's own base read selected at `boundary`. */
-  async function readLookups(id: string, boundary: number): Promise<LookupRead> {
-    const candidates = history.sessionTimelineCandidates({ session: id, boundary, tracking: true })
+  /**
+   * N_B1..N_Bk: one independent snapshot per at most 50 of the candidates that L0 froze with the boundary. `base` is that frozen selection: it is never
+   * read again, so a row that changes after L0 can neither add a candidate nor remove one; the projection's final release decides what binds (ARS-023 B1).
+   */
+  async function readLookups(id: string, base: BaseSelection): Promise<LookupRead> {
+    const candidates = base
     if (candidates.status !== "available") return { status: "failed" }
     const results: LookupResult[] = []
     for (let at = 0; at < candidates.candidates.length; at += DISPATCH_BATCH_SIZE) {
@@ -221,6 +237,12 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     let observation: Observation | undefined
     try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
     const boundary = observation?.hPre ?? 0
+    // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates are frozen TOGETHER, in this one synchronous turn, before any asynchronous read.
+    // No Store transaction is held across an await: the selection is one short read that closes here. What the answer later learns can only revoke
+    // (a candidate with no exact host result is unbound), and the projection revalidates every pair at the final release.
+    const wantsRecipients = tracking && observation !== undefined && scope !== "instance"
+      && (after === undefined || (after.modes.family === "family-links" && after.modes.dispatch === "recipients"))
+    const base: BaseSelection | undefined = wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary, tracking: true }) : undefined
     const generations = { callerCurrent: () => registry.current(handle), handleCurrent: (other: string) => registry.current(other) }
 
     /** The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released. */
@@ -280,9 +302,9 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     }
     if (subject === undefined) return stopped({ status: "failed" })
 
-    const recipientsNeeded = tracking && familyRead.status === "ok" && (after === undefined || after.modes.dispatch === "recipients")
+    // L0 was taken only for a chain that asks for recipients (tracked, family links, recipients mode), so `base` is the whole decision.
     let lookups: LookupRead
-    try { lookups = recipientsNeeded ? await readLookups(id, boundary) : { status: "ok", results: [] } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
+    try { lookups = base !== undefined && familyRead.status === "ok" ? await readLookups(id, base) : { status: "ok", results: [] } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
 
     // The release: ONE synchronous call, with the generation guard evaluated inside it. An answer abandoned by the abort stores nothing.
     signal.throwIfAborted()

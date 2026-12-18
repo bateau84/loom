@@ -58,6 +58,17 @@ export class World {
   /** Rows the owner's path check refuses. */
   readonly hidden = new Set<string>()
   readonly getFails = new Set<string>()
+  /** What `get` rejects with for an id, when it is not the generic failure. */
+  readonly getError = new Map<string, unknown>()
+  /** What `get` returns for an id instead of its own record (another Session's record). */
+  readonly getAs = new Map<string, string>()
+  /** Ids whose record has no valid creation time. */
+  readonly noCreated = new Set<string>()
+  /** `ctx.app.version` as the owner is told. */
+  hostVersion: unknown = "2.6.1"
+  /** What happened, in order: the base read L0 and every asynchronous dependency; and whether a Store transaction was open at each await. */
+  readonly order: string[] = []
+  readonly openAtAwait: boolean[] = []
   /** Ids whose placement snapshot says refused (no placement row). */
   readonly unplaced = new Set<string>()
   /** What the F2 lookup says per id when it is not `slug`. */
@@ -90,7 +101,7 @@ export class World {
     this.registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: () => this.bridge.ledgerBoundary() })
     const real = this.store.engineeringHistory
     const history = {
-      sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => real.sessionTimelineCandidates(input),
+      sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => { this.order.push("L0"); return real.sessionTimelineCandidates(input) },
       sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
     }
     const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) } }
@@ -104,6 +115,7 @@ export class World {
         decide: run => this.bridge.source.decide(run),
         recipients: (session, candidates) => this.recipients(session, candidates),
       },
+      hostVersion: () => this.hostVersion,
       history,
       entries: createEntryHandles(this.abort.signal),
       fingerprints: () => (this.keyOn ? { status: "on", keyId: KEY_ID } : { status: "off" }),
@@ -128,13 +140,16 @@ export class World {
       time: { created: row.created, updated: row.created + 5 }, location: { directory: DIRECTORY } }
   }
   private async get(id: string) {
-    this.calls.get.push(id)
+    this.calls.get.push(id); this.order.push("get"); this.openAtAwait.push(this.raw.inTransaction === true)
+    if (this.getError.has(id)) throw this.getError.get(id)
     if (this.getFails.has(id) || !this.rows.has(id)) throw new Error("not found /home/secret ses_leak")
-    return this.record(id)
+    const record = this.record(this.getAs.get(id) ?? id)
+    if (this.noCreated.has(id)) return { ...record, time: { updated: (record.time as { updated: number }).updated } }
+    return record
   }
   private async list(query: NativeSessionQuery) {
     if (!("parentID" in query)) throw new Error("fixture: only family reads are scripted")
-    this.calls.list.push(query.parentID)
+    this.calls.list.push(query.parentID); this.order.push("list"); this.openAtAwait.push(this.raw.inTransaction === true)
     await this.hooks.list?.()
     const data = [...this.rows.values()].filter(row => row.parentID === query.parentID).slice(0, query.limit).map(row => this.record(row.id))
     return { data, cursor: { next: null } }
@@ -160,6 +175,7 @@ export class World {
   private recipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult {
     if (session !== X) throw new Error("fixture: one Session")
     const index = this.calls.batches.length
+    this.order.push("batch"); this.openAtAwait.push(this.raw.inTransaction === true)
     this.calls.batches.push(candidates.length)
     this.hooks.batch?.(index, candidates.length)
     if (this.batchFails.has(index)) return { available: true, batch: { released: false, failure: "dispatch-error" }, evidence: NO_EVIDENCE }
@@ -180,10 +196,10 @@ export class World {
     return at(seconds, () => this.store.record(actor(session), undefined, { kind: "claim", statement }, { provenance: "explicit", author: this.ev(session) }))
   }
   /** One `subagent` call: a start, its paired finish a second later and, when a child is named, the reported-child mark the dispatch capture writes for it. */
-  call(seconds: number, id: string, child?: string, markOf = child) {
+  call(seconds: number, id: string, child?: string, markOf: string | null | undefined = child) {
     const started = at(seconds, () => this.store.startObservation(actor(X), callData("started", id), { author: this.ev(X) }))
     const finished = at(seconds + 1, () => this.store.finishObservation(actor(X), callData("finished", id), true, true, { copy: true }))!
-    if (markOf !== undefined) {
+    if (markOf !== undefined && markOf !== null) {
       const seq = (this.db.query("SELECT seq FROM ledger WHERE id=?").get(finished.id) as { seq: number }).seq
       const { fp } = this.ev(markOf)
       this.db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'reported-child',NULL,?,?,'direct',NULL,NULL)").run(seq, fp, KEY_ID)
