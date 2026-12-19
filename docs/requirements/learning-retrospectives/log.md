@@ -3,9 +3,13 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-19T00:00:00Z
 ---
 # Change log
+
+## 2026-12-19
+
+**Update**: The user's 2026-12-19 requirement after upgrading to OpenCode 2.6.4 (“it cant be dependent on version like this”) makes [BR-011 OpenCode compatibility](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) release-independent. Supersedes the fixed 2.6.1/2.5.1 target and “does not … guarantee support for later releases”. Adds safe refusal, an explained refusal naming the reported version and failed element, and matching verification. The placement sentence is unchanged. Its qualification for releases without recorded evidence is open decision [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#open-decision-d-1-workspace-placement-on-an-unchecked-release), owned by the user; until decided, such releases are refused. Updated the [reader index](index.md). Other OpenCode-reading features stay release-specific; extending the requirement to them is open.
 
 ## 2026-12-18
 
