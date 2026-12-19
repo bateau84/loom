@@ -702,6 +702,13 @@ type WitnessFact = {
 
 ### 4.3 Positive absence versus transient failure (X's admission read)
 
+**Amended by [ARS-026](ars-026-opencode-host-data-contract-and-compatibility-status.md)
+section 2, Rules (proposed with ADR-018).** The positive-absence tag no
+longer depends on the host version: either tag in the table below,
+matched exactly with `name` and `sessionID` as stated, is a positive
+absence on every release. Every other rejection stays transient. The
+per-profile wording below describes the rule it replaces.
+
 Only a rejection that the reviewed host build itself uses for "this
 Session does not exist" counts as a completed refusal. A guess from a
 generic rejection does not (stock observation `04b34a51`; ADR-012

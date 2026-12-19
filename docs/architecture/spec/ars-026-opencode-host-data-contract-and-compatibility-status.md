@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-026 — OpenCode host data contract and dashboard compatibility status"
-description: "Exact realization of ADR-018: the contract elements E1–E17 the placement reader checks on any OpenCode release (setup, including a setup run of ADR-011's live-connection proof and a single-SQLite-library witness; per-read binding and engine controls; schema with D-1 guards G1 and G2; per-row agreement), their reason codes, states and lifetimes; the compatibility status object, its POST /dashboard/status route and its loom_agents field; the page and warning text per reason; the release watch's inputs W1–W21, generated baseline and issue; and conformance tests. Replaces ADR-012's version profile and digest checks for dashboard-placement and dashboard-family only."
+description: "Exact realization of ADR-018: the contract elements E1–E17 the placement reader checks on any OpenCode release (setup, including a setup run of ADR-011's live-connection proof and a single-SQLite-library witness; per-read binding and engine controls; schema with D-1 guards G1 and G2; per-row agreement), their reason codes, states and lifetimes; the compatibility status object, its POST /dashboard/status route and its loom_agents field; the page and warning text per reason; the release watch's inputs W1–W22, generated baseline and issue; and conformance tests. Replaces ADR-012's version profile and digest checks for dashboard-placement and dashboard-family only."
 tags: [loom, dashboard, opencode, compatibility, admission, wire, specification]
 timestamp: 2026-12-19T00:00:00Z
 ---
@@ -125,6 +125,23 @@ input of the placement reader and of `familyQualified`.
   closes R, `-wal` or `-shm` as a plain file releases the process's POSIX
   locks on it (ADR-018 section 5). Loom never reads R or its sidecars as
   files.
+- **Positive absence of a Session, without a version** (amends ARS-025
+  section 4.3). A rejected native `get` of Session X is an established
+  loss (ARS-025 step 5a) when the rejection is an object whose `_tag` is
+  exactly one of the closed set `"Session.NotFoundError"` and
+  `"SessionNotFoundError"`, whose `name`, if present, equals that same
+  `_tag`, and whose `sessionID` is a string equal to X's ID. Every other
+  rejection stays a transient failure (step 5b), as before. The rule does
+  not read `ctx.app.version`. A tag is never matched by pattern, prefix,
+  substring or message. Source: 2.5.1 raises the internal
+  `Session.NotFoundError` (observation `04b34a51`). The promise adapter of
+  2.6.1 raises `SessionNotFoundError`, and that adapter is byte-identical
+  at `v2.6.4` (`packages/plugin/src/promise/adapter.ts:33,226,325`).
+  Accepting either tag on any release is safe: admission is unchanged
+  (any rejection means "not admitted"), so a wrong match can only end a
+  continuation as "no longer available" instead of offering Retry. It
+  never admits anything. A release that renames the error degrades to a
+  transient failure (Retry), and the watch reports it (W22).
 - `dashboard-family` is available exactly when `dashboard-placement` is:
   `familyQualified` is `true` once the reader has bound and `false`
   before and otherwise.
@@ -186,10 +203,36 @@ lifetime has a placement source, and `null` otherwise.
 
 ### 4.1 Page
 
-When a rail page, select, Timeline, entry or statistics answer is the
-unavailable body and the page has no earlier answer to keep (the case that
-today shows `src/dashboard-page.ts:1141`), the page posts
-`/dashboard/status` and shows the message for its state and reason,
+**Where it applies.** On every route that can answer the unavailable
+body: the rail, select, Timeline (first page and continuation), entry and
+statistics. Each time such an answer arrives, the page posts
+`/dashboard/status` once. What it shows depends on the state:
+
+- **State other than `available`** (`starting`, `degraded`,
+  `unsupported`, `latched`, `stopped`): the cause is the dashboard's
+  access to OpenCode, not this Session. On the rail with no earlier
+  answer to keep (the case that today shows `src/dashboard-page.ts:1141`),
+  the message replaces the view. On every other route, and on a rail
+  continuation, the message is shown in that route's existing view, in
+  place of its generic sentence, and the view keeps its own controls and
+  its way back (DS-004: **Back to Sessions**, the return key). "History
+  isn't available for this Session right now" is not shown in this case,
+  because it wrongly points at the Session.
+- **State `available`**: the dashboard reads OpenCode normally, so the
+  cause is this Session (deleted, moved, renamed out of scope, or a stale
+  handle). The route keeps its existing view and wording unchanged
+  (ARS-025, DS-004). Only on the rail with no earlier answer is the
+  `available` row below shown.
+- `changed` and `interrupted` bodies are not the unavailable body. They
+  keep their existing views and do not post the status.
+
+The status route is title-neutral (section 3.1), so this adds no title
+observation. The status describes the most recent snapshot. It is read
+right after the answer, so it normally describes that answer's own read;
+a concurrent request may have taken a newer one, which is accepted,
+because both describe the same dashboard access.
+
+The page shows the message for the state and reason,
 followed by "OpenCode <host.version>" when `host.version` is not null,
 or "OpenCode did not report its version" when it is null. If the status
 request fails, it shows "Loom isn't answering. Retry." The text "reopen
@@ -278,6 +321,7 @@ never commits.
 | W19 | The `#sqlite` entry of `packages/core/package.json` `imports` |
 | W20 | Blob ID of `packages/core/src/database/sqlite.bun.ts` |
 | W21 | The `@effect/sql-sqlite-bun` version: its specifier in `packages/core/package.json` and, when that is `catalog:`, the version in the root `package.json` catalog |
+| W22 | Blob ID of `packages/plugin/src/promise/adapter.ts` (the Session-not-found error shape) |
 | S1 | The `CREATE TABLE` text of `session_v2` and of `workspace` in `packages/core/src/database/schema.gen.ts`, whitespace-normalized |
 | S2 | The ordered migration IDs of `packages/core/src/database/migration.gen.ts` |
 
@@ -337,6 +381,12 @@ Implementation tests (owner: coder; review: reviewer):
    - E11: `directory` missing; `workspace_id` declared `INTEGER`.
    - E16: added columns `workspace_ref`, `PlacementID` and `location_id`
      (each refuses); an added column `time_busy` (admits).
+   - Positive absence: with `ctx.app.version` `"2.5.1"`, `"2.6.1"`,
+     `"2.6.4"`, `"9.9.9"` and absent, both tags with a matching
+     `sessionID` are a loss (5a); a mismatched `sessionID`, a different
+     `name`, `"NotFoundError"`, `"Session.NotFound"` and a non-object are
+     transient (5b). A static test: `native-session-loss.ts` has no
+     version parameter and no version table.
 3. **Unchanged guarantees.** ADR-011 K1–K12 and the latch set pass with
    the inventory comparison removed; a test pins that E10 is still the
    first statement after `BEGIN`, and that nothing opens R before the
@@ -345,7 +395,12 @@ Implementation tests (owner: coder; review: reviewer):
    before binding and after dispose; values are sanitized per section 3;
    no path, file name, ID or handle appears (property test over the
    reader's evidence and E17's inputs).
-5. **Page.** Each section 4.1 row renders its text, including the switch
+5. **Page.** On select, Timeline (first page and continuation), entry and
+   statistics: an unavailable answer with status `degraded` or
+   `unsupported` shows the section 4.1 message inside the route's view
+   with its way back, and not "History isn't available for this Session
+   right now"; the same answer with status `available` shows the route's
+   existing view unchanged. Each section 4.1 row renders its text, including the switch
    at three consecutive failures; a hostile `host.version` is rejected by
    section 3 and never reaches the DOM; the old restart text is absent.
 6. **Warning line.** Exactly one line per change, in the section 4.2
