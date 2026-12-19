@@ -8,6 +8,8 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-19
 
+- Implemented the Retry control of [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 on the Timeline's unavailable panel and Recorded activity (reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`, after `6d4311b`); the implementation status says where it shows.
+
 - After installed acceptance of preview `c0d225e`, for reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`: [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 rules that a failed status request on any route shows a neutral text (network failure, or an unexpected answer) and never the Session-specific one, and that every view showing an access reason has the heading "Dashboard unavailable".
 
 - Implemented the [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) ruling of `2842980` on `impl/ars-026-release-independent-dashboard-e3d57090`: a failed status request shows one of the two neutral texts on every route, and every access view is headed "Dashboard unavailable". The ARS-026 implementation status records the views it applies to.

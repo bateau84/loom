@@ -242,7 +242,7 @@ const el = {
   status: $("list-status"), back: $("back"), restart: $("restart"), retryDown: $("retry-unavailable"),
   sessionHeading: $("h-session"), downText: $("down-text"), changedText: $("changed-text"),
   openStatus: $("open-status"), family: $("family"), familyList: $("family-list"), journalView: $("journal-view"), reading: $("reading-note"),
-  journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), noHistoryHeading: $("journal-unavailable-heading"), noHistoryText: $("journal-unavailable-text"), ret: $("return"),
+  journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), noHistoryHeading: $("journal-unavailable-heading"), noHistoryText: $("journal-unavailable-text"), noHistoryRetry: $("journal-unavailable-retry"), ret: $("return"),
   views: $("views"), goTimeline: $("go-timeline"), goPlan: $("go-plan"), related: $("related"), relatedSummary: $("related-summary"),
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
@@ -1150,11 +1150,13 @@ async function withAccess(answer) {
   if (answer && answer.unavailable) answer.access = await accessProblem()
   return answer
 }
-// The Timeline's own unavailable panel: its heading and sentence about this Session, or "Dashboard unavailable" and the access text in their place.
+// The Timeline's own unavailable panel: its heading and sentence about this Session, or "Dashboard unavailable" and the access text in their place. A text
+// whose section 4.1 row has a Retry control (both failed-status texts too) gets the panel's Retry, which reads the Timeline again (reload).
 const NO_HISTORY_TEXT = "Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it."
 function paintNoHistory(access) {
   el.noHistoryHeading.textContent = access ? DASHBOARD_UNAVAILABLE : NO_HISTORY
   el.noHistoryText.textContent = access ? access.text : NO_HISTORY_TEXT
+  el.noHistoryRetry.hidden = !(access && access.retry === true)
 }
 const noHistorySaid = access => access ? DASHBOARD_UNAVAILABLE + ". " + access.text : NO_HISTORY + "."
 
@@ -2155,7 +2157,7 @@ function paintActivity(state) {
   }
   const scope = (text, limited) => { el.activityScope.hidden = !text; el.activityScope.textContent = text; el.activityLimit.hidden = !limited }
   if (state.phase === "reading") { scope("", false); show("Reading recorded activity…", "note", state.retrying ? "busy" : ""); return }
-  if (state.phase === "down") { scope("", false); show(state.words.activity + (state.detail ? " " + state.detail : ""), "miss", state.words === DOWN.read ? "ready" : ""); return }
+  if (state.phase === "down") { scope("", false); show(state.words.activity + (state.detail ? " " + state.detail : ""), "miss", state.words === DOWN.read || state.retry ? "ready" : ""); return }
   const answer = state.answer
   // The inclusive scope, or the own figures in its place: the combined figure is unknown then, never zero and never shown beside a descendant number.
   scope(answer.scope === "inclusive" ? "This Session and eligible descendants" : OWN_ONLY, answer.scope !== "inclusive")
@@ -2301,13 +2303,14 @@ async function loadStatistics(owner, again) {
   const read = result.status === 200 ? await withAccess(readStatistics(result, owner.target.handle)) : undefined
   if (screen !== owner || owner.retired || owner.superseded) return
   // A failed read is not an unexpected answer: the status is the host's, so a non-200 reads as one that could not be read, with Retry.
-  const down = (words, detail) => ({ phase: "down", words, detail })
+  // "retry": an access text whose section 4.1 row has a Retry control (ARS-026), which offers the read's own Retry like a failed read.
+  const down = (words, detail, retry = false) => ({ phase: "down", words, detail, retry })
   const retried = again && document.activeElement === el.activityRetry
   // The reply can add a good deal above a summary the reader is on, so the control that has focus is held where it was; Retry is the exception, as it goes.
   holdPlace(() => {
     owner.stats = result.status !== 200 ? down(DOWN.read, result.status === 0 ? noAnswer(result) : "Loom answered with status " + result.status + ". " + reopen)
       : !read ? down(DOWN.unexpected, "")
-      : read.unavailable ? down(read.access ? { ...DOWN.unavailable, activity: read.access.text } : DOWN.unavailable, "")
+      : read.unavailable ? (read.access ? down({ ...DOWN.unavailable, activity: read.access.text }, "", read.access.retry === true) : down(DOWN.unavailable, ""))
       : read.changed ? down(DOWN.changed, "")
       : { phase: "ok", read: new Date(), answer: read }
     paintStatistics(owner)
@@ -2324,7 +2327,7 @@ async function loadStatistics(owner, again) {
 }
 function retryStatistics() {
   const owner = screen
-  if (!owner || owner.retired || !owner.stats || owner.stats.phase !== "down" || owner.stats.words !== DOWN.read) return
+  if (!owner || owner.retired || !owner.stats || owner.stats.phase !== "down" || (owner.stats.words !== DOWN.read && !owner.stats.retry)) return
   void loadStatistics(owner, true)
 }
 
@@ -3357,6 +3360,7 @@ el.back.addEventListener("click", event => { event.preventDefault(); void goBack
 el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.go(-1 - (current.hops || 0)) })
 el.more.addEventListener("click", () => { void more() })
 // Retry belongs to the search it resumes: the press that asks for it is not input that ends the search; anything after it is.
+el.noHistoryRetry.addEventListener("click", () => { void reload() })
 el.noticeAction.addEventListener("click", () => { if (reading && reading.seeking) reading.seeking.input = inputs; if (noticeAction) void noticeAction() })
 el.moreActions.addEventListener("click", () => { void moreRelated() })
 el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })
@@ -3539,7 +3543,7 @@ ${sprite}
 </section>
 </div>
 <div class="paper" id="journal-changed" hidden><h2 class="doc">This view changed</h2><p>This Session has changed since this link was made, so its history can't be shown here. Go back to find its current version.</p></div>
-<div class="paper" id="journal-unavailable" hidden><h2 class="doc" id="journal-unavailable-heading">History isn't available for this Session right now</h2><p id="journal-unavailable-text">Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
+<div class="paper" id="journal-unavailable" hidden><h2 class="doc" id="journal-unavailable-heading">History isn't available for this Session right now</h2><p id="journal-unavailable-text">Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p><div class="actions"><button type="button" class="quiet" id="journal-unavailable-retry" hidden>Retry</button></div></div>
 </div>
 <div id="plan-view" hidden>
 <h2 class="view" id="h-plan" tabindex="-1"></h2>

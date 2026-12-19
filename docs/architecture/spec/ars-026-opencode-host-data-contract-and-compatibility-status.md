@@ -502,8 +502,11 @@ specification leaves a value open, the implementation chooses as follows:
   - the rail with no earlier answer: heading "Dashboard unavailable" for
     every state but `available`, whose row keeps "Catalog unavailable".
   These views keep their existing controls: the Session view's way back,
-  the changed view's Start again, and the rail's Retry. The Timeline panel
-  and Recorded activity have no Retry control of their own.
+  the changed view's Start again, and the rail's Retry. Where the text's
+  row has a Retry control (and for both failed-status texts), the
+  Timeline panel shows its own Retry button, which reads the Timeline
+  again, and Recorded activity shows its existing Retry, which reads the
+  statistics again. Both are native buttons with the page's focus ring.
 
 ## Depends on
 

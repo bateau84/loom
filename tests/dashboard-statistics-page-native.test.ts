@@ -258,26 +258,47 @@ test("rows are shown by descending count with equal counts in supplied order, an
   }, { reply: () => json(body) })
 })
 
-// ARS-026 section 4.1 (a334e66, section 7 item 5): the unavailable answer asks the status once. degraded or unsupported: the access reason replaces Recorded
-// activity's generic sentence; available: the generic sentences stay (the unavailable-answer test below runs with status `available`).
-test("an unavailable answer with a degraded or unsupported status shows the access reason in Recorded activity; available keeps its sentence", async () => {
-  const host = { version: "2.6.4", channel: "latest" }
-  for (const [status, text] of [
-    [{ state: "degraded", reason: "busy", element: null, found: null, consecutive_failures: 3, host }, "Loom hasn't been able to read OpenCode's database for the last 3 tries (busy). Retry; if it keeps failing, restart OpenCode. OpenCode 2.6.4"],
-    [{ state: "unsupported", reason: "platform", element: "platform", found: null, consecutive_failures: 0, host }, "The dashboard reads OpenCode's database only on Linux. OpenCode 2.6.4"],
-    [{ state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host }, "Recorded activity unavailable. That is not a statement that nothing was recorded."],
-    // 2842980: a status request that fails never keeps the generic sentence.
-    [{ status: "unavailable" }, "Loom couldn't say why this isn't available right now. Retry."],
-    [() => new Response("no", { status: 500 }), "Loom couldn't say why this isn't available right now. Retry."],
-    [() => Promise.reject(new TypeError("Failed to fetch")), "Loom isn't answering. Retry."],
+// ARS-026 section 4.1 (a334e66, 2842980; section 7 item 5): the unavailable answer asks the status once. Any state but `available`, and a failed status
+// request, replaces Recorded activity's generic sentence; `available` keeps it (the unavailable-answer test below runs with status `available`). A text
+// whose section 4.1 row has a Retry control, and both failed-status texts, offer the read's own Retry; a permanent reason (Retry control: no) does not.
+const STATS_HOST = { version: "2.6.4", channel: "latest" }
+const DEGRADED_BUSY = { state: "degraded", reason: "busy", element: null, found: null, consecutive_failures: 3, host: STATS_HOST }
+const AVAILABLE = { state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host: STATS_HOST }
+const GENERIC_ACTIVITY = "Recorded activity unavailable. That is not a statement that nothing was recorded."
+test("an unavailable answer shows the access reason or the failed-status text in Recorded activity, with Retry exactly when its row has one; available keeps its sentence", async () => {
+  for (const [status, text, retry] of [
+    [DEGRADED_BUSY, "Loom hasn't been able to read OpenCode's database for the last 3 tries (busy). Retry; if it keeps failing, restart OpenCode. OpenCode 2.6.4", true],
+    [{ state: "unsupported", reason: "platform", element: "platform", found: null, consecutive_failures: 0, host: STATS_HOST }, "The dashboard reads OpenCode's database only on Linux. OpenCode 2.6.4", false],
+    [AVAILABLE, GENERIC_ACTIVITY, false],
+    [{ status: "unavailable" }, "Loom couldn't say why this isn't available right now. Retry.", true],
+    [() => new Response("no", { status: 500 }), "Loom couldn't say why this isn't available right now. Retry.", true],
+    [() => Promise.reject(new TypeError("Failed to fetch")), "Loom isn't answering. Retry.", true],
+    // Q10: a state section 3 does not name is not an access reason the page can explain.
+    [{ ...AVAILABLE, state: "paused" }, "Loom couldn't say why this isn't available right now. Retry.", true],
   ] as const) {
     await inSession("valid/unavailable.json", async tab => {
       await openIt(tab); await until("unavailable", () => tab.dom.text("activity-state") !== "Reading recorded activity…")
-      expect([text, tab.dom.text("activity-state")]).toEqual([text, text])
+      expect([text, tab.dom.text("activity-state"), tab.dom.visible("activity-retry")]).toEqual([text, text, retry])
       expect(tab.sent.filter(request => request.path === "/dashboard/status")).toHaveLength(1)
-      expect(tab.dom.visible("activity-retry")).toBe(false)
+      if (retry) expect([tab.dom.get("activity-retry").tag, tab.dom.get("activity-retry").getAttribute("aria-disabled")]).toEqual(["button", "false"])
     }, { status })
   }
+})
+
+test("Retry on an access text reads Recorded activity again by keyboard, keeps focus on itself while it reads, and goes to the heading when the Session's own sentence returns", async () => {
+  let status: object = DEGRADED_BUSY
+  await inSession("valid/unavailable.json", async (tab, sent) => {
+    await openIt(tab); await until("access text", () => tab.dom.visible("activity-retry"))
+    expect(sent.length).toBe(1)
+    // Retry by keyboard (Enter on a focused button is its click); the status now says OpenCode is read normally.
+    status = AVAILABLE
+    tab.dom.get("activity-retry").focus()
+    tab.click("activity-retry")
+    await until("read again", () => sent.length === 2 && tab.dom.text("activity-state") === GENERIC_ACTIVITY)
+    expect(tab.dom.visible("activity-retry")).toBe(false)
+    expect(tab.active()).toBe("h-activity")
+    expect(tab.sent.filter(request => request.path === "/dashboard/status")).toHaveLength(2)
+  }, { status: () => json(status) })
 })
 
 test("an unavailable answer is one plain status in all three places, with no number, and it is not 'nothing was recorded'", async () => {

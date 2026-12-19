@@ -42,7 +42,7 @@ test("every control is a native button or link in reading order, with no web app
     const html = await (await fetch(`${origin}/`)).text()
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
-    expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "activity-retry", "more-actions", "timeline-notice-action", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
+    expect(buttons).toEqual(["browse", "rail-refresh", "prev", "next", "activity-retry", "more-actions", "timeline-notice-action", "more", "journal-unavailable-retry", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
     expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "return", "go-timeline", "go-plan", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)

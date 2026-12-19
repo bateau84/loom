@@ -1229,6 +1229,8 @@ const STATUS = {
   network: () => Promise.reject(new TypeError("Failed to fetch")),
   "status 500": () => new Response("no", { status: 500 }),
   malformed: () => json({ status: "unavailable" }),
+  // Q10: the closed object with a state section 3 does not name; the page can't say why either.
+  "unknown state": () => json({ state: "paused", reason: null, element: null, found: null, consecutive_failures: 0, host: HOST264 }),
 } as const
 type Kind = keyof typeof STATUS
 const KINDS = Object.keys(STATUS) as Kind[]
@@ -1238,7 +1240,10 @@ const TEXT: Record<Exclude<Kind, "available">, string> = {
   network: "Loom isn't answering. Retry.",
   "status 500": "Loom couldn't say why this isn't available right now. Retry.",
   malformed: "Loom couldn't say why this isn't available right now. Retry.",
+  "unknown state": "Loom couldn't say why this isn't available right now. Retry.",
 }
+/** Whether the text's section 4.1 row has a Retry control: degraded `busy` and both failed-status texts do; `unsupported-launch` is permanent. */
+const RETRY: Record<Kind, boolean> = { degraded: true, unsupported: false, available: false, network: true, "status 500": true, malformed: true, "unknown state": true }
 const DASHBOARD_UNAVAILABLE = "Dashboard unavailable"
 const NO_HISTORY = "History isn't available for this Session right now"
 const NO_HISTORY_TEXT = "Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it."
@@ -1268,6 +1273,9 @@ test("Session open (the Timeline's first page): every status but `available` sho
       await openSession(tab, "Session 1", -1)
       await until(`${kind} history`, () => tab.dom.visible("journal-unavailable") && statusPosts(tab) === 1)
       expect([kind, ...panel(tab)]).toEqual([kind, ...panelFor(kind)])
+      expect([kind, tab.dom.visible("journal-unavailable-retry")]).toEqual([kind, RETRY[kind]])
+      // Q9: the announcement names the cause the heading shows.
+      expect([kind, tab.dom.text("announce")]).toEqual([kind, expect.stringContaining(kind === "available" ? NO_HISTORY + "." : DASHBOARD_UNAVAILABLE + ". " + TEXT[kind])])
       noSessionBlame(tab, kind)
       // The Session view keeps its way back, and the status was asked exactly once for the one unavailable answer.
       expect([kind, tab.dom.views()[0], tab.dom.visible("back"), statusPosts(tab)]).toEqual([kind, "session", true, 1])
@@ -1285,10 +1293,54 @@ test("a Timeline continuation: every status but `available` ends the chain with 
       tab.click("more")
       await until(`${kind} continuation`, () => tab.dom.visible("journal-unavailable") && statusPosts(tab) === 1)
       expect([kind, ...panel(tab)]).toEqual([kind, ...panelFor(kind)])
+      expect([kind, tab.dom.visible("journal-unavailable-retry"), tab.dom.text("announce")])
+        .toEqual([kind, RETRY[kind], kind === "available" ? NO_HISTORY + "." : DASHBOARD_UNAVAILABLE + ". " + TEXT[kind]])
       noSessionBlame(tab, kind)
       expect([kind, tab.dom.views()[0], tab.dom.visible("back")]).toEqual([kind, "session", true])
     })
   }
+})
+
+test("the Timeline panel's Retry reads the Timeline again by keyboard; an `available` answer then restores the panel's own heading and sentence (Q6)", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    claim(site, "ses_0", 5, "Claim text")
+    let kind: Kind = "degraded"
+    let unavailable = true
+    const tab = await openTab(origin, (path, text) => path === "/dashboard/status" ? STATUS[kind]()
+      : path === TIMELINE && unavailable && JSON.parse(text).continuation === undefined ? json({ status: "unavailable" }) : undefined)
+    await openSession(tab, "Session 1", -1)
+    await until("access panel", () => tab.dom.visible("journal-unavailable-retry"))
+    expect(panel(tab)).toEqual(panelFor("degraded"))
+    const firstPages = () => tab.sent.filter(request => request.path === TIMELINE && JSON.parse(request.body).continuation === undefined).length
+    const read = firstPages()
+    expect(tab.dom.get("journal-unavailable-retry").tag).toBe("button")
+    // Retry by keyboard (Enter on a focused button is its click). OpenCode is now read normally, so the unavailable answer is about the Session.
+    kind = "available"
+    tab.dom.get("journal-unavailable-retry").focus()
+    tab.click("journal-unavailable-retry")
+    await until("read again", () => firstPages() === read + 1 && statusPosts(tab) === 2 && tab.dom.text("journal-unavailable-heading") === NO_HISTORY)
+    expect(panel(tab)).toEqual(panelFor("available"))
+    expect(tab.dom.visible("journal-unavailable-retry")).toBe(false)
+    // Focus left the control that went away for a visible place in the Timeline, never the hidden button.
+    expect(tab.active()).not.toBe("journal-unavailable-retry")
+    expect(tab.dom.rendered(tab.dom.active)).toBe(true)
+  })
+})
+
+test("the Timeline panel's Retry shows the Timeline when the read now works", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    claim(site, "ses_0", 5, "Claim text")
+    let unavailable = true
+    const tab = await openTab(origin, (path, text) => path === "/dashboard/status" ? STATUS.network()
+      : path === TIMELINE && unavailable && JSON.parse(text).continuation === undefined ? json({ status: "unavailable" }) : undefined)
+    await openSession(tab, "Session 1", -1)
+    await until("failed-status panel", () => tab.dom.visible("journal-unavailable-retry"))
+    expect(panel(tab)).toEqual(panelFor("network"))
+    unavailable = false
+    tab.click("journal-unavailable-retry")
+    await until("Timeline", () => tab.dom.visible("journal-view") && entriesOf(tab).length === 1)
+    expect(tab.dom.visible("journal-unavailable")).toBe(false)
+  })
 })
 
 test("an entry: every status but `available` shows its text under 'Dashboard unavailable' in place of 'This view changed'; available keeps both", async () => {
