@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-19
+
+- Added a pointer from [Moving the OpenCode bundle out](/docs/user-docs/migration.md) (section "Install the plugin separately") to the README's install and update steps for the unreleased candidate. No migration, state or rollback rule changed. The matching README corrections are recorded in the [shared log](/docs/log.md).
+
 ## 2026-12-18
 
 - Extended the [testing guide](/docs/user-docs/testing.md) entry for the qualification-only ADR-014 F3a installation: a failed probe of the transaction state during savepoint cleanup is a cleanup failure, so a partly created schema is never committed. Still default off and reachable from no installed build.

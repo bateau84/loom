@@ -103,6 +103,9 @@ absolute directory to the `plugins` array in your existing OpenCode config.
 Do not install old and new Loom runtimes together: both use the `loom` plugin ID.
 Add `.loom.yaml` to the external OpenCode config directory, using names that
 actually exist in your native agent definitions. Keep personal YAML untracked.
+The [README's install and update steps](../../README.md#install-or-update-the-candidate-in-a-separate-checkout)
+cover loading the unreleased candidate and moving the same checkout to a newer
+commit; the candidate is not released or activated.
 
 ## State and rollback
 
