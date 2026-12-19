@@ -335,7 +335,11 @@ newer build made to the Store, and it does not make the earlier build safe for
 an upgraded Store. Do not start an earlier build against an upgraded Store
 unless you have established that it is compatible with that Store. Otherwise,
 with OpenCode stopped, restore the separately preserved, verified compatible
-snapshot first, then reinstall the earlier commit and restart. See
+snapshot first. The manual procedure restores and verifies on separate copies:
+it does not change which Store an OpenCode process opens. Before restarting,
+establish and verify that the earlier writer will use the compatible restored
+Store. If you cannot, leave OpenCode stopped. Then reinstall the earlier commit
+and restart. See
 [state and rollback](docs/user-docs/migration.md#state-and-rollback). Until the
 host's placement check binds, the site answers "Catalog unavailable" (see
 Configuration).

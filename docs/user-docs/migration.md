@@ -151,8 +151,11 @@ configuration and old bundle; that workflow database remains separate. This is
 not permission to run an older Action writer against an upgraded Action Store.
 An earlier writer may run against an upgraded Store only if its compatibility
 with that Store has been established. Otherwise restore a separately preserved,
-verified compatible snapshot first, with the writers stopped, and only then
-restart. Preserve version provenance and originals; restore/inspect only at a separate
+verified compatible snapshot first, with the writers stopped. The manual
+procedure restores and verifies on separate copies and does not change routing
+or deployment, so before restarting you must establish and verify that the
+earlier writer will use the compatible restored Store. If you cannot, the
+writers stay stopped. Preserve version provenance and originals; restore/inspect only at a separate
 location with the appropriate revision, following the manual procedure. Switching
 plugin versions does not migrate active native agent conversations or replay work.
 
