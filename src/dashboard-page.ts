@@ -2438,9 +2438,12 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     // Choosing Timeline puts the reader back at the entry they were reading, which can be far below its heading: focus then goes
     // to that entry, on screen, and the place is not moved.
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
-  } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
+  // The panel's Retry read the Timeline again and it is still unavailable: focus stays on Retry while Retry is shown, so the reader can try again.
+  } else if (extra.retried && page.unavailable && !el.noHistoryRetry.hidden) el.noHistoryRetry.focus()
+  else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? noHistorySaid(page.access)
+  // An unavailable Timeline says why before anything else, also when the Timeline was asked for (Reload, Retry, choosing Timeline): the reason, not "Timeline.".
+  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : page.unavailable && extra.pane !== "plan" ? noHistorySaid(page.access) : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement()
     : page.superseded ? "This view changed."
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
@@ -3168,7 +3171,8 @@ async function more() {
 
 // "Reload the current version": the Timeline of this Session read again from its first page, nothing kept of the chain that changed. The answer is a first page
 // like any other (a superseded lifetime or an unavailable history is shown as such).
-async function reload() {
+// "retried": the panel's own Retry asked (el.noHistoryRetry), so focus stays on it while the Timeline is still unavailable.
+async function reload(retried = false) {
   if (busy || !screen || !validState(current) || current.view !== "session") return
   const target = screen.target, mine = ++nav
   const input = inputs   // the press on Reload Timeline; focus and scroll that follow the answer are the reader's only until they act
@@ -3181,7 +3185,7 @@ async function reload() {
   if (!page || page.interrupted || (!page.unavailable && !page.superseded && !journalFor(target.handle)(page))) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   current = { ...current, through: page.occurrences ? throughOf(page) : "", open: [], arrived: "" }
   history.replaceState(current, "")
-  enterSession(target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline", input })
+  enterSession(target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline", input, retried })
 }
 
 async function turn(direction) {
@@ -3359,8 +3363,8 @@ el.back.addEventListener("click", event => { event.preventDefault(); void goBack
 // The named return leaves every view of this Session at once: the Session it came from is just before the first of them.
 el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.go(-1 - (current.hops || 0)) })
 el.more.addEventListener("click", () => { void more() })
+el.noHistoryRetry.addEventListener("click", () => { void reload(true) })
 // Retry belongs to the search it resumes: the press that asks for it is not input that ends the search; anything after it is.
-el.noHistoryRetry.addEventListener("click", () => { void reload() })
 el.noticeAction.addEventListener("click", () => { if (reading && reading.seeking) reading.seeking.input = inputs; if (noticeAction) void noticeAction() })
 el.moreActions.addEventListener("click", () => { void moreRelated() })
 el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })

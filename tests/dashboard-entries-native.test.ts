@@ -1321,9 +1321,54 @@ test("the Timeline panel's Retry reads the Timeline again by keyboard; an `avail
     await until("read again", () => firstPages() === read + 1 && statusPosts(tab) === 2 && tab.dom.text("journal-unavailable-heading") === NO_HISTORY)
     expect(panel(tab)).toEqual(panelFor("available"))
     expect(tab.dom.visible("journal-unavailable-retry")).toBe(false)
-    // Focus left the control that went away for a visible place in the Timeline, never the hidden button.
-    expect(tab.active()).not.toBe("journal-unavailable-retry")
+    // The reread is still unavailable, so the announcement is the panel's (not "Timeline."), and focus leaves the control that went away for the
+    // Timeline's heading, which is shown, never the hidden button.
+    expect(tab.dom.text("announce")).toBe("Session. " + NO_HISTORY + ".")
+    expect(tab.active()).toBe("h-timeline")
     expect(tab.dom.rendered(tab.dom.active)).toBe(true)
+  })
+})
+
+test("the Timeline panel's Retry that is answered unavailable again announces the reason and keeps focus on Retry", async () => {
+  for (const kind of ["degraded", "network", "malformed"] as const) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      claim(site, "ses_0", 5, "Claim text")
+      const tab = await openTab(origin, access(kind, TIMELINE, body => body.continuation === undefined))
+      await openSession(tab, "Session 1", -1)
+      await until("access panel", () => tab.dom.visible("journal-unavailable-retry"))
+      // Retry by keyboard (Enter on a focused button is its click).
+      tab.dom.get("journal-unavailable-retry").focus()
+      tab.click("journal-unavailable-retry")
+      expect(tab.dom.text("announce")).toBe("Reloading the Timeline…")
+      await until(`${kind} again`, () => statusPosts(tab) === 2 && tab.dom.text("announce") !== "Reloading the Timeline…")
+      // S7: the reason is said again, not "Timeline.", and the reader is still on the control they can press again.
+      expect([kind, tab.dom.text("announce")]).toEqual([kind, "Session. " + DASHBOARD_UNAVAILABLE + ". " + TEXT[kind]])
+      expect([kind, ...panel(tab), tab.dom.visible("journal-unavailable-retry"), tab.active()]).toEqual([kind, ...panelFor(kind), true, "journal-unavailable-retry"])
+    })
+  }
+})
+
+test("Reload from the Timeline's notice that is answered unavailable announces the reason, and focus goes to the Timeline heading, not the panel's Retry", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let n = 0; n < 60; n++) claim(site, "ses_0", n, `Claim ${n}`)
+    let firstPage = false
+    const tab = await openTab(origin, (path, text) => {
+      if (path === "/dashboard/status") return STATUS.degraded()
+      if (path !== TIMELINE) return undefined
+      const continuation = JSON.parse(text).continuation !== undefined
+      return continuation ? json({ status: "changed" }) : firstPage ? json({ status: "unavailable" }) : undefined
+    })
+    await openSession(tab, "Session 1", 50)
+    tab.click("more")
+    await until("changed notice", () => tab.dom.visible("timeline-notice-action") && tab.dom.text("timeline-notice-action") === "Reload")
+    expect(statusPosts(tab)).toBe(0) // changed is not the unavailable body
+    firstPage = true
+    tab.dom.get("timeline-notice-action").focus()
+    tab.click("timeline-notice-action")
+    await until("reloaded", () => tab.dom.visible("journal-unavailable") && statusPosts(tab) === 1)
+    expect(tab.dom.text("announce")).toBe("Session. " + DASHBOARD_UNAVAILABLE + ". " + TEXT.degraded)
+    expect([...panel(tab), tab.dom.visible("journal-unavailable-retry")]).toEqual([...panelFor("degraded"), true])
+    expect(tab.active()).toBe("h-timeline")
   })
 })
 
@@ -1340,6 +1385,7 @@ test("the Timeline panel's Retry shows the Timeline when the read now works", as
     tab.click("journal-unavailable-retry")
     await until("Timeline", () => tab.dom.visible("journal-view") && entriesOf(tab).length === 1)
     expect(tab.dom.visible("journal-unavailable")).toBe(false)
+    expect([tab.dom.text("announce"), tab.active()]).toEqual(["Session. Timeline.", "h-timeline"])
   })
 })
 

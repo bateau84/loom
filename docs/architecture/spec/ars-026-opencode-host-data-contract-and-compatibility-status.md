@@ -507,6 +507,10 @@ specification leaves a value open, the implementation chooses as follows:
   Timeline panel shows its own Retry button, which reads the Timeline
   again, and Recorded activity shows its existing Retry, which reads the
   statistics again. Both are native buttons with the page's focus ring.
+  A Timeline read again (the panel's Retry, Reload, or choosing Timeline)
+  that is still unavailable announces the panel's heading and text, not
+  "Timeline.". After the panel's Retry, focus stays on Retry while it is
+  shown; otherwise it goes to the Timeline heading.
 
 ## Depends on
 

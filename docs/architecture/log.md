@@ -8,6 +8,8 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-19
 
+- Accessibility fix after `c90f8a8` (reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`): a Timeline read again that is still unavailable announces its reason, and the panel's Retry keeps focus while it is shown; recorded in the [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) implementation status.
+
 - Implemented the Retry control of [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 on the Timeline's unavailable panel and Recorded activity (reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`, after `6d4311b`); the implementation status says where it shows.
 
 - After installed acceptance of preview `c0d225e`, for reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`: [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 rules that a failed status request on any route shows a neutral text (network failure, or an unexpected answer) and never the Session-specific one, and that every view showing an access reason has the heading "Dashboard unavailable".
