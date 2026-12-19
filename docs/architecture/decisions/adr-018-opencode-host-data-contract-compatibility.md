@@ -99,7 +99,7 @@ columns. Today that host is refused as `unsupported-host` before anything
 is checked. Under this decision it passes every element and the dashboard
 opens. If a later release renamed `session_v2.directory`, the page would
 say "OpenCode 2.7.0's database isn't in the form the dashboard reads
-(session_v2.directory is missing). The dashboard stays off for this
+(session_v2.directory isn't declared the way the dashboard reads it). The dashboard stays off for this
 OpenCode until Loom supports the change." and nothing would be served.
 
 ## Satisfies
