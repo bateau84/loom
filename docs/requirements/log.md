@@ -3,8 +3,14 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-19T00:00:00Z
 ---
+
+## 2026-12-19
+
+**Update**: [User decision D-1 (option A) in BR-011](learning-retrospectives/log.md#2026-12-19): presumed workspace placement on unchecked releases behind fail-closed guards, with the accepted residual risk.
+
+**Update**: [Release-independent OpenCode compatibility in BR-011](learning-retrospectives/log.md#2026-12-19), with open decision D-1 on workspace placement for unchecked releases.
 
 ## 2026-12-18
 
