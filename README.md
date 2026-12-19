@@ -10,9 +10,10 @@
 > lists the capability that would enable it) and reported dispatch recipients
 > (passed to the Timeline as disabled). See the implementation status in
 > [ARS-025](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md).
-> "Default off" means those two stay off here. This README does not claim that
-> an installed OpenCode host has run the assembled site (see "What the evidence
-> below does not cover"). Independent review, integration with
+> "Default off" means those two stay off here. The assembled site has one
+> focused installed smoke run, on the earlier commit `d54aba5`. It is not a
+> qualification of this checkout's tip (see "What the evidence above does not
+> cover"). Independent review, integration with
 > [ADR-017](docs/architecture/decisions/adr-017-partial-direct-author-mark-index.md),
 > any release decision and any activation are still open.
 >
@@ -80,10 +81,24 @@
 >   route cells were observed on earlier revisions (`1d8421ee` for the 2.6.1
 >   installed runs, `4e86c19a` for the W6 cells), both before the route
 >   assembly that serves the site described under Configuration. They show
->   what the earlier site did on a stock host. They are not host evidence for
->   the assembled site: this checkout records no installed-host run of it
->   and no independent review of it. Its tests (fixture, component and page
->   level) are not host runs.
+>   what the earlier site did on a stock host, not the assembled site.
+>   One later record, reviewer assessment `f7fb93a5` (agent-reported, not
+>   independently validated by Loom), is a focused, default-off installed smoke
+>   of the assembled site at `d54aba5`: a detached clean clone on both
+>   SHA-pinned stock Linux builds, 2.5.1 and 2.6.1, started with
+>   `--standalone`, driven by keyboard in Chrome 158 at 1280×850. It observed
+>   one parent row in the roots list and 13 retained occurrences including two
+>   separate family-only child notes. The host outcomes shown matched the
+>   native results, with no recipients. The inclusive subtotal was 2 loads, 6
+>   finished calls, 2 completed skill calls and 0 skill errors. Opening each
+>   child and using **Back to Session** returned to the matching parent link.
+>   That is earlier-commit smoke evidence only: `c5e3dae`, this checkout's
+>   code tip, is 15 commits after `d54aba5`, and nothing here qualifies the
+>   exact tip. The record itself says it is not the full gate: the migration
+>   check and a 51-child proof are separate and not recorded in this
+>   checkout, and nothing was published. This checkout records no independent
+>   code review of the assembly. Its tests (fixture, component and page level) are
+>   not host runs.
 > - **No activation:** this is a candidate, not a released or qualified build,
 >   and nothing here promises that it will be installed or enabled in any
 >   OpenCode configuration.
@@ -303,9 +318,11 @@ candidate; they do not qualify the host or the build.
 
 **Update**
 
-1. Stop OpenCode. Preserve state first with the
-   [offline procedure](docs/user-docs/manual-backup-restore.md) when the new
-   commit could change the Store.
+1. Stop OpenCode so that no Loom writer is running and no SQLite connection to
+   the Store is open. Before upgrading an existing Action Store, preserve its
+   original files and sidecars offline with the
+   [manual stopped-writers procedure](docs/user-docs/manual-backup-restore.md).
+   Do not upgrade an existing Store without that preserved copy.
 2. In the same plugin checkout, move to the new commit and run
    `bun install --frozen-lockfile` again. Do not pull it into your OpenCode
    configuration root.
@@ -313,8 +330,12 @@ candidate; they do not qualify the host or the build.
    Each plugin lifetime builds its routes, Session handles and tracking decision
    once, so only a new OpenCode process serves the new checkout.
 
-To go back, move the plugin checkout to the earlier commit, reinstall and
-restart. That does not undo changes a newer build made to the Store: see
+Moving the plugin checkout back to an earlier commit does not undo changes a
+newer build made to the Store, and it does not make the earlier build safe for
+an upgraded Store. Do not start an earlier build against an upgraded Store
+unless you have established that it is compatible with that Store. Otherwise,
+with OpenCode stopped, restore the separately preserved, verified compatible
+snapshot first, then reinstall the earlier commit and restart. See
 [state and rollback](docs/user-docs/migration.md#state-and-rollback). Until the
 host's placement check binds, the site answers "Catalog unavailable" (see
 Configuration).

@@ -8,7 +8,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-19
 
-- Added a pointer from [Moving the OpenCode bundle out](/docs/user-docs/migration.md) (section "Install the plugin separately") to the README's install and update steps for the unreleased candidate. No migration, state or rollback rule changed. The matching README corrections are recorded in the [shared log](/docs/log.md).
+- Added a pointer from [Moving the OpenCode bundle out](/docs/user-docs/migration.md) (section "Install the plugin separately") to the README's install and update steps for the unreleased candidate. The matching README corrections are recorded in the [shared log](/docs/log.md).
+- Aligned [Moving the OpenCode bundle out](/docs/user-docs/migration.md) (section "State and rollback") with the README's update steps, for the reviewer's finding: upgrading an existing Action Store requires every writer stopped, SQLite connections closed and an offline preserved copy first. An earlier writer may run against an upgraded Store only if compatibility with it is established. Otherwise a separately preserved, verified compatible snapshot is restored before restart. This states the existing refusal more strictly and adds no new procedure.
 
 ## 2026-12-18
 

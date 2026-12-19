@@ -12,6 +12,8 @@ type: Log
   - The three "Current limit … not activated" notes (statistics, entry, Actions and Plan routes) are removed: those routes now send the new shapes, and the earlier shapes are no longer served.
   - The 2.6.1 installed runs (`1d8421ee`) and the W6 route cells (`4e86c19a`) are stated as earlier-revision evidence, not host evidence for the assembled site.
   - Added the install and update steps for a separate plugin checkout. The README had no update instruction before.
+  - Follow-up for the reviewer's findings: the update steps now require stopped writers and an offline preserved copy before upgrading an existing Action Store, and the rollback text no longer lets an earlier build start against an upgraded Store unless compatibility is established (otherwise a verified compatible snapshot is restored first), matching [Moving the OpenCode bundle out](/docs/user-docs/migration.md).
+  - Follow-up: the README now cites the agent-reported reviewer assessment `f7fb93a5`, a focused default-off installed smoke of the assembled site at `d54aba5` on stock 2.5.1 and 2.6.1. It is earlier-commit smoke evidence only, 15 commits before the code tip `c5e3dae`. It is not a qualification of the exact tip and not the full gate (the migration check and a 51-child proof are separate).
   - Not changed: the [testing guide](/docs/user-docs/testing.md) has no entry for the dashboard route and page tests (for example `tests/dashboard-routes-assembly-native.test.ts`). That omission is older than this change and is left for a separate review.
 
 ## 2026-12-18
