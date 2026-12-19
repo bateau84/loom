@@ -34,6 +34,8 @@ async function inEntry<T>(fixture: string, body: (tab: Tab, asked: Array<{ handl
       }
       if (path === STATISTICS) return unread(path) // Not this test's subject: a read that failed, which says nothing about any title.
       if (path === ENTRY_ROUTE) { asked.push(request); return (options.reply ?? (() => json(entryText(fixture))))(request, asked.length) }
+      // ARS-026 section 4.1: OpenCode is read normally, so an unavailable answer here is about the Session and keeps the page's own view and wording.
+      if (path === "/dashboard/status") return json({ state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" } })
       return json({ status: "unavailable" })
     }, options.viewport, undefined, { bridge: false })
     await until("list", () => tab.dom.labels().length === 2)
