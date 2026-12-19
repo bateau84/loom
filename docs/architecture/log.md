@@ -8,6 +8,8 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-19
 
+- After installed acceptance of preview `c0d225e`, for reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`: [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 rules that a failed status request on any route shows a neutral text (network failure, or an unexpected answer) and never the Session-specific one, and that every view showing an access reason has the heading "Dashboard unavailable".
+
 - For reviewer finding (session `ses_d715a9122ffeuk1Sf3nsELuuw2`), [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 now words `schema` failures neutrally, because `found` is null for a missing column, an empty type and an overlong type alike; section 2 Rules state that limit and the btrfs and overlayfs identity limit of E17 and ADR-011 section 3, which fail closed. The ADR-018 example follows the new wording.
 
 - Answered two coder questions on the ARS-026 implementation (`929424f`) in [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md). Section 4.1 applies on every route that can answer the unavailable body: with a status other than `available`, the reason replaces the route's generic sentence inside its own view; with `available`, the Session-specific view is unchanged. Section 2's positive absence of a Session no longer depends on the version: a closed set of two exact tags, safe because admission is unchanged; watched as W22. Pointer note in [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) section 4.3.
