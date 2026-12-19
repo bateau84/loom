@@ -153,7 +153,6 @@ export function composeDashboardOwners(deps: Readonly<{
   lend(): Readonly<{ keyId: Uint8Array }> | null | undefined
   /** The reader slot of section 12.1: the ONE shared reader the placement source bound, or none. */
   reader(): Pick<SharedReader, "readRecipients" | "state"> | undefined
-  hostVersion(): unknown
   /** `ctx.session.list` as the family inventory calls it. */
   list: NativeSessionList
   /** The one native admission read and the one path check every owner is given. */
@@ -169,7 +168,7 @@ export function composeDashboardOwners(deps: Readonly<{
   const links = createEntryQuestionLinks({ registry, history, entries, source, marks: createEntryMarks(db), tracking })
   return {
     roots: createRootsRouteOwner({ registry, inventory, get, isLocal, source, report }),
-    timeline: createRetainedTimelineOwner({ registry, inventory, get, isLocal, hostVersion: deps.hostVersion, history, entries, fingerprints, report,
+    timeline: createRetainedTimelineOwner({ registry, inventory, get, isLocal, history, entries, fingerprints, report,
       recipientCapability: () => false,
       source: { snapshot: source.snapshot, decide: source.decide, recipients: (session, candidates) => {
         const reader = deps.reader()
@@ -177,7 +176,7 @@ export function composeDashboardOwners(deps: Readonly<{
       } } }),
     witness: createWitnessAccess({ db, store, registry, witness, tracking: () => tracking, get, isLocal, source }),
     entry: createEntryRouteOwner({ registry, entries, history, store, get, isLocal, source, links, report }),
-    statistics: createSessionStatisticsOwner({ registry, inventory, get, isLocal, hostVersion: deps.hostVersion, source, journal: history.journal, db, store, fingerprints, report }),
+    statistics: createSessionStatisticsOwner({ registry, inventory, get, isLocal, source, journal: history.journal, db, store, fingerprints, report }),
     actions: createSessionReferenceActions({ registry, source, db, store, history, entries, get, isLocal, tracking, report }),
   }
 }

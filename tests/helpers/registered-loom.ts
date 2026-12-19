@@ -11,7 +11,7 @@ import plugin from "../../server.js"
 export class NativeRejection { constructor(readonly reason: unknown) {} }
 
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; hostChannel?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin; list?: (query: any) => unknown } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; /** `null`: the host reports no version at all (`ctx.app.version` absent). */ hostVersion?: string | null; hostChannel?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin; list?: (query: any) => unknown } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -44,7 +44,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
   const registration = () => ({ dispose: async () => {} })
   const ctx = {
     ...(options.versionedHost ? {
-      app: { version: options.hostVersion ?? "2.2.6", ...(options.hostChannel !== undefined && { channel: options.hostChannel }) },
+      app: { ...(options.hostVersion !== null && { version: options.hostVersion ?? "2.2.6" }), ...(options.hostChannel !== undefined && { channel: options.hostChannel }) },
       model: { list: async () => ({ data: [] }) },
       provider: { list: async () => ({ data: [] }) },
       integration: { connection: { active: async () => undefined } },

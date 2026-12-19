@@ -22,7 +22,7 @@ import type { SQL, Store } from "./store.js"
  *   2. X, the Session of the handle, is admitted by THIS request: one observation (hPre) in the same synchronous step that starts the native `get`, then the
  *      owner's path check and ONE placement snapshot with its lookup (`source.snapshot`). A Session that is not admitted, or whose admission failed, has no
  *      statistics: `unavailable`, with no fallback (ARS-025 section 1: the one unavailable body). A rejected `get` is classified by the shared rule of
- *      `native-session-loss.ts` (ARS-025 section 4.3): this instance's positive absence is a completed refusal and silent, any other rejection is a
+ *      `native-session-loss.ts` (ARS-025 section 4.3, ARS-026 section 2): a positive absence is a completed refusal and silent, any other rejection is a
  *      transient failure and is reported once. Section 4.3 decides only which step of the Timeline applies; statistics have one outcome for both.
  *   3. The family walk (`family-statistics.ts`) runs over this module's two wrappers. `family` takes an observation before each native family read, `place`
  *      places the records of that read in snapshots of at most `SNAPSHOT_IDS` and keeps what each admitted child's snapshot said about it (its creation time,
@@ -100,11 +100,6 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The owner's path check (`sessionIsLocal`). */
   isLocal(session: Record<string, unknown>): Promise<boolean>
-  /**
-   * `ctx.app.version`, as the host reports it, for the one rule that classifies X's rejected `get` (`isEstablishedSessionLoss`). Optional: absent, or a
-   * version that has no reviewed profile, every rejection is a transient failure.
-   */
-  hostVersion?(): unknown
   source: RootsSource
   journal: FamilyStatisticsDeps["journal"]
   /** The connection the journal reads and the bridge's `source.decide` runs on. */
@@ -156,7 +151,7 @@ export function createSessionStatisticsOwner(deps: Readonly<{
       signal.throwIfAborted()
       // ARS-025 section 4.3, the one shared rule: only this instance's own positive absence is a completed refusal (nothing to report). Any other rejection is a
       // transient failure and is reported once, as a fixed message. Both give the same unavailable answer; the rule changes no wire body.
-      if (isEstablishedSessionLoss(error, id, deps.hostVersion?.())) return { kind: "refused" }
+      if (isEstablishedSessionLoss(error, id)) return { kind: "refused" }
       diagnose()
       return { kind: "failed" }
     }

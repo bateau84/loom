@@ -242,7 +242,7 @@ const el = {
   status: $("list-status"), back: $("back"), restart: $("restart"), retryDown: $("retry-unavailable"),
   sessionHeading: $("h-session"), downText: $("down-text"), changedText: $("changed-text"),
   openStatus: $("open-status"), family: $("family"), familyList: $("family-list"), journalView: $("journal-view"), reading: $("reading-note"),
-  journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), ret: $("return"),
+  journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), noHistoryHeading: $("journal-unavailable-heading"), noHistoryText: $("journal-unavailable-text"), ret: $("return"),
   views: $("views"), goTimeline: $("go-timeline"), goPlan: $("go-plan"), related: $("related"), relatedSummary: $("related-summary"),
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
@@ -1044,6 +1044,7 @@ function readPlan(result) {
 // The dashboard's compatibility status (ARS-026 sections 3 and 4.1): why the catalog is unavailable, in words, and whether Retry can help. Only the closed
 // status object is accepted, in its key order; anything else is no answer (null). No value of it is ever interpreted: each is inserted as text by the caller.
 const STATUS_KEYS = ["state", "reason", "element", "found", "consecutive_failures", "host"]
+const NO_HISTORY = "History isn't available for this Session right now"
 const STRUCTURAL = ["schema", "migration-table", "workspace-table", "placement-column", "row-shape", "journal-mode"]
 const LABEL = /^[0-9A-Za-z.+_-]{1,64}$/
 function explainStatus(data) {
@@ -1078,7 +1079,9 @@ function explainStatus(data) {
       return said("The dashboard stopped reading OpenCode's database to keep it safe (" + reason + "). Restart OpenCode to try again.", false)
     case "degraded": {
       if (STRUCTURAL.includes(reason)) {
-        const what = found !== null ? " is " + found : reason === "schema" || reason === "workspace-table" ? " is missing" : reason === "placement-column" ? " is new" : ""
+        // 7fdf0f6: "found" for schema does not say why the column failed, so the wording never claims it is missing.
+        const what = reason === "schema" ? " isn't declared the way the dashboard reads it" + (found !== null ? "; its declared type is " + found : "")
+          : reason === "workspace-table" ? " is missing" : reason === "placement-column" ? " is new" : ""
         return said("OpenCode " + v + "'s database isn't in the form the dashboard reads (" + element + what + "). The dashboard stays off for this OpenCode until Loom supports the change.", false)
       }
       const tries = data.consecutive_failures
@@ -1115,7 +1118,28 @@ function problem(name, text, retry) {
   say(views[name][2] + ". " + text)
   show(name, views[name][1])
 }
-const changed = () => problem("changed", "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list.")
+// "access" is an ARS-026 section 4.1 message (accessProblem): the reason replaces the generic sentence, and the view keeps its Start again.
+const changed = access => problem("changed", access ? access.text : "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list.")
+
+// ARS-026 section 4.1 on every route that can answer the unavailable body, except the first rail page, which explains every state itself: the status is
+// asked once per such answer. A state other than "available" means the cause is the dashboard's access to OpenCode, not this Session, and this resolves
+// to the section 4.1 message. "available", or a status that can't be read, resolves to null: the route keeps its own view and wording.
+async function accessProblem() {
+  const status = await post("/dashboard/status", {})
+  const data = status.status === 200 ? status.data : null
+  if (!isObject(data) || data.state === "available") return null
+  return explainStatus(data)
+}
+// An answer read from the wire: an unavailable one is given its "access" (the message, or null) before any view uses it.
+async function withAccess(answer) {
+  if (answer && answer.unavailable) answer.access = await accessProblem()
+  return answer
+}
+// The Timeline's own unavailable panel: its generic sentence about this Session, or the dashboard's access reason in its place.
+function paintNoHistory(access) {
+  el.noHistoryHeading.textContent = access ? access.text : NO_HISTORY
+  el.noHistoryText.hidden = !!access
+}
 
 // Each link says where it is among the choices of its group, outside the title and as part of its accessible name, because titles repeat and can be
 // missing. The position describes where to act; it is never a name, an identity or a rank (DS-004 "Choosing between links"). Only the selected
@@ -1187,7 +1211,7 @@ async function loadList(state, focus, move) {
   const page = readPage(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return false }
   if (page.unavailable) {
-    if (state.cont || state.trail.length) { changed(); return false }
+    if (state.cont || state.trail.length) { const access = await accessProblem(); if (mine !== nav) return false; changed(access); return false }
     // No earlier answer to keep: the page asks why (ARS-026 section 4.1). The answer is read as data and its values are only ever set as text.
     const status = await post("/dashboard/status", {})
     if (mine !== nav) return false
@@ -1249,7 +1273,8 @@ async function openJournal(target, via, key, entry, rk) {
     say(text)
     return
   }
-  let page = readJournal(result)
+  let page = await withAccess(readJournal(result))
+  if (mine !== nav) return
   // "interrupted" is only ever the answer to a later page: a first page that says it is not the closed wire.
   if (!page || page.interrupted || (!page.unavailable && !page.superseded && !journalFor(target.handle)(page))) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
@@ -1257,10 +1282,10 @@ async function openJournal(target, via, key, entry, rk) {
   }
   if (entry) {
     // A link names one row of a retained journal. The journal that cannot show it any more is the changed view, never a guess.
-    if (page.unavailable || page.superseded || page.scope !== "retained") { changed(); return }
+    if (page.unavailable || page.superseded || page.scope !== "retained") { changed(page.access); return }
     const reached = await readThrough(target, page, (chain, added) => added.some(occurrence => occurrence.type === "fact" && occurrence.fact.entry === entry), mine)
     if (reached === "gone") return
-    if (reached === "changed" || reached.interrupted === true || reached.fallback) { changed(); return }
+    if (reached === "changed" || reached.interrupted === true || reached.fallback || reached.access) { changed(reached.access); return }
     page = reached
   }
   const at = { handle: target.handle }
@@ -1344,8 +1369,9 @@ async function readThrough(target, first, done, mine, lenient) {
     if (chain.facts.length >= MAX_JOURNAL) return "changed"
     // A continuation is answered by whichever scope the Session has now, and a valid answer of either is an observation of its titles (ARS-025 section 1, P3).
     const accepts = journalFor(target.handle)
-    const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: chain.continuation }, accepts))
+    const next = await withAccess(readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: chain.continuation }, accepts)))
     if (mine !== nav) return "gone"
+    if (next && next.unavailable && next.access) return { access: next.access }
     if (!next) return "changed"
     if (next.interrupted) return { interrupted: true, chain }
     if (!next.unavailable && !next.superseded && accepts(next) && next.scope !== chain.scope) return { fallback: next }
@@ -1627,7 +1653,7 @@ async function fetchEntry(target, handle, fact) {
   if (result.status === 0) return { failure: "network", result }
   const answer = readEntry(result)
   if (!answer) return { failure: "bad", result }
-  if (answer.unavailable) return { failure: "unavailable", result }
+  if (answer.unavailable) return { failure: "unavailable", result, access: await accessProblem() }
   if (answer.changed) { supersededHandles.add(target.handle); return { failure: "changed", result } }
   // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time, and no link to itself.
   if (!accepts(answer)) return { failure: "bad", result }
@@ -1663,7 +1689,7 @@ async function loadEntry(handle, quiet) {
     }
     if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return }
     // A row removed, rewritten or reclassified since the list is no longer the journal that was read.
-    if (outcome.failure === "unavailable") { changed(); return }
+    if (outcome.failure === "unavailable") { changed(outcome.access); return }
     // The handle names a superseded lifetime (ARS-025 section 4.4): this Session's view changed, and nothing more is read for it.
     if (outcome.failure === "changed") { entryChanged(owner); return }
     owner.opened.delete(handle)
@@ -2255,7 +2281,8 @@ async function loadStatistics(owner, again) {
   // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
   // list (retired); so is one for the same Session entered again (a later read owns the panels).
   if (screen !== owner || owner.retired || owner.superseded) return
-  const read = result.status === 200 ? readStatistics(result, owner.target.handle) : undefined
+  const read = result.status === 200 ? await withAccess(readStatistics(result, owner.target.handle)) : undefined
+  if (screen !== owner || owner.retired || owner.superseded) return
   // A failed read is not an unexpected answer: the status is the host's, so a non-200 reads as one that could not be read, with Retry.
   const down = (words, detail) => ({ phase: "down", words, detail })
   const retried = again && document.activeElement === el.activityRetry
@@ -2263,7 +2290,7 @@ async function loadStatistics(owner, again) {
   holdPlace(() => {
     owner.stats = result.status !== 200 ? down(DOWN.read, result.status === 0 ? noAnswer(result) : "Loom answered with status " + result.status + ". " + reopen)
       : !read ? down(DOWN.unexpected, "")
-      : read.unavailable ? down(DOWN.unavailable, "")
+      : read.unavailable ? down(read.access ? { ...DOWN.unavailable, activity: read.access.text } : DOWN.unavailable, "")
       : read.changed ? down(DOWN.changed, "")
       : { phase: "ok", read: new Date(), answer: read }
     paintStatistics(owner)
@@ -2310,6 +2337,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.family.hidden = true
     el.journalView.hidden = true
     el.noHistory.hidden = !!page.superseded
+    paintNoHistory(page.access)
     el.supersededView.hidden = !page.superseded
     el.familyNote.hidden = true
   } else {
@@ -2392,7 +2420,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
   } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
+  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? (page.access ? page.access.text : NO_HISTORY + ".")
     : page.superseded ? "This view changed."
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
@@ -2776,13 +2804,13 @@ async function togglePanel(panel) {
 async function rereadSession(target, state, mine, noJournal, rk) {
   if (supersededHandles.has(target.handle)) return { superseded: true }  // Nothing is asked: the Session is shown as the changed view, with its way back.
   const answer = await post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))
-  const first = readJournal(answer)
+  const first = await withAccess(readJournal(answer))
   if (mine !== nav) return { gone: true }
   if (answer.status === 0) return { network: answer }
   // A first page is never "interrupted". A superseded lifetime on a return is shown as such; anywhere else it is the changed view.
   if (!first || first.interrupted || (!first.unavailable && !first.superseded && !journalFor(target.handle)(first))) return { changed: true }
   if (first.superseded) { if (!rk) return { changed: true } }
-  else if (first.unavailable && !noJournal && !rk) return { changed: true }
+  else if (first.unavailable && !noJournal && !rk) return { changed: true, access: first.access }
   let page = first, interrupted = false, fresh = false, fallback = false
   if (!first.unavailable && !first.superseded) {
     if (rk && (rk.control === "witness") !== (first.scope === "this-instance")) {
@@ -2795,6 +2823,7 @@ async function rereadSession(target, state, mine, noJournal, rk) {
       const had = reach.get(state.id)
       page = await readThrough(target, first, readDone(state.through || "", had ? had.depth : 0, rk), mine, !!rk)
       if (page === "gone") return { gone: true }
+      if (page.access) return { changed: true, access: page.access }
       // A search that meets a changed lifetime or a page that does not continue the chain ends as "no match", not as a catalog failure (ARS-025 section 6).
       if (page === "changed") { if (!rk) return { changed: true }; page = { superseded: true } }
       else if (page.interrupted === true && page.chain) { interrupted = true; page = page.chain }
@@ -2877,7 +2906,7 @@ async function readOpened(target, page, wanted, near, focusKey, mine) {
   const first = failure => missing.find(outcome => outcome.failure === failure)
   if (first("network")) return { network: first("network").result }
   if (first("bad")) return { down: "Loom gave an unexpected answer (status " + first("bad").result.status + ")." }
-  if (missing.some(outcome => outcome.failure !== "changed")) return { changed: true }
+  if (missing.some(outcome => outcome.failure !== "changed")) return { changed: true, access: (missing.find(outcome => outcome.access) || {}).access || null }
   // Reads still queued when one said "changed" were never sent: the lifetime is superseded whether or not every one of them was answered.
   if (missing.length || supersededHandles.has(target.handle)) return { superseded: true }
   return { opened: new Map(wanted.map(entry => [entry, read.has(entry) ? read.get(entry).detail : null])) }
@@ -2902,13 +2931,13 @@ async function switchPane(pane, key, only) {
     const refuse = (text, link) => { el.openStatus.textContent = text; el.openStatus.hidden = false; say(text); const anchor = familyLinks.get(link); if (anchor) anchor.focus() }
     const read = await rereadSession(target, current, mine, !reading)
     if (mine !== nav || screen !== owner || read.gone) return
-    if (read.changed) { changed(); return }
+    if (read.changed) { changed(read.access); return }
     if (read.down) { problem("down", read.down); return }
     if (read.network) { refuse("Couldn't open the Timeline. " + noAnswer(read.network), key); return }
     // A handle already known to be superseded is not read at all.
     const opened = read.superseded ? { superseded: true } : await readOpened(target, read.page, current.open, saved && saved.index !== undefined ? saved.index : 0, "", mine)
     if (mine !== nav || screen !== owner || opened.gone) return
-    if (opened.changed) { changed(); return }
+    if (opened.changed) { changed(opened.access); return }
     if (opened.down) { problem("down", opened.down); return }
     if (opened.network) { refuse("Couldn't open the Timeline. " + noAnswer(opened.network), key); return }
     // The entry route said this Session's handle names a superseded lifetime: the Timeline view is the changed view, in the same place a first page that
@@ -3060,13 +3089,14 @@ async function more() {
     el.more.focus()
     return
   }
-  const page = readJournal(result)
+  const page = await withAccess(readJournal(result))
+  if (mine !== nav) return
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   el.openStatus.hidden = true
   // The owner could not decide just now (ARS-023 B8, transient): the rows shown are still what they were, and Retry asks for the same continuation.
   if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
-  if (page.unavailable) { endChain(); el.noHistory.hidden = false; say("History isn't available for this Session right now."); el.timelineHeading.focus(); return }
+  if (page.unavailable) { endChain(); paintNoHistory(page.access); el.noHistory.hidden = false; say(page.access ? page.access.text : NO_HISTORY + "."); el.timelineHeading.focus(); return }
   const sameScope = !page.superseded && page.scope === owner.scope
   if (page.superseded || !accepts(page) || (!sameScope && !(owner.scope === "retained" && page.scope === "this-instance")) || (sameScope && (page.occurrences.length === 0 && page.continuation !== null))) {
     if (!page.superseded && !accepts(page)) { changed(); return }
@@ -3126,7 +3156,8 @@ async function reload() {
   const result = await post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))
   if (mine !== nav) return
   if (result.status === 0) { timelineNotice("Couldn't reload the Timeline. " + noAnswer(result), "Reload", reload); if (inputs === input) el.noticeAction.focus(); return }
-  const page = readJournal(result)
+  const page = await withAccess(readJournal(result))
+  if (mine !== nav) return
   if (!page || page.interrupted || (!page.unavailable && !page.superseded && !journalFor(target.handle)(page))) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   current = { ...current, through: page.occurrences ? throughOf(page) : "", open: [], arrived: "" }
   history.replaceState(current, "")
@@ -3227,7 +3258,7 @@ async function restore(state) {
   const read = await rereadSession(target, state, mine, false, rk)
   if (read.gone) return
   if (read.network) { changed(); return }
-  if (read.changed) { changed(); return }
+  if (read.changed) { changed(read.access); return }
   if (read.down) { problem("down", read.down); return }
   if (read.superseded) { restoreSuperseded(target, state); return }
   const { page, related, interrupted, fresh, fallback } = read
@@ -3256,7 +3287,7 @@ async function restore(state) {
   const focusKey = rk ? (found >= 0 ? returnControl(rk) : "") : returning ? state.focus : ""
   const opened = await readOpened(target, page, page.superseded || fresh ? [] : state.open, kept && kept.index !== undefined ? kept.index : 0, focusKey, mine)
   if (opened.gone) return
-  if (opened.changed) { changed(); return }
+  if (opened.changed) { changed(opened.access); return }
   if (opened.network) { problem("down", noAnswer(opened.network)); return }
   if (opened.down) { problem("down", opened.down); return }
   if (opened.superseded) { restoreSuperseded(target, state); return }
@@ -3491,7 +3522,7 @@ ${sprite}
 </section>
 </div>
 <div class="paper" id="journal-changed" hidden><h2 class="doc">This view changed</h2><p>This Session has changed since this link was made, so its history can't be shown here. Go back to find its current version.</p></div>
-<div class="paper" id="journal-unavailable" hidden><h2 class="doc">History isn't available for this Session right now</h2><p>Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
+<div class="paper" id="journal-unavailable" hidden><h2 class="doc" id="journal-unavailable-heading">History isn't available for this Session right now</h2><p id="journal-unavailable-text">Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
 </div>
 <div id="plan-view" hidden>
 <h2 class="view" id="h-plan" tabindex="-1"></h2>

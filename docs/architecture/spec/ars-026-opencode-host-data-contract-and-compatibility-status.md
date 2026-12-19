@@ -460,10 +460,17 @@ specification leaves a value open, the implementation chooses as follows:
   the generic unsupported text "The dashboard can't read OpenCode's
   database here (<reason>). The dashboard stays off for this OpenCode
   process."
-- Section 4.1 is applied where `src/dashboard-page.ts` showed the old
-  restart advice: the first rail page. Select, Timeline, entry and
-  statistics already keep their own "changed" or "History isn't
-  available" views and do not post the status.
+- Section 4.1 on the Session routes (as amended at `a334e66`): the
+  page does not call the select route (`/catalog/session`); it opens a
+  Session with the Timeline's first page, so "select" is that open. The
+  message replaces each route's own generic sentence: the heading of the
+  Timeline's "History isn't available" panel (its second paragraph is
+  hidden) on a first page, a continuation, a reload or a redisplay; the
+  "This view changed" sentence where the route already showed that view
+  (an entry, a rail continuation, an entry link or a return that reads
+  on); and the Recorded activity sentence for statistics (the team and
+  skill-load sentences stay). A status that cannot be read is treated
+  like `available`: the route keeps its own view.
 
 ## Depends on
 

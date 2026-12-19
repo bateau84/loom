@@ -178,11 +178,6 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The owner's path check (`sessionIsLocal`). */
   isLocal(session: Record<string, unknown>): Promise<boolean>
-  /**
-   * `ctx.app.version` of this instance. Optional: absent, or a version with no reviewed NotFound tag, every rejected `get` is a transient failure (5b),
-   * which is the behaviour before ARS-025 section 4.3.
-   */
-  hostVersion?(): unknown
   source: TimelineSource
   history: Projection
   entries: Pick<EntryHandles, "seal">
@@ -239,7 +234,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
     let record: Record<string, unknown>
     // ARS-025 section 4.3: only this profile's own positive absence is a completed refusal (5a); every other rejection is a transient failure (5b).
-    try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return isEstablishedSessionLoss(error, id, deps.hostVersion?.()) ? { kind: "refused", evidence: null } : { kind: "failed" } }
+    try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return isEstablishedSessionLoss(error, id) ? { kind: "refused", evidence: null } : { kind: "failed" } }
     signal.throwIfAborted()
     if (record.id !== id) return { kind: "refused", evidence: null }
     const time = record.time

@@ -56,7 +56,7 @@ export function routeSite(inventory: ReturnType<typeof nativeInventory>) {
   const registry = createSessionRegistry({ signal: inventory.signal, ledgerBoundary: bridge.ledgerBoundary })
   const owners = composeDashboardOwners({
     project: SITE_PROJECT, signal: inventory.signal, registry, source: bridge.source, store, db: sql, witness, tracking: false, lend: () => undefined, reader: () => undefined,
-    hostVersion: () => "2.5.1", list: async query => placedPage(await inventory.list(query as Record<string, unknown>)), get: async id => placed(await inventory.read(id)), isLocal: inventory.isLocal,
+    list: async query => placedPage(await inventory.list(query as Record<string, unknown>)), get: async id => placed(await inventory.read(id)), isLocal: inventory.isLocal,
     report: message => inventory.reports.push(message),
   })
   const routes: DashboardRoutes = createDashboardRoutes({ live: () => !inventory.signal.aborted && registry.live(), owners: () => owners, status: () => SITE_STATUS })

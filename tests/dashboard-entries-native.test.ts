@@ -1212,3 +1212,102 @@ test("a witness-only journal keeps Tool started for every start, carries no tool
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
   })
 })
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ARS-026 section 4.1 (as amended at a334e66; section 7 item 5) on the Session routes: each unavailable answer asks the status once. A state other than
+// `available` means the cause is the dashboard's access to OpenCode, so its message replaces the route's generic sentence inside the route's own view,
+// with its way back. `available` keeps the route's view and wording. The real site serves everything except the one route made unavailable and the status.
+
+const HOST264 = { version: "2.6.4", channel: "latest" }
+const ACCESS = {
+  degraded: { state: "degraded", reason: "busy", element: null, found: null, consecutive_failures: 1, host: HOST264 },
+  unsupported: { state: "unsupported", reason: "unsupported-launch", element: "launch", found: null, consecutive_failures: 0, host: HOST264 },
+  available: { state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host: HOST264 },
+} as const
+const ACCESS_TEXT = {
+  degraded: "Loom couldn't read OpenCode's database just now (busy). Retry. OpenCode 2.6.4",
+  unsupported: "The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service. OpenCode 2.6.4",
+} as const
+const NO_HISTORY = "History isn't available for this Session right now"
+const statusPosts = (tab: Tab) => tab.sent.filter(request => request.path === "/dashboard/status").length
+/** The real site, except that `route` answers the unavailable body when `when` holds, and the status is `state`'s. */
+const access = (state: keyof typeof ACCESS, route: string, when: (body: any) => boolean = () => true): Intercept => (path, text) =>
+  path === "/dashboard/status" ? json(ACCESS[state]) : path === route && when(JSON.parse(text)) ? json({ status: "unavailable" }) : undefined
+
+test("Session open (the Timeline's first page): degraded and unsupported show the access reason in the Timeline's own view, available keeps 'History isn't available'", async () => {
+  for (const state of ["degraded", "unsupported", "available"] as const) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      claim(site, "ses_0", 5, "Claim text")
+      const tab = await openTab(origin, access(state, TIMELINE, body => body.continuation === undefined))
+      await openSession(tab, "Session 1", -1)
+      await until(`${state} history`, () => tab.dom.visible("journal-unavailable") && statusPosts(tab) === 1)
+      if (state === "available") {
+        expect([state, tab.dom.text("journal-unavailable-heading"), tab.dom.visible("journal-unavailable-text")]).toEqual([state, NO_HISTORY, true])
+      } else {
+        expect([state, tab.dom.text("journal-unavailable-heading"), tab.dom.visible("journal-unavailable-text")]).toEqual([state, ACCESS_TEXT[state], false])
+        expect(tab.dom.all().join("\n")).not.toContain(NO_HISTORY)
+      }
+      // The Session view keeps its way back, and the status was asked exactly once for the one unavailable answer.
+      expect([state, tab.dom.views()[0], tab.dom.visible("back"), statusPosts(tab)]).toEqual([state, "session", true, 1])
+    })
+  }
+})
+
+test("a Timeline continuation: degraded and unsupported end the chain with the access reason in the Timeline's view; available keeps 'History isn't available'", async () => {
+  for (const state of ["degraded", "unsupported", "available"] as const) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      for (let n = 0; n < 60; n++) claim(site, "ses_0", n, `Claim ${n}`)
+      const tab = await openTab(origin, access(state, TIMELINE, body => body.continuation !== undefined))
+      await openSession(tab, "Session 1", 50)
+      expect(statusPosts(tab)).toBe(0) // an available first page asks nothing
+      tab.click("more")
+      await until(`${state} continuation`, () => tab.dom.visible("journal-unavailable") && statusPosts(tab) === 1)
+      expect([state, tab.dom.text("journal-unavailable-heading")]).toEqual([state, state === "available" ? NO_HISTORY : ACCESS_TEXT[state]])
+      expect([state, tab.dom.views()[0], tab.dom.visible("back")]).toEqual([state, "session", true])
+    })
+  }
+})
+
+test("an entry: degraded and unsupported show the access reason in the changed view in place of its generic sentence; available keeps that sentence", async () => {
+  for (const state of ["degraded", "unsupported", "available"] as const) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      call(site, "ses_0", "coder", "c1", "bash", 0)
+      const tab = await openTab(origin, access(state, ENTRY))
+      await openSession(tab, "Session 1", -1)
+      await until("entries", () => entriesOf(tab).length > 0)
+      buttonOf(tab, 0).click()
+      await until(`${state} entry`, () => tab.dom.views()[0] === "changed" && statusPosts(tab) === 1)
+      expect([state, tab.dom.text("changed-text")]).toEqual([state, state === "available"
+        ? "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list." : ACCESS_TEXT[state]])
+      expect([state, tab.dom.visible("restart")]).toEqual([state, true])
+    })
+  }
+})
+
+test("a rail continuation: degraded and unsupported show the access reason in the changed view; available keeps its sentence", async () => {
+  for (const state of ["degraded", "unsupported", "available"] as const) {
+    await withSite(nativeInventory(sessions(60)), async origin => {
+      const tab = await openTab(origin, access(state, "/catalog/sessions", body => body.continuation !== undefined))
+      await until("list", () => tab.dom.labels().length === 50)
+      tab.click("next")
+      await until(`${state} next page`, () => tab.dom.views()[0] === "changed" && statusPosts(tab) === 1)
+      expect([state, tab.dom.text("changed-text")]).toEqual([state, state === "available"
+        ? "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list." : ACCESS_TEXT[state]])
+    })
+  }
+})
+
+test("changed and interrupted answers are not the unavailable body: they keep their views and never ask the status", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let n = 0; n < 60; n++) claim(site, "ses_0", n, `Claim ${n}`)
+    let answer: object = { status: "interrupted" }
+    const tab = await openTab(origin, (path, text) => path === "/dashboard/status" ? json(ACCESS.degraded) : path === TIMELINE && JSON.parse(text).continuation !== undefined ? json(answer) : undefined)
+    await openSession(tab, "Session 1", 50)
+    tab.click("more")
+    await until("interrupted", () => tab.dom.visible("timeline-notice-action"))
+    answer = { status: "changed" }
+    tab.click("timeline-notice-action")
+    await until("changed", () => tab.dom.text("timeline-notice-text").includes("This view changed") || tab.dom.views()[0] === "changed")
+    expect(statusPosts(tab)).toBe(0)
+  })
+})

@@ -310,6 +310,9 @@ describe("owner setup (ARS-026 phase setup: E1-E8 and E17, P1 only)", () => {
     ["a key placement with a value", { ...LOCATION, placement: { id: "p" } }], ["a key WorkspaceName in another case", { ...LOCATION, WorkspaceName: "w" }],
     ["an inherited workspaceID", Object.create({ workspaceID: "wrk_1" })], ["a throwing workspace getter", Object.defineProperty({ ...LOCATION }, "workspaceKind", { get() { throw new Error("x") }, enumerable: false })],
     ["no location object", undefined], ["a null location", null], ["a string location", "/work"],
+    // Reviewer finding at 929424f: only absent or undefined admits, so null is a value too, for workspaceID (own and inherited) and every other key.
+    ["an inherited workspaceID null", Object.create({ workspaceID: null })], ["a key workspaceRef null", { ...LOCATION, workspaceRef: null }],
+    ["a key placement null", { ...LOCATION, placement: null }],
   ]
   for (const [name, location] of placedLocations) {
     test(`E2 refuses ${name} as owner-placed, before the launch is read`, async () => {
@@ -497,6 +500,9 @@ describe("E17: a single SQLite library is mapped (ARS-026 section 7 item 2)", ()
         writeFileSync(path, filler(10), { mode: 0o600 })
         const stats = statSync(path, { bigint: true })
         expect(await scanForSqliteHeader(path, { dev: stats.dev, ino: stats.ino + 1n })).toBe("unreadable")
+        // 7fdf0f6: on btrfs subvolumes and overlay filesystems the device /proc/self/maps prints can differ from fstat's; the file is then unreadable, never clean.
+        expect(await scanForSqliteHeader(path, { dev: stats.dev + 1n, ino: stats.ino })).toBe("unreadable")
+        expect(await scanForSqliteHeader(path, { dev: stats.dev, ino: stats.ino })).toBe("clean") // the same file with its own identity
         expect(await scanForSqliteHeader(join(other, "missing.so"), { dev: stats.dev, ino: stats.ino })).toBe("unreadable")
         const dirStats = statSync(other, { bigint: true })
         expect(await scanForSqliteHeader(other, { dev: dirStats.dev, ino: dirStats.ino })).toBe("unreadable")
@@ -506,11 +512,11 @@ describe("E17: a single SQLite library is mapped (ARS-026 section 7 item 2)", ()
 })
 
 describe("E8: SQLite 3.53.4 or later within SQLite 3 (ARS-026 section 7 item 2)", () => {
-  test("3.53.3 and 4.0.0 refuse; 3.53.4, 3.53.10 and 3.54.0 admit; malformed values refuse", () => {
+  test("3.53.3, 4.0.0, 4.53.4 and 4.60.0 refuse; 3.53.4, 3.53.10 and 3.54.0 admit; malformed values refuse", () => {
     for (const version of ["3.53.4", "3.53.10", "3.54.0", "3.60.1"]) expect([version, engineVersionAdmitted(version)]).toEqual([version, true])
-    for (const version of ["3.53.3", "3.52.9", "4.0.0", "2.99.99", "3.53", "3.53.4.1", " 3.53.4", "3.53.4-x", "", undefined, null, 3.534]) expect([version, engineVersionAdmitted(version)]).toEqual([version, false])
+    for (const version of ["3.53.3", "3.52.9", "4.0.0", "4.53.4", "4.60.0", "2.99.99", "3.53", "3.53.4.1", " 3.53.4", "3.53.4-x", "", undefined, null, 3.534]) expect([version, engineVersionAdmitted(version)]).toEqual([version, false])
   })
-  for (const [version, latched] of [["3.53.3", true], ["4.0.0", true], ["3.53.4", false], ["3.54.0", false]] as const) {
+  for (const [version, latched] of [["3.53.3", true], ["4.0.0", true], ["4.53.4", true], ["3.53.4", false], ["3.54.0", false]] as const) {
     test(`a probe answering ${version} ${latched ? "binds a reader latched at birth (engine-version)" : "binds a ready reader"}`, async () => {
       const f = fixture()
       f.world.version = version
@@ -801,6 +807,11 @@ describe("snapshot validation (ARS-026 phase snapshot: E10, E15, E11, E16, E12, 
     ["id is not the primary key", (rows: unknown[][]) => rows.map(row => (row[0] === "id" ? ["id", "text", 0] : row)), { column: "id", found: "text" }],
     ["a declared type outside the bound", (rows: unknown[][]) => rows.map(row => (row[0] === "directory" ? ["directory", "VARCHAR'; x", 0] : row)), { column: "directory", found: null }],
     ["a declared type that is not a string", (rows: unknown[][]) => rows.map(row => (row[0] === "directory" ? ["directory", null, 0] : row)), { column: "directory", found: null }],
+    // 7fdf0f6: found does not say why the column failed; an empty or overlong declared type has no found either.
+    ["an empty declared type", (rows: unknown[][]) => rows.map(row => (row[0] === "directory" ? ["directory", "", 0] : row)), { column: "directory", found: null }],
+    ["a declared type of 33 characters", (rows: unknown[][]) => rows.map(row => (row[0] === "directory" ? ["directory", "T".repeat(33), 0] : row)), { column: "directory", found: null }],
+    ["a declared type of exactly 32 characters", (rows: unknown[][]) => rows.map(row => (row[0] === "directory" ? ["directory", "T".repeat(32), 0] : row)), { column: "directory", found: "T".repeat(32) }],
+    ["id TEXT but not the primary key", (rows: unknown[][]) => rows.map(row => (row[0] === "id" ? ["id", "TEXT", 0] : row)), { column: "id", found: "TEXT" }],
   ] as const) {
     test(`E11 reports ${name}`, async () => {
       const f = fixture()

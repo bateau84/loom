@@ -23,7 +23,7 @@ const withoutHandles = (text: string) => JSON.stringify(JSON.parse(text), (key, 
 type Identity = { handle: string; title: string | null }
 const title = (id: string) => `Title ${id.replace(/^ses_/, "")}`
 
-async function owner(hostVersion = "2.5.1") {
+async function owner(hostVersion: string | null = "2.5.1") {
   const w = await openRouteAssembly({ hostVersion, skills: [alpha] })
   w.f.skills.set("alpha", alpha)
   const witness = (w.f.cleanup as unknown as { sessionWitness: SessionWitness }).sessionWitness
@@ -198,11 +198,10 @@ test("the family has no version gate: the one capability gate is the placement b
 
 // A Session the host no longer has. A Timeline's FIRST page follows the journal rule whatever the rejection (ARS-025 section 4.3: established loss and transient failure
 // decide only the later pages), and admission treats every rejection, whatever its shape, as "not admitted" and keeps no reason.
-const NOT_FOUND_TAG: Record<string, string> = { "2.5.1": "Session.NotFoundError", "2.6.1": "SessionNotFoundError" }
-const missing = (id: string, hostVersion: string): Array<[string, unknown]> => [
-  ["this build's positive-absence shape, rejected as a plain object", new NativeRejection({ _tag: NOT_FOUND_TAG[hostVersion], sessionID: id, message: `Session not found: ${id}` })],
-  ["the other build's tag", new NativeRejection({ _tag: hostVersion === "2.5.1" ? "SessionNotFoundError" : "Session.NotFoundError", sessionID: id, message: `Session not found: ${id}` })],
-  ...(hostVersion === "2.6.1" ? [["the protocol's SessionNotFoundError", new SessionNotFoundError({ sessionID: id, message: `Session not found: ${id}` })] as [string, unknown]] : []),
+const missing = (id: string): Array<[string, unknown]> => [
+  ["Session.NotFoundError, rejected as a plain object", new NativeRejection({ _tag: "Session.NotFoundError", sessionID: id, message: `Session not found: ${id}` })],
+  ["SessionNotFoundError, rejected as a plain object", new NativeRejection({ _tag: "SessionNotFoundError", sessionID: id, message: `Session not found: ${id}` })],
+  ["the protocol's SessionNotFoundError", new SessionNotFoundError({ sessionID: id, message: `Session not found: ${id}` })],
   ["a plain Error carrying only the message", new Error(`Session not found: ${id}`)],
   ["a rejected string", new NativeRejection(`Session not found: ${id}`)],
   ["a rejected undefined", new NativeRejection(undefined)],
@@ -214,7 +213,7 @@ for (const hostVersion of ["2.5.1", "2.6.1"]) test(`on ${hostVersion} a Session 
     await o.call("ses_parent", "author", "c1"); await o.call("ses_gone", "investigator", "c2")
     const gone = rows.get("ses_gone")!.handle
     expect((await o.timeline(gone)).scope).toBe("retained")
-    for (const [shape, rejection] of missing("ses_gone", hostVersion)) {
+    for (const [shape, rejection] of missing("ses_gone")) {
       o.f.sessions.set("ses_gone", rejection)
       expect([shape, await o.text("/catalog/session", { handle: gone })]).toEqual([shape, '{"status":"unavailable"}'])
       const answer = await o.text("/catalog/session/timeline", { handle: gone })
@@ -230,6 +229,40 @@ for (const hostVersion of ["2.5.1", "2.6.1"]) test(`on ${hostVersion} a Session 
     expect(await o.text("/catalog/session", { handle: gone })).toBe('{"status":"ok","title":"Title gone"}')
     // The rail still lists it (a list row is not an admission read).
     expect(((await o.post("/catalog/sessions", {})).json as { rows: unknown[] }).rows).toHaveLength(2)
+  } finally { await o.close() }
+})
+
+// ARS-026 section 2 (section 7 item 2, positive absence): which rejection of X's admission read is a LOSS is decided by its shape alone, never by the version
+// the host reports. A loss (5a) ends a retained Timeline continuation without a Retry; anything else (5b) is Interrupted and keeps the continuation.
+const loss = (id: string): Array<[string, unknown]> => [
+  ["Session.NotFoundError", new NativeRejection({ _tag: "Session.NotFoundError", name: "Session.NotFoundError", sessionID: id })],
+  ["SessionNotFoundError", new NativeRejection({ _tag: "SessionNotFoundError", sessionID: id })],
+  ["the protocol's SessionNotFoundError", new SessionNotFoundError({ sessionID: id, message: `Session not found: ${id}` })],
+]
+const transient = (id: string): Array<[string, unknown]> => [
+  ["a mismatched sessionID", new NativeRejection({ _tag: "SessionNotFoundError", sessionID: "ses_other" })],
+  ["another name", new NativeRejection({ _tag: "SessionNotFoundError", name: "Error", sessionID: id })],
+  ["NotFoundError", new NativeRejection({ _tag: "NotFoundError", sessionID: id })],
+  ["Session.NotFound", new NativeRejection({ _tag: "Session.NotFound", sessionID: id })],
+  ["a non-object", new NativeRejection("SessionNotFoundError")],
+]
+for (const hostVersion of ["2.5.1", "2.6.1", "2.6.4", "9.9.9", null]) test(`positive absence has no version: on a host reporting ${hostVersion ?? "no version"}, both tags with X's ID end the continuation (5a), every other rejection is Interrupted (5b)`, async () => {
+  const o = await owner(hostVersion)
+  try {
+    const handle = (await o.list("ses_x")).get("ses_x")!.handle
+    for (let index = 0; index < 30; index++) await o.call("ses_x", "author", `c${index}`)
+    for (const [shape, rejection, lost] of [...loss("ses_x").map(([s, r]) => [s, r, true] as const), ...transient("ses_x").map(([s, r]) => [s, r, false] as const)]) {
+      o.w.session(o.local("ses_x"))
+      const first = await o.timeline(handle)
+      expect([shape, typeof first.continuation]).toEqual([shape, "string"])
+      o.f.sessions.set("ses_x", rejection)
+      const answer = await o.text("/catalog/session/timeline", { handle, continuation: first.continuation })
+      if (lost) {
+        expect([shape, answer]).not.toEqual([shape, '{"status":"interrupted"}'])
+        expect([shape, JSON.parse(answer).scope]).toEqual([shape, "this-instance"]) // the journal rule: only what this instance witnessed
+      } else expect([shape, answer]).toEqual([shape, '{"status":"interrupted"}'])
+      expect(answer).not.toMatch(/NotFound|ses_x|ses_other/)
+    }
   } finally { await o.close() }
 })
 

@@ -2774,7 +2774,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       project: ctx.location.project.id, signal: lifetime.signal, registry: sessionRegistry, source: rootsBridge.source, store, db: actionSQL, witness,
       tracking: markOwner?.state().status === "on", lend: () => markOwner?.lend(),
       reader: () => placementReader,
-      hostVersion: () => ctx.app?.version, list: async query => payload(await ctx.session.list(query)),
+      list: async query => payload(await ctx.session.list(query)),
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))), isLocal: sessionIsLocal, report: message => warn(message),
     })
     // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,

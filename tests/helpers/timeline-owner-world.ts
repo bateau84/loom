@@ -76,8 +76,6 @@ export class World {
   readonly getAs = new Map<string, string>()
   /** Ids whose record has no valid creation time. */
   readonly noCreated = new Set<string>()
-  /** `ctx.app.version` as the owner is told. */
-  hostVersion: unknown = "2.6.1"
   /** What happened, in order: the base read L0 and every asynchronous dependency; and whether a Store transaction was open at each await. */
   readonly order: string[] = []
   readonly openAtAwait: boolean[] = []
@@ -147,7 +145,6 @@ export class World {
         decide: run => this.bridge.source.decide(run),
         recipients: (session, candidates) => this.recipients(session, candidates),
       },
-      hostVersion: () => this.hostVersion,
       history,
       entries: createEntryHandles(this.abort.signal),
       fingerprints: () => (this.keyOn ? { status: "on", keyId: KEY_ID } : { status: "off" }),

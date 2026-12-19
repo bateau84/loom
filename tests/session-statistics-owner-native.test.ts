@@ -55,8 +55,6 @@ type Options = {
   decide?: (real: RootsSource["decide"]) => RootsSource["decide"]
   /** The decision the owner reports; defaults to the bridge's own key. */
   keyId?: Uint8Array
-  /** `ctx.app.version`, when the owner supplies it; absent, the dependency is not supplied at all. */
-  hostVersion?: { value: unknown }
   /** Replaces the owner's decision read (a dependency that throws). */
   fingerprints?: () => { status: "on"; keyId: Uint8Array } | { status: "off" }
 }
@@ -192,7 +190,7 @@ function world(options: Options) {
     statisticStarts: (...args: Parameters<RetainedJournal["statisticStarts"]>) => journal.statisticStarts(...args),
   }
   const stats = createSessionStatisticsOwner({
-    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, ...(options.hostVersion ? { hostVersion: () => options.hostVersion!.value } : {}), source, journal: spied, db: seam, store,
+    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, source, journal: spied, db: seam, store,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
     fingerprints: options.fingerprints ?? (() => (tracking ? { status: "on", keyId: options.keyId ?? KEY_ID } : { status: "off" })),
     report: message => {
@@ -708,21 +706,19 @@ describe("failures, fallbacks and the active lifetime", () => {
     }
   })
 
-  test("X's rejected get follows the one shared rule (ARS-025 4.3): this instance's positive absence is a quiet refusal, any other rejection is reported once, and both are the unavailable answer", async () => {
+  test("X's rejected get follows the one shared rule (ARS-025 4.3, ARS-026 section 2): a positive absence is a quiet refusal, any other rejection is reported once, and both are the unavailable answer", async () => {
     const absence = (tag: string, sessionID: string = FAMILY.root) => ({ _tag: tag, sessionID })
-    const cases: ReadonlyArray<Readonly<{ name: string; version?: { value: unknown }; error: unknown; reports: readonly string[] }>> = [
-      { name: "2.5.1 positive absence", version: { value: "2.5.1" }, error: absence("Session.NotFoundError"), reports: [] },
-      { name: "2.6.1 positive absence", version: { value: "2.6.1" }, error: absence("SessionNotFoundError"), reports: [] },
-      { name: "the other build's tag", version: { value: "2.5.1" }, error: absence("SessionNotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "an explicit undefined name", version: { value: "2.5.1" }, error: { _tag: "Session.NotFoundError", name: undefined, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "an explicit null name", version: { value: "2.5.1" }, error: { _tag: "Session.NotFoundError", name: null, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "another Session's ID", version: { value: "2.5.1" }, error: absence("Session.NotFoundError", "ses_other"), reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "a host version with no reviewed profile", version: { value: "9.9.9" }, error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "no host version supplied", error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
-      { name: "a generic rejection that holds native text", version: { value: "2.5.1" }, error: new Error(CANARY), reports: [STATISTICS_FAILED_MESSAGE] },
+    const cases: ReadonlyArray<Readonly<{ name: string; error: unknown; reports: readonly string[] }>> = [
+      { name: "Session.NotFoundError", error: absence("Session.NotFoundError"), reports: [] },
+      { name: "SessionNotFoundError", error: absence("SessionNotFoundError"), reports: [] },
+      { name: "an explicit undefined name", error: { _tag: "Session.NotFoundError", name: undefined, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "an explicit null name", error: { _tag: "Session.NotFoundError", name: null, sessionID: FAMILY.root }, reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "another Session's ID", error: absence("Session.NotFoundError", "ses_other"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "the generic NotFoundError", error: absence("NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "a generic rejection that holds native text", error: new Error(CANARY), reports: [STATISTICS_FAILED_MESSAGE] },
     ]
-    for (const { name, version, error, reports } of cases) {
-      const w = world({ rows: familyRows(), ...(version ? { hostVersion: version } : {}) })
+    for (const { name, error, reports } of cases) {
+      const w = world({ rows: familyRows() })
       w.load(FAMILY.root, 2)
       const handle = w.handleOf(FAMILY.root)
       w.getRejections.set(FAMILY.root, error)

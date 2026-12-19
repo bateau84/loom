@@ -6,8 +6,7 @@ import type { TimelineAnswer, TimelinePage, TimelineSource } from "../src/sessio
 import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "../src/dispatch-recipient-lookup.js"
 import { SNAPSHOT_IDS } from "../src/placement-admission.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
-import { HOST_PROFILES } from "../src/host-version.js"
-import { isEstablishedSessionLoss, sessionLossVersions, sessionNotFoundTag } from "../src/native-session-loss.js"
+import { isEstablishedSessionLoss } from "../src/native-session-loss.js"
 import type { RetirableSQL } from "../src/store.js"
 import { atReadPoint, committedActions, hookedAdapter, injected, readPoints, SECRET, spyContainment, type Hooked } from "./helpers/owner-read-faults.js"
 import { actor } from "./helpers/retained-owner.js"
@@ -292,48 +291,47 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
 const TAG_251 = "Session.NotFoundError", TAG_261 = "SessionNotFoundError"
 const notFound = (tag: string, extra: Record<string, unknown> = {}) => ({ _tag: tag, name: tag, sessionID: X, message: "Session not found", ...extra })
 
-type Cell = { name: string; host: unknown; rejects?: unknown; setup?: (w: World) => void; absent: boolean; record?: true }
+type Cell = { name: string; rejects?: unknown; setup?: (w: World) => void; absent: boolean; record?: true }
 /** Every row of the table of 4.3, with the profile it is read under. `absent`: a completed refusal (5a); otherwise a transient failure (5b). */
 const CELLS: Cell[] = [
   // Completed refusals.
-  { name: "a record of another ID", host: "2.6.1", setup: w => { w.session("ses_other", null, ms(-90)); w.getAs.set(X, "ses_other") }, absent: true },
-  { name: "a record outside this scope (X moved)", host: "2.6.1", setup: w => w.hidden.add(X), absent: true, record: true },
-  { name: "a record that placement refuses", host: "2.6.1", setup: w => w.unplaced.add(X), absent: true, record: true },
-  { name: "2.6.1 SessionNotFoundError with X's ID", host: "2.6.1", rejects: notFound(TAG_261), absent: true },
-  { name: "2.5.1 Session.NotFoundError with X's ID", host: "2.5.1", rejects: notFound(TAG_251), absent: true },
-  { name: "the tag with no name at all", host: "2.6.1", rejects: { _tag: TAG_261, sessionID: X }, absent: true },
-  { name: "the tag as an Error whose name is the same tag", host: "2.5.1", rejects: Object.assign(new Error("gone"), { _tag: TAG_251, name: TAG_251, sessionID: X }), absent: true },
+  { name: "a record of another ID", setup: w => { w.session("ses_other", null, ms(-90)); w.getAs.set(X, "ses_other") }, absent: true },
+  { name: "a record outside this scope (X moved)", setup: w => w.hidden.add(X), absent: true, record: true },
+  { name: "a record that placement refuses", setup: w => w.unplaced.add(X), absent: true, record: true },
+  // ARS-026 section 2: either tag of the closed set, with X's ID, is a loss on every release; the owner reads no host version.
+  { name: "SessionNotFoundError with X's ID", rejects: notFound(TAG_261), absent: true },
+  { name: "Session.NotFoundError with X's ID", rejects: notFound(TAG_251), absent: true },
+  { name: "the tag with no name at all", rejects: { _tag: TAG_261, sessionID: X }, absent: true },
+  { name: "the other tag with no name at all", rejects: { _tag: TAG_251, sessionID: X }, absent: true },
+  { name: "the tag as an Error whose name is the same tag", rejects: Object.assign(new Error("gone"), { _tag: TAG_251, name: TAG_251, sessionID: X }), absent: true },
   // Transient failures.
-  { name: "another build's tag (2.5.1's on 2.6.1)", host: "2.6.1", rejects: notFound(TAG_251), absent: false },
-  { name: "another build's tag (2.6.1's on 2.5.1)", host: "2.5.1", rejects: notFound(TAG_261), absent: false },
-  { name: "another sessionID", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: "ses_other" }), absent: false },
-  { name: "no sessionID", host: "2.6.1", rejects: { _tag: TAG_261, name: TAG_261 }, absent: false },
-  { name: "a sessionID that is not a string", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: 7 }), absent: false },
-  { name: "a sessionID that only stringifies to X's ID", host: "2.6.1", rejects: notFound(TAG_261, { sessionID: { toString: () => X } }), absent: false },
-  { name: "another build's tag with no name (2.5.1's on 2.6.1)", host: "2.6.1", rejects: { _tag: TAG_251, sessionID: X }, absent: false },
-  { name: "another build's tag with no name (2.6.1's on 2.5.1)", host: "2.5.1", rejects: { _tag: TAG_261, sessionID: X }, absent: false },
-  { name: "a longer tag with no name", host: "2.6.1", rejects: { _tag: `${TAG_261}X`, sessionID: X }, absent: false },
-  { name: "a name that is not the tag", host: "2.6.1", rejects: notFound(TAG_261, { name: "Error" }), absent: false },
-  { name: "an Error with the default name", host: "2.6.1", rejects: Object.assign(new Error("gone"), { _tag: TAG_261, sessionID: X }), absent: false },
-  { name: "an explicit name: undefined (present, so it must be the tag)", host: "2.6.1", rejects: { _tag: TAG_261, name: undefined, sessionID: X }, absent: false },
-  { name: "an explicit name: undefined on 2.5.1", host: "2.5.1", rejects: { _tag: TAG_251, name: undefined, sessionID: X }, absent: false },
-  { name: "a name: null", host: "2.6.1", rejects: { _tag: TAG_261, name: null, sessionID: X }, absent: false },
-  { name: "the name alone, no _tag", host: "2.6.1", rejects: { name: TAG_261, sessionID: X }, absent: false },
-  { name: "a tag that only contains the tag", host: "2.6.1", rejects: notFound(`${TAG_261}X`), absent: false },
-  { name: "a message that says not found", host: "2.6.1", rejects: new Error("Session not found"), absent: false },
-  { name: "a SchemaError", host: "2.6.1", rejects: { _tag: "SchemaError", sessionID: X, name: "SchemaError" }, absent: false },
-  { name: "an abort", host: "2.6.1", rejects: new DOMException("aborted", "AbortError"), absent: false },
-  { name: "a timeout", host: "2.6.1", rejects: Object.assign(new Error("timeout"), { name: "TimeoutError" }), absent: false },
-  { name: "a storage error", host: "2.6.1", rejects: Object.assign(new Error("disk"), { code: "SQLITE_IOERR" }), absent: false },
-  { name: "a transport error", host: "2.6.1", rejects: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), absent: false },
-  { name: "a string", host: "2.6.1", rejects: TAG_261, absent: false },
-  { name: "null", host: "2.6.1", rejects: null, absent: false },
-  { name: "undefined", host: "2.6.1", rejects: undefined, absent: false },
-  { name: "an object whose fields throw", host: "2.6.1", rejects: new Proxy({}, { get() { throw new Error("CANARY") } }), absent: false },
-  { name: "a host version with no reviewed tag", host: "2.7.0", rejects: notFound(TAG_261), absent: false },
-  { name: "an unknown host version", host: undefined, rejects: notFound(TAG_251), absent: false },
-  { name: "a record without a valid creation time", host: "2.6.1", setup: w => w.noCreated.add(X), absent: false },
-  { name: "an unavailable placement", host: "2.6.1", setup: w => { w.placementDown = true }, absent: false },
+  { name: "another sessionID", rejects: notFound(TAG_261, { sessionID: "ses_other" }), absent: false },
+  { name: "no sessionID", rejects: { _tag: TAG_261, name: TAG_261 }, absent: false },
+  { name: "a sessionID that is not a string", rejects: notFound(TAG_261, { sessionID: 7 }), absent: false },
+  { name: "a sessionID that only stringifies to X's ID", rejects: notFound(TAG_261, { sessionID: { toString: () => X } }), absent: false },
+  { name: "a longer tag with no name", rejects: { _tag: `${TAG_261}X`, sessionID: X }, absent: false },
+  { name: "a name that is not the tag", rejects: notFound(TAG_261, { name: "Error" }), absent: false },
+  { name: "an Error with the default name", rejects: Object.assign(new Error("gone"), { _tag: TAG_261, sessionID: X }), absent: false },
+  { name: "an explicit name: undefined (present, so it must be the tag)", rejects: { _tag: TAG_261, name: undefined, sessionID: X }, absent: false },
+  { name: "an explicit name: undefined on 2.5.1", rejects: { _tag: TAG_251, name: undefined, sessionID: X }, absent: false },
+  { name: "a name: null", rejects: { _tag: TAG_261, name: null, sessionID: X }, absent: false },
+  { name: "the name alone, no _tag", rejects: { name: TAG_261, sessionID: X }, absent: false },
+  { name: "a tag that only contains the tag", rejects: notFound(`${TAG_261}X`), absent: false },
+  { name: "the generic NotFoundError", rejects: notFound("NotFoundError"), absent: false },
+  { name: "a shortened tag (Session.NotFound)", rejects: notFound("Session.NotFound"), absent: false },
+  { name: "a tag in another case", rejects: notFound("sessionnotfounderror"), absent: false },
+  { name: "a message that says not found", rejects: new Error("Session not found"), absent: false },
+  { name: "a SchemaError", rejects: { _tag: "SchemaError", sessionID: X, name: "SchemaError" }, absent: false },
+  { name: "an abort", rejects: new DOMException("aborted", "AbortError"), absent: false },
+  { name: "a timeout", rejects: Object.assign(new Error("timeout"), { name: "TimeoutError" }), absent: false },
+  { name: "a storage error", rejects: Object.assign(new Error("disk"), { code: "SQLITE_IOERR" }), absent: false },
+  { name: "a transport error", rejects: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), absent: false },
+  { name: "a string", rejects: TAG_261, absent: false },
+  { name: "null", rejects: null, absent: false },
+  { name: "undefined", rejects: undefined, absent: false },
+  { name: "an object whose fields throw", rejects: new Proxy({}, { get() { throw new Error("CANARY") } }), absent: false },
+  { name: "a record without a valid creation time", setup: w => w.noCreated.add(X), absent: false },
+  { name: "an unavailable placement", setup: w => { w.placementDown = true }, absent: false },
 ]
 
 describe("ARS-025 section 4.3: X's admission read is a completed refusal or a transient failure, exactly by the table", () => {
@@ -341,7 +339,6 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
     test(`${cell.absent ? "5a refusal" : "5b transient"}: ${cell.name}`, async () => {
       const w = open(), hx = paged(w)
       const first = await w.page(hx)
-      w.hostVersion = cell.host
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
       const releases = w.calls.releases, unread = w.unread.length
@@ -360,7 +357,6 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       // Supersession outranks interruption: once the request's handle is no longer current, neither class is Interrupted.
       w.hidden.clear(); w.unplaced.clear(); w.noCreated.clear(); w.getAs.clear(); w.getError.clear(); w.placementDown = false
       replace(w, X)
-      w.hostVersion = cell.host
       if ("rejects" in cell) w.getError.set(X, cell.rejects)
       cell.setup?.(w)
       expect(await w.ask(hx, first.continuation), "superseded handle").toEqual(cell.record ? rule({ created: w.rows.get(X)!.created }) : evidence) // the replacement's own record, read in this request
@@ -370,7 +366,7 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
   test("a transient failure that repeats is Interrupted each time and the continuation survives; the retry after the host recovers is the page", async () => {
     const w = open(), hx = paged(w)
     const first = await w.page(hx)
-    w.getError.set(X, notFound(TAG_251))
+    w.getError.set(X, notFound(TAG_261, { sessionID: "ses_other" })) // another Session's loss: transient for X
     for (let i = 0; i < 3; i++) expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
     w.getError.delete(X)
     expect((await w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0)
@@ -387,16 +383,17 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
     expect(w.calls.issued.length).toBe(before.issued)
   })
 
-  test("the rule is the reviewed profile table's: one tag per reviewed version, matched exactly, and nothing else", () => {
-    expect(sessionLossVersions().every(version => HOST_PROFILES.some(profile => profile.version === version))).toBe(true)
-    expect(sessionNotFoundTag("2.5.1")).toBe(TAG_251)
-    expect(sessionNotFoundTag("2.6.1")).toBe(TAG_261)
-    for (const version of ["2.5.0", "2.6.0", "2.6.1 ", "v2.6.1", "", undefined, null, 2.6, {}]) expect(sessionNotFoundTag(version), String(version)).toBeUndefined()
-    expect(isEstablishedSessionLoss(notFound(TAG_261), X, "2.6.1")).toBe(true)
-    expect(isEstablishedSessionLoss(notFound(TAG_261), X, "2.5.1")).toBe(false)
-    expect(isEstablishedSessionLoss(notFound(TAG_251), X, "2.5.1")).toBe(true)
-    expect(isEstablishedSessionLoss(notFound(TAG_261), "ses_y", "2.6.1")).toBe(false)
-    expect(isEstablishedSessionLoss(notFound(TAG_261), 7 as never, "2.6.1")).toBe(false)
+  test("the rule reads no version (ARS-026 section 2): the module has no version parameter and no version table", () => {
+    const source = readFileSync(new URL("../src/native-session-loss.ts", import.meta.url), "utf8")
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
+    expect(isEstablishedSessionLoss.length).toBe(2)
+    expect(code).toMatch(/export function isEstablishedSessionLoss\(error: unknown, sessionID: string\): boolean/)
+    expect(code).not.toMatch(/version|host-version|\d+\.\d+\.\d+/i)
+    expect([...code.matchAll(/^export /gm)]).toHaveLength(1)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), X)).toBe(true)
+    expect(isEstablishedSessionLoss(notFound(TAG_251), X)).toBe(true)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), "ses_y")).toBe(false)
+    expect(isEstablishedSessionLoss(notFound(TAG_261), 7 as never)).toBe(false)
   })
 })
 

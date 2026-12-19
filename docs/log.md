@@ -6,6 +6,8 @@ type: Log
 
 ## 2026-12-19
 
+- README "Not supported": btrfs subvolumes and overlay filesystems can make `/proc` and `stat` disagree on identity; the dashboard then turns itself off with a reason and reads nothing ([ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) at `7fdf0f6`).
+
 - Updated the repository README's supported-OpenCode guidance for the [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) implementation on `impl/ars-026-release-independent-dashboard-e3d57090`: the dashboard binds on any OpenCode release whose serving process and database meet the runtime contract E1–E17, with no release list or executable digest; it names the failed fact on the page, at `POST /dashboard/status` and in `loom_agents` `dashboard`. The "Loading the plugin" capability text and the family-links note follow; the 2.6.1 records are marked as made under the replaced profile check. Installed acceptance on 2.6.4 is stated as open.
 
 - Corrected the repository README for the working default-off candidate (from `c5e3dae`), and added a pointer in [Moving the OpenCode bundle out](/docs/user-docs/migration.md). Documentation only: no runtime, test, configuration or shared-setting change, and no release, activation or installed-host claim.

@@ -44,8 +44,11 @@
 > - **Not supported:** the background service (`--service`), a foreground
 >   `serve` without `--stdio`, any `OPENCODE_DB` or other data-path override,
 >   any other operating system, an owner inside a workspace, and a database or
->   process where a contract element fails. The reader has no variant for
->   these. There the placement check
+>   process where a contract element fails. On btrfs subvolumes and overlay
+>   filesystems the device and inode that `/proc` reports can differ from
+>   `stat`; the dashboard then turns itself off with a reason
+>   (`loaded-code-unreadable` or `database-not-held`) and reads nothing, so no
+>   harm is done. The reader has no variant for these. There the placement check
 >   is unavailable, so the site does not admit Sessions from the host's records;
 >   it shows its unavailable answer, apart from the narrow fallback for facts
 >   this instance itself recorded (ADR-011 O3, settled: that witness exception

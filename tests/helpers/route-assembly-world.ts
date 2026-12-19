@@ -40,7 +40,7 @@ export type NativeSpec = { id: string; created: number; parentID?: string; title
   /** The time the Session was archived. */
   archived?: number }
 
-export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string
+export async function openRouteAssembly(options: { bind?: "reader" | "never"; /** `null`: no `ctx.app.version`. */ hostVersion?: string | null; skills?: any[]; directory?: string; config?: string
   /** The reader binds ALREADY latched, with this as its original `engine.failure` (a failed probe at birth); every read of it then says "latched". */
   latchedAtStart?: string } = {}) {
   const natives = new Map<string, NativeSpec>()
@@ -77,7 +77,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
   const core = createLoomCore(undefined, undefined, starter)
   const children = (parent: string | null) => [...natives.values()].filter(spec => (spec.parentID ?? null) === parent && !spec.moved).sort((a, b) => a.created - b.created)
   const f = await registeredLoom(options.skills ?? [], {
-    core, versionedHost: true, hostVersion: options.hostVersion ?? "2.5.1", hostChannel: "latest", ...(options.directory === undefined ? {} : { directory: options.directory }),
+    core, versionedHost: true, hostVersion: options.hostVersion === undefined ? "2.5.1" : options.hostVersion, hostChannel: "latest", ...(options.directory === undefined ? {} : { directory: options.directory }),
     beforeSetup: async dir => { directory = dir; await writeFile(join(dir, ".loom.yaml"), options.config ?? config) },
     list: (query: { cursor?: string; parentID?: string | null }) => {
       if (query.cursor !== undefined) return { data: [], cursor: { next: null } }
