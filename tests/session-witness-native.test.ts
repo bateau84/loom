@@ -617,24 +617,32 @@ test("a row changed, removed or newly classified beyond the first page makes eve
   }
 })
 
-test("no tool, route, log or other module can reach the witness or its projection", () => {
+test("no tool, log, listener or other module can reach the witness or its projection: the route composition holds the witness by type only and hands it to the witness access", () => {
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src")).filter(name => name.endsWith(".ts")).map(name => join("src", name)).concat("server.ts")
   const importers = sources.filter(path => /session-witness/.test(readFileSync(join(root, path), "utf8"))).sort()
   // The Session journal (ADR-005 section B) is the one owner-side reader, handed the witness by the core setup closure.
-  // `session-witness-access` is the isolated owner-side O3 reader under an issued reference (ARS-024 section 7.2); nothing imports it yet.
+  // `session-witness-access` is the owner-side O3 reader under an issued reference (ARS-024 section 7.2).
+  // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.4): the dashboard route composition (`src/dashboard-routes.ts`) is the one importer
+  // of the witness access, by exactly the named import below, and names the witness itself by TYPE only (`SessionWitness`: the instance it is handed is passed to the access).
+  // It reaches no projection: no `sessionTimeline` or `sessionWitness` member is named there, and the listener and the packaged entry name none of it (checked last).
   // F5 (ARS-024 section 14): `src/session-capture.ts` hands each capture write to `SessionWitness.bound` with its binding and imports the witness's TYPE only.
-  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-witness-access.ts"])
+  expect(importers).toEqual(["src/dashboard-routes.ts", "src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-witness-access.ts"])
   expect(readFileSync(join(root, "src/session-journal.ts"), "utf8")).toMatch(/import type \{ SessionWitness \} from "\.\/session-witness\.js"/)
   expect(readFileSync(join(root, "src/session-witness-access.ts"), "utf8")).toMatch(/import type \{ AdmittedRow, SessionWitness \} from "\.\/session-witness\.js"/)
-  expect(sources.filter(path => path !== "src/session-witness-access.ts" && /session-witness-access/.test(readFileSync(join(root, path), "utf8")))).toEqual([])
+  expect(sources.filter(path => path !== "src/session-witness-access.ts" && /session-witness-access/.test(readFileSync(join(root, path), "utf8")))).toEqual(["src/dashboard-routes.ts"])
+  const routes = readFileSync(join(root, "src/dashboard-routes.ts"), "utf8")
+  expect(routes.match(/^import .* from "\.\/session-witness\.js"$/gm)).toEqual(['import type { SessionWitness } from "./session-witness.js"'])
+  expect(routes.match(/^import .* from "\.\/session-witness-access\.js"$/gm)).toEqual(['import { createWitnessAccess, type WitnessAccess, type WitnessAnswer, type WitnessRequest } from "./session-witness-access.js"'])
+  expect(routes).not.toMatch(/sessionTimeline|sessionWitness/)
   const referencing = sources.filter(path => /sessionTimeline|sessionWitness|SessionWitness/.test(readFileSync(join(root, path), "utf8"))).sort()
   // Deliberate pin update at the Timeline-owner union: `src/session-timeline-owner.ts` matches only through the SUBSTRING `sessionTimeline` of the
   // base-selection and retained-projection methods it calls on EngineeringHistory (`sessionTimelineCandidates`, `sessionRetainedTimeline`,
   // `sessionTimelineUnread`), never the witness's own `sessionTimeline`. It imports no witness module (the importers pin above and
   // tests/session-timeline-owner-native.test.ts both hold that) and nothing imports it.
   // F5 adds `src/session-capture.ts` (it names the witness type and calls `bound` only; it reads no projection).
-  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-timeline-owner.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
+  // The route composition matches only through the TYPE name `SessionWitness` (asserted above to have no `sessionTimeline` or `sessionWitness` member).
+  expect(referencing).toEqual(["src/dashboard-routes.ts", "src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-timeline-owner.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
   // The packaged entry and the listener reach the journal only through its closed `respond` seam.
   expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
   expect(readFileSync(join(root, "src/dashboard-listener.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline|session-witness/)

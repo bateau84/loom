@@ -1168,8 +1168,8 @@ test("the Store constructor creates no private object by default and no producti
   expect(importers("session-mark-owner")).toEqual([join("src", "plugin.ts"), join("src", "session-capture.ts")])
   // Three readers of the private rows exist, all isolated and read-only: the retained Timeline projection (ARS-025), the family statistics owner
   // (ADR-013 rule 7) and the reference reader (ARS-024 section 7 inputs). None holds a writer, key access, a copy or a schema installer. Nothing but
-  // `EngineeringHistory` (which no route calls) imports the Timeline, only the isolated statistics owner imports the family statistics owner and nothing
-  // imports that (no route, listener or plugin), and only the three isolated O2/O3 owner modules import the reference reader. Any other reader or writer fails here; the only writer is the
+  // `EngineeringHistory` (which no route calls) imports the Timeline, only the isolated statistics owner imports the family statistics owner and only the
+  // route composition imports that owner (see below), and only the three isolated O2/O3 owner modules import the reference reader. Any other reader or writer fails here; the only writer is the
   // reported-child module above.
   expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "reported-child-mark.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts"), join("src", "session-reference-marks.ts")])
   for (const reader of ["retained-timeline.ts", "family-statistics.ts"]) {
@@ -1179,11 +1179,20 @@ test("the Store constructor creates no private object by default and no producti
   expect(readFileSync(join(root, "src/session-reference-marks.ts"), "utf8")).toMatch(/import \{ inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE \} from "\.\/session-lifetime-marks\.js"/)
   expect(importers("retained-timeline")).toEqual([join("src", "engineering-history.ts")])
   expect(importers("family-statistics")).toEqual([join("src", "session-statistics-owner.ts")])
-  expect(importers("session-statistics-owner")).toEqual([])
+  // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.2): the dashboard route composition (`src/dashboard-routes.ts`) is the one importer of
+  // the statistics owner, the Actions and Plan owner and the O3 witness access below. It builds each once per lifetime, by exactly these named imports. No listener, plugin,
+  // page or tool imports them, and the composition names no mark module, table or capture shape (the callers pinned further down stay clean).
+  const routes = join("src", "dashboard-routes.ts")
+  const routesImport = (module: string) => readFileSync(join(root, routes), "utf8").match(new RegExp(`^import .* from "\\./${module}\\.js"$`, "gm"))
+  expect(importers("session-statistics-owner")).toEqual([routes])
+  expect(routesImport("session-statistics-owner")).toEqual(['import { createSessionStatisticsOwner, type SessionStatisticsOwner } from "./session-statistics-owner.js"'])
   expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
-  // The Actions and Plan owner is the one importer of the tie and control modules, and itself imported by nothing (no route, listener or page uses it yet).
+  // The Actions and Plan owner is the one importer of the tie and control modules, and itself imported by the route composition alone (named above).
   for (const composed of ["session-reference-controls", "session-reference-ties"]) expect(importers(composed)).toEqual([join("src", "session-reference-actions.ts")])
-  for (const isolated of ["session-reference-actions", "session-witness-access"]) expect(importers(isolated)).toEqual([])
+  for (const composedByRoutes of ["session-reference-actions", "session-witness-access"]) expect(importers(composedByRoutes)).toEqual([routes])
+  expect(routesImport("session-reference-actions")).toEqual(['import { createSessionReferenceActions, type SessionReferenceActions } from "./session-reference-actions.js"'])
+  expect(routesImport("session-witness-access")).toEqual(['import { createWitnessAccess, type WitnessAccess, type WitnessAnswer, type WitnessRequest } from "./session-witness-access.js"'])
+  expect(readFileSync(join(root, routes), "utf8")).not.toMatch(/session-lifetime-marks|session-reference-marks|session-mark-capture|session-mark-owner|SESSION_LIFETIME_MARK_TABLE|session_lifetime_mark/)
   // The shared exact-repeat helper is imported by the reporter-controls module alone (the O3 owner reads its family through its own native reads).
   expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.

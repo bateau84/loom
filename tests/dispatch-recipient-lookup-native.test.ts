@@ -127,17 +127,25 @@ describe("dispatch-recipient-lookup: statements and surface (always run)", () =>
     expect(moduleCode).not.toMatch(/\bdb\.(?:query|run|exec)\(|\.all\(|\.get\(|\.run\(/) // statements are prepared, run with `values`, finalized: never the cached `query` path
   })
 
-  test("REACHED ONLY THROUGH THE READER: no module of src/ other than placement-reader.ts, and not server.ts, imports it; nothing in the plugin, a route or capture reaches the reader operation yet", () => {
+  test("REACHED ONLY THROUGH THE READER: no module of src/ other than placement-reader.ts, and not server.ts, imports it; the plugin and capture never reach the reader operation, and the route composition reaches it only through the Timeline owner's `source.recipients`, which its disabled capability keeps unasked", () => {
     const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => file !== "src/dispatch-recipient-lookup.ts")
     const importing = files.filter(file => /dispatch-recipient-lookup/.test(readFileSync(root + file, "utf8"))).sort()
     expect(importing).toEqual(["src/placement-reader.ts"])
-    // The reader's `readRecipients` is the one use, and no module outside the reader calls it (the consumer, the plugin and the routes use only `read`).
+    // The reader's `readRecipients` is the one use, and no module outside the reader calls it, except the route composition's one closure (below); the consumer and the plugin use only `read`.
     const code = (file: string) => readFileSync(root + file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
     expect(files.filter(file => /readReportedRecipients/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-reader.ts"])
     // The retained Timeline owner is handed the operation as `source.recipients`; its one code mention is the type-level derivation of the candidate shape from the reader's operation, never a call.
-    expect(files.filter(file => /\breadRecipients\b/.test(code(file))).sort()).toEqual(["src/placement-reader.ts", "src/session-timeline-owner.ts"])
+    // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.3): the dashboard route composition builds that `source.recipients` for the Timeline owner
+    // from the reader slot it is handed (`Pick<SharedReader, "readRecipients" | "state">`, pinned in tests/placement-reader-native.test.ts). It is the one other module naming the operation.
+    expect(files.filter(file => /\breadRecipients\b/.test(code(file))).sort()).toEqual(["src/dashboard-routes.ts", "src/placement-reader.ts", "src/session-timeline-owner.ts"])
     expect(code("src/session-timeline-owner.ts").match(/\breadRecipients\b[^\n]*/g)).toEqual(['readRecipients"]>[1][number]'])
-    expect(files.filter(file => /\breadRecipients\s*\(|\.readRecipients\b/.test(code(file))).sort()).toEqual(["src/placement-reader.ts"])
+    expect(files.filter(file => /\breadRecipients\s*\(|\.readRecipients\b/.test(code(file))).sort()).toEqual(["src/dashboard-routes.ts", "src/placement-reader.ts"])
+    // The composition's one call is inside the closure that asks a live slot only, and the capability that would make the owner call it is DISABLED there: passed once, explicitly,
+    // as `() => false` (only a `true` enables it, ARS-025 section 12.3; no host profile does). Enabling it, or a second call site, fails here.
+    const routes = code("src/dashboard-routes.ts")
+    expect(routes.match(/\.readRecipients\(/g)).toHaveLength(1)
+    expect(routes).toContain('reader && reader.state() !== "disposed" ? reader.readRecipients(session, candidates)')
+    expect(routes.match(/recipientCapability[^\n]*/g)).toEqual(["recipientCapability: () => false,"])
     expect(JSON.parse(readFileSync(root + "package.json", "utf8")).exports).toEqual({ ".": "./server.ts", "./server": "./server.ts" })
   })
 })
