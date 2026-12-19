@@ -106,6 +106,27 @@ input of the placement reader and of `familyQualified`.
   later cannot be the one serving the host's already open connection.
   E17 does not cover a second SQLite copy inside the executable itself;
   the watch tracks that through W17 and W19–W21.
+- **`found` for `schema` does not say why the column failed.** It is
+  `null` when the column is missing, when its declared type is empty, and
+  when the type is longer than 32 characters or has other characters. It
+  is the declared type when `id` has type `TEXT` but is not the primary
+  key. The section 4.1 wording is therefore neutral ("isn't declared the
+  way the dashboard reads it") and never claims "missing" for `schema`.
+- **Filesystems where `/proc` and `stat` disagree on identity.** E17
+  compares the device and inode that `/proc/self/maps` prints with
+  `stat`/`fstat`, as ADR-011 section 3 does for `/proc/locks`. On btrfs
+  subvolumes and overlay filesystems these can differ. E17 then fails
+  closed with `loaded-code-unreadable` (a mapped file whose `fstat` does
+  not match its maps line), and the section 3 proof fails closed at
+  setup with `database-not-held` when R lies on such a filesystem. The
+  supported envelope is local filesystems where they agree. Observed
+  read-only on 2026-12-19 on the user's running 2.6.3 server: every
+  executable mapping's maps identity equals `stat` for the ext2/3/4-family
+  root filesystem (system libraries, the executable) and for tmpfs (Bun's
+  add-ons in `/tmp`), and the replaced executable, shown ` (deleted)`,
+  equals `stat("/proc/<pid>/exe")` (`fc01:29146122`). For R, ext4 was
+  observed in ADR-011 W1 (2.5.1) and the same device in this inspection
+  (2.6.4).
 - **E17 relies on how Bun loads add-ons today.** Bun extracts the native
   add-ons embedded in a compiled executable to ordinary readable files
   (observed on 2.6.4: three files under `/tmp/.bun-<uid>-…`) and maps them
@@ -257,7 +278,7 @@ the status values.
 | `unsupported`, `sqlite-library`, `loaded-code-unreadable` | This OpenCode process has loaded native code that Loom can't rule out as a second copy of SQLite (<reason>), so reading its database might not be safe. The dashboard stays off for this OpenCode process. | no |
 | `latched`, `engine-version` | OpenCode <v> runs SQLite <found or "of an unknown version">. The dashboard needs SQLite 3.53.4 or later. | no |
 | `latched`, any other | The dashboard stopped reading OpenCode's database to keep it safe (<reason>). Restart OpenCode to try again. | no |
-| `degraded`, `schema`, `migration-table`, `workspace-table`, `placement-column`, `row-shape`, `journal-mode` | OpenCode <v>'s database isn't in the form the dashboard reads (<element>, then " is <found>" when `found` is not null, or " is missing" for `schema` and `workspace-table` when it is null, or " is new" for `placement-column`). The dashboard stays off for this OpenCode until Loom supports the change. | no |
+| `degraded`, `schema`, `migration-table`, `workspace-table`, `placement-column`, `row-shape`, `journal-mode` | OpenCode <v>'s database isn't in the form the dashboard reads (<element>, then: for `schema`, " isn't declared the way the dashboard reads it", followed by "; its declared type is <found>" when `found` is not null; for `workspace-table`, " is missing"; for `placement-column`, " is new"; for the others, nothing). The dashboard stays off for this OpenCode until Loom supports the change. | no |
 | `degraded`, any other, `consecutive_failures` < 3 | Loom couldn't read OpenCode's database just now (<reason>). Retry. | yes |
 | `degraded`, any other, `consecutive_failures` ≥ 3 | Loom hasn't been able to read OpenCode's database for the last <consecutive_failures> tries (<reason>). Retry; if it keeps failing, restart OpenCode. | yes |
 | `available` | This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry. | yes |
