@@ -107,6 +107,8 @@ export type RootsSourceBridgeDeps = Readonly<{
   store: SQL
   /** The owner's diagnostic sink: called at most once per bridge, with the fixed latch message above. A throw is contained and never changes an answer. */
   report?(message: string): void
+  /** The placement source's binding-contradiction signal (ARS-026 E14): called when an available snapshot's rows contradict their native records. A throw is contained. */
+  contradiction?(): void
 }>
 
 export type RootsSourceBridge = Readonly<{
@@ -147,6 +149,10 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     if (latchReported || result.available || result.latched !== true || result.reason === "disposed") return
     latchReported = true
     try { deps.report?.(latchMessage(result.reason)) } catch { /* A failed diagnostic sink never changes an answer. */ }
+  }
+  const contradicted = (): RootsSnapshot => {
+    try { deps.contradiction?.() } catch { /* A failed status sink never changes an answer. */ }
+    return UNAVAILABLE
   }
 
   /** The adapter's own report, read afresh each time: `undefined` when it cannot say (or when it throws, as a retired adapter does), which is never taken for "none". */
@@ -267,7 +273,7 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
       const taken = reader.read([...facts.keys()])
       if (!taken.available) { reportLatch(taken); return UNAVAILABLE }
       const verdict = admitSnapshot(taken.rows, facts, projectID)
-      if (!verdict.ok) return UNAVAILABLE
+      if (!verdict.ok) return contradicted()
       for (const id of verdict.admitted) lookups.set(id, { lookup: "absent", cur: null })
       return { placement: { available: true, admitted: verdict.admitted }, lookups }
     }
@@ -275,7 +281,7 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     reportLatch(taken.placement)
     if (!taken.placement.available || !taken.lookup.available) return UNAVAILABLE
     const verdict = admitSnapshot(taken.placement.rows, facts, projectID)
-    if (!verdict.ok) return UNAVAILABLE
+    if (!verdict.ok) return contradicted()
     for (const id of verdict.admitted) {
       const state = taken.lookup.results.get(id)
       if (state === undefined) { lookups.set(id, { lookup: "absent", cur: null }); continue }

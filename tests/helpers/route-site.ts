@@ -13,6 +13,8 @@ import { Store } from "../../src/store.js"
 import type { nativeInventory } from "./fake-native-inventory.js"
 
 export const SITE_PROJECT = "tool-help"
+/** The compatibility status this site's placement stand-in reports (ARS-026 section 3): a bound, available reader on a host labelled 2.6.4. */
+export const SITE_STATUS = '{"state":"available","reason":null,"element":null,"found":null,"consecutive_failures":0,"host":{"version":"2.6.4","channel":"latest"}}'
 export const SITE_DIRECTORY = "/site"
 
 /**
@@ -57,7 +59,7 @@ export function routeSite(inventory: ReturnType<typeof nativeInventory>) {
     hostVersion: () => "2.5.1", list: async query => placedPage(await inventory.list(query as Record<string, unknown>)), get: async id => placed(await inventory.read(id)), isLocal: inventory.isLocal,
     report: message => inventory.reports.push(message),
   })
-  const routes: DashboardRoutes = createDashboardRoutes({ live: () => !inventory.signal.aborted && registry.live(), owners: () => owners })
+  const routes: DashboardRoutes = createDashboardRoutes({ live: () => !inventory.signal.aborted && registry.live(), owners: () => owners, status: () => SITE_STATUS })
   let ticks = 0
   return {
     routes, witness, store, db, file, registry, owners,

@@ -97,7 +97,7 @@ const CANDIDATES: readonly DispatchCandidate[] = [
 const EXPECTED: readonly (string | null)[] = [C1, C2, null, null, null]
 const RECIPIENT_IDS = /ses_C1|ses_C2|ses_OTHER|ses_CFORK/
 const HEALTHY_STATEMENTS = [
-  PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns,
+  PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.workspaceColumns, PLACEMENT_SQL.sessionColumns,
   DISPATCH_SQL.partColumns, DISPATCH_SQL.partIndex, DISPATCH_SQL.sessionColumns, DISPATCH_SQL.lookup, PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit, // N_B: no step 6, so no placement rows statement
 ]
 const isRecipientsSql = SNAPSHOT_ALLOWLISTS.recipients
@@ -235,7 +235,7 @@ async function setup(version: HostVersion): Promise<Context> {
       return world.lstat ? world.lstat(call, path, raw) : raw
     },
   }
-  const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal, app: { version, channel: "latest" } }, host)
+  const binding = await bindPlacementReaderOnHost({ location: { directory: "/work", project: { id: "prj" }, workspaceID: undefined }, lifetime: new AbortController().signal, app: { version, channel: "latest" } }, host)
   if (!binding.bound) throw new Error(`the reader did not bind (${binding.reason})`)
   const context: Context = {
     version, fixture, rec, faults, world, reader: binding.reader, opened,
@@ -465,11 +465,11 @@ for (const version of HOST_VERSIONS) {
       expectLatchedForGood(context)
     })
 
-    test(`mandatory failure before the lookup: a migration-inventory refusal runs no lookup statement, does not latch, and the next read releases${TAG}`, async () => {
+    test(`mandatory failure before the lookup: a migration-table refusal (ARS-026 E10, a non-text ID) runs no lookup statement, does not latch, and the next read releases${TAG}`, async () => {
       const context = await setup(version)
       const before = walCounts(context.fixture)
-      context.faults.rows = sql => (sql === PLACEMENT_SQL.migrations ? [["not-a-migration"]] : undefined)
-      expectMandatory(context.go(), "migration-inventory", false)
+      context.faults.rows = sql => (sql === PLACEMENT_SQL.migrations ? [[1]] : undefined)
+      expectMandatory(context.go(), "migration-table", false)
       expect(lookupPrepared(context)).toEqual([])
       context.faults.rows = undefined
       expectCleanRecovery(context, before)

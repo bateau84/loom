@@ -14,13 +14,14 @@ import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
 import { controlledBasisDigest } from "../src/controlled-evaluator.js"
 
 // Every version-gated capability asks the profile of the exact reported version; earlier, neighbouring and later versions fail closed.
-// Semantic native read and request-local routing stay qualified for 2.5.1 only; 2.6.1 is profiled for the dashboard alone (ADR-012).
+// Semantic native read and request-local routing stay qualified for 2.5.1 only (ADR-012). The dashboard is not profile-gated at all (ADR-018): it
+// depends on the placement reader binding on the runtime data contract, so no profile lists a dashboard capability and 2.6.1's profile lists nothing.
 const QUALIFIED_OPENCODE_HOST = "2.5.1"
-test("the full-capability OpenCode host is exactly 2.5.1, 2.6.1 is dashboard-only, and both are separate from the plugin SDK", async () => {
+test("the full-capability OpenCode host is exactly 2.5.1, 2.6.1 is profiled for no capability, and both are separate from the plugin SDK", async () => {
   expect(HOST_PROFILES.filter(profile => profile.capabilities.includes("semantic-native-read")).map(profile => profile.version)).toEqual([QUALIFIED_OPENCODE_HOST])
   expect(HOST_PROFILES.filter(profile => profile.capabilities.includes("request-local-routing")).map(profile => profile.version)).toEqual([QUALIFIED_OPENCODE_HOST])
-  expect(HOST_PROFILES.find(profile => profile.version === "2.6.1")?.capabilities).toEqual(["dashboard-placement", "dashboard-family"])
-  expect(hostCapability("2.6.1", "dashboard-family")).toBe(true)
+  expect(HOST_PROFILES.find(profile => profile.version === "2.6.1")?.capabilities).toEqual([])
+  expect(HOST_PROFILES.flatMap(profile => profile.capabilities).filter(capability => (capability as string).startsWith("dashboard-"))).toEqual([])
   const pkg = await Bun.file(new URL("../package.json", import.meta.url)).json()
   expect(pkg.dependencies["@opencode/plugin"]).toBe("2.4.2")
 })
@@ -34,7 +35,7 @@ function attempt(version: unknown) {
 }
 
 test("native ledger read refuses every unqualified host version before composition", () => {
-  // 2.6.1 has a profile for the dashboard only; the native ledger read is not among its capabilities.
+  // 2.6.1 has a profile that lists no capability; the native ledger read is not among its capabilities.
   for (const version of ["2.4.2", "2.5.0", "2.5.1-dev", "2.5.2", "2.6.0", "2.6.1", "2.6.2", "2.7.0", "", undefined])
     expect(attempt(version)).toThrow(SemanticReaderUnavailable)
   expect(attempt(QUALIFIED_OPENCODE_HOST)()).toHaveProperty("authority")

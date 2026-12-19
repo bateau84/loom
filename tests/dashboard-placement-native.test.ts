@@ -103,7 +103,7 @@ describe("unknown and contradictory are unavailable, never empty (section 6 'Bin
     expect(unbound.reports).toEqual(["Dashboard placement admission unavailable (unbound)"])
     const g = gate({ ses_a: { updated: 100 } })
     const reasons: PlacementUnavailable[] = ["disposed", "latched", "reentrant", "platform", "engine-version", "data-directory", "file-identity", "descriptors", "locks",
-      "proc-unreadable", "open-failed", "busy", "persist-wal", "journal-size-limit", "migration-inventory", "schema", "journal-mode", "row-shape", "sqlite-error", "internal-error",
+      "proc-unreadable", "open-failed", "busy", "persist-wal", "journal-size-limit", "migration-table", "workspace-table", "schema", "placement-column", "journal-mode", "row-shape", "sqlite-error", "internal-error",
       "lifecycle-failure", "close-failed", "close-residue", "release-unverifiable", "post-close-identity", "post-close-locks"]
     for (const reason of reasons) {
       g.world.unavailable = reason
@@ -187,44 +187,35 @@ describe("nothing is kept or leaked", () => {
 describe("the production source binds the reader and nothing else", () => {
   const complete = native("ses_a")
   const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  const LOCATION = { directory: WORK, project: { id: PROJECT }, workspaceID: undefined }
 
-  // The test runner is not a stdio-launched OpenCode serving process, so a profiled version still stops at the launch form.
-  const profiled = { version: "2.5.1", channel: "latest" }
-  for (const [version, reason] of [["2.5.1", "unsupported-launch"], ["2.6.1", "unsupported-launch"], ["2.6.0", "unsupported-host"], [undefined, "unsupported-host"]] as const) {
-    test(`outside a qualified stdio host (version ${String(version)}) the reader never binds: every check is unavailable and the one report is the fixed reason ${reason}`, async () => {
+  // The test runner is not a stdio-launched OpenCode serving process, so every version, profiled or not, stops at the launch form (E4): the version is never the reason.
+  for (const version of ["2.5.1", "2.6.1", "2.6.4", "2.6.0", undefined]) {
+    test(`outside a stdio-launched host (version ${String(version)}) the reader never binds: every check is unavailable, the status is unsupported at E4, and one warning line says so`, async () => {
       const reports: string[] = []
-      const admission = startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: { version, channel: "latest" }, report: message => reports.push(message) })
+      const admission = startPlacementAdmission({ projectID: PROJECT, location: LOCATION, lifetime: new AbortController().signal, app: { version, channel: "latest" }, report: message => reports.push(message) })
+      expect(admission.status().state).toBe("starting")
       await settle()
-      expect(reports).toEqual([`Dashboard placement admission is not supported here (${reason})`])
+      expect(reports).toEqual([`dashboard unsupported: unsupported-launch (launch); OpenCode ${version ?? "unknown"} channel latest`])
+      expect(admission.status()).toEqual({ state: "unsupported", reason: "unsupported-launch", element: "launch", found: null, consecutive_failures: 0, host: { version: version ?? null, channel: "latest" } })
       expect(admittedOf(admission.check([complete]))).toBe("unavailable")
       expect(admittedOf(admission.check([]))).toBe("unavailable")
       admission.dispose()
+      expect(admission.status().state).toBe("stopped")
     })
   }
-
-  test("outside a qualified stdio host the reader never binds: every check is unavailable and the one report is a fixed reason code", async () => {
-    const reports: string[] = []
-    const admission = startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: profiled, report: message => reports.push(message) })
-    await settle()
-    expect(reports).toHaveLength(1)
-    expect(reports[0]).toMatch(/^Dashboard placement admission is not supported here \([a-z-]+\)$/)
-    expect(admittedOf(admission.check([complete]))).toBe("unavailable")
-    expect(admittedOf(admission.check([]))).toBe("unavailable") // Nothing to place is not "none eligible" from a source that never bound.
-    admission.dispose()
-    admission.dispose()
-    expect(admittedOf(admission.check([complete]))).toBe("unavailable")
-    expect(admittedOf(admission.check([]))).toBe("unavailable")
-  })
 
   test("an owner that is itself in a workspace, and one that has already stopped, never bind", async () => {
     const placed: string[] = [], stopped: string[] = []
     const lifetime = new AbortController()
-    startPlacementAdmission({ projectID: PROJECT, workspaceID: "wrk_1", lifetime: lifetime.signal, app: profiled, report: message => placed.push(message) })
+    const inWorkspace = startPlacementAdmission({ projectID: PROJECT, location: { ...LOCATION, workspaceID: "wrk_1" }, lifetime: lifetime.signal, app: { version: "2.6.4", channel: "latest" }, report: message => placed.push(message) })
     lifetime.abort()
-    startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: lifetime.signal, app: profiled, report: message => stopped.push(message) })
+    const ended = startPlacementAdmission({ projectID: PROJECT, location: LOCATION, lifetime: lifetime.signal, app: { version: "2.6.4", channel: "latest" }, report: message => stopped.push(message) })
     await settle()
-    expect(placed).toEqual(["Dashboard placement admission is not supported here (owner-placed)"])
-    expect(stopped).toEqual(["Dashboard placement admission is not supported here (stopped)"])
+    expect(placed).toEqual(["dashboard unsupported: owner-placed (owner-workspace); OpenCode 2.6.4 channel latest"])
+    expect(inWorkspace.status()).toMatchObject({ state: "unsupported", reason: "owner-placed", element: "owner-workspace" })
+    expect(stopped).toEqual(["dashboard stopped: none (none); OpenCode 2.6.4 channel latest"])
+    expect(ended.status()).toMatchObject({ state: "stopped", reason: null, element: null })
   })
 })
 
@@ -233,7 +224,7 @@ describe("the settle continuation offers the one bound reader to the owner (ADR-
   const sharedOf = (f: ReturnType<typeof fakeReader>): SharedReader => ({ ...f.reader, readLookup: () => { throw new Error("not used here") }, readRecipients: () => { throw new Error("not used here") } }) as unknown as SharedReader
   const owner = (over: Partial<PlacementOwner> = {}): PlacementOwner & { reports: string[] } => {
     const reports: string[] = []
-    return { projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: { version: "2.5.1", channel: "latest" }, report: message => reports.push(message), reports, ...over }
+    return { projectID: PROJECT, location: { directory: WORK, project: { id: PROJECT } }, lifetime: new AbortController().signal, app: { version: "2.6.4", channel: "latest" }, report: message => reports.push(message), reports, ...over }
   }
 
   test("the callback runs once, with the very reader that binds, after the stop check and BEFORE the reader is published to the check", async () => {
@@ -258,7 +249,7 @@ describe("the settle continuation offers the one bound reader to the owner (ADR-
     const shared = { ...sharedOf(f), dispose: () => { disposals.push("disposed") } } as SharedReader
     const calls: string[] = []
     const o = (name: string) => owner({ bound: () => { calls.push(name) } })
-    const unbound = placementAdmissionOver(async () => ({ bound: false, reason: "unsupported-host" } as PlacementBinding), o("unbound"))
+    const unbound = placementAdmissionOver(async () => ({ bound: false, reason: "platform" } as PlacementBinding), o("unbound"))
     const stopped = placementAdmissionOver(async () => ({ bound: true, reader: shared } as PlacementBinding), o("stopped"))
     stopped.dispose() // before the binding settles
     const rejected = placementAdmissionOver(async () => { throw new Error("boom") }, o("rejected"))
@@ -274,7 +265,7 @@ describe("the settle continuation offers the one bound reader to the owner (ADR-
     const o = owner({ bound: () => { throw new Error("SECRET-DETAIL ses_a /home/x") } })
     const admission = placementAdmissionOver(async () => ({ bound: true, reader: sharedOf(f) } as PlacementBinding), o)
     await settle()
-    expect(o.reports).toEqual(["Dashboard placement admission could not offer the reader to the owner (owner-failed)"])
+    expect(o.reports).toEqual(["Dashboard placement admission could not offer the reader to the owner (owner-failed)"]) // available is never a warning line
     expect(admittedOf(admission.check([native("ses_a")]))).toEqual(["ses_a"])
   })
 
@@ -297,7 +288,8 @@ describe("static constraints", () => {
     expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual([
       'import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS } from "./placement-admission.js"',
       // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the type names of the one shared reader and of the binder's result, for the owner callback and the binder seam.
-      'import { bindPlacementReader, type PlacementBinding, type PlacementReader, type SharedReader } from "./placement-reader.js"', 'import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"'])
+      // DELIBERATE PIN UPDATE (ADR-018 / ARS-026): `PlacementResult` and `PlacementDetail` for the status's snapshot observer. No value import is added; host-version.ts is not imported.
+      'import { bindPlacementReader, type PlacementBinding, type PlacementDetail, type PlacementReader, type PlacementResult, type SharedReader } from "./placement-reader.js"', 'import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"'])
     // The section 6 predicate is not written here: this module calls the one shared function (which the F2 lookup calls too) and compares nothing itself.
     expect(source).not.toMatch(/workspaceType|timeUpdated|older-than-native|unexpected-row|native-record-incomplete|native-records-conflict|\.directory\b|\.updated\b/)
     expect(source.match(/bindPlacementReader\(/g)).toHaveLength(1)
@@ -306,10 +298,10 @@ describe("static constraints", () => {
     expect(source).not.toMatch(/^(let|var|const \w+ = new (Map|Set)|export let)/m) // No module-level state: everything lives in a call or an owner.
     // The production source takes the owner's facts and nothing else: no host, path, mode, override or option reaches the binder.
     expect(source).toContain("export const startPlacementAdmission: PlacementStarter = owner =>")
-    expect(source).toContain("bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app })")
+    expect(source).toContain("bindPlacementReader({ location: owner.location, lifetime: owner.lifetime, app: owner.app, observe })")
     // The settle continuation lives in `placementAdmissionOver`, whose one production caller is `startPlacementAdmission` with the real binder.
     expect(source.match(/placementAdmissionOver\(/g)).toHaveLength(2) // the definition and that one call
-    expect(source).toMatch(/startPlacementAdmission: PlacementStarter = owner =>\s*placementAdmissionOver\(\(\) => bindPlacementReader\(\{ workspaceID: owner\.workspaceID, lifetime: owner\.lifetime, app: owner\.app \}\), owner\)/)
+    expect(source).toMatch(/startPlacementAdmission: PlacementStarter = owner =>\s*placementAdmissionOver\(observe => bindPlacementReader\(\{ location: owner\.location, lifetime: owner\.lifetime, app: owner\.app, observe \}\), owner\)/)
     for (const file of readdirSync(new URL("../src/", import.meta.url))) if (file.endsWith(".ts") && file !== "dashboard-placement.ts") expect(read(file), file).not.toContain("placementAdmissionOver")
   })
 
@@ -322,8 +314,9 @@ describe("static constraints", () => {
     expect(code("session-catalog.ts")).toContain("export type PlacementCheck =")
     expect(code("dashboard-listener.ts")).not.toMatch(/placement/i)
     // Two words of the page's copy contain the letters: "replacement" (a replacement Session) and the label ARS-025 section 3 gives an undated Child Session
-    // note. Neither says anything of the mechanism, so the test looks for the word itself and without that label.
-    expect(code("dashboard-page.ts").replaceAll("Child Session · placement unknown", "")).not.toMatch(/\bplacement/i)
+    // note. Neither says anything of the mechanism, so the test looks for the word itself and without that label. DELIBERATE PIN UPDATE (ARS-026 section 4.1):
+    // the page names the status reason code "placement-column" to choose its message; it is a fixed code it receives, not the mechanism.
+    expect(code("dashboard-page.ts").replaceAll("Child Session · placement unknown", "").replaceAll('"placement-column"', "")).not.toMatch(/\bplacement/i)
   })
 
   test("only the plugin composes the production source, once, and disposes it before the owner's lifetime ends", () => {
@@ -332,5 +325,173 @@ describe("static constraints", () => {
     // ARS-025 section 12.1: no owner is handed the source's check any more. The routes read the bound reader through the roots source bridge (the reader slot), so nothing names `placement.check`.
     expect(source).not.toMatch(/placement\.check|placement: placement/)
     expect(source).toMatch(/placement\.dispose\(\)\n\s*lifetime\.abort\(\)/) // Disposed first, immediately before the lifetime ends.
+  })
+})
+describe("compatibility status and warning line (ARS-026 sections 3 and 4.2; section 7 items 4 and 6)", () => {
+  const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  type Observe = (result: PlacementResult) => void
+  const KEYS = ["state", "reason", "element", "found", "consecutive_failures", "host"]
+  const available: PlacementResult = { available: true, rows: [], evidence: { files: { main: "fc:01:101", wal: "fc:01:102", shm: "fc:01:103" } } }
+  const failed = (reason: PlacementUnavailable, latched = false, detail?: { column: string | null; found: string | null }): PlacementResult =>
+    ({ available: false, reason, latched, evidence: { files: { main: "fc:01:101", wal: "fc:01:102", shm: "fc:01:103" }, sqliteVersion: "3.53.4" }, ...(detail && { detail }) })
+  /** A source over a binder that resolves when told, capturing the status's snapshot observer. */
+  async function source(binding: PlacementBinding | "reject", app: { version: unknown; channel: unknown } = { version: "2.6.4", channel: "latest" }) {
+    const reports: string[] = []
+    let observe: Observe | undefined
+    const admission = placementAdmissionOver(async given => { observe = given; if (binding === "reject") throw new Error("SECRET /home/x"); return binding },
+      { projectID: PROJECT, location: { directory: WORK }, lifetime: new AbortController().signal, app, report: message => reports.push(message) })
+    const before = admission.status()
+    await settle()
+    return { admission, reports, before, observe: (result: PlacementResult) => observe!(result) }
+  }
+  const reader = (engine: PlacementReader["engine"] = { sqliteVersion: "3.53.4" }) => ({ ...fakeReader({}).reader, engine, readLookup: () => { throw new Error("unused") }, readRecipients: () => { throw new Error("unused") } }) as unknown as SharedReader
+
+  test("starting before the binding settles, then available; keys in the section 3 order; the host labels are display values only", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    expect(s.before).toEqual({ state: "starting", reason: null, element: null, found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" } })
+    expect(Object.keys(s.before)).toEqual(KEYS)
+    expect(JSON.stringify(s.admission.status())).toBe('{"state":"available","reason":null,"element":null,"found":null,"consecutive_failures":0,"host":{"version":"2.6.4","channel":"latest"}}')
+    expect(s.reports).toEqual([]) // no warning line into starting or available
+  })
+
+  test("degraded counts consecutive unavailable snapshots, resets on an available one, and switches nothing at three by itself", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    for (const expected of [1, 2, 3, 4]) { s.observe(failed("busy")); expect(s.admission.status()).toMatchObject({ state: "degraded", reason: "busy", element: null, found: null, consecutive_failures: expected }) }
+    s.observe(available)
+    expect(s.admission.status()).toMatchObject({ state: "available", reason: null, consecutive_failures: 0 })
+    s.observe(failed("file-identity"))
+    expect(s.admission.status()).toMatchObject({ state: "degraded", reason: "file-identity", element: "database-binding", consecutive_failures: 1 })
+    expect(s.reports).toEqual([
+      "dashboard degraded: busy (none); OpenCode 2.6.4 channel latest",
+      "dashboard degraded: file-identity (database-binding); OpenCode 2.6.4 channel latest",
+    ]) // exactly one line per change of (state, reason, element): four busy snapshots said once, the return to available said not at all
+  })
+
+  test("the count never exceeds 1,000,000", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    for (let index = 0; index < 1_000_005; index++) s.observe(failed("busy"))
+    expect(s.admission.status().consecutive_failures).toBe(1_000_000)
+  })
+
+  test("E11 and E16 name their column, E11 its declared type; E10, E15, E12 and E13 their fixed elements", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    const cases: [PlacementResult, object][] = [
+      [failed("schema", false, { column: "workspace_id", found: "INTEGER" }), { reason: "schema", element: "session_v2.workspace_id", found: "INTEGER" }],
+      [failed("schema", false, { column: "directory", found: null }), { reason: "schema", element: "session_v2.directory", found: null }],
+      [failed("placement-column", false, { column: "workspace_ref", found: null }), { reason: "placement-column", element: "session_v2.workspace_ref", found: null }],
+      [failed("placement-column", false, { column: null, found: null }), { reason: "placement-column", element: "session_v2", found: null }],
+      [failed("migration-table"), { reason: "migration-table", element: "migration", found: null }],
+      [failed("workspace-table"), { reason: "workspace-table", element: "workspace.id", found: null }],
+      [failed("row-shape"), { reason: "row-shape", element: "session_v2-row", found: null }],
+      [failed("journal-mode"), { reason: "journal-mode", element: "journal-mode", found: null }],
+    ]
+    for (const [result, expected] of cases) { s.observe(result); expect(s.admission.status()).toMatchObject({ state: "degraded", ...expected }) }
+    expect(s.reports.at(0)).toBe("dashboard degraded: schema (session_v2.workspace_id = INTEGER); OpenCode 2.6.4 channel latest")
+    expect(s.reports).toContain("dashboard degraded: placement-column (session_v2.workspace_ref); OpenCode 2.6.4 channel latest")
+  })
+
+  test("a latching snapshot latches the status for good; a disposed one stops it", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    s.observe(failed("post-close-locks", true))
+    expect(s.admission.status()).toMatchObject({ state: "latched", reason: "post-close-locks", element: "engine-controls", consecutive_failures: 0 })
+    s.observe(available) // impossible after a latch; a stray report never un-latches
+    expect(s.admission.status().state).toBe("latched")
+    // Every later read of a latched reader answers "latched", latched: it never replaces the element that latched, and says nothing new.
+    for (let index = 0; index < 3; index++) s.observe(failed("latched", true))
+    s.observe(failed("busy"))
+    expect(s.admission.status()).toMatchObject({ state: "latched", reason: "post-close-locks", element: "engine-controls", consecutive_failures: 0 })
+    s.observe(failed("disposed", true))
+    expect(s.admission.status()).toMatchObject({ state: "stopped", reason: null, element: null })
+    expect(s.reports).toEqual(["dashboard latched: post-close-locks (engine-controls); OpenCode 2.6.4 channel latest", "dashboard stopped: none (none); OpenCode 2.6.4 channel latest"])
+  })
+
+  test("a reader latched at birth by E8 is latched with the bounded SQLite version, and any other birth failure names engine-controls", async () => {
+    const old = await source({ bound: true, reader: reader({ sqliteVersion: "3.53.3", failure: "engine-version" }) })
+    expect(old.admission.status()).toMatchObject({ state: "latched", reason: "engine-version", element: "sqlite_version", found: "3.53.3" })
+    expect(old.reports).toEqual(["dashboard latched: engine-version (sqlite_version = 3.53.3); OpenCode 2.6.4 channel latest"])
+    old.observe(failed("latched", true)) // the next read of a reader born latched
+    expect(old.admission.status()).toMatchObject({ state: "latched", reason: "engine-version", found: "3.53.3" })
+    expect(old.reports).toHaveLength(1)
+    const hostile = await source({ bound: true, reader: reader({ sqliteVersion: "3.53.3 /home/x", failure: "engine-version" }) })
+    expect(hostile.admission.status()).toMatchObject({ state: "latched", found: null })
+    const closed = await source({ bound: true, reader: reader({ failure: "close-failed" }) })
+    expect(closed.admission.status()).toMatchObject({ state: "latched", reason: "close-failed", element: "engine-controls", found: null })
+  })
+
+  test("setup refusals are unsupported with their element; E5 names its variable; a rejected binder is unsupported without detail", async () => {
+    const cases: [PlacementBinding, object][] = [
+      [{ bound: false, reason: "platform" }, { reason: "platform", element: "platform" }],
+      [{ bound: false, reason: "owner-placed" }, { reason: "owner-placed", element: "owner-workspace" }],
+      [{ bound: false, reason: "unsupported-launch" }, { reason: "unsupported-launch", element: "launch" }],
+      [{ bound: false, reason: "unsupported-config", element: "XDG_DATA_HOME" }, { reason: "unsupported-config", element: "XDG_DATA_HOME" }],
+      [{ bound: false, reason: "data-directory" }, { reason: "data-directory", element: "data-directory" }],
+      [{ bound: false, reason: "database-not-held" }, { reason: "database-not-held", element: "database-binding" }],
+      [{ bound: false, reason: "database-ambiguous" }, { reason: "database-ambiguous", element: "database-binding" }],
+      [{ bound: false, reason: "proc-unreadable" }, { reason: "proc-unreadable", element: "database-binding" }],
+      [{ bound: false, reason: "sqlite-library" }, { reason: "sqlite-library", element: "loaded-code" }],
+      [{ bound: false, reason: "loaded-code-unreadable" }, { reason: "loaded-code-unreadable", element: "loaded-code" }],
+    ]
+    for (const [binding, expected] of cases) {
+      const s = await source(binding)
+      expect(s.admission.status()).toEqual({ state: "unsupported", found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" }, ...expected } as ReturnType<typeof s.admission.status>)
+      expect(s.reports).toHaveLength(1)
+      s.observe(available) // an unbound source has no reader; nothing it is told changes it
+      expect(s.admission.status().state).toBe("unsupported")
+    }
+    const stopped = await source({ bound: false, reason: "stopped" })
+    expect(stopped.admission.status()).toMatchObject({ state: "stopped", reason: null })
+    const rejected = await source("reject")
+    expect(rejected.admission.status()).toMatchObject({ state: "unsupported", reason: "internal-error", element: null })
+    expect(JSON.stringify(rejected.reports)).not.toMatch(/SECRET|\/home/)
+  })
+
+  test("a binding contradiction found after an available snapshot counts as that snapshot's failure", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    s.observe(failed("busy")); s.observe(failed("busy"))
+    s.observe(available); s.admission.contradiction()
+    expect(s.admission.status()).toMatchObject({ state: "degraded", reason: "contradiction", element: "session_v2-agreement", consecutive_failures: 3 })
+    s.observe(available); s.admission.contradiction()
+    expect(s.admission.status().consecutive_failures).toBe(4)
+    s.observe(available)
+    expect(s.admission.status()).toMatchObject({ state: "available", consecutive_failures: 0 })
+  })
+
+  test("the source's own check reports its contradiction to the status", async () => {
+    const f = fakeReader({ ses_a: { updated: 1 } })
+    let observe!: Observe
+    const admission = placementAdmissionOver(async given => { observe = given; return { bound: true, reader: { ...f.reader, readLookup: () => { throw new Error("unused") }, readRecipients: () => { throw new Error("unused") } } as unknown as SharedReader } },
+      { projectID: PROJECT, location: {}, lifetime: new AbortController().signal, app: { version: "2.6.4", channel: "latest" }, report: () => {} })
+    await settle()
+    observe(available) // the fake reader does not report; the real one does, before the check sees its rows
+    expect(admittedOf(admission.check([native("ses_a")]))).toBe("unavailable")
+    expect(admission.status()).toMatchObject({ state: "degraded", reason: "contradiction", consecutive_failures: 1 })
+  })
+
+  test("hostile or overlong host labels are null, never passed on; a dispose stops the status in every state", async () => {
+    for (const version of ["<img src=x onerror=alert(1)>", "2.6.4 ", "a".repeat(65), "", 264, null, {}]) {
+      const s = await source({ bound: true, reader: reader() }, { version, channel: "lat est" })
+      expect([version, s.admission.status().host]).toEqual([version, { version: null, channel: null }])
+    }
+    const long = await source({ bound: true, reader: reader() }, { version: "1".repeat(64), channel: "2.6.4+build_1-x" })
+    expect(long.admission.status().host).toEqual({ version: "1".repeat(64), channel: "2.6.4+build_1-x" })
+    for (const binding of [{ bound: true, reader: reader() }, { bound: false, reason: "platform" }] as PlacementBinding[]) {
+      const s = await source(binding)
+      s.admission.dispose()
+      expect(s.admission.status()).toEqual({ state: "stopped", reason: null, element: null, found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" } })
+    }
+  })
+
+  test("property: whatever the reader's results carry, the status holds no path, file name, identity text, Session ID or message", async () => {
+    const s = await source({ bound: true, reader: reader() })
+    const reasons: PlacementUnavailable[] = ["file-identity", "descriptors", "locks", "proc-unreadable", "open-failed", "busy", "migration-table", "workspace-table", "schema",
+      "placement-column", "journal-mode", "row-shape", "sqlite-error", "internal-error", "post-close-identity", "data-directory", "platform"]
+    const seen: string[] = []
+    for (let round = 0; round < 200; round++) {
+      const reason = reasons[round % reasons.length]!
+      s.observe({ ...failed(reason, false, reason === "schema" || reason === "placement-column" ? { column: round % 3 === 0 ? null : "workspace_ref", found: round % 2 ? "TEXT" : null } : undefined),
+        evidence: { sqliteVersion: "3.53.4", files: { main: `fc:01:${round}`, wal: "fc:01:9", shm: "fc:01:8" }, journalSizeLimit: -1, release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
+      seen.push(JSON.stringify(s.admission.status()))
+    }
+    for (const text of seen.concat(s.reports)) expect(text).not.toMatch(/\/|fc:01|ses_|SECRET|opencode\.db|\.so|\bErr/)
   })
 })

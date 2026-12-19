@@ -18,6 +18,7 @@ async function freePort() {
 }
 
 const UNAVAILABLE = '{"status":"unavailable"}'
+const STATUS = '{"state":"starting","reason":null,"element":null,"found":null,"consecutive_failures":0,"host":{"version":null,"channel":null}}'
 async function withListener<T>(routes: DashboardRoutes | undefined, body: (origin: string, port: number) => Promise<T>) {
   const port = await freePort()
   const listener = await startDashboardListener(port, routes)
@@ -30,7 +31,7 @@ function spyRoutes(override: Partial<DashboardRoutes> = {}, bytes = UNAVAILABLE)
   const answer = (name: string) => async (...args: unknown[]) => { asked.push(name); (args.at(-1) as (json: string) => void)(bytes) }
   const routes: DashboardRoutes = {
     live: () => true, rail: answer("rail"), select: answer("select"), timeline: answer("timeline"), entry: answer("entry"), statistics: answer("statistics"), plan: answer("plan"),
-    actions: () => { asked.push("actions"); return bytes }, ...override,
+    actions: () => { asked.push("actions"); return bytes }, status: () => { asked.push("status"); return STATUS }, ...override,
   }
   return { routes, asked }
 }
@@ -406,4 +407,25 @@ test("closing the listener releases the port and stops answering", async () => {
   })
   site.close()
   inventory.dispose()
+})
+
+test("the status route answers the placement source's bytes in every owner state, takes exactly {}, and obeys the same request gate (ARS-026 section 3.1)", async () => {
+  // Owners not built yet (`live` false before binding, and after dispose): the status still answers, and no owner route is asked.
+  for (const live of [true, false]) {
+    const { routes, asked } = spyRoutes({ live: () => live })
+    await withListener(routes, async origin => {
+      const response = await post(origin, "/dashboard/status", {})
+      expect(response.status).toBe(200)
+      expect(response.headers.get("content-type")).toContain("application/json")
+      expect(await response.text()).toBe(STATUS)
+      for (const body of [{ x: 1 }, { continuation: "a" }, [], "null", "7", "not json"]) expect([JSON.stringify(body), (await post(origin, "/dashboard/status", body)).status]).toEqual([JSON.stringify(body), 400])
+      // The same cross-site checks as every route: an empty 404 that never reaches the source.
+      for (const headers of [same("http://evil.example"), { "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, same(origin, { "Content-Type": "text/plain" }), same(origin, { [CATALOG_HEADER]: "0" })])
+        expect((await post(origin, "/dashboard/status", {}, headers)).status).toBe(404)
+      expect((await fetch(`${origin}/dashboard/status`)).status).toBe(404)
+      expect(asked).toEqual(["status"])
+    })
+  }
+  // No route table at all (no placement source in this lifetime): the one unavailable body.
+  await withListener(undefined, async origin => { expect(await (await post(origin, "/dashboard/status", {})).text()).toBe(UNAVAILABLE) })
 })

@@ -551,7 +551,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     const rootsBridge = createRootsSourceBridge({
       reader: () => placementReader && placementReader.state() !== "disposed" ? placementReader : undefined,
       projectID: ctx.location.project.id, store: actionSQL, contain: () => store.containUnclosedTransaction(), key: () => markOwner?.lend()?.key ?? null,
-      report: sayLatch,
+      report: sayLatch, contradiction: () => placement.contradiction(),
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
     const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })
@@ -1593,6 +1593,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                       ? "Native 2.1.4 agent selection only. Only verified included routes (or explicitly opted-in verified metered routes) are dispatched. No live provider failover; unavailable routes fail closed."
                       : "Policy preview only: Loom does not yet route native provider requests in this host. No model-routing adapter is installed.",
                   } : {}),
+                  // ARS-026 section 3.2: the dashboard's compatibility status, always the last key.
+                  dashboard: placement.status(),
                 }; break
               }
               case "trace": {
@@ -2779,12 +2781,13 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // and whenever it does not, the routes answer unavailable.
     // The owner callback is always passed (ARS-025 section 12.1): the ONE shared reader that binds fills the reader slot of the bridge and, only when this
     // composition's gate is on, is offered once to the mark owner. No second reader is bound anywhere (ADR-014 F3a). It runs no statement and grants nothing.
-    const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal,
+    const placement = dashboardPlacement({ projectID: ctx.location.project.id, location: ctx.location, lifetime: lifetime.signal,
       app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message), bound: offerReader })
     // ARS-025 section 12: the route table the listener serves, over the ONE registry, bridge, reader slot, witness, entry codec and history of this
     // lifetime. Its owners are built together when the placement reader binds, so the tracking presentation is decided once (section 12.3). The legacy
     // Session table, catalog, journal and Actions owners are not built: a handle issued by another table would be unknown to the routes (section 12.2).
-    const dashboardRoutes = createDashboardRoutes({ live: () => !lifetime.signal.aborted && sessionRegistry.live(), owners: () => dashboardOwners })
+    const dashboardRoutes = createDashboardRoutes({ live: () => !lifetime.signal.aborted && sessionRegistry.live(), owners: () => dashboardOwners,
+      status: () => JSON.stringify(placement.status()) })
     return Object.assign(async () => {
       startupDispatch = "deny"
       placement.dispose() // Latches the placement source before anything else stops (ADR-011 section 4, "Stop gate").

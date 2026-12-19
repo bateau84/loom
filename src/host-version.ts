@@ -13,13 +13,17 @@
  * must agree with the reviewed build but never establish it.
  *
  * The plugin SDK dependency version is a separate identity (package.json).
+ *
+ * The dashboard is NOT gated here (ADR-018, ARS-026): `dashboard-placement` and `dashboard-family` depend only on the placement reader binding on the
+ * serving host's runtime data contract, whatever its version. The profiles below remain the gate of the capabilities ADR-018 section 7 leaves on
+ * ADR-012, and the record of the reviewed builds the Session mark qualification reads.
  */
 
 /**
  * `session-fingerprint-read` (ADR-014 F3a, ADR-012 section 6) is a NAME ONLY: no profile lists it, so `hostCapability` answers false for every
  * version and no production process writes a Session mark. It is listed by a reviewed profile only after the release proofs of ADR-014.
  */
-export type HostCapability = "dashboard-placement" | "dashboard-family" | "semantic-native-read" | "request-local-routing" | "session-fingerprint-read"
+export type HostCapability = "semantic-native-read" | "request-local-routing" | "session-fingerprint-read"
 
 export type ReviewedBuild = Readonly<{
   /** SHA-256 of the executable file the serving process runs (`/proc/self/exe`). */
@@ -103,7 +107,7 @@ export const HOST_PROFILES: readonly HostProfile[] = Object.freeze([
       evidence: "ADR-011 \"Evidence to date\": W0 a2a0cf90, executed probe 0f574c37",
     }],
     migrationIDs: MIGRATIONS_2_5_1,
-    capabilities: ["dashboard-placement", "dashboard-family", "semantic-native-read", "request-local-routing"],
+    capabilities: ["semantic-native-read", "request-local-routing"],
   }),
   profile({
     version: "2.6.1",
@@ -116,8 +120,8 @@ export const HOST_PROFILES: readonly HostProfile[] = Object.freeze([
       evidence: "8e19790d, b6fc144e (H0), e0b6780b; Q-H1 H1-H6 and gaps G1-G3 of the 2.6.1 profile record are open, so this entry is a candidate, not a released qualification",
     }],
     migrationIDs: MIGRATIONS_2_6_1,
-    // The dashboard only: semantic native read and request-local routing stay refused on 2.6.1.
-    capabilities: ["dashboard-placement", "dashboard-family"],
+    // Semantic native read and request-local routing stay refused on 2.6.1 (the dashboard is not profile-gated, ADR-018).
+    capabilities: [],
   }),
 ])
 

@@ -1,10 +1,11 @@
 // ADR-011 (813d7e9, evidence classes K1-K12): real-SQLite fixture builder for the placement reader. TEST-ONLY. Nothing here is imported by src/.
 //
-// What is real: every database file, WAL, -shm, descriptor and POSIX lock row the reader looks at. The test builds its own database from scratch in a
-// private mkdtemp directory (only `migration(id)` and the five `session_v2` columns section 4 reads), and a second connection in THIS process (the
-// "holder") opens it in WAL mode and runs a read, so it owns SHARED and the -shm byte-128 lock exactly as the host's connection does.
-// What is injected (the test runner is not the stock artifact): the envelope (artifact digest, launch mode, environment, home) through the test-only
-// `bindPlacementReaderOnHost` seam. Everything else of the host is the real `realPlacementHost()`.
+// What is real: every database file, WAL, -shm, descriptor and POSIX lock row the reader looks at, and this process's own `/proc/self/maps` and mapped
+// files (ARS-026 E17). The test builds its own database from scratch in a private mkdtemp directory (only `migration(id)`, `workspace(id)` and the five
+// `session_v2` columns the reader reads), and a second connection in THIS process (the "holder") opens it in WAL mode and runs a read, so it owns SHARED
+// and the -shm byte-128 lock exactly as the host's connection does, before the reader's owner setup proves it (E7).
+// What is injected (the test runner is not a stdio-launched OpenCode): the envelope (launch mode, environment, home) through the test-only
+// `bindPlacementReaderOnHost` seam. Everything else of the host is the real `realPlacementHost()`. No version or digest is an input (ADR-018).
 //
 // Evidence gate (ADR "Evidence classes", fixture rules). A run is EVIDENCE only on Bun 1.4.4 with sqlite_version() 3.53.4, on Linux, on a filesystem where
 // /proc/locks and stat agree on the device, with a reader module whose hash equals the candidate's. Anything else is not evidence: the cases skip, or run
@@ -15,7 +16,7 @@ import { createHash } from "node:crypto"
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { bindPlacementReaderOnHost, PLACEMENT_SQL, realPlacementHost, type PlacementHost, type PlacementReader, type PlacementSqlite, type PlacementStatement, type SharedReader } from "../../src/placement-reader.js"
+import { bindPlacementReaderOnHost, PLACEMENT_SQL, realPlacementHost, type PlacementBinding, type PlacementHost, type PlacementReader, type PlacementSqlite, type PlacementStatement, type SharedReader } from "../../src/placement-reader.js"
 
 export type HostVersion = "2.5.1" | "2.6.1"
 export const HOST_VERSIONS: readonly HostVersion[] = Object.freeze(["2.5.1", "2.6.1"] as const)
@@ -24,31 +25,25 @@ export const HOST_VERSIONS: readonly HostVersion[] = Object.freeze(["2.5.1", "2.
 export const PIN = Object.freeze({
   bun: "1.4.4",
   sqlite: "3.53.4",
-  /** SHA-256 of the reviewed stock Linux x86_64 executable of each profile, injected as the envelope's digest (ADR-012 section 1). Both builds report channel `latest`. */
-  artifactSha256: Object.freeze<Record<HostVersion, string>>({
-    /** Stock 2.5.1 (ADR-011 section 1 item 2, W0 `a2a0cf90`). */
-    "2.5.1": "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
-    /** npm `@opencode/cli-linux-x64@2.6.1` `package/bin/opencode` (`8e19790d`, H0 `b6fc144e`). */
-    "2.6.1": "25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6",
-  }),
   /**
-   * The modules under test, by SHA-256: `src/placement-reader.ts` and `src/host-version.ts` (the profile table the reader takes its digests, channel and
-   * migration inventories from) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
+   * The modules under test, by SHA-256: `src/placement-reader.ts` and `src/host-version.ts` (whose profiles the reader no longer reads, ADR-018; it is
+   * pinned because its types are shared) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  readerSha256: "a8b6697ddd3fc0ad833e11a6cde08171fb668dded678106ece0f2e5cfb0bed51",
+  readerSha256: "97aa115e6f60daad59553e3172fa65652a2fec91dd0ac2c06e9c3a9786c8e1d7",
   /**
-   * DELIBERATE REBASELINE (Action e3d57090, qualification of the plugin capture over `a9a03f28`, `51fc203b` and `2a4dde8`). Two pins moved, and nothing else here:
-   *  - `hostVersionSha256` was `0b865ba0…`: `src/host-version.ts` gained ONE member of the `HostCapability` TYPE (`"session-fingerprint-read"`, ADR-012 section 6) and its
-   *    comment. No profile lists it, `HOST_PROFILES` and every digest, channel, SQLite version and migration inventory are byte-identical, and a test
-   *    (`session-marks-plugin-native.test.ts`) pins that no profile lists it. The reader (`placement-reader.ts`, `readerSha256` above) is untouched.
-   *  - `consumerSha256` was `a60d58dc…`: `src/dashboard-placement.ts` gained the owner's optional `bound` callback in the settle continuation and the
-   *    `placementAdmissionOver` seam that `startPlacementAdmission` now calls with the real binder (architect handoff 491a878b; `dashboard-placement-native.test.ts`
-   *    pins both). `createPlacementCheck`, the predicate and the unbound behavior are unchanged.
-   * A reviewer who wants the old pins must reject those two diffs; they are not a weakening of the guard, which still compares the exact bytes under test.
+   * DELIBERATE REBASELINE (ADR-018 / ARS-026, branch `impl/ars-026-release-independent-dashboard-e3d57090`). All three pins moved:
+   *  - `readerSha256` was `a8b6697d…`: the reader binds on the runtime data contract E1-E17 instead of the version profile (no artifact digest, no
+   *    `/proc/self/exe` hashing, no migration inventory); it adds the E2 location, E7 setup-time live-connection proof, E15/E16 guards and the E17
+   *    loaded-code check. Every ADR-011 read-only proof, latch and post-close check is kept (`placement-reader-native.test.ts` pins them).
+   *  - `hostVersionSha256` was `fcf9a849…`: `dashboard-placement` and `dashboard-family` left `HostCapability` and every profile; builds and
+   *    migration IDs stay for the session marks.
+   *  - `consumerSha256` was `5bf70c67…`: `src/dashboard-placement.ts` owns the compatibility status and its warning line (ARS-026 sections 3, 4.2).
+   * Earlier history: `hostVersionSha256` was `0b865ba0…` and `consumerSha256` `a60d58dc…` before Action e3d57090's plugin capture; the pins before the
+   * ADR-012 profile mechanism were `c7588e9b…` (reader) and `e2da34a9…` (consumer). The guard still compares the exact bytes under test.
    */
-  hostVersionSha256: "fcf9a849f139ea760ac7117efaf87139f9ff3e809a76c8475b343cdfddc3000a",
-  consumerSha256: "5bf70c67390dff63d0415675f6dd3f000968eb235c7c9326d66215ab36dcf07f",
+  hostVersionSha256: "6a27696edbdc96be95ff6cb91bcceff81a099fa313633f616b8c771fe1ce602f",
+  consumerSha256: "bcbc24611802f223488f5011c893c3fd931d3accad6d579c1367d77d41ef3e90",
 })
 
 /**
@@ -212,6 +207,8 @@ export type FixtureOptions = Readonly<{
   sessions?: readonly SessionSeed[]
   /** `delete` builds a rollback-mode database: no -wal, no -shm. */
   journal?: "wal" | "delete"
+  /** `false` builds no `workspace` table (ARS-026 E15). Default: present. */
+  workspaceTable?: boolean
   /**
    * `connection` (default): a connection in this process, WAL mode, has run a read: SHARED and the -shm byte-128 lock, like the host.
    * `none`: the connection was closed (SQLite removes -wal and -shm).
@@ -237,6 +234,8 @@ export type Fixture = Readonly<{
   files(): string[]
   host(overrides?: Partial<PlacementHost>): PlacementHost
   bind(options?: { sqlite?: PlacementSqlite; host?: Partial<PlacementHost>; lifetime?: AbortSignal }): Promise<SharedReader>
+  /** The binding itself, bound or not: for owner-setup refusals (ARS-026 phase "setup"). */
+  binding(options?: { sqlite?: PlacementSqlite; host?: Partial<PlacementHost>; lifetime?: AbortSignal }): Promise<PlacementBinding>
   /** Replace one path by a new regular file, by rename (what an actor replacing a file in use would do). */
   replace(path: string): void
   /** Closes everything this fixture opened and removes its private directory. */
@@ -261,6 +260,8 @@ function populate(db: Database, options: FixtureOptions & { version: HostVersion
     db.run("PRAGMA wal_autocheckpoint = 0") // rows stay in the WAL, so the reader's snapshot is a genuine WAL read
   }
   db.run("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+  // ARS-026 E15 (guard G1): the table workspace placements refer to, with the columns of `20260225215848_workspace` the reader may see.
+  if (options.workspaceTable !== false) db.run("CREATE TABLE workspace (id TEXT PRIMARY KEY, provider TEXT, binding TEXT, created_at INTEGER, last_used_at INTEGER)")
   db.run(sessionsDdl(options.schema))
   db.run("BEGIN")
   for (const id of options.migrations ?? inventoryOf(options.version)) db.query("INSERT INTO migration (id) VALUES (?)").run(id)
@@ -323,13 +324,15 @@ export function createFixture(given: FixtureOptions = {}): Fixture {
         homedir: () => home,
         env: () => undefined,
         cmdline: () => STOCK_CMDLINE,
-        executableSha256: async () => PIN.artifactSha256[version],
         ...overrides,
       }
     },
-    async bind(bindOptions = {}) {
+    binding(bindOptions = {}) {
       const host = { ...fixture.host(bindOptions.host), ...(bindOptions.sqlite && { sqlite: bindOptions.sqlite }) }
-      const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: bindOptions.lifetime ?? new AbortController().signal, app: { version, channel: "latest" } }, host)
+      return bindPlacementReaderOnHost({ location: { directory: WORK, project: { id: PROJECT }, workspaceID: undefined }, lifetime: bindOptions.lifetime ?? new AbortController().signal, app: { version, channel: "latest" } }, host)
+    },
+    async bind(bindOptions = {}) {
+      const binding = await fixture.binding(bindOptions)
       if (!binding.bound) throw new Error(`fixture: the reader did not bind (${binding.reason})`)
       return binding.reader
     },

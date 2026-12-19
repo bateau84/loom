@@ -385,7 +385,7 @@ function existingDecision(result: PlacementResult, records: readonly NativeRecor
   const verdict = createPlacementCheck({ reader: () => stub, projectID: PROJECT, report: () => {} })(records)
   return verdict.available ? [...verdict.admitted].sort() : undefined
 }
-const COMMON_STATEMENTS = (idCount: number) => [PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns, placementRowsSql(idCount)]
+const COMMON_STATEMENTS = (idCount: number) => [PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.workspaceColumns, PLACEMENT_SQL.sessionColumns, placementRowsSql(idCount)]
 
 for (const version of HOST_VERSIONS) {
   suite(`F2 placement lookup in the real placement snapshot, host profile ${version} (fixture)${TAG}`, () => {
@@ -496,7 +496,8 @@ for (const version of HOST_VERSIONS) {
       }>
       const real = realPlacementHost()
       const busy = Object.assign(new Error("injected busy"), { code: "SQLITE_BUSY" })
-      const dropFirst = (rows: unknown[][]) => rows.slice(1)
+      // ARS-026 E10: the one migration-table fact that refuses is more than 1,000 rows (no ID list is compared).
+      const overfull = () => Array.from({ length: 1001 }, (_, index) => [`m${index}`])
       const unreadableAfterClose = (flags: Flags) => ({ descriptorTargets: () => { if (flags.descriptorsThrow) throw new Error("unreadable"); return real.descriptorTargets() } })
       const lockLossAfterClose = (flags: Flags) => ({ locks: () => (flags.locksLost ? dropOwnLocks(real.locks()) : real.locks()) })
       const dropOwnLocks = (lockText: string) => lockText.split("\n").filter(line => !new RegExp(`\\s${process.pid}\\s`).test(line)).join("\n")
@@ -507,7 +508,7 @@ for (const version of HOST_VERSIONS) {
         { name: "a finalize that throws during the snapshot (migrations statement)", world: { finalizeThrow: { [PLACEMENT_SQL.migrations]: new Error("injected finalize") } }, expected: { reason: "lifecycle-failure", latched: true } },
         { name: "a finalize that throws on the placement rows statement", world: { finalizeThrow: { "@rows": new Error("injected finalize") } }, expected: { reason: "lifecycle-failure", latched: true } },
         { name: "a finalize that throws on the journal-mode statement", world: { finalizeThrow: { [PLACEMENT_SQL.journalMode]: new Error("injected finalize") } }, expected: { reason: "lifecycle-failure", latched: true } },
-        { name: "a rollback that throws after a refused snapshot", world: { rows: { [PLACEMENT_SQL.migrations]: dropFirst }, valuesThrow: { [PLACEMENT_SQL.rollback]: new Error("injected rollback") } }, expected: { reason: "lifecycle-failure", latched: true } },
+        { name: "a rollback that throws after a refused snapshot", world: { rows: { [PLACEMENT_SQL.migrations]: overfull }, valuesThrow: { [PLACEMENT_SQL.rollback]: new Error("injected rollback") } }, expected: { reason: "lifecycle-failure", latched: true } },
         { name: "a first close refused before the engine (the recovery really releases)", world: { close: "refuse-once" }, expected: { reason: "close-failed", latched: true } },
         { name: "a close that throws after the engine closed", world: { close: "throw-after-close" }, expected: { reason: "close-failed", latched: true } },
         { name: "both closes refused, the connection stays open (residue)", world: { close: "refuse-twice" }, expected: { reason: "close-residue", latched: true } },
@@ -526,7 +527,7 @@ for (const version of HOST_VERSIONS) {
         // non-latching refusals after the open
         { name: "SQLITE_BUSY", world: { valuesThrow: { [PLACEMENT_SQL.migrations]: busy } }, expected: { reason: "busy", latched: false } },
         { name: "the open fails", world: { open: new Error("injected open") }, expected: { reason: "open-failed", latched: false } },
-        { name: "a migration inventory missing an ID", world: { rows: { [PLACEMENT_SQL.migrations]: dropFirst } }, expected: { reason: "migration-inventory", latched: false } },
+        { name: "a migration table of 1,001 rows (ARS-026 E10)", world: { rows: { [PLACEMENT_SQL.migrations]: overfull } }, expected: { reason: "migration-table", latched: false } },
         { name: "a schema that is not the pinned one (time_updated TEXT)", fixture: () => build(DEFAULT_ROWS, { updated: "TEXT" }), expected: { reason: "schema", latched: false } },
         { name: "a journal mode that is not wal", world: { rows: { [PLACEMENT_SQL.journalMode]: () => [["delete"]] } }, expected: { reason: "journal-mode", latched: false } },
         { name: "a row of the wrong shape", world: { rows: { "@rows": rows => rows.map(row => [row[0], row[1], row[2], row[3], 1.5]) } }, expected: { reason: "row-shape", latched: false } },
@@ -551,7 +552,13 @@ for (const version of HOST_VERSIONS) {
       async function run(c: Case, withOptional: boolean): Promise<Run> {
         const fixture = c.fixture ? c.fixture() : build()
         const flags: Flags = { descriptorsThrow: false, locksLost: false }
-        const { probe, reader, rec } = await bindProbe(fixture, c.host?.(flags), c.probeOptions)
+        // ARS-026 E7: owner setup proves the live connection on the real host, so a host fault of a case applies from the first read on, not at setup.
+        let live = false
+        const override = c.host?.(flags)
+        const gated = override && Object.fromEntries(Object.entries(override).map(([key, fault]) =>
+          [key, (...args: unknown[]) => (live ? (fault as (...a: unknown[]) => unknown) : (real[key as keyof PlacementHost] as (...a: unknown[]) => unknown))(...args)])) as Partial<PlacementHost>
+        const { probe, reader, rec } = await bindProbe(fixture, gated, c.probeOptions)
+        live = true
         c.before?.(reader)
         const ids = c.ids ?? ASKED
         const armed = withOptional ? arm(ordinary(ids)) : undefined
@@ -835,7 +842,8 @@ for (const version of HOST_VERSIONS) {
         for (const sql of rec.statements) expect(isPlacementSql(sql) !== isLookupSql(sql), sql).toBe(true)
         expect(rec.statements.filter(sql => !isPlacementSql(sql))).toEqual([LOOKUP_SQL, LOOKUP_SQL, LOOKUP_SQL, CHILD_SQL])
         const named = rec.statements.join("\n").match(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)/g)!.map(match => match.replace(/^(?:FROM|JOIN)\s+/, ""))
-        expect([...new Set(named)].sort()).toEqual(["migration", "pragma_table_info('session_v2')", "session_v2"])
+        // ARS-026 E15 (guard G1) adds the column read of the workspace table; no row of it is ever read.
+        expect([...new Set(named)].sort()).toEqual(["migration", "pragma_table_info('session_v2')", "pragma_table_info('workspace')", "session_v2"])
         expect(rec.statements.join("\n")).not.toMatch(/\b(?:credential|env_secret|account|machine|permission|message|part|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|ATTACH|wal_checkpoint)\b/i)
         expect(probe.stats().bound).toEqual([["ses_ok", 1_700_000_000_000], ["ses_new", 1_700_000_100_000], ["ses_kid", 5], ["ses_kid", 5, "ses_ok", 1_700_000_000_000]])
       })

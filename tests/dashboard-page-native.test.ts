@@ -1522,3 +1522,63 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(style).toMatch(/:focus-visible\{outline:3px solid/)
   })
 })
+
+test("a first-load unavailable catalog explains itself from the compatibility status: each ARS-026 section 4.1 row, its Retry control, and the version text", async () => {
+  // ARS-026 section 4.1 (section 7 item 5). The rail is the unavailable body with no earlier answer to keep, so the page posts /dashboard/status and
+  // shows the row for its state and reason, then the version text. The status is served here by an intercept, exactly as section 3 shapes it.
+  const status = (state: string, reason: string | null = null, element: string | null = null, found: string | null = null, failures = 0, version: unknown = "2.6.4") =>
+    ({ state, reason, element, found, consecutive_failures: failures, host: { version, channel: "latest" } })
+  const rows: [ReturnType<typeof status>, string, boolean][] = [
+    [status("starting"), "Loom is still checking this OpenCode instance. Retry in a moment.", true],
+    [status("unsupported", "platform", "platform"), "The dashboard reads OpenCode's database only on Linux.", false],
+    [status("unsupported", "owner-placed", "owner-workspace"), "This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace.", false],
+    [status("unsupported", "unsupported-launch", "launch"), "The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service.", false],
+    [status("unsupported", "unsupported-config", "XDG_DATA_HOME"), "The dashboard reads only OpenCode's default database location, and XDG_DATA_HOME changes it here.", false],
+    [status("unsupported", "data-directory", "data-directory"), "OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses.", false],
+    ...(["database-not-held", "database-ambiguous", "proc-unreadable"].map(reason => [status("unsupported", reason, "database-binding"),
+      `Loom couldn't confirm which database file OpenCode 2.6.4 is using (${reason}). The dashboard stays off for this OpenCode process. Restarting OpenCode may help if the database was moved or replaced.`, false] as [ReturnType<typeof status>, string, boolean])),
+    ...(["sqlite-library", "loaded-code-unreadable"].map(reason => [status("unsupported", reason, "loaded-code"),
+      `This OpenCode process has loaded native code that Loom can't rule out as a second copy of SQLite (${reason}), so reading its database might not be safe. The dashboard stays off for this OpenCode process.`, false] as [ReturnType<typeof status>, string, boolean])),
+    [status("latched", "engine-version", "sqlite_version", "3.53.3"), "OpenCode 2.6.4 runs SQLite 3.53.3. The dashboard needs SQLite 3.53.4 or later.", false],
+    [status("latched", "engine-version", "sqlite_version", null), "OpenCode 2.6.4 runs SQLite of an unknown version. The dashboard needs SQLite 3.53.4 or later.", false],
+    [status("latched", "post-close-locks", "engine-controls"), "The dashboard stopped reading OpenCode's database to keep it safe (post-close-locks). Restart OpenCode to try again.", false],
+    [status("degraded", "schema", "session_v2.workspace_id", "INTEGER", 1), "OpenCode 2.6.4's database isn't in the form the dashboard reads (session_v2.workspace_id is INTEGER). The dashboard stays off for this OpenCode until Loom supports the change.", false],
+    [status("degraded", "schema", "session_v2.directory", null, 1), "OpenCode 2.6.4's database isn't in the form the dashboard reads (session_v2.directory is missing). The dashboard stays off for this OpenCode until Loom supports the change.", false],
+    [status("degraded", "workspace-table", "workspace.id", null, 1), "OpenCode 2.6.4's database isn't in the form the dashboard reads (workspace.id is missing). The dashboard stays off for this OpenCode until Loom supports the change.", false],
+    [status("degraded", "placement-column", "session_v2.workspace_ref", null, 1), "OpenCode 2.6.4's database isn't in the form the dashboard reads (session_v2.workspace_ref is new). The dashboard stays off for this OpenCode until Loom supports the change.", false],
+    ...(["migration-table:migration", "row-shape:session_v2-row", "journal-mode:journal-mode"].map(pair => { const [reason, element] = pair.split(":") as [string, string]; return [status("degraded", reason, element, null, 1),
+      `OpenCode 2.6.4's database isn't in the form the dashboard reads (${element}). The dashboard stays off for this OpenCode until Loom supports the change.`, false] as [ReturnType<typeof status>, string, boolean] })),
+    [status("degraded", "busy", null, null, 2), "Loom couldn't read OpenCode's database just now (busy). Retry.", true],
+    [status("degraded", "busy", null, null, 3), "Loom hasn't been able to read OpenCode's database for the last 3 tries (busy). Retry; if it keeps failing, restart OpenCode.", true],
+    [status("degraded", "contradiction", "session_v2-agreement", null, 7), "Loom hasn't been able to read OpenCode's database for the last 7 tries (contradiction). Retry; if it keeps failing, restart OpenCode.", true],
+    [status("available"), "This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry.", true],
+    [status("stopped"), "This OpenCode instance is shutting down.", false],
+    // Section 3 rejects a hostile version; the page treats any value that is not a label as unreported, and it never reaches the DOM.
+    [status("latched", "engine-version", "sqlite_version", "3.53.3", 0, "<img src=x onerror=alert(1)>"), "OpenCode this version runs SQLite 3.53.3. The dashboard needs SQLite 3.53.4 or later.", false],
+  ]
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    for (const [given, text, retry] of rows) {
+      const tab = await openTab(origin, path => path === "/catalog/sessions" ? json({ status: "unavailable" }) : path === "/dashboard/status" ? json(given) : undefined)
+      await until(`unavailable (${given.state} ${given.reason})`, () => tab.dom.views()[0] === "unavailable" && tab.count("/dashboard/status") === 1)
+      const suffix = typeof given.host.version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/.test(given.host.version) ? " OpenCode " + given.host.version : " OpenCode did not report its version"
+      expect([given.state, given.reason, tab.dom.text("down-text")]).toEqual([given.state, given.reason, text + suffix])
+      expect([given.state, given.reason, tab.dom.visible("retry-unavailable")]).toEqual([given.state, given.reason, retry])
+      expect(tab.dom.all().join("\n")).not.toMatch(/<img|onerror|"state"/)
+    }
+    // A status request that fails, or answers anything but the closed object, is "Loom isn't answering. Retry."
+    for (const answer of [() => new Response("no", { status: 500 }), () => json({ status: "unavailable" }), () => json({ ...status("available"), extra: 1 })]) {
+      const tab = await openTab(origin, path => path === "/catalog/sessions" ? json({ status: "unavailable" }) : path === "/dashboard/status" ? answer() : undefined)
+      await until("no status", () => tab.dom.views()[0] === "unavailable" && tab.count("/dashboard/status") === 1)
+      expect(tab.dom.text("down-text")).toBe("Loom isn't answering. Retry.")
+      expect(tab.dom.visible("retry-unavailable")).toBe(true)
+    }
+  })
+})
+
+test("the old restart advice is gone from the page", async () => {
+  await withSite(undefined, async origin => {
+    const html = await (await fetch(`${origin}/`)).text()
+    expect(html).not.toContain("reopen this page after Loom has restarted")
+    expect(html).not.toMatch(/after Loom has restarted/i)
+  })
+})

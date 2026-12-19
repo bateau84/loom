@@ -1,72 +1,71 @@
 /**
- * ADR-011 sections 3-5 and ADR-012 sections 1-2: one read-only placement snapshot of the OpenCode database that THIS process's own
- * host connection holds open (Linux, a reviewed build of a profiled version, `serve --stdio`, default data path = "P1").
+ * ADR-011 sections 3-5 under ADR-018 / ARS-026: one read-only placement snapshot of the OpenCode database that THIS process's own host connection holds
+ * open (Linux, an unplaced owner, exactly one `--stdio` and no `--service`, default data path = "P1"). No OpenCode release, version or executable digest is
+ * compared: `ctx.app.version` is not an input of this module, and the channel only names the second candidate file (ARS-026 E6).
  *
- * Importing this module performs no I/O (every effect sits behind `PlacementHost`, built only by `realPlacementHost()`). It must run
- * INSIDE the host process: section 3 proves a live WAL connection through this process's own `/proc/self/fd` and the `/proc/locks`
- * rows owned by `process.pid`. Not service mode, not P2.
+ * Importing this module performs no I/O (every effect sits behind `PlacementHost`, built only by `realPlacementHost()`). It must run INSIDE the host
+ * process: section 3 proves a live WAL connection through this process's own `/proc/self/fd` and the `/proc/locks` rows owned by `process.pid`. Not
+ * service mode, not P2. The first `/proc/self/cmdline` element (the program's own path and name) is ignored; the executable's location, name, launcher,
+ * package manager and `PATH` order are never compared.
  *
- * The serving build is judged by the SHA-256 of `/proc/self/exe`, which the kernel resolves to the running file however it was
- * reached: the executable's location, name, launcher, symlinks, wrapper scripts, package manager and `PATH` order are never
- * compared, and the first `/proc/self/cmdline` element (the program's own path and name) is ignored. The database path is derived
- * exactly as the host derives it, from the verified build's channel; nothing is inferred from which files happen to be open.
+ * ONE thread (ARS-026 section 2, "Loom's connection stays on one thread"): the placement connection, the `:memory:` probe connection and every statement
+ * prepared on them are created, used, finalized and closed on the thread that calls this module. Nothing here imports, creates or posts to a Worker.
  *
- * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime, app: ctx.app })`, then `b.bound && b.reader.read(ids)`
- * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for
- * qualification lives in `placement-qualification.ts`, which production code must not import. The repository modules this one
- * imports are the frozen host profile table (`host-version.ts`) and the two fixed-statement lookups it runs inside its snapshot
- * (`placement-lookup.ts`, `dispatch-recipient-lookup.ts`); those import nothing that imports this module.
+ * Exercise: `const b = await bindPlacementReader({ location: ctx.location, lifetime, app: ctx.app, observe })`, then `b.bound && b.reader.read(ids)`
+ * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for qualification lives in
+ * `placement-qualification.ts`, which production code must not import. The repository modules this one imports are the two fixed-statement lookups it
+ * runs inside its snapshot (`placement-lookup.ts`, `dispatch-recipient-lookup.ts`); those import nothing that imports this module.
  *
- * ONE reader, three snapshot operations, one lifecycle (ADR-011 section 4, ARS-023 B3-B5, ARS-024 section 8). Every operation runs
- * the same steps in the same synchronous turn, with the same section 3 proof before the open and again after the close, the same
- * statement tracking, finalization, ROLLBACK, `close(true)`, release check and complete latch set:
- *   - `read(ids)`: the placement rows of up to 50 Sessions (steps 1-8).
+ * Owner setup (ARS-026 phase "setup", once, in this order; a failure leaves the reader unbound for the lifetime): E1 platform, E2 unplaced owner, E3
+ * labels, E4 launch, E5 P1 configuration, E6 data directory and the two candidate names, E7 the section 3 proof on each candidate (exactly one must pass:
+ * it becomes R), E17 no second SQLite library mapped, E8 the engine probe on `:memory:`. Nothing opens a SQLite connection before E8, and nothing opens R
+ * before the first snapshot. A probe failure binds a reader that is already latched.
+ *
+ * ONE reader, three snapshot operations, one lifecycle (ADR-011 section 4, ARS-023 B3-B5, ARS-024 section 8). Every operation runs the same steps in the
+ * same synchronous turn, with the same section 3 proof before the open and again after the close, the same statement tracking, finalization, ROLLBACK,
+ * `close(true)`, release check and complete latch set:
+ *   - `read(ids)`: the placement rows of up to 50 Sessions.
  *   - `readLookup(request, projectID)`: the same snapshot, plus the F2 optional lookup run at step 7 (after the step 6 rows, before
  *     `PRAGMA journal_mode`) on this connection. Its results are provisional and are released only after the whole read is available.
- *   - `readRecipients(session, candidates)`: a SEPARATE snapshot (ARS-023 N_B) with its own request: steps 1-5, no step 6 (it needs no
- *     row of the selected Session, and reads none), the reported-recipient lookup R1-R4 at step 7, then steps 7-8. Its authority is
- *     the recipient batch, not placement admission: it returns no placement row and runs no placement-rows statement.
- * Every statement of every operation, the lookup's included, is prepared in ONE place, checked against that operation's own closed
- * list, tracked for the close recovery, and bound only with a string, null, or a safe integer. A finalize that throws on any of them
- * marks the connection faulted AT THAT INSTANT, so no later outcome (a refused journal-mode statement, a busy COMMIT, a throw from the
- * lookup) can hide it, and the optional work stops: nothing more is prepared on its behalf. The lookups never see the connection, only
- * `prepare` or `exec`, and never close, roll back, latch or release anything.
+ *   - `readRecipients(session, candidates)`: a SEPARATE snapshot (ARS-023 N_B) with its own request: no step 6 rows, the reported-recipient lookup R1-R4
+ *     at step 7. Its authority is the recipient batch, not placement admission.
+ * Inside every snapshot (ARS-026 phase "snapshot"): E9 step 2 controls, E10 the migration table is readable (no list), E15 guard G1 (a `workspace` table
+ * with `id`), E11 the five `session_v2` columns, E16 guard G2 (no other placement-like `session_v2` column), E12 row shape, E13 journal mode, E9 step 8.
+ * Every statement of every operation is prepared in ONE place, checked against that operation's own closed list, tracked for the close recovery, and
+ * bound only with a string, null, or a safe integer. A finalize that throws marks the connection faulted AT THAT INSTANT.
  *
- * What an external observer can see (no database file is ever opened by the
- * observer; this module never opens R, R-wal or R-shm itself, only SQLite does):
- *   - `bindPlacementReader`: reads `/proc/self/cmdline` and `/proc/self/exe`
- *     (one streaming SHA-256, once), then runs `SELECT sqlite_version()` once on a
- *     `:memory:` connection (no file). Never `/proc/self/environ`.
- *   - each `read`: gate, then `lstat` of R, R-wal, R-shm, R-journal; `/proc/self/fd`
- *     (readdir + stat through each link); `/proc/locks`; only then one bun:sqlite
- *     connection on R (O_RDONLY), finalized and closed with `close(true)` before
- *     `read` returns; `read` is synchronous (no `await`). A read that stops at the
- *     gate or at the proof creates no connection of any kind. After the close the
- *     proof is repeated and the `/proc/self/fd` entries of R-wal and R-shm are
- *     counted again: an extra entry is `close-residue`, an unreadable table or a
- *     lower count is `release-unverifiable` (both latched). No close return value
- *     is evidence of release.
- *   - nothing else: no timer, listener, background task or `await` after
- *     `bindPlacementReader` resolves; `dispose` and `state` touch no host.
- *   - results carry only fixed reason codes and non-path evidence
- *     (`PlacementEvidence`): the executed SQLite version, the two `fileControl`
- *     statuses and the read-back slot, the `journal_size_limit` value, and the
- *     `major:minor:inode` text of R, R-wal, R-shm (the form `/proc/locks`
- *     prints), so an observer can compare them with `/proc/<host pid>/fd`.
+ * What an external observer can see (this module never opens R, R-wal or R-shm itself, only SQLite does):
+ *   - `bindPlacementReader`: reads `/proc/self/cmdline`; `lstat` of each candidate and its sidecars, `/proc/self/fd` and `/proc/locks` (E7);
+ *     `/proc/self/maps`, a `stat` of `/proc/self/exe` (identity only, never read) and one streamed read of each other mapped executable file, searched
+ *     only for SQLite's 16-byte header string and not kept (E17); then `SELECT sqlite_version()` once on a `:memory:` connection. Never `/proc/self/environ`.
+ *   - each `read`: gate, then `lstat` of R, R-wal, R-shm, R-journal; `/proc/self/fd`; `/proc/locks`; only then one bun:sqlite connection on R
+ *     (O_RDONLY), finalized and closed with `close(true)` before `read` returns; `read` is synchronous. After the close the proof is repeated and the
+ *     `/proc/self/fd` entries of R-wal and R-shm are counted again: an extra entry is `close-residue`, an unreadable table or a lower count is
+ *     `release-unverifiable` (both latched). No close return value is evidence of release.
+ *   - nothing else: no timer, listener, background task or `await` after `bindPlacementReader` resolves; `dispose` and `state` touch no host.
+ *   - results carry only fixed reason codes and non-path evidence (`PlacementEvidence`), plus, for E11 and E16 only, a bounded column name and
+ *     declared type (`detail`).
  */
 import { Database, constants } from "bun:sqlite"
-import { createHash } from "node:crypto"
-import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { constants as fsConstants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { open } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { isDispatchSql, readReportedRecipients, type DispatchBatchResult, type DispatchCandidate, type DispatchFailure } from "./dispatch-recipient-lookup.js"
-import { hostProfile, type HostProfile, type ReviewedBuild } from "./host-version.js"
 import { CHILD_SQL, LOOKUP_SQL, placementLookup, type LookupRequest, type LookupResult, type SnapshotView } from "./placement-lookup.js"
 
 const MAX_IDS = 50
 const SHARED_FIRST = 1073741826 // SQLite SHARED_FIRST (PENDING_BYTE + 2)
 const SHARED_LAST = 1073742335 // SHARED_FIRST + SHARED_SIZE (510) - 1
 const SHM_DMS_BYTE = 128 // UNIX_SHM_DMS
+/** ARS-026 constants. No configuration, environment variable, option or file changes them. */
+const MAX_MIGRATION_ROWS = 1000 // E10
+const MIN_SQLITE = Object.freeze({ minor: 53, patch: 4 }) // E8: 3.53.4 or later within SQLite 3
+const OWNER_PLACEMENT_KEY = /workspace|placement/i // E2, over `ctx.location` keys
+const PLACEMENT_COLUMN = /workspace|placement|location/i // E16 (guard G2), over `session_v2` column names; never narrowed to names seen so far
+/** E17: SQLite's database header string, which every native SQLite implementation carries. */
+export const SQLITE_HEADER: Buffer = Buffer.from("SQLite format 3\0", "latin1")
+const SCAN_CHUNK = 1 << 20
 
 /** Every statement this module may prepare. Nothing else reaches SQLite. */
 export const PLACEMENT_SQL = Object.freeze({
@@ -77,6 +76,7 @@ export const PLACEMENT_SQL = Object.freeze({
   journalSizeLimit: "PRAGMA journal_size_limit", // read form only, never set
   begin: "BEGIN",
   migrations: "SELECT id FROM migration LIMIT 1001",
+  workspaceColumns: "SELECT name FROM pragma_table_info('workspace')", // E15, guard G1
   sessionColumns: "SELECT name, type, pk FROM pragma_table_info('session_v2')",
   journalMode: "PRAGMA journal_mode", // read form only
   commit: "COMMIT",
@@ -127,6 +127,8 @@ export type PlacementSqlite = Readonly<{
   openMemory(): PlacementDatabase
 }>
 export type PlacementEnvName = "OPENCODE_DB" | "OPENCODE_DISABLE_CHANNEL_DB" | "OPENCODE_TEST_HOME" | "XDG_DATA_HOME"
+/** E17's verdict on one mapped file: no header string, the header string, or the file could not be opened as that identity and read to its end. */
+export type LoadedFileScan = "clean" | "sqlite" | "unreadable"
 /** Every effect of this module. Tests and the W3 reviewer's fault injection replace parts of it. */
 export type PlacementHost = Readonly<{
   platform: string
@@ -135,7 +137,12 @@ export type PlacementHost = Readonly<{
   homedir(): string
   env(name: PlacementEnvName): string | undefined
   cmdline(): readonly string[]
-  executableSha256(): Promise<string>
+  /** Raw `/proc/self/maps` (E17). */
+  maps(): string
+  /** Device and inode of the running executable, `stat("/proc/self/exe")`: identity only, the file is never read (E17). */
+  executableIdentity(): FileIdentity
+  /** E17: open `path` read-only as a regular file whose identity is `expected`, and stream it once for `SQLITE_HEADER`. Nothing read is kept. */
+  scanLoadedFile(path: string, expected: FileIdentity): Promise<LoadedFileScan>
   realpath(path: string): string
   lstat(path: string): FileFacts | undefined
   /** Device and inode of every open descriptor of this process. */
@@ -144,6 +151,35 @@ export type PlacementHost = Readonly<{
   locks(): string
   sqlite: PlacementSqlite
 }>
+
+/**
+ * The real E17 scan. `O_NOFOLLOW | O_NONBLOCK`: a mapping names its file by its resolved path, and a name that now leads to a link, a FIFO or a device
+ * cannot be the mapped file, which the `fstat` identity check then refuses anyway. The file is read once, front to back, keeping only the last 15 bytes
+ * of each chunk so a header string split across two chunks is still found. Any failure to open, identify or read it is `unreadable`, never `clean`.
+ */
+export async function scanForSqliteHeader(path: string, expected: FileIdentity): Promise<LoadedFileScan> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const stats = await handle.stat({ bigint: true })
+    if (!stats.isFile() || stats.dev !== expected.dev || stats.ino !== expected.ino) return "unreadable"
+    const keep = SQLITE_HEADER.length - 1
+    const buffer = Buffer.alloc(keep + SCAN_CHUNK)
+    let carried = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, carried, SCAN_CHUNK, null)
+      if (bytesRead === 0) return "clean"
+      const filled = carried + bytesRead
+      if (buffer.subarray(0, filled).includes(SQLITE_HEADER)) return "sqlite"
+      carried = Math.min(keep, filled)
+      buffer.copyWithin(0, filled - carried, filled)
+    }
+  } catch {
+    return "unreadable"
+  } finally {
+    try { await handle?.close() } catch { /* the verdict is already decided; a failed close of a read-only library handle changes nothing */ }
+  }
+}
 
 export function realPlacementHost(): PlacementHost {
   return {
@@ -157,11 +193,12 @@ export function realPlacementHost(): PlacementHost {
       if (parts[parts.length - 1] === "") parts.pop()
       return parts
     },
-    executableSha256: async () => {
-      const hash = createHash("sha256")
-      for await (const chunk of createReadStream("/proc/self/exe")) hash.update(chunk)
-      return hash.digest("hex")
+    maps: () => readFileSync("/proc/self/maps", "utf8"),
+    executableIdentity: () => {
+      const stats = statSync("/proc/self/exe", { bigint: true })
+      return { dev: stats.dev, ino: stats.ino }
     },
+    scanLoadedFile: scanForSqliteHeader,
     realpath: path => realpathSync(path),
     lstat: path => {
       const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false })
@@ -188,14 +225,21 @@ export function realPlacementHost(): PlacementHost {
   }
 }
 
+/** Setup refusals (ARS-026 phase "setup"), plus `stopped` for a lifetime that ended first. */
 export type PlacementUnbound =
-  | "stopped" | "platform" | "owner-placed" | "unsupported-host" | "unsupported-launch" | "unsupported-config" | "artifact" | "data-directory"
+  | "stopped" | "platform" | "owner-placed" | "unsupported-launch" | "unsupported-config" | "data-directory"
+  | "database-not-held" | "database-ambiguous" | "proc-unreadable" | "sqlite-library" | "loaded-code-unreadable"
 export type PlacementUnavailable =
   | "disposed" | "latched" | "reentrant" | "invalid-ids" | "platform" | "engine-version" | "data-directory"
   | "file-identity" | "descriptors" | "locks" | "proc-unreadable"
   | "open-failed" | "busy" | "persist-wal" | "journal-size-limit"
-  | "migration-inventory" | "schema" | "journal-mode" | "row-shape" | "sqlite-error" | "internal-error"
+  | "migration-table" | "workspace-table" | "schema" | "placement-column" | "journal-mode" | "row-shape" | "sqlite-error" | "internal-error"
   | "lifecycle-failure" | "close-failed" | "close-residue" | "release-unverifiable" | "post-close-identity" | "post-close-locks"
+/**
+ * E11 and E16 only: the `session_v2` column that failed, if its name is 1 to 64 characters of `[A-Za-z0-9_]` (else `null`), and, for E11, its declared
+ * type if that is 1 to 32 characters of `[A-Za-z0-9 ()_,]` (else `null`; `null` also when the column is missing). Never a row value, path or message.
+ */
+export type PlacementDetail = Readonly<{ column: string | null; found: string | null }>
 export type PlacementRow = Readonly<{
   id: string
   projectID: string | null
@@ -215,7 +259,7 @@ export type PlacementEvidence = Readonly<{
 }>
 export type PlacementResult =
   | Readonly<{ available: true; rows: readonly PlacementRow[]; evidence: PlacementEvidence }>
-  | Readonly<{ available: false; reason: PlacementUnavailable; latched: boolean; evidence: PlacementEvidence }>
+  | Readonly<{ available: false; reason: PlacementUnavailable; latched: boolean; evidence: PlacementEvidence; detail?: PlacementDetail }>
 /** The owner-setup engine probe (ADR-011 section 1 item 3): the executed `sqlite_version()`, or why the source latched at birth. */
 export type PlacementEngine = Readonly<{ sqliteVersion?: string; failure?: PlacementUnavailable }>
 export type PlacementReader = Readonly<{
@@ -260,42 +304,53 @@ export type SharedReader = PlacementReader & Readonly<{
 }>
 export type PlacementBinding =
   | Readonly<{ bound: true; reader: SharedReader }>
-  | Readonly<{ bound: false; reason: PlacementUnbound }>
+  /** `element` is set for `unsupported-config` only: the first failing name of E5. */
+  | Readonly<{ bound: false; reason: PlacementUnbound; element?: PlacementEnvName | "HOME" }>
 
-/** `serve --stdio`, optionally `--port <digits>` and `--hostname <value>`, nothing else (ADR section 1 part 4; service mode is not P1). */
+/**
+ * E2: `ctx.location` is an object, its `workspaceID` is absent or `undefined`, and no other own string key whose name contains `workspace` or `placement`
+ * (any case) holds anything but `undefined`. A getter that throws, or anything that is not an object, refuses.
+ */
+function ownerIsUnplaced(location: unknown): boolean {
+  if (typeof location !== "object" || location === null) return false
+  try {
+    if (Reflect.get(location, "workspaceID") !== undefined) return false
+    for (const key of Reflect.ownKeys(location)) {
+      if (typeof key === "string" && OWNER_PLACEMENT_KEY.test(key) && Reflect.get(location, key) !== undefined) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** E4: among the arguments after element 0, `--stdio` exactly once and `--service` not at all. Nothing else is compared. */
 function isStdioLaunch(cmdline: readonly string[]): boolean {
   const args = cmdline.slice(1)
-  if (args[0] !== "serve") return false
-  let stdio = false, port = false, hostname = false
-  for (let index = 1; index < args.length; index++) {
-    const arg = args[index]
-    if (arg === "--stdio") { if (stdio) return false; stdio = true; continue }
-    const flag = arg === "--port" || arg?.startsWith("--port=") ? "port" : arg === "--hostname" || arg?.startsWith("--hostname=") ? "hostname" : undefined
-    if (!flag || (flag === "port" ? port : hostname)) return false
-    const value = arg?.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++index]
-    if (value === undefined || value === "" || value.startsWith("-") || (flag === "port" && !/^\d+$/.test(value))) return false
-    if (flag === "port") port = true; else hostname = true
-  }
-  return stdio
+  return args.filter(arg => arg === "--stdio").length === 1 && !args.includes("--service")
 }
 
-/** P1: OPENCODE_DB, OPENCODE_DISABLE_CHANNEL_DB and OPENCODE_TEST_HOME unset; XDG_DATA_HOME unset or absolute. The host's data directory, or `undefined` outside P1. */
-function dataDirectory(host: PlacementHost): string | undefined {
-  if (host.env("OPENCODE_DB") !== undefined || host.env("OPENCODE_DISABLE_CHANNEL_DB") !== undefined || host.env("OPENCODE_TEST_HOME") !== undefined) return undefined
+/**
+ * E5, P1 (ADR-011 section 1 item 5 and section 8's empty-value refusals): OPENCODE_DB, OPENCODE_DISABLE_CHANNEL_DB and OPENCODE_TEST_HOME unset;
+ * XDG_DATA_HOME unset or absolute; otherwise an absolute home. The host's data directory, or the first failing name.
+ */
+function dataDirectory(host: PlacementHost): Readonly<{ data: string }> | Readonly<{ failing: PlacementEnvName | "HOME" }> {
+  for (const name of ["OPENCODE_DB", "OPENCODE_DISABLE_CHANNEL_DB", "OPENCODE_TEST_HOME"] as const) if (host.env(name) !== undefined) return { failing: name }
   const xdg = host.env("XDG_DATA_HOME")
-  const root = xdg !== undefined ? xdg : isAbsolute(host.homedir()) ? join(host.homedir(), ".local", "share") : undefined
-  if (root === undefined || !isAbsolute(root)) return undefined
-  return join(root, "opencode")
+  if (xdg !== undefined) return isAbsolute(xdg) ? { data: join(xdg, "opencode") } : { failing: "XDG_DATA_HOME" }
+  const home = host.homedir()
+  return isAbsolute(home) ? { data: join(home, ".local", "share", "opencode") } : { failing: "HOME" }
 }
 /**
- * The host's own file-name rule (`packages/cli/src/database-path.ts:4-13`, identical at v2.5.1 and v2.6.1) under P1, where `OPENCODE_DB` and
- * `OPENCODE_DISABLE_CHANNEL_DB` are unset: the release channels share `opencode.db`; any other channel gets its own file.
+ * E6: the two names the host can give its database under P1 (`packages/cli/src/database-path.ts:4-13`): `opencode.db`, and, when the channel is a
+ * non-empty string, `opencode-<channel>.db` with every character outside `[a-zA-Z0-9._-]` replaced by `-`. No list of release channels is kept: which
+ * of the two the host uses is decided by the section 3 proof (E7), not by the channel.
  */
-export function databaseFileName(channel: string): string {
-  return ["latest", "dev", "beta", "next", "prod"].includes(channel) ? "opencode.db" : `opencode-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.db`
+export function candidateFileNames(channel: unknown): readonly string[] {
+  return typeof channel === "string" && channel !== "" ? ["opencode.db", `opencode-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.db`] : ["opencode.db"]
 }
-function canonicalDirectory(host: PlacementHost, path: string): boolean {
-  try { return host.realpath(dirname(path)) === dirname(path) } catch { return false }
+function canonicalDirectory(host: PlacementHost, data: string): boolean {
+  try { return host.realpath(data) === data } catch { return false }
 }
 
 const makedev = (major: bigint, minor: bigint) => ((major & 0xfffn) << 8n) | (minor & 0xffn) | ((minor & ~0xffn) << 12n) | ((major & ~0xfffn) << 32n)
@@ -363,6 +418,65 @@ function prove(host: PlacementHost, path: string): Proof | ProofRefusal {
 }
 
 /**
+ * E7 at setup: ADR-011 section 3 on each candidate, with no Loom connection open. Exactly one must pass, and it is R for the lifetime. Unreadable
+ * `/proc` on any candidate refuses (it cannot be shown that only one is held).
+ */
+function bindDatabase(host: PlacementHost, candidates: readonly string[]): Readonly<{ path: string }> | Readonly<{ refusal: "database-not-held" | "database-ambiguous" | "proc-unreadable" }> {
+  const outcomes = candidates.map(path => ({ path, proof: prove(host, path) }))
+  if (outcomes.some(outcome => outcome.proof === "proc-unreadable")) return { refusal: "proc-unreadable" }
+  const held = outcomes.filter(outcome => typeof outcome.proof !== "string")
+  if (held.length === 0) return { refusal: "database-not-held" }
+  if (held.length > 1) return { refusal: "database-ambiguous" }
+  return { path: held[0]!.path }
+}
+
+/** `address perms offset dev inode [name]`, as `/proc/<pid>/maps` prints each mapping; the name may contain spaces. */
+const MAPS_LINE = /^[0-9a-f]+-[0-9a-f]+\s+(\S{4})\s+[0-9a-f]+\s+([0-9a-f]+):([0-9a-f]+)\s+(\d+)(?:\s+(.*))?$/i
+const NOT_A_FILE = /^\[(?:vdso|vsyscall|anon:[^\]]*)\]$/
+/**
+ * E17, single SQLite library: at setup, no executable mapping other than the running executable names a file that contains SQLite's header string.
+ * The running executable is recognised by identity (`stat("/proc/self/exe")` against the line's own device and inode), so a replaced or ` (deleted)`
+ * executable is still itself. Every other executable file mapping must open by its path as that identity and be read to its end; each identity is
+ * scanned once. Anything that cannot be read, a deleted file and a `memfd` fail closed.
+ */
+async function loadedCodeHasOneSqlite(host: PlacementHost): Promise<"sqlite-library" | "loaded-code-unreadable" | undefined> {
+  let text: string, executable: FileIdentity
+  try { text = host.maps(); executable = host.executableIdentity() } catch { return "loaded-code-unreadable" }
+  const files: { path: string; id: FileIdentity }[] = []
+  const seen = new Set<string>()
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue
+    const match = MAPS_LINE.exec(line)
+    if (!match) return "loaded-code-unreadable"
+    if (match[1]![2] !== "x") continue
+    const name = (match[5] ?? "").trim()
+    if (name === "" || NOT_A_FILE.test(name)) continue
+    const id: FileIdentity = { dev: makedev(BigInt(`0x${match[2]}`), BigInt(`0x${match[3]}`)), ino: BigInt(match[4]!) }
+    if (same(id, executable)) continue
+    if (name.endsWith(" (deleted)") || name.startsWith("/memfd:")) return "loaded-code-unreadable"
+    const key = `${id.dev}:${id.ino}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    files.push({ path: name, id })
+  }
+  for (const file of files) {
+    let scan: LoadedFileScan
+    try { scan = await host.scanLoadedFile(file.path, file.id) } catch { return "loaded-code-unreadable" }
+    if (scan === "sqlite") return "sqlite-library"
+    if (scan !== "clean") return "loaded-code-unreadable"
+  }
+  return undefined
+}
+
+/** E8: `sqlite_version()` is `3.<minor>.<patch>` and at least 3.53.4. */
+export function engineVersionAdmitted(version: unknown): boolean {
+  const match = typeof version === "string" ? /^3\.(\d+)\.(\d+)$/.exec(version) : null
+  if (!match) return false
+  const minor = Number(match[1]), patch = Number(match[2])
+  return minor > MIN_SQLITE.minor || (minor === MIN_SQLITE.minor && patch >= MIN_SQLITE.patch)
+}
+
+/**
  * Section 4 step 8, after the connection is closed: every independent finding is evaluated on its own, so a finding that does not
  * latch can never hide one that does. Identities, descriptors and lock rows are those sampled before the open (`before`), not whatever
  * now sits at the path.
@@ -401,8 +515,10 @@ function inspectAfter(host: PlacementHost, path: string, before: Proof): Afterma
 }
 
 class Refusal extends Error {
-  constructor(readonly reason: PlacementUnavailable) { super(reason) }
+  constructor(readonly reason: PlacementUnavailable, readonly detail?: PlacementDetail) { super(reason) }
 }
+const boundedColumn = (name: unknown): string | null => (typeof name === "string" && /^[A-Za-z0-9_]{1,64}$/.test(name) ? name : null)
+const boundedType = (type: unknown): string | null => (typeof type === "string" && /^[A-Za-z0-9 ()_,]{1,32}$/.test(type) ? type : null)
 function classify(error: unknown, stage: "open" | "use"): PlacementUnavailable {
   if (error instanceof Refusal) return error.reason
   const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined
@@ -429,8 +545,8 @@ export const isSnapshotBinding = (value: unknown): value is SnapshotBinding => v
  * finalize failure is recorded: it marks the connection faulted before it rethrows, so the latch condition exists from that instant whoever catches the throw and whatever the
  * connection is asked to do next. The marking does not depend on a later statement, on a caller's `finally`, or on a result being returned.
  */
-function connect(open: () => PlacementDatabase, allowed: Allowed): Connection {
-  const db = open()
+function connect(openDatabase: () => PlacementDatabase, allowed: Allowed): Connection {
+  const db = openDatabase()
   const prepared: PlacementStatement[] = [] // every statement prepared on this connection, whether or not its finalize reported success
   let transactionOpen = false, faulted = false
   const prepare = (sql: string): PlacementStatement => {
@@ -478,26 +594,28 @@ function connect(open: () => PlacementDatabase, allowed: Allowed): Connection {
   }
   return { db, exec, participant, end }
 }
-type Used<T> = Readonly<{ closure: Closure }> & ({ ok: true; value: T } | { ok: false; reason: PlacementUnavailable })
-function withConnection<T>(open: () => PlacementDatabase, allowed: Allowed, body: (connection: Connection) => T): Used<T> {
+type Failed = { ok: false; reason: PlacementUnavailable; detail?: PlacementDetail }
+type Used<T> = Readonly<{ closure: Closure }> & ({ ok: true; value: T } | Failed)
+function withConnection<T>(openDatabase: () => PlacementDatabase, allowed: Allowed, body: (connection: Connection) => T): Used<T> {
   let connection: Connection
-  try { connection = connect(open, allowed) } catch (error) { return { ok: false, reason: classify(error, "open"), closure: "clean" } }
-  let outcome: { ok: true; value: T } | { ok: false; reason: PlacementUnavailable }
-  try { outcome = { ok: true, value: body(connection) } } catch (error) { outcome = { ok: false, reason: classify(error, "use") } }
+  try { connection = connect(openDatabase, allowed) } catch (error) { return { ok: false, reason: classify(error, "open"), closure: "clean" } }
+  let outcome: { ok: true; value: T } | Failed
+  try { outcome = { ok: true, value: body(connection) } } catch (error) {
+    outcome = { ok: false, reason: classify(error, "use"), ...(error instanceof Refusal && error.detail !== undefined && { detail: error.detail }) }
+  }
   return { ...outcome, closure: connection.end() }
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
-/** The profile's complete migration inventory: every ID must be applied, and none newer than the newest may be (ADR-011 section 4 step 4). */
-type Inventory = Readonly<{ ids: readonly string[]; newest: string }>
-const inventoryOf = (profile: HostProfile): Inventory => ({ ids: profile.migrationIDs, newest: profile.migrationIDs.reduce((newest, id) => (id > newest ? id : newest)) })
+/** E11: the `session_v2` columns this module reads, in the order a failure is reported, with their declared types. */
+const SESSION_COLUMNS: readonly (readonly [string, string])[] = [["id", "TEXT"], ["project_id", "TEXT"], ["workspace_id", "TEXT"], ["directory", "TEXT"], ["time_updated", "INTEGER"]]
 
 /**
  * `ids`: the Sessions of the step 6 placement rows, or `undefined` for the recipients snapshot, which has no step 6. `step7` is the one position a lookup may run: after step 6
  * (or step 5 when there is none) and before `PRAGMA journal_mode`, inside the open read transaction, once per snapshot. Whatever it returns is PROVISIONAL: it leaves this
  * function inside `value` and is released by the caller only after finalization, the close and every post-close check; a refusal anywhere after it discards it.
  */
-function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: readonly string[] | undefined, inventory: Inventory, evidence: Mutable<PlacementEvidence>,
+function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: readonly string[] | undefined, evidence: Mutable<PlacementEvidence>,
   step7: (view: SnapshotView, participant: Participant) => T): Readonly<{ rows: PlacementRow[]; pending: T }> {
   // Section 4 step 2. Bun rejects a typed array under 8 bytes; SQLite reads and writes the first int.
   const set = new Int32Array([1, 0]), query = new Int32Array([-1, 0])
@@ -517,17 +635,27 @@ function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: reado
   if (typeof limit === "number") evidence.journalSizeLimit = limit
   if (typeof limit !== "number" || !(limit < 0)) throw new Refusal("journal-size-limit")
   connection.exec(PLACEMENT_SQL.begin) // deferred: no snapshot yet
-  const migrations = connection.exec(PLACEMENT_SQL.migrations) // acquires the read snapshot
-  const applied = new Set<string>()
-  for (const row of migrations) {
-    if (typeof row[0] !== "string") throw new Refusal("migration-inventory")
-    applied.add(row[0])
-  }
-  if (migrations.length > 1000 || !inventory.ids.every(id => applied.has(id)) || [...applied].some(id => id > inventory.newest)) throw new Refusal("migration-inventory")
+  // E10: acquires the read snapshot. The table must be readable; its contents are compared with no list.
+  const migrations = connection.exec(PLACEMENT_SQL.migrations)
+  if (migrations.length > MAX_MIGRATION_ROWS || !migrations.every(row => typeof row[0] === "string")) throw new Refusal("migration-table")
+  // E15, guard G1 (fail closed): the table workspace placements refer to still has its `id`. A failing statement refuses too.
+  let workspace: unknown[][]
+  try { workspace = connection.exec(PLACEMENT_SQL.workspaceColumns) } catch { throw new Refusal("workspace-table") }
+  if (!workspace.every(row => typeof row[0] === "string") || !workspace.some(row => row[0] === "id")) throw new Refusal("workspace-table")
+  // E11: the five columns this module reads, with their declared types (case-insensitive) and `id` as the primary key.
   const columnRows = connection.exec(PLACEMENT_SQL.sessionColumns)
   const columns = new Map<unknown, readonly unknown[]>(columnRows.map((row): [unknown, readonly unknown[]] => [row[0], row]))
-  const declares = (name: string, type: string) => String(columns.get(name)?.[1]).toUpperCase() === type
-  if (!declares("id", "TEXT") || columns.get("id")?.[2] !== 1 || !declares("project_id", "TEXT") || !declares("workspace_id", "TEXT") || !declares("directory", "TEXT") || !declares("time_updated", "INTEGER")) throw new Refusal("schema")
+  for (const [name, type] of SESSION_COLUMNS) {
+    const row = columns.get(name)
+    const declared = row?.[1]
+    if (row === undefined || typeof declared !== "string" || declared.toUpperCase() !== type || (name === "id" && row[2] !== 1))
+      throw new Refusal("schema", { column: name, found: row === undefined ? null : boundedType(declared) })
+  }
+  // E16, guard G2 (fail closed): no other column whose name says workspace, placement or location; a name that cannot be read as a string refuses too.
+  for (const row of columnRows) {
+    const name = row[0]
+    if (typeof name !== "string" || (name !== "workspace_id" && PLACEMENT_COLUMN.test(name))) throw new Refusal("placement-column", { column: boundedColumn(name), found: null })
+  }
   const rows: PlacementRow[] = []
   if (ids !== undefined) {
     const requested = new Set(ids), seen = new Set<string>()
@@ -546,11 +674,15 @@ function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: reado
 }
 
 /**
- * The labels the host reports for itself (`ctx.app`). Untrusted by themselves: they select a profile and must agree with the reviewed
- * build, but the build is established by the executable's digest.
+ * The labels the host reports for itself (`ctx.app`). Neither is compared with anything: the channel names the second candidate file (E6), and the
+ * version is not read by this module at all (ARS-026 "No element compares `ctx.app.version` with anything").
  */
 export type HostLabels = Readonly<{ version: unknown; channel: unknown }>
-export type PlacementOwner = Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal; app: HostLabels }>
+/**
+ * `location` is the host's `ctx.location` (E2). `observe`, when given, is told the result of every snapshot that passed the gate, synchronously,
+ * before the operation returns; a throw from it is contained and changes nothing.
+ */
+export type PlacementOwner = Readonly<{ location: unknown; lifetime: AbortSignal; app: HostLabels; observe?(result: PlacementResult): void }>
 
 /** Production binding: always the real host. There is deliberately no host parameter here; see `bindPlacementReaderOnHost`. */
 export function bindPlacementReader(owner: PlacementOwner): Promise<PlacementBinding> {
@@ -562,40 +694,41 @@ export function bindPlacementReader(owner: PlacementOwner): Promise<PlacementBin
  * `placement-qualification.ts` may import this (a test enforces it), and no configuration, environment variable or option of
  * `bindPlacementReader` reaches it.
  *
- * Owner setup (ADR-012 section 2), once, in this order; a failure leaves placement unbound with that reason and nothing is opened
- * before the engine probe: platform, an unplaced owner, a profile that lists `dashboard-placement` for the exact reported version,
- * the stdio launch form, P1 configuration, the executable's digest (streamed once) equal to a reviewed build of that profile whose
- * channel the host reports, the database path derived from that build's channel, and the engine probe, run once on a `:memory:`
- * connection before any read. A probe failure binds a reader that is already latched.
+ * Owner setup (ARS-026 section 2, phase "setup"), once, in the order E1, E2, E3, E4, E5, E6, E7, E17, E8; the first failure leaves placement unbound
+ * with its reason. Nothing opens a SQLite connection before E8, and nothing opens R before the first snapshot. A probe failure binds a reader that is
+ * already latched.
  */
 export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: PlacementHost): Promise<PlacementBinding> {
   const unbound = (reason: PlacementUnbound): PlacementBinding => ({ bound: false, reason })
   if (owner.lifetime.aborted) return unbound("stopped")
-  if (host.platform !== "linux") return unbound("platform")
-  if (owner.workspaceID !== undefined) return unbound("owner-placed")
-  const profile = hostProfile(owner.app.version)
-  if (!profile?.capabilities.includes("dashboard-placement")) return unbound("unsupported-host")
-  if (!isStdioLaunch(host.cmdline())) return unbound("unsupported-launch")
-  const data = dataDirectory(host)
-  if (data === undefined) return unbound("unsupported-config")
-  let digest: string
-  try { digest = await host.executableSha256() } catch { return unbound("artifact") }
-  const build: ReviewedBuild | undefined = profile.builds.find(candidate => candidate.sha256 === digest)
-  if (!build || owner.app.channel !== build.channel) return unbound("artifact")
-  const path = resolve(data, databaseFileName(build.channel))
-  if (!canonicalDirectory(host, path)) return unbound("data-directory")
+  if (host.platform !== "linux") return unbound("platform") // E1
+  if (!ownerIsUnplaced(owner.location)) return unbound("owner-placed") // E2
+  const channel = owner.app.channel // E3: read once
+  let launch: readonly string[]
+  try { launch = host.cmdline() } catch { return unbound("unsupported-launch") }
+  if (!isStdioLaunch(launch)) return unbound("unsupported-launch") // E4
+  const directory = dataDirectory(host) // E5
+  if ("failing" in directory) return { bound: false, reason: "unsupported-config", element: directory.failing }
+  const data = directory.data
+  if (!canonicalDirectory(host, data)) return unbound("data-directory") // E6
+  const database = bindDatabase(host, candidateFileNames(channel).map(name => join(data, name))) // E7
+  if ("refusal" in database) return unbound(database.refusal)
+  const path = database.path
+  const loaded = await loadedCodeHasOneSqlite(host) // E17
+  if (loaded !== undefined) return unbound(loaded)
   if (owner.lifetime.aborted) return unbound("stopped")
-  const inventory = inventoryOf(profile)
 
+  // E8, on its own :memory: connection: the first SQLite connection of the lifetime.
   const probe = withConnection(host.sqlite.openMemory, memoryOnly, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
   const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
   const failure: PlacementUnavailable | undefined =
     probe.closure === "close-failed" ? "close-failed"
     : probe.closure === "faulted" ? "lifecycle-failure"
     : !probe.ok ? probe.reason
-    : sqliteVersion !== build.sqliteVersion ? "engine-version"
+    : !engineVersionAdmitted(sqliteVersion) ? "engine-version"
     : undefined
   const engine: PlacementEngine = Object.freeze({ ...(sqliteVersion !== undefined && { sqliteVersion }), ...(failure !== undefined && { failure }) })
+  const observe = (result: PlacementResult) => { try { owner.observe?.(result) } catch { /* an observer never changes a snapshot's outcome */ } }
 
   let latched = failure !== undefined, disposed = false, running = false
   // Failures that latch whatever the closure says: engine-contract failures are properties of the linked library and cannot recover by retrying, and a finalize that threw
@@ -610,9 +743,9 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
    */
   const snapshot = <T>(ids: readonly string[] | undefined, allowed: Allowed, step7: (view: SnapshotView, participant: Participant) => T): Taken<T> => {
     const evidence: Mutable<PlacementEvidence> = sqliteVersion === undefined ? {} : { sqliteVersion }
-    const refuse = (reason: PlacementUnavailable, latch = false): Taken<T> => {
+    const refuse = (reason: PlacementUnavailable, latch = false, detail?: PlacementDetail): Taken<T> => {
       if (latch) latched = true
-      return { available: false, result: { available: false, reason, latched: latched || disposed, evidence: { ...evidence } } }
+      return { available: false, result: { available: false, reason, latched: latched || disposed, evidence: { ...evidence }, ...(detail !== undefined && { detail }) } }
     }
     // Per-read order (ADR section 4): gate, then the section 3 proof, then the placement connection. A read that stops before the last opens no connection.
     if (stopped()) return refuse("disposed")
@@ -620,14 +753,22 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
     if (running) return refuse("reentrant")
     if (ids !== undefined && (ids.length < 1 || ids.length > MAX_IDS || !ids.every(id => typeof id === "string" && id !== ""))) return refuse("invalid-ids")
     running = true
+    let taken: Taken<T>
     try {
+      taken = attempt()
+    } finally {
+      running = false
+    }
+    observe(taken.result)
+    return taken
+    function attempt(): Taken<T> {
       if (host.platform !== "linux") return refuse("platform")
-      if (!canonicalDirectory(host, path)) return refuse("data-directory")
+      if (!canonicalDirectory(host, data)) return refuse("data-directory")
       const before = prove(host, path)
       if (typeof before === "string") return refuse(before)
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
-      const used = withConnection(() => host.sqlite.openReadOnly(path), allowed, connection => readSnapshot(host, connection, ids, inventory, evidence, step7))
+      const used = withConnection(() => host.sqlite.openReadOnly(path), allowed, connection => readSnapshot(host, connection, ids, evidence, step7))
       // Everything below is evaluated whatever was found first, then combined: a finding that latches is never lost to one that does not.
       const after = inspectAfter(host, path, before)
       if (after.counts) evidence.release = { wal: { before: before.counts.wal, after: after.counts.wal }, shm: { before: before.counts.shm, after: after.counts.shm } }
@@ -644,9 +785,9 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
         : !used.ok ? used.reason
         : undefined
       if (reason === undefined && used.ok) return { available: true, result: { available: true, rows: used.value.rows, evidence: { ...evidence } }, pending: used.value.pending }
-      return refuse(reason ?? "internal-error", latch) // a failed snapshot always has a reason; the fallback only keeps the operation total
-    } finally {
-      running = false
+      // The column detail belongs to the snapshot's own refusal only, never to a post-close finding that outranks it.
+      const detail = !used.ok && reason === used.reason ? used.detail : undefined
+      return refuse(reason ?? "internal-error", latch, detail) // a failed snapshot always has a reason; the fallback only keeps the operation total
     }
   }
   const read = (ids: readonly string[]): PlacementResult => snapshot(ids, placementOnly, () => undefined).result

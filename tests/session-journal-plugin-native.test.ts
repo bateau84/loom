@@ -176,17 +176,15 @@ for (const hostVersion of ["2.5.1", "2.6.1"]) test(`a real child Session is a fa
   } finally { await o.close() }
 })
 
-test("a host version without a dashboard-family profile gets no family, the one capability gate is the placement binding, and the qualified hosts read the family", async () => {
-  // ARS-025 section 12.8: the owners make no runtime family check. Every profile that lists `dashboard-placement` lists `dashboard-family`, and a host without the profile has no
-  // bound reader, so every route answers unavailable (a fail-closed gate that `placement-reader-native.test.ts` proves at the binder).
-  expect(HOST_PROFILES.every(profile => profile.capabilities.includes("dashboard-placement") === profile.capabilities.includes("dashboard-family"))).toBe(true)
-  for (const hostVersion of ["2.2.6", "2.5.0", "2.5.2", "2.5.1-rc1", "2.6.0", "2.6.2", "2.6.1-rc1", "2.7.0", "3.0.0"])
-    expect({ hostVersion, placement: hostCapability(hostVersion, "dashboard-placement"), family: hostCapability(hostVersion, "dashboard-family") }).toEqual({ hostVersion, placement: false, family: false })
-  // Positive control on each qualified host: the same fixture reads the family, so the child is read by the parent's Timeline and linked.
-  for (const hostVersion of ["2.5.1", "2.6.1"]) {
+test("the family has no version gate: the one capability gate is the placement binding, and a host of any reported version reads the family", async () => {
+  // ARS-025 section 12.8 under ADR-018 / ARS-026: the owners make no runtime family check, and no host profile lists a dashboard capability any more, so
+  // `dashboard-family` is available exactly when the placement reader has bound (a gate `placement-reader-native.test.ts` proves at the binder).
+  expect(HOST_PROFILES.flatMap(profile => profile.capabilities).filter(capability => (capability as string).startsWith("dashboard-"))).toEqual([])
+  for (const hostVersion of ["2.5.1", "2.6.1", "2.6.4", "9.9.9"]) expect({ hostVersion, semantic: hostCapability(hostVersion, "semantic-native-read") }).toEqual({ hostVersion, semantic: hostVersion === "2.5.1" })
+  // Positive control on hosts of several versions, profiled or not: the same fixture reads the family, so the child is read by the parent's Timeline and linked.
+  for (const hostVersion of ["2.5.1", "2.6.1", "2.6.4", "9.9.9"]) {
     const o = await owner(hostVersion)
     try {
-      expect({ hostVersion, placement: hostCapability(hostVersion, "dashboard-placement"), family: hostCapability(hostVersion, "dashboard-family") }).toEqual({ hostVersion, placement: true, family: true })
       o.w.session(o.local("ses_parent")); o.w.session(o.local("ses_child", { parentID: "ses_parent", created: 2000 }))
       const rows = await o.list("ses_parent")
       await o.call("ses_parent", "author", "c1"); await o.call("ses_child", "investigator", "c2")

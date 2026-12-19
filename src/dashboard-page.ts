@@ -1041,10 +1041,60 @@ function readPlan(result) {
   return { ...answer, state: "saved", revision: plan.revision, savedBy: plan.saved_by, progress: plan.progress, nodes }
 }
 
+// The dashboard's compatibility status (ARS-026 sections 3 and 4.1): why the catalog is unavailable, in words, and whether Retry can help. Only the closed
+// status object is accepted, in its key order; anything else is no answer (null). No value of it is ever interpreted: each is inserted as text by the caller.
+const STATUS_KEYS = ["state", "reason", "element", "found", "consecutive_failures", "host"]
+const STRUCTURAL = ["schema", "migration-table", "workspace-table", "placement-column", "row-shape", "journal-mode"]
+const LABEL = /^[0-9A-Za-z.+_-]{1,64}$/
+function explainStatus(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).join() !== STATUS_KEYS.join()) return null
+  const host = data.host
+  if (!host || typeof host !== "object" || Array.isArray(host) || Object.keys(host).join() !== "version,channel") return null
+  const text = value => value === null || typeof value === "string"
+  if (!text(data.reason) || !text(data.element) || !text(data.found) || !text(host.version) || !text(host.channel)) return null
+  if (!Number.isSafeInteger(data.consecutive_failures) || data.consecutive_failures < 0) return null
+  // Section 3 sanitizes the version; a value that is not a label is treated as unreported, never shown.
+  const version = typeof host.version === "string" && LABEL.test(host.version) ? host.version : null
+  const v = version === null ? "this version" : version
+  const reason = data.reason || "unknown", element = data.element || "unknown", found = data.found
+  const said = (words, retry) => ({ text: words + " " + (version === null ? "OpenCode did not report its version" : "OpenCode " + version), retry })
+  switch (data.state) {
+    case "starting": return said("Loom is still checking this OpenCode instance. Retry in a moment.", true)
+    case "available": return said("This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry.", true)
+    case "stopped": return said("This OpenCode instance is shutting down.", false)
+    case "unsupported":
+      if (reason === "platform") return said("The dashboard reads OpenCode's database only on Linux.", false)
+      if (reason === "owner-placed") return said("This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace.", false)
+      if (reason === "unsupported-launch") return said("The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service.", false)
+      if (reason === "unsupported-config") return said("The dashboard reads only OpenCode's default database location, and " + element + " changes it here.", false)
+      if (reason === "data-directory") return said("OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses.", false)
+      if (reason === "database-not-held" || reason === "database-ambiguous" || reason === "proc-unreadable")
+        return said("Loom couldn't confirm which database file OpenCode " + v + " is using (" + reason + "). The dashboard stays off for this OpenCode process. Restarting OpenCode may help if the database was moved or replaced.", false)
+      if (reason === "sqlite-library" || reason === "loaded-code-unreadable")
+        return said("This OpenCode process has loaded native code that Loom can't rule out as a second copy of SQLite (" + reason + "), so reading its database might not be safe. The dashboard stays off for this OpenCode process.", false)
+      return said("The dashboard can't read OpenCode's database here (" + reason + "). The dashboard stays off for this OpenCode process.", false)
+    case "latched":
+      if (reason === "engine-version") return said("OpenCode " + v + " runs SQLite " + (found === null ? "of an unknown version" : found) + ". The dashboard needs SQLite 3.53.4 or later.", false)
+      return said("The dashboard stopped reading OpenCode's database to keep it safe (" + reason + "). Restart OpenCode to try again.", false)
+    case "degraded": {
+      if (STRUCTURAL.includes(reason)) {
+        const what = found !== null ? " is " + found : reason === "schema" || reason === "workspace-table" ? " is missing" : reason === "placement-column" ? " is new" : ""
+        return said("OpenCode " + v + "'s database isn't in the form the dashboard reads (" + element + what + "). The dashboard stays off for this OpenCode until Loom supports the change.", false)
+      }
+      const tries = data.consecutive_failures
+      if (tries >= 3) return said("Loom hasn't been able to read OpenCode's database for the last " + tries + " tries (" + reason + "). Retry; if it keeps failing, restart OpenCode.", true)
+      return said("Loom couldn't read OpenCode's database just now (" + reason + "). Retry.", true)
+    }
+    default: return null
+  }
+}
+
 // A named problem state. The old rail is cleared: stale Sessions must not sit
 // beside a message that says the view can't be trusted.
-function problem(name, text) {
+function problem(name, text, retry) {
   setBusy(false)
+  // Only the catalog-unavailable view has a Retry, and a permanent reason (ARS-026 section 4.1, "Retry control: no") hides it.
+  el.retryDown.hidden = name === "down" && retry === false
   model = { rows: [], continuation: null, coverage: "end-reached" }
   selected = ""
   // The Session on screen is no longer trusted either: nothing of it stays in the page.
@@ -1137,8 +1187,13 @@ async function loadList(state, focus, move) {
   const page = readPage(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return false }
   if (page.unavailable) {
-    if (state.cont || state.trail.length) changed()
-    else problem("down", "This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry, or reopen this page after Loom has restarted.")
+    if (state.cont || state.trail.length) { changed(); return false }
+    // No earlier answer to keep: the page asks why (ARS-026 section 4.1). The answer is read as data and its values are only ever set as text.
+    const status = await post("/dashboard/status", {})
+    if (mine !== nav) return false
+    const explained = status.status === 200 ? explainStatus(status.data) : null
+    if (explained) problem("down", explained.text, explained.retry)
+    else problem("down", "Loom isn't answering. Retry.")
     return false
   }
   // The list keeps the handles it names; every name comes from the title states, so a rename seen on another route shows here too.

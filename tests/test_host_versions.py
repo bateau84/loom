@@ -21,8 +21,10 @@ class HostVersionIdentityTest(unittest.TestCase):
         self.assertIn(HOST_VERSION, profiles)
         self.assertEqual(
             sorted(profiles[HOST_VERSION]),
-            sorted(["dashboard-placement", "dashboard-family", "semantic-native-read", "request-local-routing"]),
+            sorted(["semantic-native-read", "request-local-routing"]),
         )
+        # ADR-018 / ARS-026: the dashboard is gated by the placement reader's runtime contract, so no profile lists a dashboard capability.
+        self.assertEqual([c for caps in profiles.values() for c in caps if c.startswith("dashboard-")], [])
         package = json.loads((ROOT / "package.json").read_text())
         self.assertEqual(package["dependencies"]["@opencode/plugin"], SDK_VERSION)
 

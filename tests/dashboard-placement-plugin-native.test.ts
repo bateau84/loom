@@ -3,7 +3,7 @@ import type { PlacementStarter } from "../src/dashboard-placement.js"
 import type { DashboardRoutes } from "../src/dashboard-routes.js"
 import { createLoomCore } from "../src/plugin.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
-import { admitAllPlacement } from "./helpers/placement.js"
+import { admitAllPlacement, FAKE_STATUS } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import { openRouteAssembly } from "./helpers/route-assembly-world.js"
 
@@ -69,7 +69,8 @@ test("the owner's placement source decides the rail, select, the Timeline, stati
     expect(reader.disposed).toBe(1)
     expect(await rail()).toEqual({ status: "unavailable" })
     expect(await send(out => routes.timeline(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
-    expect(warnings.mock.calls).toEqual([]) // Nothing is reported for a disposed source either.
+    // ARS-026 section 4.2 (deliberate update): the change into `stopped` is the one warning line of the disposal; a disposed source reports nothing more.
+    expect(warnings.mock.calls).toEqual([["Loom: dashboard stopped: none (none); OpenCode 2.5.1 channel latest"]])
   } finally { warnings.mockRestore(); await close() }
 })
 
@@ -139,16 +140,18 @@ test("a reader latched at birth with a value that is not a closed reason word is
   } finally { warnings.mockRestore() }
 })
 
-test("the owner gives the placement source the host's own version and channel labels, untouched, and nothing else of the host", async () => {
-  for (const [hostVersion, hostChannel] of [["2.5.1", "latest"], ["2.6.1", "latest"], ["2.6.1", "beta"], ["2.6.0", undefined]] as const) {
+test("the owner gives the placement source the host's own version and channel labels and its location, untouched, and nothing else of the host", async () => {
+  for (const [hostVersion, hostChannel] of [["2.5.1", "latest"], ["2.6.1", "latest"], ["2.6.1", "beta"], ["2.6.4", "latest"], ["9.9.9", "local"], ["2.6.0", undefined]] as const) {
     const owners: Array<Parameters<PlacementStarter>[0]> = []
-    const core = createLoomCore(undefined, undefined, starting => { owners.push(starting); return { check: admitAllPlacement, dispose() {} } })
+    const core = createLoomCore(undefined, undefined, starting => { owners.push(starting); return { check: admitAllPlacement, dispose() {}, status: () => FAKE_STATUS, contradiction() {} } })
     const f = await registeredLoom([], { core, versionedHost: true, hostVersion, ...(hostChannel !== undefined && { hostChannel }) })
     try {
       expect(owners).toHaveLength(1)
       expect(owners[0]!.app).toEqual({ version: hostVersion, channel: hostChannel })
-      // F4 (ARS-025 section 12.1, deliberate update): `bound` is always offered; it fills the bridge's reader slot and is the only addition. Nothing else of the host is passed.
-      expect(Object.keys(owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "projectID", "report", "workspaceID"])
+      // F4 (ARS-025 section 12.1, deliberate update): `bound` is always offered; it fills the bridge's reader slot. ARS-026 E2 (deliberate update): the host's whole
+      // `ctx.location` replaces its `workspaceID`, so the reader can refuse any other set workspace-like key. Nothing else of the host is passed.
+      expect(Object.keys(owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "location", "projectID", "report"])
+      expect(owners[0]!.location).toMatchObject({ directory: expect.any(String), project: { id: expect.any(String) } })
       expect(typeof owners[0]!.bound).toBe("function")
     } finally { await f.close() }
   }
@@ -166,10 +169,28 @@ test("the production source is the default, never binds in a process that is not
     expect(await answer(out => routes.select("a".repeat(64), out))).toEqual({ status: "unavailable" })
     expect(await send(out => routes.timeline("a".repeat(64), undefined, out))).toEqual([UNAVAILABLE_BODY])
     const messages = warnings.mock.calls.map(call => String(call[0]))
-    expect(messages.some(message => /^Loom: Dashboard placement admission is not supported here \([a-z-]+\)$/.test(message))).toBe(true)
+    // ARS-026 section 4.2: the one warning line of the change into `unsupported`. A test runner is not `--stdio`-launched, so E4 is the element that fails.
+    expect(messages.filter(message => message.startsWith("Loom: dashboard "))).toEqual([expect.stringMatching(/^Loom: dashboard unsupported: unsupported-launch \(launch\); OpenCode \S+ channel \S+$/)])
     // ARS-025 section 12.1: the owners exist only once the reader has bound, so no route asks a source that never bound, and no "unavailable" code is reported for it.
     // (A latch of a bound reader is reported by the roots source bridge: the second test here, and `roots-source-bridge-native`.)
     expect(messages.some(message => /admission unavailable/.test(message))).toBe(false)
     for (const message of messages.filter(message => message.includes("placement"))) expect(message).not.toMatch(/ses_|title of|tool-help|\/tmp|\/home/)
   } finally { warnings.mockRestore(); await closing?.() }
+})
+
+test("loom_agents carries the placement source's compatibility status as the last key of its result, and the status route serves the same object (ARS-026 sections 3.1, 3.2)", async () => {
+  const statuses = [FAKE_STATUS, { ...FAKE_STATUS, state: "degraded" as const, reason: "busy", consecutive_failures: 2 }]
+  let current = 0
+  const core = createLoomCore(undefined, undefined, () => ({ check: admitAllPlacement, dispose() {}, status: () => statuses[current]!, contradiction() {} }) as unknown as ReturnType<PlacementStarter>)
+  const { f, routes } = await owner(core)
+  try {
+    for (const index of [0, 1]) {
+      current = index
+      const result = (await f.invoke("agents", {})).result
+      expect(Object.keys(result).at(-1)).toBe("dashboard")
+      expect(result.dashboard).toEqual(statuses[index])
+      expect(JSON.parse(routes.status())).toEqual(statuses[index])
+      expect(Object.keys(JSON.parse(routes.status()))).toEqual(["state", "reason", "element", "found", "consecutive_failures", "host"])
+    }
+  } finally { await f.close() }
 })

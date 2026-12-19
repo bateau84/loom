@@ -48,6 +48,11 @@ export interface DashboardRoutes {
   actions(handle: string, continuation: string | undefined): string
   /** One Action's saved Plan (`/catalog/session/plan`). */
   plan(handle: string, action: string, send: (json: string) => void): Promise<void>
+  /**
+   * The dashboard's compatibility status (`/dashboard/status`, ARS-026 section 3.1): the placement source's JSON, in every state, before the reader binds
+   * and after the lifetime ends. Title-neutral; no handle.
+   */
+  status(): string
 }
 
 const statusBody = (status: string): string => JSON.stringify({ status })
@@ -75,10 +80,13 @@ export function createDashboardRoutes(deps: Readonly<{
   live(): boolean
   /** The lifetime's owners, or undefined while the placement reader has not bound (and for good when it does not). */
   owners(): DashboardOwners | undefined
+  /** The placement source's compatibility status, serialized in its key order. */
+  status(): string
 }>): DashboardRoutes {
   const unavailable = (send: (json: string) => void) => { send(UNAVAILABLE_BODY); return Promise.resolve() }
   return {
     live: deps.live,
+    status: deps.status,
     rail(continuation, send) {
       const owners = deps.owners()
       return owners ? owners.roots.page(continuation, send) : unavailable(send)

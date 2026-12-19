@@ -1,8 +1,9 @@
 // ADR-011 (813d7e9) fixture cases K1-K12 for the placement reader candidate, on REAL SQLite files built from scratch by the test, plus clearly
 // separated supplementary component cases. Every file, WAL, -shm, descriptor and POSIX lock row the reader looks at is real; the envelope
-// (artifact digest, host labels, launch mode, environment) is injected through the test-only `bindPlacementReaderOnHost` seam.
-// ADR-012: K1-K7 (the migration inventory, the schema and the eligibility judgement) run once per host profile, 2.5.1 with its 75 IDs and 2.6.1 with its 78;
-// the file and lock refusals K8-K12 do not depend on the profile and run once, on the 2.5.1 profile.
+// (host labels, launch mode, environment) is injected through the test-only `bindPlacementReaderOnHost` seam.
+// ADR-018 / ARS-026: no version, digest or migration inventory is an input. K1-K7 (the migration table, the guards, the schema and the eligibility
+// judgement) run on databases of the 2.5.1 (75 IDs) and 2.6.1 (78 IDs) shape alike; the file and lock refusals K8-K12 run once. A refusal of the database
+// the host does not hold is now an owner-setup refusal (E7, `database-not-held`), and the same facts arising after setup are per-read refusals.
 //
 // EVIDENCE CLASS: "fixture" only. It never satisfies a native, W3 or W3.8 item, and it is evidence only on Bun 1.4.4 / SQLite 3.53.4 with
 // the candidate reader (see `evaluateGate` in the helper). On any other engine these cases are skipped, or, with LOOM_ADR011_K_REHEARSAL=1,
@@ -13,7 +14,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
 import { HOST_PROFILES } from "../src/host-version.js"
-import { isPlacementSql, PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable } from "../src/placement-reader.js"
+import { engineVersionAdmitted, isPlacementSql, PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable, type PlacementUnbound } from "../src/placement-reader.js"
 import {
   ASKED, buildDatabaseFile, createFixture, DEFAULT_SESSIONS, descriptorsOf, disposeAllFixtures, evaluateGate, fileState, hashFiles, HOST_VERSIONS, inventoryOf, MIGRATION_IDS,
   MIGRATION_IDS_2_6_1, NEWEST_MIGRATION_ID, ownLocks, PIN, PROJECT, recorder, useHostVersion, WORK, type Column, type Fixture, type FixtureOptions, type Recorder, type SessionSeed,
@@ -99,6 +100,19 @@ type Negative = Readonly<{
   opensNothing?: boolean
   host?: Parameters<Fixture["host"]>[0]
 }>
+/** A negative refused at owner setup (ARS-026 phase "setup"): unbound with this reason, and no SQLite connection of any kind, no file created. */
+async function discriminateSetup(c: Readonly<{ positive?: FixtureOptions; negative?: FixtureOptions; host?: Parameters<Fixture["host"]>[0]; reason: PlacementUnbound }>) {
+  await expectPositive(c.positive)
+  disposeAllFixtures()
+  const fixture = createFixture(c.negative ?? c.positive)
+  const rec = recorder(gate)
+  const before = fixture.files()
+  expect(await fixture.binding({ sqlite: rec.sqlite, ...(c.host && { host: c.host }) })).toEqual({ bound: false, reason: c.reason })
+  expect(rec.opens).toEqual([])
+  expect(rec.memoryOpens).toBe(0) // refused before E8
+  expect(fixture.files()).toEqual(before)
+  return { fixture }
+}
 async function discriminate(c: Negative) {
   await expectPositive(c.positive, undefined, c.positiveArm)
   disposeAllFixtures()
@@ -137,7 +151,6 @@ describe("ADR-011 fixture gate", () => {
       const version = profile.version as (typeof HOST_VERSIONS)[number]
       expect([...profile.migrationIDs]).toEqual([...inventoryOf(version)])
       expect([...inventoryOf(version)].sort()).toEqual([...inventoryOf(version)])
-      expect(profile.builds.map(build => build.sha256)).toEqual([PIN.artifactSha256[version]])
       expect(profile.builds.map(build => [build.channel, build.sqliteVersion])).toEqual([["latest", PIN.sqlite]])
     }
     expect(MIGRATION_IDS.at(-1)).toBe(NEWEST_MIGRATION_ID)
@@ -148,6 +161,9 @@ describe("ADR-011 fixture gate", () => {
     const reader = await fixture.bind() // the real sqlite of the real host: nothing replaced
     if (gate.sqlite === PIN.sqlite) {
       expect(reader.engine).toEqual({ sqliteVersion: PIN.sqlite })
+      expect(reader.state()).toBe("ready")
+    } else if (engineVersionAdmitted(gate.sqlite)) {
+      expect(reader.engine).toEqual({ sqliteVersion: gate.sqlite }) // ARS-026 E8: any SQLite 3 at or after 3.53.4
       expect(reader.state()).toBe("ready")
     } else {
       expect(reader.engine).toEqual({ sqliteVersion: gate.sqlite, failure: "engine-version" })
@@ -166,36 +182,49 @@ for (const version of HOST_VERSIONS) {
     const inventory = inventoryOf(version), newest = inventory.at(-1)!
     beforeEach(() => useHostVersion(version))
     afterAll(() => useHostVersion("2.5.1"))
-    for (const id of [inventory[0]!, inventory[37]!, inventory[74]!, ...inventory.slice(75)]) {
-      test(`K1 one pinned migration ID missing (${id}) is unavailable, not latched, and repairing it recovers on the same reader${TAG}`, async () => {
-        const { fixture, reader } = await discriminate({ negative: { migrations: inventory.filter(candidate => candidate !== id) }, reason: "migration-inventory" })
-        fixture.write("INSERT INTO migration (id) VALUES (?)", id)
-        expect(rowsOf(reader).result.available).toBe(true)
+    // E10: the table must be readable, and its contents are compared with no list (ADR-018: "older or newer migration lists no longer matter").
+    for (const [name, migrations] of [
+      ["one pinned migration ID missing", inventory.filter(candidate => candidate !== inventory[37])],
+      ["an ID sorting after the newest", [...inventory, "20270101000000_future"]],
+      ["the newest ID with a suffix", [...inventory, `${newest}z`]],
+      ["older unknown IDs beside the list (the synthetic shape of an upgraded database)", ["0001_pre_release", "20250101000000_legacy_seed", "20260601120000_unknown_between_pinned_ids", ...legacyIds(3), ...inventory]],
+      ["an empty migration table", []],
+    ] as const) {
+      test(`K1 E10 ${name} is available: no list is compared${TAG}`, async () => {
+        await expectPositive({ migrations })
       })
     }
 
-    for (const [name, newer] of [["a later date", "20270101000000_future"], ["the newest ID with a suffix", `${newest}z`]] as const) {
-      test(`K2 one ID sorting after the newest (${name}) is unavailable, not latched, and removing it recovers${TAG}`, async () => {
-        const { fixture, reader } = await discriminate({ negative: { migrations: [...inventory, newer] }, reason: "migration-inventory" })
-        fixture.write("DELETE FROM migration WHERE id = ?", newer)
-        expect(rowsOf(reader).result.available).toBe(true)
-      })
-    }
-
-    test(`K3 1,001 migration rows are unavailable and 1,000 are not; deleting one row recovers${TAG}`, async () => {
+    test(`K3 E10 1,001 migration rows are migration-table and 1,000 are not; deleting one row recovers${TAG}`, async () => {
       const { fixture, reader } = await discriminate({
         positive: { migrations: [...legacyIds(1000 - inventory.length), ...inventory] }, // 1,000 rows
         negative: { migrations: [...legacyIds(1001 - inventory.length), ...inventory] }, // 1,001 rows
-        reason: "migration-inventory",
+        reason: "migration-table",
       })
       expect(fixture.holder().query("SELECT count(*) AS n FROM migration").get()).toEqual({ n: 1001 })
       fixture.write("DELETE FROM migration WHERE id = ?", legacyIds(1)[0]!)
       expect(rowsOf(reader).result.available).toBe(true)
     })
 
-    test(`K4 older unknown IDs beside the inventory are available (the synthetic shape of an upgraded database, NOT a native 2.4.2 upgrade); one later ID makes the same database unavailable${TAG}`, async () => {
-      const older = ["0001_pre_release", "20250101000000_legacy_seed", "20260601120000_unknown_between_pinned_ids", ...legacyIds(3)]
-      await discriminate({ positive: { migrations: [...older, ...inventory] }, negative: { migrations: [...older, ...inventory, "20270101000000_future"] }, reason: "migration-inventory" })
+    test(`E15 (guard G1) a database without a workspace table is workspace-table, not latched; creating it recovers on the same reader${TAG}`, async () => {
+      const { fixture, reader } = await discriminate({ negative: { workspaceTable: false }, reason: "workspace-table" })
+      fixture.write("CREATE TABLE workspace (id TEXT PRIMARY KEY)")
+      expect(rowsOf(reader).result.available).toBe(true)
+    })
+    test(`E15 (guard G1) a workspace table without id is workspace-table${TAG}`, async () => {
+      await discriminate({ negative: { workspaceTable: false }, arm: fixture => fixture.write("CREATE TABLE workspace (provider TEXT, binding TEXT)"), reason: "workspace-table" })
+    })
+    for (const column of ["workspace_ref", "PlacementID", "location_id"]) {
+      test(`E16 (guard G2) an added session_v2 column ${column} is placement-column naming it; time_busy is available${TAG}`, async () => {
+        const { result } = await discriminate({ arm: fixture => fixture.write(`ALTER TABLE session_v2 ADD COLUMN ${column} TEXT`), reason: "placement-column" })
+        expect(result).toMatchObject({ detail: { column, found: null } })
+      })
+    }
+    test(`E16 (guard G2) an added column time_busy is available${TAG}`, async () => {
+      const fixture = createFixture()
+      const { reader } = await bind(fixture)
+      fixture.write("ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER")
+      await expectPositive(undefined, { fixture, reader })
     })
 
     const COLUMNS: Column[] = ["id", "project_id", "workspace_id", "directory", "time_updated"]
@@ -303,8 +332,8 @@ for (const version of HOST_VERSIONS) {
 // K8-K12 (W2 fixture cases): the refusals that depend only on the reader's own process state
 
 suite(`K8-K12 section 3 refusals on real files, descriptors and lock rows (W2, fixture)${TAG}`, () => {
-  test(`K8 a rollback-mode database (no -wal, no -shm) is refused by section 3 before any open and nothing is created${TAG}`, async () => {
-    const { fixture } = await discriminate({ negative: { journal: "delete" }, reason: "file-identity", opensNothing: true })
+  test(`K8 a rollback-mode database (no -wal, no -shm) is refused by the setup proof (E7, database-not-held) before any open and nothing is created${TAG}`, async () => {
+    const { fixture } = await discriminateSetup({ negative: { journal: "delete" }, reason: "database-not-held" })
     expect(fixture.files()).toEqual(["opencode.db"])
   })
 
@@ -343,13 +372,13 @@ suite(`K8-K12 section 3 refusals on real files, descriptors and lock rows (W2, f
     })
   }
 
-  test(`K12 no live lock, case 1: the holder closed, so SQLite removed -wal and -shm; refused before any open${TAG}`, async () => {
-    const { fixture } = await discriminate({ negative: { holder: "none" }, reason: "file-identity", opensNothing: true })
+  test(`K12 no live lock, case 1: the holder closed, so SQLite removed -wal and -shm; refused at setup (E7, database-not-held) before any open${TAG}`, async () => {
+    const { fixture } = await discriminateSetup({ negative: { holder: "none" }, reason: "database-not-held" })
     expect(fixture.files()).toEqual(["opencode.db"])
   })
 
-  test(`K12 no live lock, case 2: -wal and -shm persist and this process holds plain descriptors of all three files but no connection: refused (locks) before any open${TAG}`, async () => {
-    const { fixture } = await discriminate({ negative: { holder: "descriptors-only" }, reason: "locks", opensNothing: true })
+  test(`K12 no live lock, case 2: -wal and -shm persist and this process holds plain descriptors of all three files but no connection: refused at setup (E7, database-not-held) before any open${TAG}`, async () => {
+    const { fixture } = await discriminateSetup({ negative: { holder: "descriptors-only" }, reason: "database-not-held" })
     expect(fixture.files()).toEqual(["opencode.db", "opencode.db-shm", "opencode.db-wal"]) // all three were there; the reader added nothing
     expect(ownLocks(fixture.R)).toEqual([])
   })
@@ -410,10 +439,15 @@ suite(`K8-K12 section 3 refusals on real files, descriptors and lock rows (W2, f
   test(`K12 owner mismatch: only through the test-only lstat reader (a real foreign owner needs privileges the test does not have); NOT a real-file observation${TAG}`, async () => {
     const real = realPlacementHost()
     for (const which of ["R", "R-wal", "R-shm"] as const) {
-      await discriminate({
-        host: { lstat: path => { const facts = real.lstat(path); return facts && path.endsWith(which === "R" ? "opencode.db" : `opencode.db-${which.slice(2)}`) ? { ...facts, uid: facts.uid + 1 } : facts } },
-        reason: "file-identity", opensNothing: true,
-      })
+      const foreign = { lstat: (path: string) => { const facts = real.lstat(path); return facts && path.endsWith(which === "R" ? "opencode.db" : `opencode.db-${which.slice(2)}`) ? { ...facts, uid: facts.uid + 1 } : facts } }
+      // At setup the proof of the only held candidate fails, so nothing binds (E7); after setup the same fact is the per-read refusal.
+      await discriminateSetup({ host: foreign, reason: "database-not-held" })
+      disposeAllFixtures()
+      const fixture = createFixture()
+      let owned = true
+      const { reader } = await bind(fixture, { lstat: path => { const facts = real.lstat(path); return facts && !owned && path.endsWith(which === "R" ? "opencode.db" : `opencode.db-${which.slice(2)}`) ? { ...facts, uid: facts.uid + 1 } : facts } })
+      owned = false
+      expectUnavailable(fixture, reader, "file-identity", false)
       disposeAllFixtures()
     }
   })
@@ -491,18 +525,19 @@ suite(`SUPPLEMENTARY (not a K case): consistency of one snapshot, effects on the
     } finally { db.close(true) }
   })
 
-  test(`S5 a connection in ANOTHER process holds R: this process holds none of the files, so the read refuses (descriptors) and creates nothing (the reader must run inside the host)${TAG}`, async () => {
+  test(`S5 a connection in ANOTHER process holds R: this process holds none of the files, so owner setup refuses (E7, database-not-held) and creates nothing (the reader must run inside the host)${TAG}`, async () => {
     const fixture = createFixture({ holder: "none" })
     const script = 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); db.run("PRAGMA journal_mode = WAL"); db.query("SELECT count(*) FROM migration").values(); console.log("ready"); await new Promise(resolve => process.stdin.once("data", resolve)); db.close(true)'
     const child = Bun.spawn([process.execPath, "-e", script, fixture.R], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     try {
       const reader = child.stdout.getReader()
       expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready")
-      const { reader: placement, rec } = await bind(fixture)
       expect(fixture.files()).toEqual(["opencode.db", "opencode.db-shm", "opencode.db-wal"])
       const filesBefore = fixture.files()
-      expectUnavailable(fixture, placement, "descriptors", false)
+      const rec = recorder(gate)
+      expect(await fixture.binding({ sqlite: rec.sqlite })).toEqual({ bound: false, reason: "database-not-held" })
       expect(rec.opens).toEqual([])
+      expect(rec.memoryOpens).toBe(0)
       expect(fixture.files()).toEqual(filesBefore)
     } finally {
       child.stdin.write("done\n"); child.stdin.end()

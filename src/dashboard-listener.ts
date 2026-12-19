@@ -6,7 +6,9 @@ import type { DashboardRoutes } from "./dashboard-routes.js"
 // It serves one inert page and seven read-only data routes over the plugin
 // instance's one set of route owners (ARS-025 sections 12.1 and 12.2): the Session
 // rail and select, the Timeline, one entry's detail, the Session's recorded activity
-// and its Actions and saved Plans. The instance that won the bind serves them.
+// and its Actions and saved Plans; and the dashboard's compatibility status
+// (ARS-026 section 3.1), which answers in every state, before the owners exist and after they stop.
+// The instance that won the bind serves them.
 // There is no pairing, credential, CORS, redirect or write route; every request
 // that is not a same-origin page script request gets an empty 404.
 
@@ -15,7 +17,8 @@ export const CATALOG_HEADER = "x-loom-catalog"
 // Marks an optional field that is present but not text. A symbol, never a string: every string a client sends (the word "malformed" included) is a value
 // for the owners to judge, and only a field that is not text is the listener's 400.
 const NOT_TEXT = Symbol("not-text")
-const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics"]
+const STATUS_ROUTE = "/dashboard/status"
+const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics", STATUS_ROUTE]
 
 export async function startDashboardListener(port: number, routes?: DashboardRoutes): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Dashboard port must be an integer from 1 to 65535")
@@ -69,6 +72,13 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       }
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"))
       if (!body || typeof body !== "object" || Array.isArray(body)) { reply(400); return }
+      // The status route takes exactly `{}` and does not depend on the owners, so it answers before their lifetime check (ARS-026 section 3.1).
+      if (route === STATUS_ROUTE) {
+        if (Object.keys(body).length !== 0) { reply(400); return }
+        if (!routes) { reply(200, { status: "unavailable" }); return }
+        replyJSON(routes.status())
+        return
+      }
       // One answer for every kind of unavailability: no routes, a disposed owner, a stale or forged handle or continuation, a Session that moved away.
       // Each owner hands its answer to `replyJSON` in the synchronous block that guarded it; nothing here may sit between them.
       if (!routes || !routes.live()) { reply(200, { status: "unavailable" }); return }

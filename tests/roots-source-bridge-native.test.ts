@@ -694,7 +694,7 @@ const native = (id: string, over: { created?: unknown; updated?: unknown; projec
 }) as Record<string, unknown>
 const ASKED = ["ses_ok", "ses_new", "ses_placed", "ses_moved", "ses_foreign", "ses_gone"]
 const natives = (ids: readonly string[] = ASKED) => ids.map(id => (id === "ses_gone" ? native(id, { created: 1 }) : native(id)))
-const COMMON = (ids: number) => [PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns, placementRowsSql(ids)]
+const COMMON = (ids: number) => [PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit, PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.workspaceColumns, PLACEMENT_SQL.sessionColumns, placementRowsSql(ids)]
 
 for (const version of HOST_VERSIONS) {
   suite(`snapshot over the real shared reader, host profile ${version}${TAG}`, () => {
@@ -917,7 +917,7 @@ describe("the snapshot over a scripted reader", () => {
 
     test("a refusal that did not latch, a disposed reader and a snapshot that contradicts its records report nothing, however often they repeat", () => {
       for (const key of [false, true]) {
-        for (const code of ["busy", "schema", "migration-inventory", "journal-mode", "row-shape", "sqlite-error", "open-failed", "reentrant", "invalid-ids"])
+        for (const code of ["busy", "schema", "migration-table", "workspace-table", "placement-column", "journal-mode", "row-shape", "sqlite-error", "open-failed", "reentrant", "invalid-ids"])
           expect([code, asked(refused(code, false), { key, reads: 5 }).reports]).toEqual([code, []])
         expect(asked(refused("disposed", true), { key, reads: 5 }).reports).toEqual([])
       }

@@ -33,6 +33,9 @@ export function fakePlacement() {
   return { state, check }
 }
 
+/** What the fake source reports as its compatibility status (ARS-026 section 3): bound and available, on a host whose labels it does not read. */
+export const FAKE_STATUS = Object.freeze({ state: "available" as const, reason: null, element: null, found: null, consecutive_failures: 0, host: Object.freeze({ version: null, channel: null }) })
+
 /** For tests that are not about placement: every Session is eligible, nothing is recorded. */
 export const admitAllPlacement: PlacementCheck = records => ({
   available: true,
@@ -44,6 +47,6 @@ export const admitAllPlacement: PlacementCheck = records => ({
  * process, never binds). Only the placement verdict is fake; every route and the plugin wiring are the production code.
  */
 export function coreWithPlacement(placement = fakePlacement()) {
-  const core = createLoomCore(undefined, undefined, () => ({ check: placement.check, dispose: () => { placement.state.disposed += 1 } }))
+  const core = createLoomCore(undefined, undefined, () => ({ check: placement.check, dispose: () => { placement.state.disposed += 1 }, status: () => FAKE_STATUS, contradiction: () => {} }))
   return { core, placement }
 }

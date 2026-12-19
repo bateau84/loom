@@ -209,13 +209,15 @@ describe("the packaged composition is off, and the seams exist only for a qualif
     const w = await build({ gate: false, neverBind: true })
     expect(w.owners).toHaveLength(1)
     // F4 (ARS-025 section 12.1): the callback is passed whatever the gate says, because it fills the bridge's reader slot. It is NOT the owner binding: the gate still decides that.
-    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "projectID", "report", "workspaceID"])
+    // ARS-026 E2 (deliberate update): the owner passes the host's whole `ctx.location` in place of its `workspaceID`.
+    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "location", "projectID", "report"])
     expect(w.rows("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'")).toEqual([])
   })
 
   test("a qualified composition names its callback, and a source that never binds leaves the owner absent: the private objects exist, no key row, no mark, records as before", async () => {
     const w = await build({ neverBind: true })
-    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "projectID", "report", "workspaceID"])
+    // ARS-026 E2 (deliberate update): the owner passes the host's whole `ctx.location` in place of its `workspaceID`.
+    expect(Object.keys(w.owners[0]!).sort()).toEqual(["app", "bound", "lifetime", "location", "projectID", "report"])
     expect(w.rows("SELECT name FROM sqlite_schema WHERE name GLOB 'session_lifetime_mark*'").length).toBeGreaterThan(0)
     w.native(["ses_x"])
     await w.f.invoke("action", { operation: "create", title: "A", goal: "G" }, "ses_x")
@@ -426,7 +428,8 @@ suite(`startup failures and lifecycle${TAG}`, () => {
     await startFinish(w, call("ses_x", "c1"))
     expect(w.offered).toEqual([])
     expect(w.rows("SELECT 1 FROM session_lifetime_mark")).toEqual([])
-    expect(w.reports.some((message: string) => message === "Dashboard placement admission is not supported here (unsupported-launch)")).toBe(true)
+    // ARS-026 section 4.2 (deliberate update): the one warning line of the change into `unsupported`.
+    expect(w.reports.some((message: string) => /^dashboard unsupported: unsupported-launch \(launch\); OpenCode \S+ channel \S+$/.test(message))).toBe(true)
   })
 
   test("a host version with no reviewed engine for its channel is unqualified: the owner is off and creates no key", async () => {

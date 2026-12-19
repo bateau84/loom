@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { cueIn, entriesOf, hex, json, linksIn, nameIn, NO_TITLE, openTab, titleOf, until, withSite, type Tab } from "./helpers/fake-browser.js"
+import { SITE_STATUS } from "./helpers/route-site.js"
 
 // The page against the shared ARS-025 bodies of tests/fixtures/ars025-family-timeline/ (see its README). Nothing here reads a live service: the
 // listener serves only the page, and every /catalog answer is a fixture body or one built from one.
@@ -27,6 +28,8 @@ async function inPage<T>(timeline: (request: Request, before: number) => Answer,
         const answer = timeline(request, sent.length - 1), held = options.hold?.(request)
         return held ? held.then(() => json(answer)) : json(answer)
       }
+      // ARS-026 section 4.1: a bound, available placement source, so an unavailable rail fixture shows the "available" row of the page's messages.
+      if (path === "/dashboard/status") return json(JSON.parse(SITE_STATUS))
       return json({ status: "unavailable" })
     }, options.viewport, undefined, { bridge: false }) // The fixtures are the wire as it is: no restating of the earlier owner's bodies.
     return body(tab, sent)
