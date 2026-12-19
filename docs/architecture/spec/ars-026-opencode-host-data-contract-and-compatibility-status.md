@@ -71,7 +71,7 @@ controls), E10, E15, E11, E16, E12, E13, E9 (step 8 checks). Phase
 | E10 | snapshot | `SELECT id FROM migration LIMIT 1001` (still the statement that acquires the read snapshot): at most 1,000 rows, every `id` a string. **No comparison with any list.** | `migration-table` | `migration` |
 | E15 | snapshot | **Guard G1 (D-1).** `SELECT name FROM pragma_table_info('workspace')` returns a row whose `name` is `id` | `workspace-table` | `workspace.id` |
 | E11 | snapshot | `SELECT name, type, pk FROM pragma_table_info('session_v2')` (statement unchanged): `id` declared `TEXT` with `pk = 1`; `project_id`, `workspace_id`, `directory` declared `TEXT`; `time_updated` declared `INTEGER` (case-insensitive, as today). Other columns are ignored by this element. | `schema` | `session_v2.<first failing column, in the order listed>`; `found` = its declared type (at most 32 characters of `[A-Za-z0-9 ()_,]`, else `null`), or `null` when the column is missing |
-| E16 | snapshot | **Guard G2 (D-1).** In the same `pragma_table_info('session_v2')` rows, no column other than `workspace_id` has a name containing `workspace` or `placement` (any case) | `placement-column` | `session_v2.<that column>` (the first in table order); `found` = `null` |
+| E16 | snapshot | **Guard G2 (D-1).** In the same `pragma_table_info('session_v2')` rows, no column other than `workspace_id` has a name containing `workspace`, `placement` or `location` (any case). None matches at `v2.5.1`, `v2.6.1` or `v2.6.4`. | `placement-column` | `session_v2.<that column>` (the first in table order); `found` = `null` |
 | E12 | snapshot | Row shape, unchanged (`src/placement-reader.ts:535–536` at `4c56b22e`) | `row-shape` | `session_v2-row` |
 | E13 | snapshot | `PRAGMA journal_mode` returns `wal` | `journal-mode` | `journal-mode` |
 | E14 | row | ADR-011 section 6, unchanged: project, directory, `typeof(workspace_id) = 'null'`, update time against the native record; a binding contradiction makes the snapshot unavailable | row refused, or `contradiction` for the snapshot | `session_v2-agreement` |
@@ -88,7 +88,7 @@ input of the placement reader and of `familyQualified`.
 - Within a phase, elements run in the order given above, and the first
   failure is the reported one.
 - The thresholds and patterns (SQLite 3.53.4, 1,000 migration rows, 64
-  code units, `workspace` and `placement`, the 16-byte header string) are
+  code units, `workspace` and `placement` for E2, `workspace`, `placement` and `location` for E16, the 16-byte header string) are
   constants in source. No configuration, environment variable, option or
   file changes them.
 - **G1 and G2 fail closed.** They refuse whenever their statement fails
@@ -102,6 +102,29 @@ input of the placement reader and of `familyQualified`.
   later cannot be the one serving the host's already open connection.
   E17 does not cover a second SQLite copy inside the executable itself;
   the watch tracks that through W17 and W19–W21.
+- **E17 relies on how Bun loads add-ons today.** Bun extracts the native
+  add-ons embedded in a compiled executable to ordinary readable files
+  (observed on 2.6.4: three files under `/tmp/.bun-<uid>-…`) and maps them
+  from there. If a Bun release loaded them from `memfd`, unlinked them
+  after loading, or shipped the runtime as a shared library mapped beside
+  the executable, E17 fails closed (`loaded-code-unreadable`, or
+  `sqlite-library` for a runtime library that carries SQLite). The source
+  watch does not show this; only installed acceptance on that release
+  does. **Accepted miss:** an add-on whose SQLite code is packed or
+  compressed on disk does not carry the header string in readable form,
+  and E17 does not detect it.
+- **Loom's connection stays on one thread.** The placement connection,
+  the `:memory:` probe connection and every statement prepared on them
+  are created, used, finalized and closed on the JavaScript thread that
+  runs the placement source. They are never passed to, or used from, a
+  Worker: in SQLite's multi-thread mode, which Bun configures, one
+  connection used from two threads is not serialized (ADR-018 section 5,
+  R-1). A static test pins that the reader module neither imports nor
+  posts to a Worker.
+- **Residual, not checked.** Code in the host process that opens and
+  closes R, `-wal` or `-shm` as a plain file releases the process's POSIX
+  locks on it (ADR-018 section 5). Loom never reads R or its sidecars as
+  files.
 - `dashboard-family` is available exactly when `dashboard-placement` is:
   `familyQualified` is `true` once the reader has bound and `false`
   before and otherwise.
@@ -312,8 +335,8 @@ Implementation tests (owner: coder; review: reviewer):
    - E15: no `workspace` table; a `workspace` table without `id` (both
      refuse).
    - E11: `directory` missing; `workspace_id` declared `INTEGER`.
-   - E16: an added column `workspace_ref`, and one named `PlacementID`
-     (both refuse); an added column `time_busy` (admits).
+   - E16: added columns `workspace_ref`, `PlacementID` and `location_id`
+     (each refuses); an added column `time_busy` (admits).
 3. **Unchanged guarantees.** ADR-011 K1–K12 and the latch set pass with
    the inventory comparison removed; a test pins that E10 is still the
    first statement after `BEGIN`, and that nothing opens R before the
