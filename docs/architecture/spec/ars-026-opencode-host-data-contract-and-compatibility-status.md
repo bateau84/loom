@@ -259,9 +259,27 @@ because both describe the same dashboard access.
 
 The page shows the message for the state and reason,
 followed by "OpenCode <host.version>" when `host.version` is not null,
-or "OpenCode did not report its version" when it is null. If the status
-request fails, it shows "Loom isn't answering. Retry." The text "reopen
-this page after Loom has restarted" is removed.
+or "OpenCode did not report its version" when it is null. The text
+"reopen this page after Loom has restarted" is removed.
+
+**When the status request itself fails**, on every route including the
+Session routes, the cause is unknown, so the page must not blame the
+Session. It shows the route's view, with its controls and way back, with
+this text in place of the generic sentence (Retry control: yes):
+
+- network failure (no HTTP answer): "Loom isn't answering. Retry.";
+- any HTTP answer other than a section 3 object (another status, a
+  malformed or unexpected body): "Loom couldn't say why this isn't
+  available right now. Retry."
+
+"History isn't available for this Session right now" is shown only for
+status `available`.
+
+**Heading.** Wherever the page shows an access reason (any state other
+than `available`) or one of the two texts above, the view's heading is
+"Dashboard unavailable". It replaces headings that name another cause,
+such as "This view changed" on the entry and rail-continuation views.
+Status `available` keeps each route's existing heading.
 
 `<v>` is `host.version` or "this version"; `<element>` and `<found>` are
 the status values.
@@ -425,7 +443,11 @@ Implementation tests (owner: coder; review: reviewer):
    `unsupported` shows the section 4.1 message inside the route's view
    with its way back, and not "History isn't available for this Session
    right now"; the same answer with status `available` shows the route's
-   existing view unchanged. Each section 4.1 row renders its text, including the switch
+   existing view unchanged. A failed status request (network failure, and
+   separately a non-200 or malformed answer) shows the matching text of
+   section 4.1, never the Session-specific text. Every access-reason view,
+   including entry and a rail continuation, has the heading "Dashboard
+   unavailable", not "This view changed". Each section 4.1 row renders its text, including the switch
    at three consecutive failures; a hostile `host.version` is rejected by
    section 3 and never reaches the DOM; the old restart text is absent.
 6. **Warning line.** Exactly one line per change, in the section 4.2

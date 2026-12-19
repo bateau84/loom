@@ -8,6 +8,8 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-19
 
+- After installed acceptance of preview `c0d225e`, for reviewer session `ses_d715a9122ffeuk1Sf3nsELuuw2`: [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 rules that a failed status request on any route shows a neutral text (network failure, or an unexpected answer) and never the Session-specific one, and that every view showing an access reason has the heading "Dashboard unavailable".
+
 - Implemented the [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) amendments of `a334e66` and `7fdf0f6` on `impl/ars-026-release-independent-dashboard-e3d57090`: the access reason on every Session route and on rail continuations, version-free positive absence (no NotFound table and no version input in `native-session-loss.ts`; the Timeline and statistics owners no longer take a host version), and the neutral `schema` wording. The ARS-026 implementation status records how the page maps section 4.1 onto its views. W22 and the rest of the release watch stay unimplemented.
 
 - For reviewer finding (session `ses_d715a9122ffeuk1Sf3nsELuuw2`), [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) section 4.1 now words `schema` failures neutrally, because `found` is null for a missing column, an empty type and an overlong type alike; section 2 Rules state that limit and the btrfs and overlayfs identity limit of E17 and ADR-011 section 3, which fail closed. The ADR-018 example follows the new wording.
