@@ -4,6 +4,18 @@ type: Log
 
 # Update Log
 
+## 2026-12-19
+
+- Corrected the repository README for the working default-off candidate (from `c5e3dae`), and added a pointer in [Moving the OpenCode bundle out](/docs/user-docs/migration.md). Documentation only: no runtime, test, configuration or shared-setting change, and no release, activation or installed-host claim.
+  - The local site now reads as built from the one route assembly recorded in the [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) implementation status: the **Sessions** list is roots only, child Sessions are reached from the parent's Timeline, family notes are described apart from dispatch calls (which link to no child and name no recipient), Recorded activity is an inclusive subtotal, and the instance-only view follows Option A of [DS-004](/docs/design/design-spec/ds-004-loom-ltd-journal.md).
+  - Plan controls are described as fresh reporter controls, none of which is released while tracking is off.
+  - The three "Current limit … not activated" notes (statistics, entry, Actions and Plan routes) are removed: those routes now send the new shapes, and the earlier shapes are no longer served.
+  - The 2.6.1 installed runs (`1d8421ee`) and the W6 route cells (`4e86c19a`) are stated as earlier-revision evidence, not host evidence for the assembled site.
+  - Added the install and update steps for a separate plugin checkout. The README had no update instruction before.
+  - Follow-up for the reviewer's findings: the update steps now require stopped writers and an offline preserved copy before upgrading an existing Action Store, and the rollback text no longer lets an earlier build start against an upgraded Store unless compatibility is established (otherwise a verified compatible snapshot is restored first), matching [Moving the OpenCode bundle out](/docs/user-docs/migration.md). A final reviewer correction adds that the manual restore changes no routing or deployment: the reader must establish and verify that the earlier writer will use the compatible restored Store before restarting, and otherwise leave OpenCode stopped. No procedure or authority was added.
+  - Follow-up: the README now cites the agent-reported reviewer assessment `f7fb93a5`, a focused default-off installed smoke of the assembled site at `d54aba5` on stock 2.5.1 and 2.6.1. It is earlier-commit smoke evidence only, 15 commits before the code tip `c5e3dae`. It is not a qualification of the exact tip and not the full gate (the migration check and a 51-child proof are separate).
+  - Not changed: the [testing guide](/docs/user-docs/testing.md) has no entry for the dashboard route and page tests (for example `tests/dashboard-routes-assembly-native.test.ts`). That omission is older than this change and is left for a separate review.
+
 ## 2026-12-18
 
 - Protected the legacy [manual backup verifier](/docs/user-docs/manual-backup-restore.md) ahead of any private Session-attribution tables: it still compares every row, schema and integrity result, but prints only counts for `session_fingerprint_key` and `session_lifetime_mark`. No such table, runtime change or backup tool change is introduced.

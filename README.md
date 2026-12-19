@@ -2,7 +2,21 @@
 
 **Breaking redesign draft. Not a drop-in replacement for the old Loom bundle.**
 
-> **Experimental release candidate. Not fully qualified, not activated.**
+> **Working default-off candidate on a local branch. Not released, not fully
+> qualified, not activated.**
+> This checkout builds the local read-only site described under
+> [Configuration](#configuration) from one set of components, with two
+> production capabilities switched off: Session attribution (no host profile
+> lists the capability that would enable it) and reported dispatch recipients
+> (passed to the Timeline as disabled). See the implementation status in
+> [ARS-025](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md).
+> "Default off" means those two stay off here. The assembled site has one
+> focused installed smoke run, on the earlier commit `d54aba5`. It is not a
+> qualification of this checkout's tip (see "What the evidence above does not
+> cover"). Independent review, integration with
+> [ADR-017](docs/architecture/decisions/adr-017-partial-direct-author-mark-index.md),
+> any release decision and any activation are still open.
+>
 > The local site admits a Session only after checking its workspace placement in
 > the serving OpenCode host's own database ([ADR-011](docs/architecture/decisions/adr-011-database-workspace-admission.md)).
 > That check supports exactly one launch, called "P1" there: **Linux x86_64, a
@@ -63,6 +77,28 @@
 >   qualification: independent review and a separate full gate are still open.
 >   The published baseline `449df227` still checks one 2.5.1 digest and
 >   refuses 2.6.1; the profiles exist only in this local candidate.
+> - **What the evidence above does not cover.** The installed runs and the W6
+>   route cells were observed on earlier revisions (`1d8421ee` for the 2.6.1
+>   installed runs, `4e86c19a` for the W6 cells), both before the route
+>   assembly that serves the site described under Configuration. They show
+>   what the earlier site did on a stock host, not the assembled site.
+>   One later record, reviewer assessment `f7fb93a5` (agent-reported, not
+>   independently validated by Loom), is a focused, default-off installed smoke
+>   of the assembled site at `d54aba5`: a detached clean clone on both
+>   SHA-pinned stock Linux builds, 2.5.1 and 2.6.1, started with
+>   `--standalone`, driven by keyboard in Chrome 158 at 1280×850. It observed
+>   one parent row in the roots list and 13 retained occurrences including two
+>   separate family-only child notes. The host outcomes shown matched the
+>   native results, with no recipients. The inclusive subtotal was 2 loads, 6
+>   finished calls, 2 completed skill calls and 0 skill errors. Opening each
+>   child and using **Back to Session** returned to the matching parent link.
+>   That is earlier-commit smoke evidence only: `c5e3dae`, this checkout's
+>   code tip, is 15 commits after `d54aba5`, and nothing here qualifies the
+>   exact tip. The record itself says it is not the full gate: the migration
+>   check and a 51-child proof are separate and not recorded in this
+>   checkout, and nothing was published. This checkout records no independent
+>   code review of the assembly. Its tests (fixture, component and page level) are
+>   not host runs.
 > - **No activation:** this is a candidate, not a released or qualified build,
 >   and nothing here promises that it will be installed or enabled in any
 >   OpenCode configuration.
@@ -253,18 +289,60 @@ meaningful-record restore evidence. Its companion manifest-bound two-database
 procedure verifies learning candidates and trial history with real SQLite and
 public readers, without qualifying native Session continuity or live disaster recovery.
 
-In a separate plugin checkout, run `bun install --frozen-lockfile`. Add that checkout
-to your existing OpenCode configuration, without replacing your other entries:
+### Install or update the candidate in a separate checkout
 
-```json
-{
-  "plugins": ["/absolute/path/to/loom"]
-}
-```
+Keep the candidate in its own checkout, outside your active OpenCode
+configuration root (see "Before using this branch"). Adding its path to a
+configuration loads the plugin on that host, so do it only on a host where you
+mean to test this unreleased, unactivated candidate. The steps load the
+candidate; they do not qualify the host or the build.
 
-Configure external agent names in `.loom.yaml`; start from
-[examples/loom.yaml](examples/loom.yaml). The file is read at the next relevant
-hook or tool call. No background watcher or model request is used for reload.
+**Install**
+
+1. In the separate plugin checkout, at the commit you want to test, run
+   `bun install --frozen-lockfile` (Bun `>=1.4.2 <2.0.0`, as above).
+2. Add that checkout to your existing OpenCode configuration, without replacing
+   your other entries. Keep one Loom entry only; to change the dashboard port,
+   edit that entry instead of adding a second one (see Configuration):
+
+   ```json
+   {
+     "plugins": ["/absolute/path/to/loom"]
+   }
+   ```
+
+3. Configure external agent names in `.loom.yaml`; start from
+   [examples/loom.yaml](examples/loom.yaml). The file is read at the next relevant
+   hook or tool call. No background watcher or model request is used for reload.
+4. Start OpenCode. A first installation needs a full host restart (see above).
+
+**Update**
+
+1. Stop OpenCode so that no Loom writer is running and no SQLite connection to
+   the Store is open. Before upgrading an existing Action Store, preserve its
+   original files and sidecars offline with the
+   [manual stopped-writers procedure](docs/user-docs/manual-backup-restore.md).
+   Do not upgrade an existing Store without that preserved copy.
+2. In the same plugin checkout, move to the new commit and run
+   `bun install --frozen-lockfile` again. Do not pull it into your OpenCode
+   configuration root.
+3. Start OpenCode again. Loom does not reload its code inside a running host.
+   Each plugin lifetime builds its routes, Session handles and tracking decision
+   once, so only a new OpenCode process serves the new checkout.
+
+Moving the plugin checkout back to an earlier commit does not undo changes a
+newer build made to the Store, and it does not make the earlier build safe for
+an upgraded Store. Do not start an earlier build against an upgraded Store
+unless you have established that it is compatible with that Store. Otherwise,
+with OpenCode stopped, restore the separately preserved, verified compatible
+snapshot first. The manual procedure restores and verifies on separate copies:
+it does not change which Store an OpenCode process opens. Before restarting,
+establish and verify that the earlier writer will use the compatible restored
+Store. If you cannot, leave OpenCode stopped. Then reinstall the earlier commit
+and restart. See
+[state and rollback](docs/user-docs/migration.md#state-and-rollback). Until the
+host's placement check binds, the site answers "Catalog unavailable" (see
+Configuration).
 
 ## Configuration
 
@@ -278,9 +356,22 @@ than adding a second entry, for example:
 ```
 
 Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
-There is no pairing step. The site is read-only. It lists the Sessions of the
-OpenCode instance that started it, including archived, child and unplanned
-Sessions, and does not list other open OpenCode instances. Each Session is
+There is no pairing step. The site is read-only. Until the host's placement
+check has bound, and for good on a host or launch the check does not support,
+every route answers unavailable and the page says "Catalog unavailable" with
+**Retry**, never an empty list.
+
+The **Sessions** list is **roots only**. It says "Top-level only. Find child
+Sessions in the parent's Timeline." and lists the top-level Sessions of the
+OpenCode instance that started the site, on every page including **Browse
+Sessions**: archived, inactive, unplanned and recordless roots are included,
+and a child Session is never a row. A Session whose parent is merely unknown is
+not treated as a root. Other open OpenCode instances are not listed. Loom
+cannot tell where each Session ran, so the list is one group, **Unknown working
+directory**, not grouped by directory, and it keeps the order the host gives.
+The list "may be incomplete": **Refresh Sessions** reads it again from
+the first page, and **Previous Sessions** and **More Sessions** page through
+it. Each Session is
 named by its exact current OpenCode title, read from the same OpenCode record
 that admitted the Session for that request and shown as plain text after the
 words “OpenCode title:”; a Session whose title is missing, or cannot be shown
@@ -309,18 +400,61 @@ the agent reported it. A tool call adds the tool name and the host's status
 record adds its verdict, as the agent's own, and the first 200 characters of its
 text.
 
+**Child Sessions and dispatch calls are separate things in the Timeline.** A
+child Session is reached from its parent's Timeline, never from the list. For
+each eligible immediate child, the Timeline holds one quiet **Child Session
+created** note at the child's proven creation time, marked "Family
+relationship only." and carrying a numbered control ("Open child Session ·
+link n"). A child with no comparable creation time is shown as **Child
+Session · placement unknown** under **Time unknown**, outside the dated
+sequence. Notes are not entries: they do not count in the team or any figure.
+A note says only that the child exists under this Session. It does not say
+which call, if any, started it. In this candidate **no dispatch call links to a
+child Session or names a recipient**: the reported-recipient capability is off,
+so the Timeline selects no recipient and the coverage note says "Dispatch calls
+aren't linked to child Sessions." The calls themselves are described under the
+limits below. Opening a child shows that child's own Timeline, with a named
+return that goes back to the exact note. A family that cannot be read shows
+"Child Session navigation unavailable" beside the Timeline, and the rows that
+are independently eligible stay usable. A Session with more than 2,000 immediate
+child rows gets no child notes or controls at all, and its activity figures
+fall back to this Session only; the page does not say why.
+
+**When a Session has moved or been replaced.** If normal access to a
+Session is lost, an issued reference can still show what this OpenCode
+instance itself witnessed ("Showing only what this OpenCode instance itself
+recorded for this Session."). That view gives no new access: no title, no
+retained journal and no retained statistics. With Session tracking off, as in
+this candidate, it shows only activity inside the reference's observed
+lifetime window, and witnessing does not verify which Session lifetime the
+activity belongs to, so no attribution label appears. On a known refused
+replacement no activity is left to show and the answer is unavailable. Under **Family links · time
+unknown** it links a family target only when that target is admitted afresh in
+the same answer. A target that has moved stays unlinked, and its eligible
+activity is kept. This is the operator's "Option A" ruling for a tracking-off
+instance-only view, as
+[ARS-025](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md)
+records it; see also
+[DS-004](docs/design/design-spec/ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced).
+
 Above the Timeline and the Plan, a compact **Recorded activity** summary shows
 the figures of one answer about the selected Session, the same answer that
 feeds the **Session team** and the **Skill-load records** in the supporting
 column: skill loads recorded, finished tool calls (all tools), and skill tool
-calls completed and ended in error. The answer is for this Session and its
-eligible descendants ("Subtotal · counted Sessions only"), or, when the
-combined figures cannot be given, for this Session alone: then the summary
-says "Combined figures unavailable" and "This Session only · descendant
-coverage unknown", and no descendant figure or total is shown. When Loom
-attributes activity to Sessions best effort, every figure is shown in two
-partitions that are never added together, "Attributed · best effort" and
-"Provisional · Session attribution not established". A recorded zero is shown
+calls completed and ended in error. The answer is **inclusive**: this Session
+plus the eligible descendants Loom counted, with "Subtotal · counted Sessions
+only" beside every figure and breakdown. That label is not a family total and
+does not say a Session was left out. Each Session and each fact is counted once
+for a measure, so two finished dispatch calls count as two tool calls but the
+work of their one shared child counts once. Opening a child Session starts a
+new read rooted there, which never includes its parent or siblings. When the
+combined figures cannot be given, the answer is for this Session alone: then the
+summary says "Combined figures unavailable" and "This Session only · descendant
+coverage unknown", and no descendant figure or total is shown. Only where the
+owner tracks Session identity is every figure split into two partitions that are
+never added together, "Attributed · best effort" and "Provisional · Session
+attribution not established". Tracking is off in this candidate, so each figure
+is one block with no attribution label. A recorded zero is shown
 as 0; "Not counted" (nothing counted in that scope) is a different state with no
 number and is never 0; "Recorded activity unavailable" says nothing about
 whether anything was recorded. "0 recorded loads" means Loom counted finished
@@ -333,10 +467,9 @@ the records, with no figure, team count or Retry; it is not read again, it names
 no title, the rest of the view stays, and the Session view's own Back to Sessions
 (and named return) are the way back. The summary is read when the Session is opened and does not update
 while the page is open; a late answer does not move the control a reader is on.
-**Current limit:** the page reads the new answer shape (ARS-025 section 7), but
-the local site's statistics route still answers its earlier shape and is not
-activated for it, so against this revision's route these places say "Unexpected
-answer" until that route is switched over.
+The route that sends this answer is the one assembled with the rest of the
+site ([ARS-025](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md)
+section 7); the earlier route shape is no longer served.
 
 Beside the journal, a supporting column holds the **Session team**, the
 Related Actions of the Session and its **Skill-load records** (below about 1100 px
@@ -376,27 +509,36 @@ as the page lives (nothing is stored), nothing more is asked about that Session'
 handle: not its Actions, Plans, entries or Timeline, whether by a link, Back, Forward
 or reads still queued; its Plan view and Plan links are gone, and Back to Sessions and
 any named return stay. An answer that links to its own Session is refused wherever it
-arrives, so it observes no title even after the entry was closed. **Current limit:**
-the page reads this shape (ARS-025 section 4.4) but the entry route does not send
-it yet, so it is not activated. Parent and Child Sessions
-appear as links with a named return, only on an OpenCode version whose profile
-lists family links (2.5.1, and the 2.6.1 candidate profile). On any other
-version, family links and the journal's family reads are withheld, and the site
-does not substitute a guess.
+arrives, so it observes no title even after the entry was closed. A link from an
+answer to its question in a different Session needs Session attribution and is
+not shown while tracking is off, as in this candidate. Links within the same
+Session are unaffected, and a citation that names another Session is never
+linked. Child Session
+notes, controls and the journal's family reads exist only on an OpenCode version
+whose profile lists family links (2.5.1, and the 2.6.1 candidate profile). On any
+other version they are withheld, and the site does not substitute a guess.
 
 When a Session is tied to an Action with a saved Plan, a **Plan** view appears
 beside Timeline: the saved Plan as written, each task's status (Open, Reported
-complete, Needs reconfirmation or Validity unknown) and its last report. A task
-links to the exact journal entry of its deciding report when that entry is
-eligible. The report can belong to another Session this site has admitted, so
-following the link can open a different Session's journal, with a named return.
-Task links are left out when the report's Session cannot be admitted, and for
-every task of a Plan when more than 50 tasks have reports. A report is the
-agent's own claim and is not independently checked. A Session with no
-readable Plan shows Timeline alone, and a read that fails says so without
-claiming that the Session has no Plans.
+complete, Needs reconfirmation or Validity unknown) and its last report. With
+several readable Plans the view shows **Plans by Action**: separate panels,
+closed at first, each naming its Action and Plan revision, which open
+independently and are never merged. A report is the agent's own claim and is not
+independently checked. A Session with no readable Plan shows Timeline alone, and
+a read that fails says so without claiming that the Session has no Plans.
 
-Where the owner tracks Session identity, Related Actions and the Plan view say how
+**Plan controls.** A task can carry a control to the journal entry of its
+deciding report. The site releases it only as a fresh reporter control: the
+Session that made the report must be admitted again in the same answer, and the
+report must be matched to that Session. The report can belong to
+another Session this site has admitted, so following the control can open a
+different Session's journal, with a named return. No control is released for
+any task of a Plan when more than 50 tasks have reports. **In this candidate
+tracking is off, so no Plan task has a control.** Each task shows its report
+with no control and no reason, and the rest of the Plan is unchanged.
+
+Only where the owner tracks Session identity, which this candidate does not,
+Related Actions and the Plan view say how
 well each Action is tied to the Session being read, in visible text and in the
 Timeline's words. Each tie of an Action (recorded activity, saved the Plan, current
 selection) shows its own label beside it, "Session attribution: best effort" or
@@ -413,10 +555,9 @@ as is a Plan that links a task while tracking is off and a task link whose keys 
 `session` then `entry`. Where the owner
 withholds progress the page says "Progress isn't available for this Plan" once and
 still shows the saved Plan; a task whose report has no link just shows the report,
-with no control and no reason. Neither route is a title observation. **Current
-limit:** the page reads these shapes (ARS-025 section 11) but the Actions and Plan
-routes do not send them yet (they still send ADR-006's bodies, without tracking or
-attribution), so it is not activated for them.
+with no control and no reason. Neither route is a title observation. The Actions
+and Plan routes send the ARS-025 section 11 shapes, with `tracking` and each
+tie's attribution; the earlier ADR-006 bodies are no longer served.
 
 Limits of what the site shows:
 
@@ -427,7 +568,9 @@ Limits of what the site shows:
   say ("Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't
   linked to child Sessions. Host outcomes describe tool calls, not whether the
   assigned work succeeded."). Loom has no eligible source for those three, so
-  it does not infer an assignment from family, timing or names. In the retained
+  it does not infer an assignment from family, timing or names, and a child
+  Session's **Child Session created** note (above) is never attached to a call.
+  In the retained
   Timeline, a start whose tool is exactly `subagent` is labelled "Tool call ·
   Dispatch started", in its own row at its own time, with one more line,
   "Host outcome: completed", "Host outcome: error" or "Host outcome: unknown".
@@ -450,7 +593,8 @@ Limits of what the site shows:
   with nothing verified says so without claiming that nothing happened.
 - A Session that moves to another worktree or is deleted loses its retained
   journal at this site. If the serving instance itself witnessed facts for it,
-  only those facts remain.
+  only those facts remain, shown as the instance-only view described under
+  "When a Session has moved or been replaced".
 - A journal is bounded at 100,000 facts and pages are read one request at a
   time, so reaching a late entry in a very long journal can take many requests.
   Load capacity has not been measured.

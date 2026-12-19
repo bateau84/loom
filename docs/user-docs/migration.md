@@ -103,6 +103,9 @@ absolute directory to the `plugins` array in your existing OpenCode config.
 Do not install old and new Loom runtimes together: both use the `loom` plugin ID.
 Add `.loom.yaml` to the external OpenCode config directory, using names that
 actually exist in your native agent definitions. Keep personal YAML untracked.
+The [README's install and update steps](../../README.md#install-or-update-the-candidate-in-a-separate-checkout)
+cover loading the unreleased candidate and moving the same checkout to a newer
+commit; the candidate is not released or activated.
 
 ## State and rollback
 
@@ -120,9 +123,11 @@ The Action runtime uses a separate `actions-v1` database path. It does not mutat
 upgrade, delete or automatically import the old workflow ledger. Keep old workflow
 state for inspection with the old plugin until a provenance-preserving importer exists.
 
-Upgrading an existing **Action Store** is a different boundary. Close all writers
-and SQLite connections and preserve its original files/sidecars using the
+Upgrading an existing **Action Store** is a different boundary. Before any
+upgrade, stop every writer, close every SQLite connection and preserve the
+Store's original files/sidecars offline using the
 [manual stopped-writers backup/restore procedure](manual-backup-restore.md).
+Do not upgrade an existing Store without that preserved copy.
 The retired sender's tables/projections are left in place without operational
 hydration, migration or dispatch. Meaningful populated synthetic legacy history
 is preserved by the frozen baseline fixture and compared through candidate reads.
@@ -144,7 +149,13 @@ an operative sender; installed preservation acceptance remains separate. See the
 For rollback to the old workflow runtime, restore its previous plugin entry/
 configuration and old bundle; that workflow database remains separate. This is
 not permission to run an older Action writer against an upgraded Action Store.
-Preserve version provenance and originals; restore/inspect only at a separate
+An earlier writer may run against an upgraded Store only if its compatibility
+with that Store has been established. Otherwise restore a separately preserved,
+verified compatible snapshot first, with the writers stopped. The manual
+procedure restores and verifies on separate copies and does not change routing
+or deployment, so before restarting you must establish and verify that the
+earlier writer will use the compatible restored Store. If you cannot, the
+writers stay stopped. Preserve version provenance and originals; restore/inspect only at a separate
 location with the appropriate revision, following the manual procedure. Switching
 plugin versions does not migrate active native agent conversations or replay work.
 
