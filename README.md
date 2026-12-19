@@ -19,32 +19,37 @@
 >
 > The local site admits a Session only after checking its workspace placement in
 > the serving OpenCode host's own database ([ADR-011](docs/architecture/decisions/adr-011-database-workspace-admission.md)).
-> That check supports exactly one launch, called "P1" there: **Linux x86_64, a
-> reviewed stock OpenCode build running `serve --stdio` with the default data
-> path.** The reviewed builds are listed in `src/host-version.ts`, one per
-> version profile ([ADR-012](docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md)):
-> the stock 2.5.1 executable and, as an unreleased candidate, the npm
-> `@opencode/cli-linux-x64@2.6.1` executable, which is profiled for the
-> dashboard only. The serving process is recognised by the SHA-256 of the
-> executable it actually runs, so its location, file name, symlinks, wrapper,
-> package manager and `PATH` order do not matter. Stock `opencode --standalone`
-> starts that server, so it is supported. `OPENCODE_DB`,
-> `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` must be unset, and
-> `XDG_DATA_HOME` unset or absolute. The owner must not be inside a workspace.
+> **Which OpenCode releases the dashboard works on** is decided at run time, not
+> by a release list ([ADR-018](docs/architecture/decisions/adr-018-opencode-host-data-contract-compatibility.md),
+> [ARS-026](docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md)):
+> the placement reader checks the facts it relies on (contract elements E1–E17)
+> in the running process and its database, and binds on any release where they
+> hold. The reported version and channel are shown and logged, never compared,
+> and the executable is not hashed. The facts are: Linux; the owner not inside
+> a workspace; a serving process launched with exactly one `--stdio` and no
+> `--service` (stock `opencode --standalone` starts one); `OPENCODE_DB`,
+> `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` unset and
+> `XDG_DATA_HOME` unset or absolute; exactly one of `opencode.db` and the
+> channel's `opencode-<channel>.db` held open by this process with SQLite's
+> shared lock at setup; no loaded native library besides the executable that
+> carries SQLite; SQLite 3.53.4 or later; and, in every read, the migration,
+> `workspace` and `session_v2` shapes of ARS-026 section 2, with no
+> workspace-, placement- or location-named column beside `workspace_id`.
+> The dashboard reports which fact failed: the page names it, `POST
+> /dashboard/status` answers the compatibility status, and `loom_agents`
+> carries it as its last field, `dashboard`. This is implemented and tested
+> with fixtures on a local branch; installed acceptance on OpenCode 2.6.4
+> (ARS-026 section 7 item 7) is still open.
 >
-> - **Not supported:** the background service, with the default data path (a
->   stock service was observed to be refused as `unsupported-launch`) or with an
->   absolute `OPENCODE_DB`; any `OPENCODE_DB` or other data-path override; any
->   other build (a version without a profile, such as 2.6.0, is refused as
->   `unsupported-host`, and a build of a profiled version with an unreviewed
->   digest as `artifact`); any other operating system or
->   architecture; and an owner inside
->   a workspace. The reader has no variant for these. There the placement check
+> - **Not supported:** the background service (`--service`), a foreground
+>   `serve` without `--stdio`, any `OPENCODE_DB` or other data-path override,
+>   any other operating system, an owner inside a workspace, and a database or
+>   process where a contract element fails. The reader has no variant for
+>   these. There the placement check
 >   is unavailable, so the site does not admit Sessions from the host's records;
 >   it shows its unavailable answer, apart from the narrow fallback for facts
 >   this instance itself recorded (ADR-011 O3, settled: that witness exception
->   only). A foreground `serve` without `--stdio` is not supported either: one
->   was observed to be refused as `unsupported-launch` (ADR-011 W2).
+>   only).
 > - **Evidence so far** (reviewed records, each for its stated case only; see
 >   ADR-011 "Evidence to date"): W3 reader effects passed on the stock host; W4
 >   (a genuine workspace row), W5 (consistency) and the W7 upgrade from 2.4.2
@@ -76,7 +81,9 @@
 >   Session and witness-hook tests) are not host runs. None is a release
 >   qualification: independent review and a separate full gate are still open.
 >   The published baseline `449df227` still checks one 2.5.1 digest and
->   refuses 2.6.1; the profiles exist only in this local candidate.
+>   refuses 2.6.1. These records were made under the profile check that
+>   ADR-018 has since replaced for the dashboard; they are not evidence of the
+>   runtime contract.
 > - **What the evidence above does not cover.** The installed runs and the W6
 >   route cells were observed on earlier revisions (`1d8421ee` for the 2.6.1
 >   installed runs, `4e86c19a` for the W6 cells), both before the route
@@ -225,13 +232,11 @@ kept at `@opencode/plugin@2.4.2` in `package.json` and `bun.lock`. Host and
 SDK are separate identities. Every host-gated capability asks the frozen
 profile table in `src/host-version.ts` whether the profile of the exact
 reported version lists it, and fails closed on any other host, including
-2.4.2, 2.5.0 and 2.6.0. 2.5.1 has all four capabilities. A 2.6.1 profile exists
-as an unreleased candidate for the dashboard (workspace-placement admission and
-family links) only: semantic native read and request-local routing stay
-refused on 2.6.1. The source gaps G1–G3 are closed by source, and installed,
-fixture and component results are recorded for stated scopes (see the 2.6.1
-record), but this is not a release qualification: independent review and a
-separate full gate are still open. Isolated native installation, scripted-provider, question,
+2.4.2, 2.5.0 and 2.6.0. 2.5.1 has semantic native read and request-local
+routing; the 2.6.1 profile lists no capability. The dashboard (workspace-placement
+admission and family links) is not profile-gated: it works on any release whose
+running process and database satisfy the ARS-026 runtime contract (see the
+note at the top), and installed acceptance on 2.6.4 is still open. Isolated native installation, scripted-provider, question,
 routing guard, recovery and Stage 3/4 CI target CLI 2.5.1 with SDK 2.4.2.
 **The candidate is not permission to enable new host capabilities.**
 Qualification requires terminal checks against the exact released candidate.
@@ -514,9 +519,9 @@ answer to its question in a different Session needs Session attribution and is
 not shown while tracking is off, as in this candidate. Links within the same
 Session are unaffected, and a citation that names another Session is never
 linked. Child Session
-notes, controls and the journal's family reads exist only on an OpenCode version
-whose profile lists family links (2.5.1, and the 2.6.1 candidate profile). On any
-other version they are withheld, and the site does not substitute a guess.
+notes, controls and the journal's family reads exist exactly when the placement
+reader has bound (ARS-026), whatever OpenCode version is reported. Otherwise
+they are withheld, and the site does not substitute a guess.
 
 When a Session is tied to an Action with a saved Plan, a **Plan** view appears
 beside Timeline: the saved Plan as written, each task's status (Open, Reported

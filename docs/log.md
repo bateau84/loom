@@ -6,6 +6,8 @@ type: Log
 
 ## 2026-12-19
 
+- Updated the repository README's supported-OpenCode guidance for the [ARS-026](/docs/architecture/spec/ars-026-opencode-host-data-contract-and-compatibility-status.md) implementation on `impl/ars-026-release-independent-dashboard-e3d57090`: the dashboard binds on any OpenCode release whose serving process and database meet the runtime contract E1–E17, with no release list or executable digest; it names the failed fact on the page, at `POST /dashboard/status` and in `loom_agents` `dashboard`. The "Loading the plugin" capability text and the family-links note follow; the 2.6.1 records are marked as made under the replaced profile check. Installed acceptance on 2.6.4 is stated as open.
+
 - Corrected the repository README for the working default-off candidate (from `c5e3dae`), and added a pointer in [Moving the OpenCode bundle out](/docs/user-docs/migration.md). Documentation only: no runtime, test, configuration or shared-setting change, and no release, activation or installed-host claim.
   - The local site now reads as built from the one route assembly recorded in the [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) implementation status: the **Sessions** list is roots only, child Sessions are reached from the parent's Timeline, family notes are described apart from dispatch calls (which link to no child and name no recipient), Recorded activity is an inclusive subtotal, and the instance-only view follows Option A of [DS-004](/docs/design/design-spec/ds-004-loom-ltd-journal.md).
   - Plan controls are described as fresh reporter controls, none of which is released while tracking is off.

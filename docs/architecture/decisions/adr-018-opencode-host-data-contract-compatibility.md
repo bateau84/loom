@@ -13,7 +13,10 @@ decision **D-1 is decided: option A** (the user, 2026-12-19). Its guards
 G1 and G2 are fail-closed contract elements. The one engine question
 outside D-1, **R-1** (section 5), is resolved by evidence: moving the
 host's database work to another thread would be a matter of ordering
-only, not of integrity. Nothing here is implemented. The exact
+only, not of integrity. The runtime contract (ARS-026 sections 2–5) is
+implemented on the local branch `impl/ars-026-release-independent-dashboard-e3d57090`, pending
+independent review and installed acceptance on 2.6.4; the release watch is
+not implemented. The exact
 contract is in
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`, written against the

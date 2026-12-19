@@ -12,7 +12,11 @@ timestamp: 2026-12-19T00:00:00Z
 [ADR-018](../decisions/adr-018-opencode-host-data-contract-compatibility.md),
 after Critic QA in session `ses_d71ae9f28ffeb6Ef3jNUKL2YPs`. Owner
 decision D-1 is decided (option A, 2026-12-19): guards G1 and G2 (E15,
-E16) are part of the contract and fail closed. Not implemented.
+E16) are part of the contract and fail closed. **Sections 2–5 are
+implemented** on the local branch `impl/ars-026-release-independent-dashboard-e3d57090` (see
+"Implementation status" in section 7); independent review and installed
+acceptance on 2.6.4 (section 7 item 7) are open. Section 6, the release
+watch, is not implemented.
 
 ## 1. Purpose and scope
 
@@ -358,6 +362,32 @@ Implementation tests (owner: coder; review: reviewer):
    `v2.6.4` reports exactly the facts that differ between those tags. With
    a baseline from `v2.6.4`, it reports none. `report` opens no duplicate
    issue.
+
+### Implementation status
+
+Sections 2–5 and conformance items 1–6 are implemented and tested with
+fixtures on `impl/ars-026-release-independent-dashboard-e3d57090`. Item 7 (installed acceptance, owner: reviewer) and
+item 8 with section 6 (the release watch) are not done. Where this
+specification leaves a value open, the implementation chooses as follows:
+
+- `element` is `null` for the per-read reasons that section 2 gives no
+  element: `busy`, `open-failed`, `sqlite-error`, `internal-error`,
+  `reentrant` and `invalid-ids`. The page shows them with the "any
+  other" degraded rows.
+- The E11 and E16 column name is reported only when it is at most 64
+  characters of `[A-Za-z0-9_]`; otherwise `element` is `session_v2` and
+  the name is not shown.
+- In the warning line, a `null` reason or element is written `none`
+  (for example `dashboard stopped: none (none)`).
+- A binder that throws instead of answering leaves the status
+  `unsupported` with reason `internal-error` and no element; the page shows
+  the generic unsupported text "The dashboard can't read OpenCode's
+  database here (<reason>). The dashboard stays off for this OpenCode
+  process."
+- Section 4.1 is applied where `src/dashboard-page.ts` showed the old
+  restart advice: the first rail page. Select, Timeline, entry and
+  statistics already keep their own "changed" or "History isn't
+  available" views and do not post the status.
 
 ## Depends on
 
