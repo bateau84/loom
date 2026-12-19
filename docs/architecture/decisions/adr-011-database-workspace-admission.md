@@ -85,13 +85,19 @@ not evidence for the 2.6.1 profile, whose own results are in the
 
 **Amendment (ADR-018; proposed, not implemented).** [ADR-018](adr-018-opencode-host-data-contract-compatibility.md)
 replaces ADR-012's profiles for this reader. Section 1 item 2 (the
-executable digest) is removed; item 3 accepts SQLite 3.53.4 or later
-within SQLite 3; item 4 requires `serve`, exactly one `--stdio` and no
-`--service`, and ignores other arguments; section 2 takes the channel
-from `ctx.app.channel`; section 4 step 4 checks only that the `migration`
-table is readable (at most 1,000 string IDs) and no longer compares an
-inventory; section 8 no longer reads `/proc/self/exe`. Sections 3–7, the
-latches and every guarantee are unchanged. Exact elements, reason codes
+executable digest) is removed and replaced by a setup check that no
+mapped executable file other than the running executable contains SQLite
+(ARS-026 E17); item 3 accepts SQLite 3.53.4 or later within SQLite 3;
+item 4 requires exactly one `--stdio` and no `--service` and compares
+nothing else; section 2's file name is whichever of `opencode.db` and
+`opencode-<sanitized ctx.app.channel>.db` passes section 3 at setup
+(exactly one must); section 3 also runs once at setup; section 4 step 4
+checks only that the `migration` table is readable (at most 1,000 string
+IDs), and the snapshot adds the D-1 guards (a `workspace` table with `id`;
+no other `session_v2` column named like `workspace` or `placement`);
+section 8 adds `/proc/self/maps` and `pragma_table_info('workspace')` and
+no longer reads `/proc/self/exe`. The section 3 proof itself, sections
+4–7, the latches and every guarantee are unchanged. Exact elements, reason codes
 and the reported status are in
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 

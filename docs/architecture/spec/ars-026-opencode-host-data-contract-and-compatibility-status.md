@@ -1,96 +1,110 @@
 ---
 type: Architectural Specification
 title: "ARS-026 — OpenCode host data contract and dashboard compatibility status"
-description: "Exact realization of ADR-018: the contract elements E1–E14 the placement reader checks on any OpenCode release (setup, per-read binding, engine, schema, per-row agreement), their reason codes and lifetimes; the compatibility status object, its POST /dashboard/status route and its loom_agents field; the page and warning text per reason; the release watch's watched files W1–W17 and ledger row; and conformance tests. Replaces ADR-012's version profile and digest checks for dashboard-placement and dashboard-family only."
+description: "Exact realization of ADR-018: the contract elements E1–E17 the placement reader checks on any OpenCode release (setup, including a setup run of ADR-011's live-connection proof and a single-SQLite-library witness; per-read binding and engine controls; schema with D-1 guards G1 and G2; per-row agreement), their reason codes, states and lifetimes; the compatibility status object, its POST /dashboard/status route and its loom_agents field; the page and warning text per reason; the release watch's inputs W1–W21, generated baseline and issue; and conformance tests. Replaces ADR-012's version profile and digest checks for dashboard-placement and dashboard-family only."
 tags: [loom, dashboard, opencode, compatibility, admission, wire, specification]
 timestamp: 2026-12-19T00:00:00Z
 ---
 
 # ARS-026 — OpenCode host data contract and dashboard compatibility status
 
-**Status:** Proposed with [ADR-018](../decisions/adr-018-opencode-host-data-contract-compatibility.md).
-Sections 1–4, 6 and 7 do not depend on owner decision D-1. Section 2.6
-gives the one addition D-1 option B would make; under option A it does not
-apply. Not implemented.
+**Status:** Proposed, second revision, with
+[ADR-018](../decisions/adr-018-opencode-host-data-contract-compatibility.md),
+after Critic QA in session `ses_d71ae9f28ffeb6Ef3jNUKL2YPs`. Owner
+decision D-1 is decided (option A, 2026-12-19): guards G1 and G2 (E15,
+E16) are part of the contract and fail closed. Not implemented.
 
 ## 1. Purpose and scope
 
 The placement reader (ADR-011, `src/placement-reader.ts`) and the
 dashboard page must agree on two things: which facts about the serving
-OpenCode process and its database must hold for the dashboard to read
-it, and how a failure is reported. This replaces the version-profile and
+OpenCode process and its database must hold for the dashboard to read it,
+and how a failure is reported. This replaces the version-profile and
 executable-digest checks of ADR-012 for `dashboard-placement` and
 `dashboard-family`. Everything in ADR-011 that this document does not
-name is unchanged: the section 3 proof, the section 4 per-read order,
-finalization and latches, section 5 effects, section 6 eligibility,
-section 7 route coverage and section 8's allowlist (except the inputs in
-section 5 below).
+name is unchanged: the section 3 proof itself, the section 4 per-read
+order, finalization and latches, section 5 effects, section 6
+eligibility, section 7 route coverage and section 8's allowlist (except
+the additions in section 5 below).
 
 **Example (success).** OpenCode 2.6.4 reports channel `latest`; the
-serving child's arguments are `serve --stdio --port 0`; R is
-`<home>/.local/share/opencode/opencode.db`; the process holds R with
-SQLite's shared lock; `sqlite_version()` is `3.53.4`; `session_v2` has the
-five columns. The reader binds, the status is
-`{"state":"ready","reason":null,"element":null,"found":null,"host":{"version":"2.6.4","channel":"latest"}}`,
+serving child's arguments are `serve --stdio --port 0`; the candidates are
+`<home>/.local/share/opencode/opencode.db` and
+`<home>/.local/share/opencode/opencode-latest.db`; only the first is held
+by the process with SQLite's shared lock, so it is R; no executable
+mapping other than the executable contains SQLite; `sqlite_version()` is
+`3.53.4`; the database has a `workspace` table and the five `session_v2`
+columns and no other workspace-like column. The reader binds, the status
+is
+`{"state":"available","reason":null,"element":null,"found":null,"consecutive_failures":0,"host":{"version":"2.6.4","channel":"latest"}}`,
 and the dashboard reads.
 
 **Example (failure).** A later release declares `workspace_id` as
 `INTEGER`. The first snapshot refuses with `schema`, the routes answer
 `{"status":"unavailable"}` as today, the status becomes
-`{"state":"ready","reason":"schema","element":"session_v2.workspace_id","found":"INTEGER","host":{"version":"2.7.0","channel":"latest"},"last_read":"unavailable"}`,
-and the page shows the schema message of section 4.
+`{"state":"degraded","reason":"schema","element":"session_v2.workspace_id","found":"INTEGER","consecutive_failures":1,"host":{"version":"2.7.0","channel":"latest"}}`,
+and the page shows the structural message of section 4.
 
 ## 2. Contract elements
 
-Phase **setup** runs once in `bindPlacementReaderOnHost`, in the listed
-order, and a failure leaves the reader unbound for the lifetime. Phase
-**proof** runs before and after every snapshot (ADR-011 section 3 and
-section 4 step 8). Phase **snapshot** runs inside every snapshot.
-Phase **row** is ADR-011 section 6, outside the reader.
+Phase **setup** runs once in `bindPlacementReaderOnHost`, in the order
+E1, E2, E3, E4, E5, E6, E7, E17, E8. A failure leaves the reader unbound
+for the lifetime. Nothing opens a SQLite connection before E8, and
+nothing opens R before the first snapshot. Phase **proof** runs before
+and after every snapshot (ADR-011 section 3 and section 4 step 8). Phase
+**snapshot** runs inside every snapshot, in the order E9 (step 2
+controls), E10, E15, E11, E16, E12, E13, E9 (step 8 checks). Phase
+**row** is ADR-011 section 6, outside the reader.
 
 | ID | Phase | Check | Reason code | Status `element` |
 | --- | --- | --- | --- | --- |
 | E1 | setup | `process.platform === "linux"` | `platform` | `platform` |
-| E2 | setup | `ctx.location.workspaceID === undefined` | `owner-placed` | `owner-workspace` |
-| E3 | setup | `ctx.app.channel` is a non-empty string of at most 64 code units | `host-channel` | `ctx.app.channel` |
-| E4 | setup | `/proc/self/cmdline`, ignoring element 0: element 1 is `serve`; `--stdio` appears exactly once; `--service` does not appear. Every other argument is ignored. | `unsupported-launch` | `launch` |
-| E5 | setup | ADR-011 section 1 item 5, P1 only, unchanged (including the empty-value refusals of section 8) | `unsupported-config` | the first failing name of `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`, `OPENCODE_TEST_HOME`, `XDG_DATA_HOME`, `HOME` |
-| E6 | setup and proof | R = `join(data, name)` where `data` is ADR-011 section 2's data directory and `name` is `opencode.db` when the channel is one of `latest`, `dev`, `beta`, `next`, `prod`, else `opencode-<channel with every character outside [a-zA-Z0-9._-] replaced by ->.db`; `realpath(dirname(R)) === dirname(R)` | `data-directory` | `data-directory` |
-| E7 | proof | ADR-011 section 3, unchanged: file identities, descriptors, lock rows | `file-identity`, `descriptors`, `locks`, `proc-unreadable` | `database-binding` |
-| E8 | setup | On a separate `:memory:` connection, `SELECT sqlite_version()` matches `^3\.(\d+)\.(\d+)$` and (minor, patch) ≥ (53, 4). A failure binds an already latched reader, as today. | `engine-version` | `sqlite_version`, `found` = the returned string if it is at most 32 characters of `[0-9.]`, else `null` |
+| E2 | setup | `ctx.location` is an object; `ctx.location.workspaceID` is absent or `undefined`; and no other own key of `ctx.location` has a name containing `workspace` or `placement` (any case) with a value other than `undefined` | `owner-placed` | `owner-workspace` |
+| E3 | setup | Labels only, never a refusal: `ctx.app.version` and `ctx.app.channel` are read once and kept for the status (section 3) and for E6 | — | — |
+| E4 | setup | Among the elements of `/proc/self/cmdline` after element 0, `--stdio` appears exactly once and `--service` does not appear. Nothing else is compared. | `unsupported-launch` | `launch` |
+| E5 | setup | ADR-011 section 1 item 5, P1 only, unchanged (including section 8's empty-value refusals) | `unsupported-config` | the first failing name of `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`, `OPENCODE_TEST_HOME`, `XDG_DATA_HOME`, `HOME` |
+| E6 | setup | The candidates are `join(data, "opencode.db")` and, when the channel is a non-empty string, `join(data, "opencode-" + channel with every character outside [a-zA-Z0-9._-] replaced by "-" + ".db")`, where `data` is ADR-011 section 2's data directory. `realpath(data) === data` | `data-directory` | `data-directory` |
+| E7 | setup, then proof | **At setup:** ADR-011 section 3 is evaluated on each candidate. Exactly one must pass; it becomes R for the lifetime. **Per read:** section 3 on R, unchanged. | setup: `database-not-held` (none passes), `database-ambiguous` (both pass), `proc-unreadable`; per read: `file-identity`, `descriptors`, `locks`, `proc-unreadable` | `database-binding` |
+| E17 | setup | **Single SQLite library.** Read `/proc/self/maps`. For every mapping with `x` permission that names a file, take its identity from the line's own device and inode fields. Ignore the mapping when that identity equals `stat("/proc/self/exe")`, which resolves to the running file even when it was replaced on disk. Every other such file must open by its path as a regular file whose `fstat` identity equals the line's identity, and must not contain the 16 bytes `SQLite format 3\0` (SQLite's database header string, which any native SQLite implementation carries), streamed once. Each identity is scanned at most once. Mappings named `[vdso]`, `[vsyscall]`, `[anon:…]` or with no name are not files and are ignored. A mapping whose name ends in ` (deleted)` or starts with `/memfd:` fails. | `sqlite-library` (a file contains the string), `loaded-code-unreadable` (cannot stat, open or read, deleted, memfd) | `loaded-code` |
+| E8 | setup | On a separate `:memory:` connection, `SELECT sqlite_version()` matches `^3\.(\d+)\.(\d+)$` and (minor, patch) ≥ (53, 4). A failure binds an already latched reader, as today. | `engine-version` | `sqlite_version`; `found` = the returned string if it is at most 32 characters of `[0-9.]`, else `null` |
 | E9 | snapshot | ADR-011 section 4 step 2 controls and step 8 release and lock checks, unchanged, with their latches | `persist-wal`, `journal-size-limit`, `close-residue`, `release-unverifiable`, `post-close-locks`, `post-close-identity`, `close-failed`, `lifecycle-failure` | `engine-controls` |
 | E10 | snapshot | `SELECT id FROM migration LIMIT 1001` (still the statement that acquires the read snapshot): at most 1,000 rows, every `id` a string. **No comparison with any list.** | `migration-table` | `migration` |
-| E11 | snapshot | `pragma_table_info('session_v2')`: `id` declared `TEXT` with `pk = 1`; `project_id`, `workspace_id`, `directory` declared `TEXT`; `time_updated` declared `INTEGER` (case-insensitive, as today). Other columns are ignored. | `schema` | `session_v2.<first failing column, in the order listed>`; `found` = its declared type (at most 32 characters of `[A-Za-z0-9 ()_,]`, else `null`), or `null` when the column is missing |
+| E15 | snapshot | **Guard G1 (D-1).** `SELECT name FROM pragma_table_info('workspace')` returns a row whose `name` is `id` | `workspace-table` | `workspace.id` |
+| E11 | snapshot | `SELECT name, type, pk FROM pragma_table_info('session_v2')` (statement unchanged): `id` declared `TEXT` with `pk = 1`; `project_id`, `workspace_id`, `directory` declared `TEXT`; `time_updated` declared `INTEGER` (case-insensitive, as today). Other columns are ignored by this element. | `schema` | `session_v2.<first failing column, in the order listed>`; `found` = its declared type (at most 32 characters of `[A-Za-z0-9 ()_,]`, else `null`), or `null` when the column is missing |
+| E16 | snapshot | **Guard G2 (D-1).** In the same `pragma_table_info('session_v2')` rows, no column other than `workspace_id` has a name containing `workspace` or `placement` (any case) | `placement-column` | `session_v2.<that column>` (the first in table order); `found` = `null` |
 | E12 | snapshot | Row shape, unchanged (`src/placement-reader.ts:535–536` at `4c56b22e`) | `row-shape` | `session_v2-row` |
 | E13 | snapshot | `PRAGMA journal_mode` returns `wal` | `journal-mode` | `journal-mode` |
 | E14 | row | ADR-011 section 6, unchanged: project, directory, `typeof(workspace_id) = 'null'`, update time against the native record; a binding contradiction makes the snapshot unavailable | row refused, or `contradiction` for the snapshot | `session_v2-agreement` |
 
 **Removed.** The profile lookup (`unsupported-host`), the executable
-digest and channel-to-build match (`artifact`), and the inventory
-comparison (`migration-inventory`). `src/host-version.ts` stops being an
+digest and channel-to-build match (`artifact`), the inventory comparison
+(`migration-inventory`), the release-channel list, and the requirement
+that the first argument is `serve`. `src/host-version.ts` stops being an
 input of the placement reader and of `familyQualified`.
 
 **Rules.**
 
-- No element reads `ctx.app.version`. It is read only for the status
-  (section 3).
-- Elements are evaluated in table order within a phase; the first failure
-  is the reported one.
-- The thresholds (SQLite 3.53.4, 1,000 migration rows, 64 code units) are
+- No element compares `ctx.app.version` with anything.
+- Within a phase, elements run in the order given above, and the first
+  failure is the reported one.
+- The thresholds and patterns (SQLite 3.53.4, 1,000 migration rows, 64
+  code units, `workspace` and `placement`, the 16-byte header string) are
   constants in source. No configuration, environment variable, option or
   file changes them.
-- Under ADR-018's capability rule, `dashboard-family` is available exactly
-  when `dashboard-placement` is: the family gate (`familyQualified`) is
-  `true` once the reader has bound and `false` before and otherwise.
-
-### 2.6 D-1 option B only (not part of the contract under option A)
-
-If the owner chooses option B, E15 is added in phase snapshot, after E11:
-`SELECT EXISTS (SELECT 1 FROM workspace)` is `0`, or the reported version
-is in a frozen source list of versions with a passed release-watch row;
-otherwise `workspace-meaning-unchecked`, element `workspace`. A missing
-`workspace` table counts as `0`. The statement joins ADR-011 section 8's
-allowlist; it reads no column value.
+- **G1 and G2 fail closed.** They refuse whenever their statement fails
+  or returns rows that cannot be read as strings. They are lifted only by a
+  reviewed Loom change backed by recorded release evidence (BR-011 D-1).
+  The G2 pattern must not be narrowed to names seen in checked releases.
+- **E17's scope.** It proves that, at setup, no native code other than
+  the running executable that could contain SQLite is mapped. The host's
+  database connection is open before plugin setup (ADR-018, premise
+  table), so its library is among the mappings checked. A library mapped
+  later cannot be the one serving the host's already open connection.
+  E17 does not cover a second SQLite copy inside the executable itself;
+  the watch tracks that through W17 and W19–W21.
+- `dashboard-family` is available exactly when `dashboard-placement` is:
+  `familyQualified` is `true` once the reader has bound and `false`
+  before and otherwise.
 
 ## 3. Compatibility status
 
@@ -100,20 +114,21 @@ settle continuation and by every snapshot result.
 
 ```ts
 type DashboardCompatibility = {
-  state: "starting" | "ready" | "unsupported" | "latched" | "stopped"
+  state: "starting" | "available" | "degraded" | "unsupported" | "latched" | "stopped"
   reason: string | null      // a reason code of section 2, or null
   element: string | null     // the element name of section 2, or null
   found: string | null       // only for E8 and E11, as section 2 bounds it
+  consecutive_failures: number  // unavailable snapshots since the last available one; 0 unless state is "degraded"
   host: { version: string | null; channel: string | null }
-  last_read?: "available" | "unavailable"   // only when state is "ready" and a read has happened
 }
 ```
 
 | State | When | `reason`, `element`, `found` |
 | --- | --- | --- |
 | `starting` | binding not settled | `null` |
-| `ready` | bound and not latched | `null` when no read has happened or the last read was available; otherwise the last unavailable read's values, with `last_read: "unavailable"` |
-| `unsupported` | a setup element failed (E1–E7 at setup) | that element |
+| `available` | bound, not latched, and no snapshot yet or the last snapshot available | `null` |
+| `degraded` | bound, not latched, and the last snapshot unavailable for a non-latching reason | that snapshot's values |
+| `unsupported` | a setup element failed (E1, E2, E4–E7, E17) | that element |
 | `latched` | E8 failed, or any latching per-read element | the element that latched |
 | `stopped` | disposed, or bound after stop | `null` |
 
@@ -121,10 +136,12 @@ type DashboardCompatibility = {
   characters matching `^[0-9A-Za-z.+_-]+$`, else `null`. `host.channel`
   applies the same rule to `ctx.app.channel`. These are display values
   only.
-- The status never holds a path, Session ID, handle, title, row value or
-  error message text. A row refusal (E14) does not change the status.
-- Keys are emitted in the order of the type above; `last_read` is absent
-  unless stated.
+- `consecutive_failures` resets to `0` on an available snapshot and counts
+  each unavailable one; it never exceeds 1,000,000.
+- The status never holds a path, file name, Session ID, handle, title,
+  row value or error message text. A row refusal (E14) does not change the
+  status.
+- Keys are emitted in the order of the type above.
 
 ### 3.1 The status route
 
@@ -132,10 +149,9 @@ type DashboardCompatibility = {
 binding and cross-site request checks as every ARS-025 route; no Session
 handle; no title observation (ARS-022 P3: title-neutral). Response: HTTP
 200 with the JSON object of section 3. Any other body is HTTP 400 with the
-existing malformed-request answer of the listener. The route answers in
-every state, including before the reader binds, because it is served by
-the placement source and not by the dashboard owners of ARS-025 section
-12.1.
+listener's existing malformed-request answer. The route answers in every
+state, including before the reader binds, because it is served by the
+placement source and not by the dashboard owners of ARS-025 section 12.1.
 
 ### 3.2 `loom_agents`
 
@@ -148,12 +164,13 @@ lifetime has a placement source, and `null` otherwise.
 ### 4.1 Page
 
 When a rail page, select, Timeline, entry or statistics answer is the
-unavailable body and the page has no earlier answer to keep (the case
-that today shows `src/dashboard-page.ts:1141`), the page posts
+unavailable body and the page has no earlier answer to keep (the case that
+today shows `src/dashboard-page.ts:1141`), the page posts
 `/dashboard/status` and shows the message for its state and reason,
-followed by "OpenCode <host.version>" when `host.version` is not null. If
-the status request fails, it shows "Loom isn't answering. Retry." The text
-"reopen this page after Loom has restarted" is removed.
+followed by "OpenCode <host.version>" when `host.version` is not null,
+or "OpenCode did not report its version" when it is null. If the status
+request fails, it shows "Loom isn't answering. Retry." The text "reopen
+this page after Loom has restarted" is removed.
 
 `<v>` is `host.version` or "this version"; `<element>` and `<found>` are
 the status values.
@@ -163,28 +180,27 @@ the status values.
 | `starting` | Loom is still checking this OpenCode instance. Retry in a moment. | yes |
 | `unsupported`, `platform` | The dashboard reads OpenCode's database only on Linux. | no |
 | `unsupported`, `owner-placed` | This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace. | no |
-| `unsupported`, `host-channel` | OpenCode <v> did not report its release channel, so Loom can't tell which database file it uses. | no |
 | `unsupported`, `unsupported-launch` | The dashboard works when OpenCode is started with `opencode --standalone`. This OpenCode process was started another way, for example as a background service. | no |
 | `unsupported`, `unsupported-config` | The dashboard reads only OpenCode's default database location, and <element> changes it here. | no |
 | `unsupported`, `data-directory` | OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses. | no |
-| `unsupported`, any E7 code | Loom couldn't confirm that OpenCode <v> is using its default database file. | no |
+| `unsupported`, `database-not-held`, `database-ambiguous`, `proc-unreadable` | Loom couldn't confirm which database file OpenCode <v> is using (<reason>). The dashboard stays off for this OpenCode process. Restarting OpenCode may help if the database was moved or replaced. | no |
+| `unsupported`, `sqlite-library`, `loaded-code-unreadable` | This OpenCode process has loaded native code that Loom can't rule out as a second copy of SQLite (<reason>), so reading its database might not be safe. The dashboard stays off for this OpenCode process. | no |
 | `latched`, `engine-version` | OpenCode <v> runs SQLite <found or "of an unknown version">. The dashboard needs SQLite 3.53.4 or later. | no |
 | `latched`, any other | The dashboard stopped reading OpenCode's database to keep it safe (<reason>). Restart OpenCode to try again. | no |
-| `ready`, `schema` | OpenCode <v> stores Sessions differently from what the dashboard reads (<element> is <found, or "missing">). The dashboard stays off for this OpenCode until Loom supports the change. | yes |
-| `ready`, `migration-table`, `row-shape`, `journal-mode` | OpenCode <v>'s database isn't in the form the dashboard reads (<element>). The dashboard stays off for this OpenCode until Loom supports the change. | yes |
-| `ready`, any E7 code, `busy`, `open-failed`, `sqlite-error`, `contradiction` | Loom couldn't read OpenCode's database just now (<reason>). Retry. | yes |
-| `ready`, no reason | This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry. | yes |
+| `degraded`, `schema`, `migration-table`, `workspace-table`, `placement-column`, `row-shape`, `journal-mode` | OpenCode <v>'s database isn't in the form the dashboard reads (<element>, then " is <found>" when `found` is not null, or " is missing" for `schema` and `workspace-table` when it is null, or " is new" for `placement-column`). The dashboard stays off for this OpenCode until Loom supports the change. | no |
+| `degraded`, any other, `consecutive_failures` < 3 | Loom couldn't read OpenCode's database just now (<reason>). Retry. | yes |
+| `degraded`, any other, `consecutive_failures` ≥ 3 | Loom hasn't been able to read OpenCode's database for the last <consecutive_failures> tries (<reason>). Retry; if it keeps failing, restart OpenCode. | yes |
+| `available` | This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry. | yes |
 | `stopped` | This OpenCode instance is shutting down. | no |
-| `ready`, `workspace-meaning-unchecked` (option B only) | This database uses OpenCode workspaces, and Loom hasn't checked how OpenCode <v> records them yet. The dashboard stays off until a Loom update lists this version. | no |
 
-The page escapes every inserted value as text. It never shows the
+The page escapes every inserted value as text and never shows the
 status's JSON.
 
 ### 4.2 Warning line
 
-On each change of (`state`, `reason`, `element`), except into `ready`
-with no reason and into `starting`, the placement source calls the
-existing `warn` once with exactly:
+On each change of (`state`, `reason`, `element`), except into `available`
+and into `starting`, the placement source calls the existing `warn` once
+with exactly:
 
 `Loom: dashboard <state>: <reason> (<element>[ = <found>]); OpenCode <version or "unknown"> channel <channel or "unknown">`
 
@@ -193,101 +209,132 @@ plugin API has no log domain, and the serving child's stderr is not part
 of OpenCode's log file. Sections 4.1 and 3.2 are the surfaces the user
 relies on.
 
-## 5. Inputs (amends ADR-011 section 8 and ADR-012 section 5)
+## 5. Inputs and statements (amends ADR-011 section 8 and ADR-012 section 5)
 
-Added: none. Removed: `/proc/self/exe`. Still read: `ctx.app.version`
-(status only), `ctx.app.channel`, `/proc/self/cmdline`, the five
-environment names, `/proc/self/fd`, `/proc/locks`. Still never read:
-`/proc/self/environ`. SQL allowlist unchanged (option B adds E15's one
-statement).
+- **Added inputs:** `/proc/self/maps`; `stat` and a streamed read of each
+  executable file it names other than the running executable (E17),
+  searched only for the 16-byte header string and not kept; `stat` of
+  `/proc/self/exe` (identity only, no read).
+- **Removed input:** the streamed read of `/proc/self/exe`.
+- **Unchanged inputs:** `ctx.app.version` (status only), `ctx.app.channel`,
+  `ctx.location`, `/proc/self/cmdline`, the five environment names,
+  `/proc/self/fd`, `/proc/locks`. `/proc/self/environ` is never read.
+- **SQL allowlist:** one statement is added on the placement connection,
+  `SELECT name FROM pragma_table_info('workspace')` (E15), from the same
+  built-in `pragma.c` module ADR-011 section 4 already covers. E16 uses
+  the existing `session_v2` statement.
 
 ## 6. Release watch
 
-A scheduled workflow (`.github/workflows/opencode-release-watch.yml`,
-daily and `workflow_dispatch`), permissions `contents: read` plus
-`issues: write`. It runs on the default branch's Loom and never commits.
+Workflow `.github/workflows/opencode-release-watch.yml`, triggered by
+`schedule` (daily) and `workflow_dispatch`. It runs no OpenCode code and
+never commits.
 
-**Input.** The newest `@opencode/cli` version on npm that has no row in
-the ledger `docs/architecture/qualification/opencode-release-ledger.md`
-(created by the first run's pull request, written by a person from the
-job's artifact). The comparison tag is the newest tag with a `pass` row.
+**Jobs.**
 
-**Watched files** (path at the OpenCode tag; blob ID compared with the
-comparison tag):
+1. `compare`, permissions `contents: read` only. It finds the newest
+   `@opencode/cli` version on npm, fetches the matching OpenCode tag as
+   text (`git fetch --depth=1` of the tag; nothing in it is executed), and
+   runs Loom's own script `scripts/opencode-release-facts.ts`. The script
+   extracts the facts below and writes them as JSON in the baseline's
+   format. It compares them with
+   `tests/fixtures/opencode-release-watch/baseline.json` and uploads the
+   facts and the list of differences as an artifact.
+2. `report`, permissions `issues: write`, needs `compare`. It runs only
+   Loom's own script on the artifact. It opens one issue labelled
+   `host-compat-watch` when the list of differences is not empty and no
+   open issue with that label names the same version.
 
-| ID | Path | Fact |
-| --- | --- | --- |
-| W1 | `packages/cli/src/database-path.ts` | file name from channel |
-| W2 | `packages/util/src/global-roots.ts` | data directory |
-| W3 | `packages/util/src/global.ts` | data directory |
-| W4 | `packages/cli/src/server-process.ts` | when the path is resolved; environment handling |
-| W5 | `packages/cli/src/commands/handlers/serve.ts` | launch arguments |
-| W6 | `packages/cli/src/services/standalone.ts` | `--standalone` child |
-| W7 | `packages/cli/src/util/process.ts` | `selfCommand` |
-| W8 | `packages/core/src/database/database.ts` | open and locking |
-| W9 | `packages/core/src/database/migration.ts` | migration table |
-| W10 | `packages/core/src/session/sql.ts` | `session_v2` definition |
-| W11 | `packages/core/src/workspace/sql.ts` | workspace table |
-| W12 | `packages/core/src/location.ts` | placement on create |
-| W13 | `packages/schema/src/location.ts` | public omission of `workspaceID` |
-| W14 | `packages/core/src/session/info.ts` | Session info |
-| W15 | `packages/core/src/session/projector.ts` | writes of `parent_id`, `workspace_id`, `directory` |
-| W16 | `packages/server/src/handlers/session.ts` | update has no parent field |
-| W17 | `package.json` `packageManager` | Bun version |
+**Facts** (the baseline holds the same keys):
 
-**Steps.** As ADR-018 section 6: package and integrity; source watch;
-native contract run (stock `--standalone`, disposable `HOME`, synthetic
-data, status `ready`, an eligible Session admitted); placement meaning
-(a workspace-placed Session in the owner's project and directory has a
-non-NULL `workspace_id` and is refused; an unplaced one is admitted).
+| ID | Fact |
+| --- | --- |
+| W1–W16 | Blob IDs of `packages/cli/src/database-path.ts`, `packages/util/src/global-roots.ts`, `packages/util/src/global.ts`, `packages/cli/src/server-process.ts`, `packages/cli/src/commands/handlers/serve.ts`, `packages/cli/src/services/standalone.ts`, `packages/cli/src/util/process.ts`, `packages/core/src/database/database.ts`, `packages/core/src/database/migration.ts`, `packages/core/src/session/sql.ts`, `packages/core/src/workspace/sql.ts`, `packages/core/src/location.ts`, `packages/schema/src/location.ts`, `packages/core/src/session/info.ts`, `packages/core/src/session/projector.ts`, `packages/server/src/handlers/session.ts` |
+| W17 | `packageManager` of the root `package.json` (the Bun version) |
+| W18 | Blob ID of `packages/core/src/location-services.ts` (database open before plugin setup) |
+| W19 | The `#sqlite` entry of `packages/core/package.json` `imports` |
+| W20 | Blob ID of `packages/core/src/database/sqlite.bun.ts` |
+| W21 | The `@effect/sql-sqlite-bun` version: its specifier in `packages/core/package.json` and, when that is `catalog:`, the version in the root `package.json` catalog |
+| S1 | The `CREATE TABLE` text of `session_v2` and of `workspace` in `packages/core/src/database/schema.gen.ts`, whitespace-normalized |
+| S2 | The ordered migration IDs of `packages/core/src/database/migration.gen.ts` |
 
-**Artifact row** (one line of the ledger table):
-`version | npm integrity | executable SHA-256 | Bun | sqlite_version() | migrations (count, newest) | changed W-IDs | contract run | placement probe | outcome (pass, review, fail) | run URL`.
-`review` means only watched files changed and both runs passed: the
-release is admitted (it always was) and awaits the architect's reading.
-`fail` opens an issue labelled `host-compat-break`.
+**Baseline.** Generated by the same script from a tag
+(`--baseline <tag>`), never written by hand. It changes only through an
+ordinary reviewed pull request, after an architect has read the issue for
+the release it records. The first baseline is generated from `v2.6.4`.
 
-**Not a gate.** The installed plugin never reads the ledger, the
-workflow's result or the network.
+**What an issue leads to.** The architect reads the changed facts. If a
+change alters a meaning Loom relies on, a Loom change refuses that release
+on the affected element (BR-011: recorded evidence may only add such a
+refusal, or lift a D-1 guard refusal). Otherwise the baseline is
+regenerated. An installed Loom never reads the baseline, the issue or the
+network.
+
+**Deferred.** A native contract run and the placement-meaning probe
+(BR-011 "Placement meaning per release") are not part of the watch until
+they are shown to work in CI without credentials. Until then they are
+done in installed acceptance, and BR-011's follow-up obligation is met by
+the source watch plus that installed check.
 
 ## 7. Conformance verification
 
-Specification checks (now): every ADR-011 reason code in use maps to
-exactly one row of section 2 or is per-read only; every state and reason
-of section 3 has a section 4.1 row.
+Specification checks (now): every reason code in section 2 has exactly
+one state and one section 4.1 row; every state of section 3 has a row.
 
 Implementation tests (owner: coder; review: reviewer):
 
 1. **Version independence.** A synthetic host with a conforming database
    binds and admits with `ctx.app.version` absent, `""`, `"9.9.9"`,
-   `"2.5.1"` and `"2.6.1"`, and with an executable whose bytes match no
-   earlier profile. A static test: no import of `host-version.js` from
-   `placement-reader.ts` or `dashboard-placement.ts`, and
+   `"2.5.1"`, `"2.6.1"` and `"2.6.4"`, and with an executable whose bytes
+   match no earlier profile. A static test: no import of `host-version.js`
+   from `placement-reader.ts` or `dashboard-placement.ts`, and
    `familyQualified` derives from the binding only.
-2. **One fixture per element** E1–E13 produces its reason code, element,
-   `found` and state; E11 includes a missing `directory` and
-   `workspace_id` declared `INTEGER`; E3 includes a channel `local` whose
-   derived `opencode-local.db` is not held (E7 refuses) and a channel
-   with `/` sanitised; E8 includes `3.53.3` (refuse), `3.53.4`, `3.54.0`
-   (admit) and `4.0.0` (refuse); E10 includes an older and a newer
-   migration list than 2.6.1's (both admit) and 1,001 rows (refuse).
+2. **One fixture per element**, each producing its reason code, element,
+   `found` and state:
+   - E2: `workspaceID` set; a key `workspaceRef` with a value; a key
+     `placement` with a value (all refuse); a key `workspaceRef` set to
+     `undefined` (admits).
+   - E4: `serve --stdio --port 0`, `x serve --stdio` (admit); two
+     `--stdio`; `serve --service` (refuse).
+   - E6–E7: channel `latest` with only `opencode.db` held; channel
+     `local` with only `opencode-local.db` held (both admit); both held
+     (`database-ambiguous`); neither held (`database-not-held`); a channel
+     with `/` sanitized.
+   - E17: a synthetic maps file listing a library that contains the
+     header string (`sqlite-library`); one that does not (admits); a
+     deleted mapping and a `/memfd:` mapping (`loaded-code-unreadable`);
+     the executable's own mapping, also when shown ` (deleted)` (ignored,
+     matched by identity).
+   - E8: `3.53.3` (refuse), `3.53.4` and `3.54.0` (admit), `4.0.0`
+     (refuse).
+   - E10: an older and a newer migration list than 2.6.1's (both admit);
+     1,001 rows (refuse).
+   - E15: no `workspace` table; a `workspace` table without `id` (both
+     refuse).
+   - E11: `directory` missing; `workspace_id` declared `INTEGER`.
+   - E16: an added column `workspace_ref`, and one named `PlacementID`
+     (both refuse); an added column `time_busy` (admits).
 3. **Unchanged guarantees.** ADR-011 K1–K12 and the latch set pass with
    the inventory comparison removed; a test pins that E10 is still the
-   first statement after `BEGIN`.
+   first statement after `BEGIN`, and that nothing opens R before the
+   first snapshot or any SQLite connection before E8.
 4. **Status.** The route answers in each state with the exact key order,
    before binding and after dispose; values are sanitized per section 3;
-   no path, ID or handle appears (property test over the reader's
-   evidence).
-5. **Page.** Each section 4.1 row renders its text; a hostile
-   `host.version` is rejected by section 3 and an unsanitized one never
-   reaches the DOM; the old restart text is absent.
-6. **Warning line.** Exactly one line per change, with the section 4.2
+   no path, file name, ID or handle appears (property test over the
+   reader's evidence and E17's inputs).
+5. **Page.** Each section 4.1 row renders its text, including the switch
+   at three consecutive failures; a hostile `host.version` is rejected by
+   section 3 and never reaches the DOM; the old restart text is absent.
+6. **Warning line.** Exactly one line per change, in the section 4.2
    format.
 7. **Installed acceptance on 2.6.4** (owner: reviewer): ADR-018
-   "Confirmation".
-8. **Release watch.** A dry run against 2.6.4 produces a `pass` row with
-   no changed W-ID relative to `v2.6.1`, matching the inspection recorded
-   in ADR-018 "Evidence".
+   "Confirmation", including E17 on the real process (expected: the three
+   Bun-extracted add-ons and the system libraries contain no header
+   string, as observed read-only on 2026-12-19).
+8. **Release watch.** With a baseline generated from `v2.6.1`, a run for
+   `v2.6.4` reports exactly the facts that differ between those tags. With
+   a baseline from `v2.6.4`, it reports none. `report` opens no duplicate
+   issue.
 
 ## Depends on
 

@@ -13,7 +13,7 @@ must not depend on an exact OpenCode release, `dashboard-placement` and
 migration inventory. They depend only on the runtime data contract of
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 P-1 below is answered for the dashboard by ADR-018 (admit on runtime
-evidence; its own owner decision D-1 is open). The profile table, the
+evidence; its decision D-1 was decided A by the user on 2026-12-19). The profile table, the
 build rules and section 6 remain in force only for `semantic-native-read`,
 `request-local-routing`, `session-fingerprint-read` and
 `dashboard-dispatch-recipient`, until those get their own decision. The
