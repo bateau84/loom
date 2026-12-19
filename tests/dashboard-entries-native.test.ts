@@ -3,15 +3,22 @@ import { workReference } from "../src/collaboration.js"
 import { Observer } from "../src/context.js"
 import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import type { Actor } from "../src/model.js"
-import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, json, openTab as openSharedTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import { rawRow } from "./helpers/retained-owner.js"
+import { activityFixture } from "./helpers/recorded-activity-fixtures.js"
 import type { RouteSite } from "./helpers/route-site.js"
 
 // ADR-007 on the page (t3-5): the real page script, the real listener, the real Session journal and entry owner, the real Plan
 // route and the real handle codec over a real Store and ledger. Only the native Session reads and the browser are simulated.
 // Rows are written through the Store's own operations (or raw, for what the Store never writes). Numbers name the ADR's
 // "Confirmation" cases. Every case that mutates an answer starts from the owner's real answer and changes one thing.
+//
+// The routes are the production composition of ARS-025 section 12: tracking is OFF (no key is lent), so the real answers never carry a task link (section 11.3) nor
+// another Session's question link and its copied choice (section 4.4), and the rail lists roots only (section 2). The page is served with NO restating of the owner's
+// answers (`bridge: false`). The behaviour of the page on a link the owner would send only with tracking on is exercised through the explicit contract fixtures of
+// "Tracked answers" below, each case naming its own: they are not evidence that the owner sends those answers.
+const openTab = (origin: string, intercept?: Intercept, viewport = 1280, transform?: (script: string) => string) => openSharedTab(origin, intercept, viewport, transform, { bridge: false })
 
 const actor = (session: string, agent = "coder"): Actor => ({ session_id: session, agent })
 const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + seconds * 1000).toISOString()
@@ -80,6 +87,73 @@ const mutate = (origin: string, route: string, change: (body: any) => any): Inte
 const plainFailure = (tab: Tab) => {
   expect(tab.dom.views()).toEqual(["unavailable"])
   expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
+}
+
+// ---- A tracking instance: one isolated contract fixture per test ---------------------------------------------------------------------------------------------------
+// The production composition has tracking OFF (no key is lent), so its answers carry no task link (ARS-025 section 11.3) and no question link of another Session with its
+// copied choice (section 4.4). A test of the page on those links serves the answers of a TRACKING instance instead, and the instance is one mode for the whole test: every
+// retained Timeline page, entry, Related Actions, Plan and Recorded activity answer it serves says `tracking: true`, with an attribution on every fact, note, entry, tie and Action (section 12.3:
+// the presentation is decided once and never flips). Each answer is the owner's own answer for the very request, with only what tracking adds set: the attribution (the
+// weakest, "provisional", unless the test names an entry as matched, which is "best-effort"), the task links a test names, and the question link and copied choice it names.
+// The Session and entry handles the links hold are the ones the real routes issued (`handleOf`, `factOf`), so a link opens a real entry. It shows how the page behaves when
+// such answers are sent; it does not show that the owner sends them (tests/entry-question-link-native.test.ts owns the owner's rules for the question link).
+//
+// What a test varies besides that is the real state of the Store, never the fixture: a question is restricted with `classify`, and the fixture only follows the ledger, as the
+// owner does (section 4.4: a restricted question gives `question: null` and no copied choice, while the answer's own text and reason stay). The tracking-off control of the
+// same links is a separate test over the real routes, with no fixture.
+const ACTIONS = "/catalog/session/actions", PLAN = "/catalog/session/plan", ENTRY = "/catalog/session/entry", TIMELINE = "/catalog/session/timeline", STATISTICS = "/catalog/session/statistics"
+/** The handle the owner issued for the root titled `title`, read from its own rail (outside the tab, so it adds no request to it). */
+const handleOf = async (origin: string, title: string): Promise<string> => (await post(origin, "/catalog/sessions", {})).rows.find((row: any) => row.title === title).handle
+/** The first fact of `kind` in a Session's retained Timeline, read page by page from the owner's own route. */
+async function factOf(origin: string, handle: string, kind: string): Promise<{ entry: string; recorded_at: string }> {
+  for (let continuation: string | undefined, pages = 0; pages < 20; pages++) {
+    const page = await post(origin, TIMELINE, continuation === undefined ? { handle } : { handle, continuation })
+    const found = page.occurrences.find((item: any) => item.occurrence === "fact" && item.fact.kind === kind)
+    if (found) return { entry: found.fact.entry, recorded_at: found.fact.recorded_at }
+    if (page.continuation === null) break
+    continuation = page.continuation
+  }
+  throw new Error(`no ${kind} fact in the Session`)
+}
+type TaskLinks = Record<string, { session: string; entry: string }>
+type TrackingInstance = {
+  /** Task ID to the entry of its deciding report, as the Plan's `last_report.entry`. */
+  links?: TaskLinks
+  /** Entry handles whose attribution is "best-effort" (a matched mark); every other entry is "provisional". */
+  matched?: string[]
+  /** An answer entry whose question is in another Session: the copied choice and the link to it, while the question (the ledger row `id`) is not restricted. */
+  question?: { id: string; label: string; link: { session: string; entry: string; recorded_at: string } }
+  /** Changes the Plan answer, for a test that corrupts it. */
+  shape?: (answer: any) => void
+}
+function trackingInstance(origin: string, site: RouteSite, options: TrackingInstance = {}): Intercept {
+  const matched = new Set(options.matched ?? [])
+  const attribution = (entry: string) => matched.has(entry) ? "best-effort" : "provisional"
+  const restricted = (id: string) => (site.db.query("SELECT json_extract(data,'$.data.semantic_v1') AS mark FROM ledger WHERE id=?").get(id) as { mark: unknown } | null)?.mark != null
+  return (path, body) => {
+    if (path !== TIMELINE && path !== ENTRY && path !== ACTIONS && path !== PLAN && path !== STATISTICS) return
+    const request = JSON.parse(body)
+    return post(origin, path, request).then(answer => {
+      if (answer.status !== undefined) return json(answer) // unavailable and changed carry no mode
+      // The Session's recorded activity (section 7) is a tracking body too: the shared fixture of a tracking instance, for the Session the owner named.
+      if (path === STATISTICS) return json({ ...activityFixture("valid/inclusive-tracking.json"), session: answer.session })
+      if (path === TIMELINE) {
+        if (answer.scope !== "retained") throw new Error("the tracking instance serves retained pages: another scope would mix its mode with the owner's")
+        return json({ ...answer, tracking: true, occurrences: answer.occurrences.map((item: any) => item.occurrence === "fact" ? { ...item, attribution: attribution(item.fact.entry) } : { ...item, attribution: "provisional" }) })
+      }
+      if (path === ENTRY) {
+        const question = options.question
+        const linked = question !== undefined && answer.entry.kind === "answer" && !restricted(question.id)
+        return json({ ...answer, entry: { ...answer.entry, attribution: attribution(request.entry), ...(linked ? { text: question.label, question: { session: question.link.session, entry: question.link.entry, kind: "question", recorded_at: question.link.recorded_at } } : {}) } })
+      }
+      if (path === ACTIONS) return json({ ...answer, tracking: true, actions: answer.actions.map((item: any) => ({ ...item, ties: item.ties.map((tie: any) => ({ ...tie, attribution: "provisional" })) })) })
+      const links = options.links ?? {}
+      const nodes = answer.plan.nodes.map((node: any) => links[node.id] && node.progress?.last_report ? { ...node, progress: { ...node.progress, last_report: { ...node.progress.last_report, entry: links[node.id] } } } : node)
+      const tracked = { ...answer, tracking: true, action: { ...answer.action, attribution: "provisional" }, plan: { ...answer.plan, nodes } }
+      options.shape?.(tracked)
+      return json(tracked)
+    })
+  }
 }
 
 test("the retained journal's list says the tool, host status, skill, lens and the start of each agent's text, and opens each entry in place with focus kept on its button", async () => {
@@ -263,14 +337,50 @@ for (const width of [1280, 320]) {
   })
 }
 
-test("a link to an entry of another Session follows the answer to its question: the label is learned, the return is named, and a restricted question withholds the copied choice", async () => {
+/** Session 2 asks Session 1 a question and Session 1 answers it with a reason: the Answer entry of Session 1 names a question that is in another Session. */
+function askAndAnswer(site: RouteSite) {
+  const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
+    answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
+  const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record
+  return { question, answer }
+}
+const TRACKED_COVERAGE = "Loom tracks Session identity only in supported standalone runs"
+
+// The control: the owner as composed, with tracking off. No question link of another Session and no copied choice is ever released (ARS-025 sections 4.4 and 12.3), so
+// restricting the question changes nothing; the answerer's own reason stays and the page says why the choice is not shown.
+test("with tracking off the owner withholds the question link of another Session and its copied choice, restricted or not, and keeps the answerer's reason", async () => {
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
-    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
-      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
-    at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" }))
+    const { question } = askAndAnswer(site)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 1)
     expect(kindsOf(tab)).toEqual(["Answer"])
+    const withheld = async (when: string) => {
+      await openEntry(tab, 0)
+      const text = detailOf(tab, 0).textContent
+      expect(text, when).toContain("The chosen option is shown with its question.")
+      expect(text, when).toContain("TTL fits our clock")
+      expect(anchorsIn(detailOf(tab, 0)), when).toEqual([])
+      expect(tab.dom.all().join("\n"), when).not.toMatch(/TTL-LABEL|LRU-LABEL/)
+      expect(tab.dom.all().join("\n"), when).not.toContain(TRACKED_COVERAGE)
+      buttonOf(tab, 0).click() // Closed again: the next read is a fresh one.
+    }
+    await withheld("not restricted")
+    classify(site, question.id)
+    await withheld("restricted")
+  })
+})
+
+// The same links on a tracking instance (ARS-025 section 4.4): one fixture, one mode, for the whole test. Restricting the question is the only change between the first read
+// and the last, made in the Store; the fixture is never switched off.
+test("with tracking on, a link to an entry of another Session follows the answer to its question: the label is learned, the return is named, and a restricted question withholds the copied choice in the same mode", async () => {
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const { question } = askAndAnswer(site)
+    const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
+    const asked = await factOf(origin, two, "question"), answered = await factOf(origin, one, "answer")
+    const tab = await openTab(origin, trackingInstance(origin, site, { matched: [asked.entry, answered.entry], question: { id: question.id, label: "TTL-LABEL", link: { session: two, ...asked } } }))
+    await openSession(tab, "Session 1", 1)
+    expect(kindsOf(tab)).toEqual(["Answer"])
+    expect(tab.dom.all().join("\n")).toContain(TRACKED_COVERAGE)
     expect(within(entriesOf(tab)[0]!, "div", "what")!.children).toHaveLength(0) // The list never carries a copied choice's text.
     await openEntry(tab, 0)
     const text = detailOf(tab, 0).textContent
@@ -285,15 +395,16 @@ test("a link to an entry of another Session follows the answer to its question: 
     expect(kindsOf(tab)).toEqual(["Question"])
     expect(tab.dom.active).toBe(entriesOf(tab)[0])
     await until("question opened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
-    const asked = detailOf(tab, 0).textContent
-    expect(asked).toContain("Which cache policy?")
-    expect(asked).toContain("lru: LRU-LABEL")
-    expect(asked).toContain("Blocking: no")
-    expect(asked).toContain("Asked of: a Session")
+    const asks = detailOf(tab, 0).textContent
+    expect(asks).toContain("Which cache policy?")
+    expect(asks).toContain("lru: LRU-LABEL")
+    expect(asks).toContain("Blocking: no")
+    expect(asks).toContain("Asked of: a Session")
     tab.click("return")
     await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
     expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 0))[0])
-    // The question is restricted afterwards: the next time the answer opens, the copied choice and the link are gone and the wording is fixed.
+    // The question is restricted afterwards, in the Store only: the next time the answer opens, the instance (still tracking) sends no link and no copied choice, and the
+    // wording is fixed.
     classify(site, question.id)
     buttonOf(tab, 0).click(); buttonOf(tab, 0).click() // Close, then open again: a fresh read.
     await until("reopened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
@@ -303,6 +414,7 @@ test("a link to an entry of another Session follows the answer to its question: 
     expect(withheld).toContain("TTL fits our clock") // The answerer's own reason stays.
     expect(anchorsIn(detailOf(tab, 0))).toEqual([])
     expect(tab.dom.all().join("\n")).not.toMatch(/TTL-LABEL|LRU-LABEL/) // Neither label is on the page any more.
+    expect(tab.dom.all().join("\n")).toContain(TRACKED_COVERAGE) // The presentation did not flip.
   })
 })
 
@@ -316,7 +428,10 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     at(iso(200), () => site.store.collaboration.complete(actor("ses_1", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t1"), statement: "Repro done by Session 2" }))
     at(iso(205), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t2"), statement: "Fix done" }))
     at(iso(210), () => site.store.collaboration.reopen(actor("ses_0", "reviewer"), { action_id: action.id, node_id: "t2" }, "Fix does not hold"))
-    const tab = await openTab(origin, undefined, 1280, undefined, { tracked: true })
+    // The deciding reports link to their entries only on a tracking instance (ARS-025 section 11.3): t1's to Session 2's completion (the reporter is another Session), t2's to
+    // Session 1's own reopening. The owner as composed sends no link at all, and the report lines would stand without one.
+    const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
+    const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: two, entry: (await factOf(origin, two, "completion-reported")).entry }, t2: { session: one, entry: (await factOf(origin, one, "reopened")).entry } } }))
     await openSession(tab, "Session 1", 2)
     tab.click("go-plan")
     await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "a"))
@@ -399,17 +514,26 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     })
   }
   const away = (inventory: ReturnType<typeof nativeInventory>, local: boolean) => { inventory.state.rows[0]!.local = local }
-  // Admitted: the retained journal, with entry controls and no qualification. It moves away after its first page was read:
-  // the next page, asked for the retained journal, is the changed view.
+  // Admitted: the retained journal, with entry controls and no qualification. It moves away after its first page was read: the next page, asked for the retained
+  // journal, is the owner's fresh fallback (ARS-025 4.1 step 5a, the journal rule): a first page of what this instance itself witnessed, as a new chain. The retained
+  // rows are gone (50 rows, none with a control, not 100), the heading has no title, and a fresh first read is offered for the family links an O3 continuation lacks.
   await moved(async (tab, inventory) => {
     await openSession(tab, "Session 1", 50)
     expect(tab.dom.visible("scope-note")).toBe(false)
     expect(entriesOf(tab).map((_, index) => buttonOf(tab, index) !== undefined)).toEqual(Array(50).fill(true))
     away(inventory, false)
     tab.click("more")
-    // The owner at this commit answers a continuation of the other scope with the unavailable body; the page ends the chain and says so (ARS-025 4.1).
-    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
-    expect(tab.dom.get("journal").children).toHaveLength(0)
+    await until("fallback", () => tab.dom.visible("scope-note") && tab.dom.visible("timeline-notice"))
+    expect(tab.dom.text("scope-note")).toBe("Showing only what this OpenCode instance itself recorded for this Session.")
+    expect(tab.dom.text("timeline-notice-text")).toBe("This view changed. Reload the Timeline for this Session's family links.")
+    expect(tab.dom.visible("journal-unavailable")).toBe(false)
+    expect(titleOf(tab.dom.get("h-session"))).toBe(NO_TITLE) // An O3 body is a missing-title observation (ARS-025 section 1).
+    expect(entriesOf(tab)).toHaveLength(50)
+    expect(entriesOf(tab).every(item => within(item, "button") === undefined && within(item, "div", "what") === undefined)).toBe(true)
+    // Its continuation stays in the fallback and reads the rest of the witnessed facts.
+    tab.click("more")
+    await until("rest", () => entriesOf(tab).length === 60)
+    expect(tab.dom.visible("scope-note")).toBe(true)
   })
   // The page's list still names it; opening it now is the fallback: the witnessed facts (kind, time, agent), qualified without a reason.
   await moved(async (tab, inventory) => {
@@ -427,7 +551,8 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     await until("rest", () => entriesOf(tab).length === 60)
     expect(tab.dom.visible("scope-note")).toBe(true)
   })
-  // The other way: a fallback continuation, once the Session is admitted again, is refused: the changed view.
+  // The other way: a fallback continuation, once the Session is admitted again, belongs to the other scope: the changed view (ARS-025 4.1 step 3). The page clears the
+  // chain, says so and offers the current version; reloading reads it from its first page, which is the retained journal again.
   await moved(async (tab, inventory) => {
     await until("list", () => tab.dom.labels().length === 1)
     away(inventory, false)
@@ -435,8 +560,14 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     await until("fallback", () => tab.dom.visible("scope-note") && entriesOf(tab).length === 50)
     away(inventory, true)
     tab.click("more")
-    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
+    await until("changed", () => tab.dom.visible("timeline-notice") && tab.dom.text("timeline-notice-text") === "This view changed. Reload the current version.")
+    expect(tab.dom.visible("journal-unavailable")).toBe(false)
     expect(tab.dom.get("journal").children).toHaveLength(0)
+    expect(tab.dom.visible("more")).toBe(false)
+    tab.click("timeline-notice-action")
+    await until("current version", () => entriesOf(tab).length === 50 && !tab.dom.visible("timeline-notice"))
+    expect(tab.dom.visible("scope-note")).toBe(false)
+    expect(entriesOf(tab).map((_, index) => buttonOf(tab, index) !== undefined)).toEqual(Array(50).fill(true))
   })
 })
 
@@ -490,23 +621,43 @@ test("opened entries survive appended pages without being read again, and the li
 })
 
 test("the page accepts only the exact retained journal and entry wire: every extra, missing, mistyped or contradictory key is one plain failure with nothing rendered", async () => {
+  // The retained body is ARS-025 section 3: `session, scope, tracking, family, occurrences, continuation`, each occurrence `occurrence, dated, tied, attribution, fact`
+  // (the earlier `facts` list is gone). The facts are the four of the journal below, at occurrences 0 (tool started), 1 (tool finished), 2 (claim) and 3 (QA).
+  const fact = (body: any, index: number) => body.occurrences[index].fact
+  /** The same journal as the owner's witnessed (O3) body of ARS-025 section 4.2, which carries no entry handle and no title: what this instance itself witnessed, as the fallback sends it. */
+  const witnessed = (body: any) => {
+    const facts = body.occurrences.map((item: any) => ({ kind: item.fact.kind, recorded_at: item.fact.recorded_at, agent: item.fact.agent, attribution: null }))
+    const handle = body.session.handle // The Session asked about, so that the one contradiction below is the only thing the page can object to.
+    for (const key of Object.keys(body)) delete body[key]
+    Object.assign(body, { session: { handle, title: null }, scope: "this-instance", tracking: false, parent: null, children: [], facts, continuation: null })
+    return facts
+  }
   const cases: Array<[string, (body: any) => void]> = [
     ["an unknown scope", body => { body.scope = "elsewhere" }],
     ["a missing scope", body => { delete body.scope }],
-    ["a retained fact without its entry handle", body => { delete body.facts[0].entry }],
-    ["a retained fact with an extra key", body => { body.facts[0].record_id = "x" }],
-    ["a handle that is not an entry handle", body => { body.facts[0].entry = "ses_0" }],
-    ["the same entry handle twice", body => { body.facts[1].entry = body.facts[0].entry }],
-    ["a tool fact with a status of no kind", body => { body.facts[1].status = "failed" }],
-    ["a claim with a verdict key", body => { body.facts[2].verdict = "pass" }],
-    ["a claim without its excerpt", body => { delete body.facts[2].excerpt }],
-    ["a claim with no excerpt at all", body => { body.facts[2].excerpt = null }],
-    ["an excerpt of more than 200 code points", body => { body.facts[2].excerpt = "x".repeat(201) }],
-    ["a truncated flag that is not a flag", body => { body.facts[2].truncated = "no" }],
-    ["a QA verdict of no kind", body => { body.facts[3].verdict = "maybe" }],
-    ["a fact of this instance's own record that carries an entry", body => { body.scope = "this-instance" }],
-    ["a fact of an unknown kind", body => { body.facts[0].kind = "dispatch" }],
-    ["an agent that is not a configured ID", body => { body.facts[2].agent = "<b>x</b>" }],
+    ["a retained fact without its entry handle", body => { delete fact(body, 0).entry }],
+    ["a retained fact with an extra key", body => { fact(body, 0).record_id = "x" }],
+    ["a handle that is not an entry handle", body => { fact(body, 0).entry = "ses_0" }],
+    ["the same entry handle twice", body => { fact(body, 1).entry = fact(body, 0).entry }],
+    ["a tool fact with a status of no kind", body => { fact(body, 1).status = "failed" }],
+    ["a claim with a verdict key", body => { fact(body, 2).verdict = "pass" }],
+    ["a claim without its excerpt", body => { delete fact(body, 2).excerpt }],
+    ["a claim with no excerpt at all", body => { fact(body, 2).excerpt = null }],
+    ["an excerpt of more than 200 code points", body => { fact(body, 2).excerpt = "x".repeat(201) }],
+    ["a truncated flag that is not a flag", body => { fact(body, 2).truncated = "no" }],
+    ["a QA verdict of no kind", body => { fact(body, 3).verdict = "maybe" }],
+    ["a retained body that says it is this instance's own record", body => { body.scope = "this-instance" }],
+    ["a fact of this instance's own record that carries an entry", body => { const entry = fact(body, 0).entry; witnessed(body)[0].entry = entry }],
+    ["a fact of this instance's own record that carries a tool", body => { witnessed(body)[0].tool = "bash" }],
+    ["a fact of an unknown kind", body => { fact(body, 0).kind = "dispatch" }],
+    ["an agent that is not a configured ID", body => { fact(body, 2).agent = "<b>x</b>" }],
+    // The keys the ARS-025 wire adds, each contradicted once against the real answer (tracking is off in this composition: every attribution is null).
+    ["an occurrence with an extra key", body => { body.occurrences[0].extra = 1 }],
+    ["an occurrence that is neither a fact nor a note", body => { body.occurrences[0].occurrence = "child" }],
+    ["a body with no tracking key", body => { delete body.tracking }],
+    ["a tracking flag that is not a flag", body => { body.tracking = 0 }], // Falsy, so with no type check it would pass for `false`, which this untracked body says.
+    ["an attribution on a fact of an untracked body", body => { body.occurrences[0].attribution = "best-effort" }],
+    ["the earlier facts list beside the occurrences", body => { body.facts = [] }],
   ]
   for (const [name, change] of cases) {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
@@ -521,12 +672,23 @@ test("the page accepts only the exact retained journal and entry wire: every ext
       expect(entriesOf(tab), name).toEqual([])
     })
   }
-  // The nearby permitted case: the same journal, unchanged.
+  // The nearby permitted cases: the same journal, unchanged; and the same journal as the witnessed body of section 4.2 with none of the contradictions above, which the
+  // page shows as what this instance itself recorded, with no entry control.
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
     call(site, "ses_0", "coder", "c1", "bash", 0)
     claim(site, "ses_0", 5, "Claim text")
     const tab = await openTab(origin, mutate(origin, "/catalog/session/timeline", body => body))
     await openSession(tab, "Session 1", 3)
+  })
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
+    claim(site, "ses_0", 5, "Claim text")
+    at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
+    const tab = await openTab(origin, mutate(origin, "/catalog/session/timeline", body => { witnessed(body); return body }))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("witnessed", () => tab.dom.visible("scope-note") && entriesOf(tab).length === 4)
+    expect(entriesOf(tab).every(item => within(item, "button") === undefined)).toBe(true)
   })
 })
 
@@ -582,12 +744,18 @@ test("a Plan answer's last_report accepts only an entry of exactly a Session han
     ["an entry that is not a handle", entry => ({ ...entry, entry: "x" })],
     ["a non-object", () => "link"],
   ]
+  // The link exists only on a tracking instance's answer (ARS-025 section 11.3), so each case starts from the contract fixture of that answer with one valid link, to the
+  // reporter's own completion, and changes that link once.
+  const seeded = async (origin: string, site: RouteSite, shape?: (answer: any) => void) => {
+    const action = site.store.create("Linked report", "g", actor("ses_0"))
+    site.store.savePlan(action.id, 0, [{ id: "w", kind: "task", title: "Work" }], actor("ses_0"))
+    at(iso(1), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "w"), statement: "done" }))
+    const session = await handleOf(origin, "Session 1")
+    return trackingInstance(origin, site, { links: { w: { session, entry: (await factOf(origin, session, "completion-reported")).entry } }, shape })
+  }
   for (const [name, change] of cases) {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
-      const action = site.store.create("Linked report", "g", actor("ses_0"))
-      site.store.savePlan(action.id, 0, [{ id: "w", kind: "task", title: "Work" }], actor("ses_0"))
-      at(iso(1), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "w"), statement: "done" }))
-      const tab = await openTab(origin, mutate(origin, "/catalog/session/plan", body => { const report = body.plan.nodes[0].progress.last_report; report.entry = change(report.entry); return body }), 1280, undefined, { tracked: true })
+      const tab = await openTab(origin, await seeded(origin, site, answer => { const report = answer.plan.nodes[0].progress.last_report; report.entry = change(report.entry) }))
       await openSession(tab, "Session 1", 1)
       tab.click("go-plan")
       await until(name, () => tab.dom.views()[0] === "unavailable")
@@ -595,6 +763,14 @@ test("a Plan answer's last_report accepts only an entry of exactly a Session han
       expect(tab.dom.get("plans").children, name).toHaveLength(0)
     }, { plans: true })
   }
+  // The nearby permitted case: the same answer, with its link unchanged, shows the task's report as a link.
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    const tab = await openTab(origin, await seeded(origin, site))
+    await openSession(tab, "Session 1", 1)
+    tab.click("go-plan")
+    await until("linked", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
+    expect(tab.dom.views()).toEqual(["session"])
+  }, { plans: true })
 })
 
 // ---- t3-5 correction: four confirmed defects of the first candidate (assessment 3313a522) ---------------------------------------------
@@ -625,7 +801,9 @@ for (const width of [1280, 320]) {
       const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
       site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
-      const tab = await openTab(origin, undefined, width, undefined, { tracked: true })
+      // The task link of leg 2 is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
+      const one = await handleOf(origin, "Session 1")
+      const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
       await openSession(tab, "Session 1", 49)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
       // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
@@ -679,18 +857,19 @@ for (const width of [1280, 320]) {
 
 test("Plan to Timeline reads the Session and its opened entries again: an answer whose question was restricted meanwhile is withheld, a removed row is the changed view, and a failed read keeps the Plan", async () => {
   const seed = (site: RouteSite) => {
-    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
-      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
-    const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record
+    const { question, answer } = askAndAnswer(site)
     const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
     site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
     return { question, answer }
   }
   const reads = (tab: Tab) => ({ timeline: timelinePosts(tab).length, entry: entryPosts(tab).length, actions: tab.sent.filter(request => request.path === "/catalog/session/actions").length })
-  // The question is restricted while the reader looks at the Plan.
+  // The question is restricted while the reader looks at the Plan. The copied choice is shown only by a tracking instance (ARS-025 section 4.4), so this case is one: the
+  // instance stays tracking throughout and the restriction is made in the Store alone, which the instance follows by withholding the choice and the link.
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
     const { question } = seed(site)
-    const tab = await openTab(origin)
+    const [one, two] = [await handleOf(origin, "Session 1"), await handleOf(origin, "Session 2")]
+    const asked = await factOf(origin, two, "question"), answered = await factOf(origin, one, "answer")
+    const tab = await openTab(origin, trackingInstance(origin, site, { matched: [asked.entry, answered.entry], question: { id: question.id, label: "TTL-LABEL", link: { session: two, ...asked } } }))
     await openSession(tab, "Session 1", 1)
     await openEntry(tab, 0)
     expect(detailOf(tab, 0).textContent).toContain("TTL-LABEL")
@@ -807,16 +986,16 @@ test("an entry beyond the number that can be remembered is not opened, and says 
   })
 })
 
-/** A journal as the owner's wire allows it, served by the page's route in pages of one fact: `count` claims a minute apart. */
+/** A journal as the ARS-025 wire allows it (section 3), served by the page's route in pages of one fact: `count` claims a minute apart. */
 const synthetic = (origin: string, count: number, options: { emptyAt?: number } = {}): Intercept => (path, body) => {
   if (path !== "/catalog/session/timeline") return
   const request = JSON.parse(body) as { handle: string; continuation?: string }
   const at0 = request.continuation === undefined ? 0 : Number.parseInt(request.continuation, 16)
-  const fact = (i: number) => ({ kind: "claim", recorded_at: new Date(Date.UTC(2026, 11, 1) + i * 60000).toISOString(), agent: "coder",
-    entry: `Q${String(i).padStart(44, "0")}`, excerpt: `Fact ${i}`, truncated: false })
+  const fact = (i: number) => ({ occurrence: "fact", dated: true, tied: false, attribution: null, fact: { kind: "claim", recorded_at: new Date(Date.UTC(2026, 11, 1) + i * 60000).toISOString(), agent: "coder",
+    entry: `Q${String(i).padStart(44, "0")}`, excerpt: `Fact ${i}`, truncated: false } })
   const empty = options.emptyAt === at0
   const next = at0 + 1
-  return json({ session: { handle: request.handle, title: "Session 1" }, scope: "retained", parent: null, children: [], facts: empty ? [] : [fact(at0)],
+  return json({ session: { handle: request.handle, title: "Session 1" }, scope: "retained", tracking: false, family: "links", occurrences: empty ? [] : [fact(at0)],
     continuation: next < count ? next.toString(16).padStart(64, "0") : null })
 }
 const reopen = async (tab: Tab, patch: Record<string, unknown>) => {
@@ -870,7 +1049,9 @@ for (const width of [1280, 320]) {
       const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
       site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
       at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
-      const tab = await openTab(origin, undefined, width, undefined, { tracked: true })
+      // The task link is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
+      const one = await handleOf(origin, "Session 1")
+      const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
       await openSession(tab, "Session 1", 49)
       // The entry at the top of the viewport, and how far into it: what the reader is reading.
       const reading = () => { const at0 = entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0); return { index: at0, top: tab.dom.rect(entriesOf(tab)[at0]!).top } }
@@ -997,9 +1178,16 @@ test("a start already read says unknown until its finish is recorded: the next p
     expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown"])
     finish(site, "ses_0", "general", "p1", "subagent", 101) // Its finish pairs after the page was shown.
     tab.click("more")
-    // The owner at this commit answers a changed continuation with the unavailable body: the chain ends, and nothing is appended to it.
-    await until("history unavailable", () => tab.dom.visible("journal-unavailable"))
+    // The owner answers a continuation whose sequence changed with the `changed` body (ARS-025 4.1 step 7): the page clears the chain, appends nothing and offers the
+    // current version. It is not the unavailable body, and no entry of the old chain stays on screen.
+    await until("changed", () => tab.dom.visible("timeline-notice") && tab.dom.text("timeline-notice-text") === "This view changed. Reload the current version.")
+    expect(tab.dom.visible("journal-unavailable")).toBe(false)
     expect(tab.dom.get("journal").children).toHaveLength(0) // The stale control is gone, not kept above or appended to.
+    expect(tab.dom.visible("more")).toBe(false)
+    // Reload reads the Session again from its first page, and that read says the outcome.
+    tab.click("timeline-notice-action")
+    await until("reloaded", () => entriesOf(tab).length === 50 && !tab.dom.visible("timeline-notice"))
+    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed"])
     tab.click("back")
     await until("fresh", () => tab.dom.views()[0] === "list")
     tab.open("Session 1")
