@@ -255,16 +255,19 @@ test("public plugin serves the loopback page, and without a bound placement sour
     expect(html.toLowerCase()).not.toContain("pair")
     expect((await post("/pair/challenge", {})).status).toBe(404)
     // The ordinary entrypoint reaches the real core owner with the PRODUCTION placement source (ADR-011). This process is no qualified
-    // `serve --stdio` host, so the source never binds and the catalog is unavailable, not empty: its native list is read, and nothing is released.
+    // `serve --stdio` host, so the source never binds and the catalog is unavailable, not empty, and nothing is released.
+    // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 section 12.3): the route owners are built only once the placement reader binds, so
+    // until then every route answers unavailable before any host read. The native Session list is not read at all (the legacy catalog owner read it first).
     const sessions = await (await post("/catalog/sessions", {})).json()
     expect(sessions).toEqual({ status: "unavailable" })
-    expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }])
+    expect(fixture.nativeListRequests).toEqual([])
     expect(JSON.stringify(sessions)).not.toMatch(/ses_native|private title/)
     // Every other data route answers the same, for a forged handle and for one that was never issued because nothing was admitted.
     const forged = { handle: "f".repeat(64) }
     for (const [path, body] of [["/catalog/session", forged], ["/catalog/session/timeline", forged], ["/catalog/session/statistics", forged],
       ["/catalog/session/entry", { ...forged, entry: "e".repeat(64) }], ["/catalog/session/actions", forged], ["/catalog/session/plan", { ...forged, action: "a".repeat(64) }]] as const)
       expect(await (await post(path, body)).json(), path).toEqual({ status: "unavailable" })
+    expect(fixture.nativeListRequests).toEqual([])
     expect((await fetch(`${origin}/catalog/session/timeline`, { method: "POST", headers: { "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: "{}" })).status).toBe(404)
     // The positive path through the real plugin and routes, with a placement verdict supplied, is covered in the plugin-level route tests.
   } finally {
