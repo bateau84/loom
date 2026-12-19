@@ -353,7 +353,7 @@ A scheduled workflow (daily, and on demand) compares each new
 in Loom's generated baseline. It runs no OpenCode code and gates nothing.
 
 1. **Inputs, read as text from the OpenCode repository at the release
-   tag:** the blob IDs of the watched files W1–W21 (ARS-026 section 6),
+   tag:** the blob IDs of the watched files W1–W22 (ARS-026 section 6),
    which include the driver dependency (the `#sqlite` import map,
    `sqlite.bun.ts`, the `@effect/sql-sqlite-bun` version, the Bun version
    in `packageManager`); the `CREATE TABLE` text of `session_v2` and
