@@ -432,7 +432,16 @@ reuses an existing child across dispatches
 which dispatch, prompt, completion or result produced or used the child
 (`5368e0c1`, `3b0c250e`).
 
-**Host version.** The immutability was source-qualified for OpenCode 2.5.1 only.
+**Host version.** *Amended by [ADR-018](adr-018-opencode-host-data-contract-compatibility.md)
+(proposed, not implemented): the family gate no longer reads a version
+profile. Family links are read and released exactly when the placement
+reader has bound under ARS-026's data contract. The `parent_id`
+immutability below is re-checked for each new release by ADR-018's
+release watch (watched files W15 and W16), whose failure leads to a
+refusal, not a precondition for support. The paragraph below describes
+the profile gate it replaces.*
+
+The immutability was source-qualified for OpenCode 2.5.1 only.
 The implementation does not rely on the qualification alone: the owner reads and
 releases family links only when the host profile for the exact reported
 `ctx.app.version` lists the `dashboard-family` capability (`hostCapability`,

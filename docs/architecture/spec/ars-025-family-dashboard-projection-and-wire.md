@@ -1813,6 +1813,9 @@ every route that needs it:
   | Ready | lending a key | `readLookup` | as specified, with `cur` from the lookup |
   | Ready | not lending: gate off, capability-negative, its binding pending or failed, or off | placement-only `read(ids)`; every `lookup` is `absent` and `cur` is null | served; attribution is unestablished; cross-Session controls are withheld; rule 1 links stay |
 
+- *ADR-018 (proposed):* "not supported" in the first row of the table
+  above means a failed ARS-026 setup element, never a version; the
+  placement source keeps ARS-026's status for every row of the table.
 - The placement source fills the reader slot only on a successful bind
   (`src/dashboard-placement.ts:83–95`, `placementAdmissionOver`). An
   unsupported or failed bind leaves the slot empty for the lifetime, so
@@ -2100,6 +2103,18 @@ second `RetainedJournal` is created, so its row and page limits stay
 defined in one place.
 
 ### 12.8 Family capability (R6)
+
+**Amended by [ADR-018](../decisions/adr-018-opencode-host-data-contract-compatibility.md)
+and [ARS-026](ars-026-opencode-host-data-contract-and-compatibility-status.md)
+(proposed, not implemented).** Neither capability reads a version profile
+any more: both hold exactly when the placement reader has bound under
+ARS-026's data contract, so the pin test below becomes a test that
+`familyQualified` derives from the binding only. The unavailable body of
+section 1 is unchanged, byte for byte. The reason a route is unavailable
+is reported separately, by ARS-026's `POST /dashboard/status` (title-
+neutral, no handle), which the page reads to replace the "reopen this page
+after Loom has restarted" text. The bullets below describe the profile
+rule this replaces.
 
 - F4 is wired on a `dashboard-placement` host. The O3 family reads of 12.5
   also need `dashboard-family`.

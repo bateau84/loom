@@ -83,6 +83,18 @@ evidence recorded here was gathered on the 2.5.1 host under the baseline; it is
 not evidence for the 2.6.1 profile, whose own results are in the
 [2.6.1 record](../qualification/opencode-2.6.1.md).
 
+**Amendment (ADR-018; proposed, not implemented).** [ADR-018](adr-018-opencode-host-data-contract-compatibility.md)
+replaces ADR-012's profiles for this reader. Section 1 item 2 (the
+executable digest) is removed; item 3 accepts SQLite 3.53.4 or later
+within SQLite 3; item 4 requires `serve`, exactly one `--stdio` and no
+`--service`, and ignores other arguments; section 2 takes the channel
+from `ctx.app.channel`; section 4 step 4 checks only that the `migration`
+table is readable (at most 1,000 string IDs) and no longer compares an
+inventory; section 8 no longer reads `/proc/self/exe`. Sections 3–7, the
+latches and every guarantee are unchanged. Exact elements, reason codes
+and the reported status are in
+[ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
+
 **Amendment (ADR-015; proposed, not implemented).**
 [ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
 realizes operator grant `9d6784a9` (Dispatch A). It adds one reader
