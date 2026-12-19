@@ -1,7 +1,7 @@
 ---
 type: Behavioral Requirement
 title: BR-011 — Start one local history website on the configured port
-description: Installed startup, OpenCode compatibility independent of release and installation with safe, explained refusal, local read-only access and occupied-port behavior. Open decision D-1 governs workspace placement on releases without recorded evidence.
+description: Installed startup, OpenCode compatibility independent of release and installation with safe, explained refusal, local read-only access and occupied-port behavior. User decision D-1 presumes workspace placement on unchecked releases behind fail-closed guards.
 tags: [history, dashboard, requirements, compatibility, opencode]
 timestamp: 2026-12-19T00:00:00Z
 ---
@@ -10,9 +10,8 @@ timestamp: 2026-12-19T00:00:00Z
 
 **Priority:** Must. **Status:** Accepted direction, not verified delivery.
 The OpenCode compatibility section was revised on 2026-12-19 for the
-user's release-independence requirement. One part of it, decision
-[D-1](#open-decision-d-1-workspace-placement-on-an-unchecked-release), is
-open.
+user's release-independence requirement, including the user's
+[decision D-1](#decision-d-1-presumed-workspace-placement-on-an-unchecked-release).
 
 **Statement:** Ordinary installed Loom plugin startup shall make the
 [Session timeline](br-010-layered-engineering-history.md) available locally
@@ -55,9 +54,10 @@ support or add launch modes.
 depend only on whether the OpenCode process actually serving it meets the
 compatibility conditions below, checked against that running process. It
 shall not depend on which OpenCode version or build that process reports,
-or on an executable hash. The only exception is the
-[open decision D-1](#open-decision-d-1-workspace-placement-on-an-unchecked-release),
-if its outcome makes the result depend on the release. As a consequence,
+or on an executable hash. Recorded release evidence may only add a
+refusal for a release found to break the meaning Loom relies on, or lift a
+D-1 guard refusal; it is never required for an otherwise compatible
+release. As a consequence,
 an OpenCode release that meets the conditions shall work with the
 installed Loom without a Loom code change, configuration change or Loom
 release. Executable path, filename, launcher, package manager and `PATH`
@@ -121,73 +121,79 @@ Preserve workspace isolation and database integrity on success and refusal.
 If Loom cannot establish how the host records workspace placement or cannot
 check it safely, it must not grant access that depends on that check.
 Matching database structure alone does not establish placement meaning.
-This leaves the [existing exceptions for issued handles and original witnessed facts](../../../architecture/decisions/adr-011-database-workspace-admission.md)
+The only exception is the user-accepted presumption of
+[decision D-1](#decision-d-1-presumed-workspace-placement-on-an-unchecked-release)
+below, which applies to workspace placement alone. This leaves the
+[existing exceptions for issued handles and original witnessed facts](../../../architecture/decisions/adr-011-database-workspace-admission.md)
 unchanged.
 
-Placement meaning is established for a release in one of two ways:
+Placement meaning is established for a release in one of three ways:
 
 - **Runtime agreement.** For data that OpenCode itself also returns about
   a Session, the site's data must agree with what OpenCode returns for
-  that Session. A Session whose data disagrees is not admitted.
+  that Session. A Session whose data disagrees is not admitted. No
+  presumption applies to this data.
 - **Recorded release evidence.** For data with no such runtime witness
   (today: whether a Session belongs to a workspace), recorded evidence
   that this release keeps the meaning Loom relies on. When the evidence
   shows that a release changed the meaning, Loom shall refuse that
   release on the affected data, with the explained refusal above.
+- **Presumption (D-1).** For workspace placement on a release with no
+  recorded evidence, under the conditions of decision D-1.
 
-Whether the site may serve Sessions on a release that has no recorded
-evidence for workspace placement is decision D-1 below. That is the only
-place this requirement decides it.
+### Decision D-1: presumed workspace placement on an unchecked release
 
-### Open decision D-1: workspace placement on an unchecked release
+**Decided by the user on 2026-12-19 (option A).** On an OpenCode release
+for which no placement evidence has been recorded yet, the site may treat
+"this Session has no workspace" as meaning the Session is outside every
+workspace, while all of these hold:
 
-**Status: open. Owner: the user (requirements owner). Blocks: the
-placement-meaning clause above for releases without recorded evidence,
-and therefore release independence for those releases. It does not block
-anything else in this requirement.**
+1. the Session data element that records a Session's workspace is present
+   in the form the site reads it (compatibility condition 4);
+2. **guard:** the host data still contains the workspace records that this
+   placement element refers to; and
+3. **guard:** the Session data has gained no other element that could
+   record a Session's workspace placement.
 
-**Question.** On an OpenCode release for which no evidence has yet been
-recorded that the workspace placement data keeps its meaning, may the
-site treat "this Session has no workspace" as meaning the Session is
-outside every workspace, as long as the data is present in the expected
-form?
+**The guards fail closed.** If guard 2 or 3 fails, or Loom cannot check
+it safely, placement meaning is not established for that release. Loom
+then refuses with the [safe](#opencode-compatibility) and explained
+refusal above, naming the missing or new element. Recorded evidence for
+that release that confirms the meaning lifts the refusal. Architecture
+decides which elements count as able to record placement. It must not
+narrow guard 3 to exactly the names seen in checked releases.
 
-**Why it matters.** If a future release still stores the placement field
-but stops recording placement in it, a Session that another OpenCode
-instance placed in a workspace, in the same project and directory, would
-look unplaced. It would then be shown on this instance's local site until
-the release is checked and refused. This needs a second OpenCode instance
-with workspaces on the same database. It has not been observed, and the
-user's database had no workspaces on 2026-12-19
+**Follow-up obligation.** Loom shall check each new OpenCode release for
+whether workspace placement keeps its meaning, record the result as
+release evidence, and refuse a release found to change it. This
+requirement sets no deadline for the check; how it is done is an
+architecture choice.
+
+**Accepted residual risk.** The user accepts this case: a future release
+keeps the placement element with the expected form, keeps the workspace
+records and adds no other placement element, but stops writing placement
+into that element. A Session that a second OpenCode instance with a
+workspace provider placed in a workspace, in the same project and
+directory as this instance, then looks unplaced. It can be shown on this
+instance's loopback site (its title and Loom's records about it) until
+Loom ships a refusal of that release. This needs two OpenCode instances on
+the same database, one with workspaces. It had not been observed by
+2026-12-19, when the user's database had no workspaces
 ([ADR-018 section 5](../../../architecture/decisions/adr-018-opencode-host-data-contract-compatibility.md)).
 
-| Option | Behavior on a release with no recorded placement evidence | Effect on the sentence "Matching database structure alone does not establish placement meaning" |
-| --- | --- | --- |
-| **A** (architect's recommendation) | Presume the meaning while the placement data is present in the expected form. Release independence holds for every user. | Qualified: for releases without evidence, structure is accepted as provisional evidence until recorded evidence confirms or refutes it. Loom shall check each new release for placement meaning and refuse a release found to change it. |
-| **B** | As A while the database has no workspaces. If the database has any workspace, refuse until evidence for that release is recorded, with an explained refusal. | Kept for users with workspaces. Qualified as in A when no workspace exists. |
-| **C** | Refuse every release until evidence for it is recorded. | Kept unchanged. Rejects release independence. |
-
-**Until D-1 is decided**, the placement sentence stays in force unchanged:
-the site shall not admit Sessions on a release without recorded placement
-evidence. Releases with recorded evidence are not affected by D-1. For
-2.5.1, 2.6.1 and 2.6.4, ADR-018 records source evidence of how the host
-writes and reads workspace placement; architecture review judges whether
-a release's evidence is sufficient. When the
-user decides, replace this subsection with the chosen rule, amend the
-placement sentence in the [section above](#workspace-placement-and-integrity)
-to match, and record the decision in Derived from.
+**Alternatives not chosen.** B: refuse an unchecked release when the
+database has any workspace. C: refuse every release until it has been
+checked.
 
 ### Verification
 
 - **Version independence.** With the same compatible host data, vary only
   the version the host reports: absent, empty, a known label (2.5.1,
   2.6.1, 2.6.4) and a label no Loom build has seen (for example 9.9.9).
-  Require the same result for every label, except where the D-1 outcome
-  (or, while D-1 is open, the interim rule) makes access depend on
-  recorded release evidence; there, the result may differ only in that
-  way and with the explained refusal. Confirm that no executable hash
-  decides access, and that no version comparison decides it outside that
-  D-1 exception.
+  Require the same result for every label, including labels with no
+  recorded placement evidence. Confirm that no executable hash or version
+  comparison decides access, other than a refusal of a release that
+  recorded evidence shows to be breaking.
 - **Real releases.** On each of 2.5.1, 2.6.1 and the user's 2.6.4, with a
   free port, confirm that an eligible Session is readable, not merely that
   the site starts.
@@ -204,11 +210,18 @@ to match, and record the decision in Derived from.
   Session is shown, the page names the reported version and the failed
   condition or element, the suggested action fits the failure, and
   diagnostics report the same reason.
-- **Placement.** Contrast a Session in another workspace, a Session whose
-  data disagrees with what OpenCode returns, and a host with matching
-  structure but placement meaning not established (with the outcome D-1
-  prescribes). None of them permits new admission, except as the D-1
-  outcome allows.
+- **Placement.** Contrast a Session in another workspace and a Session
+  whose data disagrees with what OpenCode returns: neither permits new
+  admission. On a release with no recorded evidence, an unplaced Session
+  is admitted while the D-1 conditions hold.
+- **D-1 guards.** Remove the workspace records from the host data, and
+  separately add another Session data element that could record
+  placement. Each refuses, fails closed, and the page and diagnostics
+  name the element.
+- **Placement meaning per release.** For each checked release, the
+  recorded evidence shows that a Session placed in a workspace by a
+  second instance in the same project and directory is refused while an
+  unplaced one is admitted.
 - **Integrity.** Check that browsing and refusal neither modify OpenCode
   records nor compromise concurrent writes or database integrity.
 
@@ -230,10 +243,16 @@ question for the user, not decided here.
   incompatibility it fails safe, stays read-only and shows the actual
   reason (running version, missing element) on the page. This replaces the
   earlier “does not … guarantee support for later releases” and the
-  2.6.1/2.5.1-only target. It does not waive the placement sentence; its
-  qualification is open decision D-1. The fixed-version parts of the
+  2.6.1/2.5.1-only target. The fixed-version parts of the
   2026-12-18 wording below are superseded; its installation independence
   stands.
+- User's 2026-12-19 decision D-1, option A, on the same Action: presume
+  workspace placement on unchecked releases while the structural checks
+  pass, with the guard that refuses if the workspace records disappear or
+  the Session data gains a placement-like element. The user accepted the
+  residual risk stated in D-1. This is the sole user-accepted exception
+  to "Matching database structure alone does not establish placement
+  meaning"; it replaces the interim rule that refused unchecked releases.
 - Operator's 2026-12-18 upgrade approval and installation clarification on
   Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`: “Thre should not be a required path. since there are so many ways of installing opencode.”
   Existing workspace scope: operator decisions `47e370ca` and `1b97b43a`.

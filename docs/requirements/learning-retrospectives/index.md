@@ -40,11 +40,15 @@ depends on it, stays read-only and says why on the page, for example
 "OpenCode 2.7.0 stores Sessions differently from what the dashboard reads
 (session_v2.directory is missing)".
 
-**Open decision for the user:** [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#open-decision-d-1-workspace-placement-on-an-unchecked-release)
-decides whether the site may presume that workspace placement keeps its
-meaning on a release nobody has checked yet. Until it is decided, such a
-release is refused with an explained reason. Whether other OpenCode-reading
-features (native semantic reads, request-local routing, Session
+**What about releases nobody has checked yet?** By the user's
+[decision D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#decision-d-1-presumed-workspace-placement-on-an-unchecked-release),
+the site presumes that workspace placement keeps its meaning, so they work
+too. Two guards fail closed: if the workspace records disappear or the
+Session data gains another element that could record placement, the site
+refuses and says why. The user accepted one residual risk: a release that
+silently stops writing placement could expose a Session from another
+instance's workspace until Loom ships a refusal. Whether other
+OpenCode-reading features (native semantic reads, request-local routing, Session
 fingerprints, dispatch recipients) must also become release-independent is
 also open; they stay release-specific for now.
 
@@ -77,7 +81,7 @@ There is **no automatic skill/agent/directive mutation**, no built-in directive 
 - [BR-008 — Persist revisable evaluation history](../requirements/learning-retrospectives/br-008-persist-revisable-evaluation-history.md)
 - [BR-009 — Present controlled system-improvement recommendations](../requirements/learning-retrospectives/br-009-present-controlled-system-improvements.md)
 - [BR-010 — Navigate layered engineering history](../requirements/learning-retrospectives/br-010-layered-engineering-history.md)
-- [BR-011 — Start one local history website](../requirements/learning-retrospectives/br-011-local-history-startup.md), with [release-independent OpenCode compatibility](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) and open decision [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#open-decision-d-1-workspace-placement-on-an-unchecked-release)
+- [BR-011 — Start one local history website](../requirements/learning-retrospectives/br-011-local-history-startup.md), with [release-independent OpenCode compatibility](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) and the user's placement decision [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#decision-d-1-presumed-workspace-placement-on-an-unchecked-release)
 - [BR-012 — Consolidate recorded Session statistics](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
 - [BR-013 — Separate detected Session replacements](../requirements/learning-retrospectives/br-013-separate-session-generations.md)
 
@@ -128,7 +132,7 @@ These map to the [approved concept's E1–E14 proposals](../../architecture/desi
 - **Approved architecture reference:** [Review-scoped evidence and whole-work retrospectives](../../architecture/design/ard-006-learning-evidence-and-review-scope.md) and [issue #227](https://github.com/bateau84/loom/issues/227). Implementation details in that document constrain downstream realization but do not invent extra product obligations.
 - **Existing system boundaries:** Current Loom has partial bounded capture, exact historical `WorkRef` support, objective readers and independently scoped reviews, but no automatic retrospective engine or general full-content retention.
 - **Operator decisions still open:** eligible protected-payload collection classes, retention/deletion defaults, derived-report disclosure/declassification authority, qualified model-route authorization and spending/resource limits. These are NOT assigned defaults here. Capture and authorized descriptive reporting may be delivered at their existing bounded level without misrepresenting missing content.
-- **OpenCode release compatibility still open:** [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#open-decision-d-1-workspace-placement-on-an-unchecked-release) (user) and whether release independence extends beyond the local site. See the BR-011 question above.
+- **OpenCode release compatibility still open:** whether release independence extends beyond the local site (user). [D-1](../requirements/learning-retrospectives/br-011-local-history-startup.md#decision-d-1-presumed-workspace-placement-on-an-unchecked-release) is decided. See the BR-011 question above.
 - **Native host qualification still open:** exact normal-subagent invocation binding, opaque nested operations, reliable automatic access to original histories across compaction, trusted originating-request independence and final-provider exposure; weak signals cannot be upgraded to proof.
 - **Out of scope:** agent-directive evaluation, experiments, instruction mutation, automatic canonical promotion, replacing Loom's orchestrator, arbitrary new SQL schemas, a mandatory per-Task review gate and blanket claims of model comprehension/causal skill effects.
 
