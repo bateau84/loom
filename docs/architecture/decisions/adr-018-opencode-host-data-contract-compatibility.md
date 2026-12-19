@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-018 — Admit any OpenCode release whose serving process meets Loom's runtime data contract, instead of pinning releases and executable digests
-description: "Supersedes ADR-012's per-release profiles and executable digests for the dashboard capabilities. The dashboard works on any OpenCode release when, in the serving process, Loom's runtime checks hold: Linux, an unplaced owner, exactly one --stdio and no --service, the default database location, a database file proven held by the host's live WAL connection at setup and before and after every read, no second SQLite library mapped into the process, SQLite 3.53.4 or later with the read-only controls confirmed on every read, and per-read schema checks: a workspace table, the session_v2 columns Loom reads with their declared types and no other placement-like column, plus per-row agreement with the native record. The version is a label, shown and logged, never compared. A failure names the running version and the failed contract element on the page, in loom_agents and in the warning line, and tells permanent failures from transient ones. A scheduled source and schema watch opens an issue when a release changes anything Loom relies on; it never gates support. The user decided D-1 = A (presume workspace placement on unchecked releases under two fail-closed guards); one engine presumption, R-1 (same thread), is reported separately."
+description: "Supersedes ADR-012's per-release profiles and executable digests for the dashboard capabilities. The dashboard works on any OpenCode release when, in the serving process, Loom's runtime checks hold: Linux, an unplaced owner, exactly one --stdio and no --service, the default database location, a database file proven held by the host's live WAL connection at setup and before and after every read, no second SQLite library mapped into the process, SQLite 3.53.4 or later with the read-only controls confirmed on every read, and per-read schema checks: a workspace table, the session_v2 columns Loom reads with their declared types and no other placement-like column, plus per-row agreement with the native record. The version is a label, shown and logged, never compared. A failure names the running version and the failed contract element on the page, in loom_agents and in the warning line, and tells permanent failures from transient ones. A scheduled source and schema watch opens an issue when a release changes anything Loom relies on; it never gates support. The user decided D-1 = A (presume workspace placement on unchecked releases under two fail-closed guards); the remaining engine question, R-1 (the host's database work on another thread), is resolved by evidence as an ordering matter only."
 tags: [architecture, opencode, compatibility, upgrade, dashboard, admission, sqlite]
 timestamp: 2026-12-19T00:00:00Z
 ---
@@ -10,9 +10,10 @@ timestamp: 2026-12-19T00:00:00Z
 Critic QA in session `ses_d71ae9f28ffeb6Ef3jNUKL2YPs` (verdict: sound with
 fixes, six findings, all resolved; see "Revision history"). Owner
 decision **D-1 is decided: option A** (the user, 2026-12-19). Its guards
-G1 and G2 are fail-closed contract elements. One presumption that is not
-about placement, **R-1** (section 5), is outside D-1 and is reported to
-the owner as a separate risk. Nothing here is implemented. The exact
+G1 and G2 are fail-closed contract elements. The one engine question
+outside D-1, **R-1** (section 5), is resolved by evidence: moving the
+host's database work to another thread would be a matter of ordering
+only, not of integrity. Nothing here is implemented. The exact
 contract is in
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`, written against the
@@ -44,8 +45,8 @@ the data it reads, in the form it reads it, through a connection Loom can
 prove is the host's own?". Every safety property the exact profiles
 served is kept. Each is either checked at runtime against the running
 host or, where no sound runtime check exists, named as a presumption:
-workspace placement under the user's decision D-1, and one engine
-presumption (R-1) reported to the owner separately (section 5).
+workspace placement under the user's decision D-1 (section 5). The one
+engine question without a runtime check, R-1, is resolved by evidence.
 
 1. **No release or build pin for the dashboard.** `ctx.app.version` is not
    compared with anything for `dashboard-placement` or `dashboard-family`.
@@ -69,7 +70,8 @@ presumption (R-1) reported to the owner separately (section 5).
      list); a `workspace` table with an `id` column exists (guard G1);
      `session_v2` has the five columns Loom reads with their declared
      types and primary key, and no other column whose name contains
-     `workspace` or `placement` (guard G2); rows have the expected shape;
+     `workspace`, `placement` or `location` (guard G2); rows have the
+     expected shape;
      the journal mode is WAL;
    - for every Session row: project, directory and update time agree with
      the native record the host itself returned (ADR-011 section 6,
@@ -112,8 +114,7 @@ OpenCode until Loom supports the change." and nothing would be served.
   runtime agreement and, for workspace placement, the user's D-1
   presumption with its two guards (section 5). Condition 3 (no possibility
   of compromising concurrent writes) rests on E17 and the ADR-011
-  controls, except the same-thread presumption R-1, which is reported to
-  the owner.
+  controls; R-1 (another thread) is resolved by evidence (section 5).
 - [Layered engineering history (BR-010)](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
   the participating-scope boundary of ADR-011 on every admitted release.
 - [Protected source and derived report access (OC-003)](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
@@ -154,7 +155,7 @@ Loom reads?
 | The database path and file name | R must be the file the host opened, derived positively, never searched | R is one of two names the host can derive from the reported channel: `opencode.db` or `opencode-<sanitized channel>.db` (`database-path.ts:4–13`). Exactly one must pass the ADR-011 section 3 proof at setup (E6–E7); that one is fixed for the lifetime and re-proven before and after every read. A changed release-channel list no longer matters. **Limit:** the proof shows that *this process* holds R as a live SQLite WAL database, not that R is the catalog the host's Session service uses. A second in-process connection on a candidate name is the same residual ADR-011 section 2 accepts under its trust model (same-account software and plugins are trusted with the native store). |
 | The launch form | Only the standalone stdio child has a derivable path (ADR-011 O1) | Exactly one `--stdio` and no `--service` anywhere in the arguments. The rest of the argument list, including `serve`, is no longer compared: the path proof, not the arguments, establishes which database is used. |
 | The embedded SQLite version | Section 5's no-write and no-delete arguments cite SQLite 3.53.4 | `sqlite_version()` ≥ 3.53.4 within SQLite 3, plus the per-read controls that already confirm the behavior on this host: `PERSIST_WAL` read-back, negative `journal_size_limit`, read-only open, the descriptor release check and the unchanged-lock check, each latching. Section 5 relies on documented SQLite interfaces (`SQLITE_FCNTL_PERSIST_WAL`, `SQLITE_OPEN_READONLY`, `query_only`, WAL locking), stable across SQLite 3. |
-| **The same SQLite library, on the same thread** | ADR-011 sections 4–5: Loom's connection must share the host's in-process inode and lock table, so Loom's close cannot release the host's POSIX locks and Loom's first read reuses the host's `-shm` node. The snapshot's single synchronous turn excludes the host's own close only if the host's calls run on the same JavaScript thread. | **Same library: runtime witness E17. Same thread: presumption R-1 (section 5).** The critic's proposed witness, that the descriptor count on R and `-shm` does not grow across the open, fires too late. Opening R adds one descriptor in both cases. The harm from a second library happens during Loom's first statement: a library that does not share the host's `-shm` node opens `-shm` itself and asks `F_GETLK` about byte 128. `F_GETLK` never reports the calling process's own locks, so the library sees no lock, takes it and truncates the host's `-shm` to 3 bytes (SQLite `version-3.53.4` `src/os_unix.c:4850–4900`, `unixLockSharedMemory`). No count Loom takes afterwards undoes that. **E17 checks before anything is opened instead.** At setup it reads `/proc/self/maps` and refuses if any mapped executable file other than the running executable contains SQLite's header string `SQLite format 3\0`, which every native SQLite implementation carries, or cannot be read. The host's connection is open before plugin setup (next rows but one), so its library is among the files checked. Observed on the running 2.6.4 server: the only executable mappings are `opencode.exe`, the system libraries and three add-ons Bun extracts to `/tmp` (pty, file watcher, one other), and only `opencode.exe` contains the string. A second copy *inside* the executable is excluded by the Bun build: one SQLite amalgamation for `bun:sqlite` and `node:sqlite` (ADR-011 section 4 step 1). The watch tracks the driver: the host's `#sqlite` import resolves under Bun to `sqlite.bun.ts`, which uses `@effect/sql-sqlite-bun` 4.1.0 over `bun:sqlite` (`packages/core/package.json` `imports`; `sqlite.bun.ts` blob `75760a3d` at all three tags; W17, W19–W21). **Same thread** has no witness (R-1). |
+| **The same SQLite library, on the same thread** | ADR-011 sections 4–5: Loom's connection must share the host's in-process inode and lock table, so Loom's close cannot release the host's POSIX locks and Loom's first read reuses the host's `-shm` node. The snapshot's single synchronous turn excludes the host's own close only if the host's calls run on the same JavaScript thread. | **Same library: runtime witness E17. Same thread: resolved by evidence (R-1, section 5).** The critic's proposed witness, that the descriptor count on R and `-shm` does not grow across the open, fires too late. Opening R adds one descriptor in both cases. The harm from a second library happens during Loom's first statement: a library that does not share the host's `-shm` node opens `-shm` itself and asks `F_GETLK` about byte 128. `F_GETLK` never reports the calling process's own locks, so the library sees no lock, takes it and truncates the host's `-shm` to 3 bytes (SQLite `version-3.53.4` `src/os_unix.c:4850–4900`, `unixLockSharedMemory`). No count Loom takes afterwards undoes that. **E17 checks before anything is opened instead.** At setup it reads `/proc/self/maps` and refuses if any mapped executable file other than the running executable contains SQLite's header string `SQLite format 3\0`, which every native SQLite implementation carries, or cannot be read. The host's connection is open before plugin setup (next rows but one), so its library is among the files checked. Observed on the running 2.6.4 server: the only executable mappings are `opencode.exe`, the system libraries and three add-ons Bun extracts to `/tmp` (pty, file watcher, one other), and only `opencode.exe` contains the string. A second copy *inside* the executable is excluded by the Bun build: one SQLite amalgamation for `bun:sqlite` and `node:sqlite` (ADR-011 section 4 step 1). The watch tracks the driver: the host's `#sqlite` import resolves under Bun to `sqlite.bun.ts`, which uses `@effect/sql-sqlite-bun` 4.1.0 over `bun:sqlite` (`packages/core/package.json` `imports`; `sqlite.bun.ts` blob `75760a3d` at all three tags; W17, W19–W21). **Same thread** has no runtime witness, but researcher evidence shows another thread would affect only ordering, not integrity (R-1). |
 | The exact migration inventory | "Same schema as reviewed" | The columns Loom reads, with their declared types and primary key, plus the `workspace` table, in every snapshot. Older or newer migration lists no longer matter, so two hosts of different releases on one database both work while the columns hold. |
 | That the database is open when Loom first checks | ADR-012 did not need it: it never ran the section 3 proof at setup | Now needed, because E7 runs at setup. OpenCode builds its database as a global service (`makeGlobalNode`, `packages/core/src/database/database.ts`), and a Location (whose plugins include Loom) boots only after the Stage-1 globals are built (`packages/core/src/location-services.ts:51–88`, blob `64ac109e` at all three tags). Building that layer opens the connection, sets WAL mode and applies migrations. So the database is open and held before Loom's setup runs. The watch tracks both files. A release that opened the database lazily would make the setup proof fail with a message naming it (fail closed, visible). |
 | Trust that the bytes behave as their reviewed source | A same-labelled build of other code could place Sessions differently | Same-account software is trusted with the native store (ADR-004, ARD-021); hostile builds are outside the trust model. What remains is "does an unreviewed upstream release still mean the same by these fields?". For `project_id`, `directory` and `time_updated` the per-row agreement with the native record answers it at runtime. For `workspace_id` nothing does at runtime: D-1 (decided A) presumes it under guards G1 and G2. The owner's own placement comes from the host's public plugin API (`ctx.location`, `Location.Info.workspaceID`), not from database structure; E2 also refuses any other set workspace-like key. |
@@ -183,7 +184,7 @@ Loom reads?
 | **D. Runtime data contract on the serving process (chosen)** | The checks of "Decision", item 2 | Version-independent; reuses the reader's own runtime proofs; refuses when the data Loom reads is missing or not provably the host's. Cost: the meanings in D-1 rest on structure and the watch on a release nobody has checked. |
 | **E. D plus a full DDL fingerprint of `session_v2`** | Refuse when any column of the table changes | OpenCode adds columns to `session_v2` often (`time_suspended`, `time_idle`, `time_busy` and others are appended to its DDL). This would refuse ordinary releases for columns Loom never reads. Rejected; guard G2 (D-1) covers the one kind of added column that matters. |
 | **F. D plus a remote compatibility list fetched at startup** | Loom downloads a list of checked releases | A new network dependency and trust root for a local, read-only dashboard; offline hosts would fail. Rejected. |
-| **G. Loaded-library witness** | At setup, read `/proc/self/maps` and refuse if any mapped executable file other than the running executable contains SQLite | **Adopted as E17**, with a scan for SQLite's header string rather than an ELF symbol reader: an add-on that embeds SQLite with hidden symbols still carries the string, and no parser is needed. It does not cover a host connection moved to another thread (R-1). |
+| **G. Loaded-library witness** | At setup, read `/proc/self/maps` and refuse if any mapped executable file other than the running executable contains SQLite | **Adopted as E17**, with a scan for SQLite's header string rather than an ELF symbol reader: an add-on that embeds SQLite with hidden symbols still carries the string, and no parser is needed. A host connection moved to another thread needs no witness (R-1). |
 
 ## The decision in detail
 
@@ -229,8 +230,7 @@ Some facts the dashboard relies on cannot be checked at runtime. They
 hold at 2.5.1, 2.6.1 and 2.6.4 by source ("Evidence"). On a release the
 watch has not compared, or whose changes nobody has read yet, Loom
 presumes them while every runtime check passes. The user decided
-placement meaning (D-1). R-1 is not a placement meaning and is reported
-to the owner separately.
+placement meaning (D-1). R-1, about threads, is resolved by evidence.
 
 #### D-1, decided: option A (the user, 2026-12-19)
 
@@ -247,9 +247,12 @@ is BR-011's decision D-1 (requirements commit `b505777`).
   refuses with `workspace-table`.
 - **G2, no other placement-like Session column** (E16). Loom refuses with
   `placement-column`, naming the column, if `session_v2` has any column
-  other than `workspace_id` whose name contains `workspace` or
-  `placement` (any case). The pattern is a constant and is not narrowed
-  to names seen so far (BR-011 D-1 guard 3).
+  other than `workspace_id` whose name contains `workspace`, `placement`
+  or `location` (any case). The pattern is a constant and is not narrowed
+  to names seen so far (BR-011 D-1 guard 3). At `v2.5.1`, `v2.6.1` and
+  `v2.6.4` the only `session_v2` column matching any of the three words is
+  `workspace_id` (37 columns at each tag in `schema.gen.ts`; the same in
+  the user's live database), so the guard refuses none of them.
 
 Either guard refuses also when its statement fails. Only a reviewed Loom
 change backed by recorded release evidence lifts a guard refusal.
@@ -272,54 +275,73 @@ observed by 2026-12-19, when the user's database had 0 workspace rows and
   which Loom is built against. E2 also refuses when any other own key of
   `ctx.location` whose name contains `workspace` or `placement` is set,
   so a renamed field fails closed unless its new name avoids both words.
-- A new isolation concept that separates Sessions sharing project,
-  directory and workspace, and whose column name avoids both words, would
-  not be caught by G2. It would show in the watched `session_v2` DDL (S1)
-  on the release that adds it. *Reported to the owner for confirmation
-  that D-1 covers this case; see the handback.*
+- **D-1 covers placement recorded anywhere other than `workspace_id`.**
+  The presumption is that `workspace_id` is where a Session's placement
+  is recorded. If a release records placement, or a new isolation concept
+  that separates Sessions sharing project, directory and workspace,
+  somewhere the guards do not see (another table, or a column whose name
+  avoids all three words), that case is part of D-1's accepted residual:
+  Loom may admit such a Session until it ships a refusal of that release.
+  The change would show in the watched `session_v2` and `workspace`
+  definitions (S1) or the migration list (S2) on the release that adds
+  it.
 
 **Alternatives not chosen.** B: refuse an unchecked release when the
 database has any workspace row. C: refuse every release until it is
 checked (ADR-012).
 
-#### R-1, separate risk reported to the owner: the host's database work runs on Loom's thread
+#### R-1, resolved by evidence: the host's database work on another thread
 
-**What is presumed.** The host's database calls run on the same
-JavaScript thread as Loom's snapshot. ADR-011 section 4's stop gate and
-section 5 premise 1 rely on it: because the snapshot is one synchronous
-turn on that thread, the host cannot close its connection, or give up
-its shared lock, while the snapshot runs. E17 already proves the host and
-Loom use the same SQLite library, so this is the only part of the old
-"same library, same thread" premise left.
+**The question.** ADR-011 section 4's stop gate and section 5 premise 1
+assume the host's database calls run on the same JavaScript thread as
+Loom's snapshot, so the host cannot close its connection or give up its
+shared lock during Loom's synchronous turn. Nothing at runtime shows
+which thread owns the host's connection.
 
-**Why it cannot be checked at runtime.** A Bun process always has many
-threads, and nothing in `/proc` or the plugin API says which thread owns
-the host's connection.
+**Resolved without an owner decision** (researcher session
+`ses_d719ee7c5ffelQVwaRZsABsPpZ`; the facts below are that session's
+findings, not re-run here):
 
-**What breaks if a release moved its database work to a worker thread.**
-The host could close its connection during Loom's turn. Loom's
-connection would then be the last one on R. What still holds: R is
-opened read-only, so no checkpoint can write to it; `PERSIST_WAL` keeps
-the WAL from being deleted or truncated; and the post-close lock
-comparison latches the reader when the host's lock rows changed. Not
-verified: that the SQLite library Bun links is built thread-safe
-(`SQLITE_THREADSAFE` not 0), which concurrent use of one inode table from
-two threads needs. The consequence for database integrity is therefore
-not established.
+- The SQLite 3.53.4 that Bun 1.4.4 (`38afee6c8`) embeds in OpenCode 2.6.4
+  is compiled with `SQLITE_THREADSAFE=1`, and Bun configures
+  `SQLITE_CONFIG_MULTITHREAD` at runtime, so SQLite's core and VFS
+  mutexes stay on.
+- The unix VFS's inode table (`unixInodeInfo`, `inodeList`) is
+  process-wide and guarded by `unixBigLock`. `unixClose` defers the real
+  `close()` (`setPendingFd`) while the inode still has locks, and
+  `unixShmPurge` closes `-shm` only when its reference count reaches 0
+  (amalgamation `os_unix.c`, near lines 41548, 42540 and 45010).
+- A Bun Worker uses the same library instance (shared-cache experiment).
+- Experiment: a Worker opened and closed a connection 200 times while the
+  main thread held a read transaction. The locks survived, both in the
+  process and as seen from another process (a `wal_checkpoint(TRUNCATE)`
+  from outside stayed busy), and `PRAGMA quick_check` returned `ok`.
 
-**Evidence today.** At all three tags the host opens its database through
-`sqlite.bun.ts` in the global layer (`database.ts`, `location-services.ts`),
-and nothing starts a worker for it. The watch reports any change to those
-files (W8, W18, W20).
+**Conclusion.** If OpenCode moved its database work to a Worker, that
+would affect only the ordering of the stop gate: the host could close
+during Loom's turn, and the post-close lock comparison would then see
+changed lock rows and latch the reader, a visible refusal. It would not
+endanger database integrity. No presumption remains here, and no user
+decision is needed. The watch keeps tracking the driver and the database
+boot files (W8, W17–W21), because a different driver could bring a
+second SQLite copy, which E17 checks.
 
-**Options for the owner.** (1) Accept the presumption, with the watch
-reporting any change to those files. (2) Ask for evidence first: read
-Bun's `SQLITE_THREADSAFE` setting and, if it is thread-safe, re-argue the
-consequence (no design change expected). (3) Treat a change to those
-watched files as a refusal until reviewed, which adds back a dependence
-on recorded release evidence for those files only. Until the owner
-answers, the design proceeds with (1). Implementing it does not depend on
-the answer.
+**Constraint on Loom (ARS-026 section 2, Rules).** Loom's own placement
+connection and its statements stay on the one thread that created them.
+They are never passed to, or used from, a Worker. In multi-thread mode
+SQLite does not serialize one connection used from two threads.
+
+**Residual, outside the dashboard's control.** Code inside the host
+process that opens R, `-wal` or `-shm` as a plain file and closes it (for
+example to copy or read the database without SQLite) releases all of the
+process's POSIX locks on that file. OpenCode's own source notes this
+hazard (`packages/core/src/database/database.ts`, comment in
+`restrictToOwner`). That is a property of the host and of other plugins,
+which ADR-011 section 2's trust model already trusts with the native
+store. Loom never does it: its only file reads are of `/proc` entries and
+of the mapped add-on files E17 scans, never of R or its sidecars. (A
+system `libsqlite3` shared with the host, which matters on macOS, is
+outside this Linux-only contract.)
 
 ### 6. Release watch: a source and schema diff that opens an issue
 
@@ -406,8 +428,8 @@ declared `INTEGER`, or that has no `workspace` table must refuse.
   distribution-packaged OpenCode works when it meets the contract; the
   startup no longer hashes the executable; the user sees why the
   dashboard is off and whether retrying helps.
-- **Negative:** on a release nobody has checked, the D-1 residual and
-  R-1 carry the risk; a breaking release is
+- **Negative:** on a release nobody has checked, the D-1 residual
+  carries the risk; a breaking release is
   refused only after the watch reports it and Loom ships a refusal; the
   citations of SQLite 3.53.4 become a reliance on documented SQLite
   behavior for newer versions, still checked per read by the existing
@@ -444,11 +466,12 @@ ARS-026 section 7 gives the conformance tests. The load-bearing ones:
 
 **Reconsider if** the plugin API exposes a Session's workspace (then use
 it and drop the database read for placement); the watch reports a change
-to the driver or database-boot files (W8, W18–W21; then reread R-1); a
+to the driver or database-boot files (W8, W17–W21; then reread R-1 and
+E17); a
 release changes placement meaning without changing the checked columns
 (the D-1 premise failed); SQLite 4 or a different embedded engine
-appears; E17 refuses a real host (then find which add-on carries SQLite);
-or the owner answers R-1 with option 3.
+appears; or E17 refuses a real host (then find which add-on carries
+SQLite).
 
 ## Revision history
 
@@ -458,8 +481,9 @@ Second revision, for Critic QA in session `ses_d71ae9f28ffeb6Ef3jNUKL2YPs`:
    witness. The proposed descriptor-count witness is unsound (premise
    table, SQLite `os_unix.c:4850–4900`). The library part has a sound
    witness that runs before anything is opened (E17, option G adopted).
-   The thread part has none and is reported to the owner as R-1, outside
-   D-1. The driver dependency is watched (W17–W21).
+   The thread part was first reported to the owner as R-1 and then
+   resolved by researcher evidence (item 8). The driver dependency is
+   watched (W17–W21).
 2. Misdirecting messages (major): the section 3 proof also runs at setup,
    after confirming from source that the database is open before plugins
    are set up. The state `ready` is split into `available` and
@@ -479,8 +503,13 @@ Second revision, for Critic QA in session `ses_d71ae9f28ffeb6Ef3jNUKL2YPs`:
 6. D-1 reframed as one decision about presumed placement meaning, with
    guard G1 in option A and G2 optional; letters A, B and C kept.
 7. The user then decided D-1 = A with both guards (2026-12-19). G1 and G2
-   are fail-closed contract elements (E15, E16). The engine presumption
-   R-1 is kept outside D-1.
+   are fail-closed contract elements (E15, E16).
+8. After critic approval of `a9ad064`: G2 also matches `location`; D-1
+   covers placement recorded anywhere other than `workspace_id`; E17's
+   reliance on Bun's add-on extraction is recorded in ARS-026; R-1 is
+   resolved by researcher evidence (`ses_d719ee7c5ffelQVwaRZsABsPpZ`),
+   with the one-thread constraint on Loom's connection and the plain-file
+   residual stated.
 
 ## Changes to authoritative documents
 
