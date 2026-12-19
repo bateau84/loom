@@ -1045,6 +1045,10 @@ function readPlan(result) {
 // status object is accepted, in its key order; anything else is no answer (null). No value of it is ever interpreted: each is inserted as text by the caller.
 const STATUS_KEYS = ["state", "reason", "element", "found", "consecutive_failures", "host"]
 const NO_HISTORY = "History isn't available for this Session right now"
+// ARS-026 section 4.1 (2842980): the heading of every view that shows an access reason, or one of the two texts for a failed status request.
+const DASHBOARD_UNAVAILABLE = "Dashboard unavailable"
+const STATUS_NETWORK = "Loom isn't answering. Retry."
+const STATUS_UNEXPECTED = "Loom couldn't say why this isn't available right now. Retry."
 const STRUCTURAL = ["schema", "migration-table", "workspace-table", "placement-column", "row-shape", "journal-mode"]
 const LABEL = /^[0-9A-Za-z.+_-]{1,64}$/
 function explainStatus(data) {
@@ -1094,7 +1098,9 @@ function explainStatus(data) {
 
 // A named problem state. The old rail is cleared: stale Sessions must not sit
 // beside a message that says the view can't be trusted.
-function problem(name, text, retry) {
+// "heading" replaces the view's own heading (ARS-026 section 4.1: "Dashboard unavailable" where the cause is the dashboard's access); without it the view
+// shows its own.
+function problem(name, text, retry, heading) {
   setBusy(false)
   // Only the catalog-unavailable view has a Retry, and a permanent reason (ARS-026 section 4.1, "Retry control: no") hides it.
   el.retryDown.hidden = name === "down" && retry === false
@@ -1115,31 +1121,42 @@ function problem(name, text, retry) {
   el.coverage.textContent = ""
   if (name === "down") el.downText.textContent = text
   else el.changedText.textContent = text
-  say(views[name][2] + ". " + text)
+  const named = heading || views[name][2]
+  views[name][1].textContent = named
+  say(named + ". " + text)
   show(name, views[name][1])
 }
 // "access" is an ARS-026 section 4.1 message (accessProblem): the reason replaces the generic sentence, and the view keeps its Start again.
-const changed = access => problem("changed", access ? access.text : "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list.")
+const changed = access => access ? problem("changed", access.text, undefined, DASHBOARD_UNAVAILABLE)
+  : problem("changed", "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list.")
 
-// ARS-026 section 4.1 on every route that can answer the unavailable body, except the first rail page, which explains every state itself: the status is
-// asked once per such answer. A state other than "available" means the cause is the dashboard's access to OpenCode, not this Session, and this resolves
-// to the section 4.1 message. "available", or a status that can't be read, resolves to null: the route keeps its own view and wording.
-async function accessProblem() {
+// ARS-026 section 4.1 on every route that can answer the unavailable body: the status is asked once per such answer. Only a section 3 answer with state
+// "available" resolves to null (the cause is this Session, and the route keeps its own view and wording). Any other state resolves to its section 4.1
+// message; a failed status request to one of the two neutral texts, because the cause is unknown and must not be blamed on the Session.
+async function statusProblem() {
   const status = await post("/dashboard/status", {})
-  const data = status.status === 200 ? status.data : null
-  if (!isObject(data) || data.state === "available") return null
-  return explainStatus(data)
+  if (status.status === 0) return { text: STATUS_NETWORK, retry: true }
+  const explained = status.status === 200 ? explainStatus(status.data) : null
+  if (!explained) return { text: STATUS_UNEXPECTED, retry: true }
+  return status.data.state === "available" ? { available: explained } : explained
+}
+// The Session routes and a rail continuation: null for "available", else the text that replaces the route's generic sentence.
+async function accessProblem() {
+  const problem = await statusProblem()
+  return problem.available ? null : problem
 }
 // An answer read from the wire: an unavailable one is given its "access" (the message, or null) before any view uses it.
 async function withAccess(answer) {
   if (answer && answer.unavailable) answer.access = await accessProblem()
   return answer
 }
-// The Timeline's own unavailable panel: its generic sentence about this Session, or the dashboard's access reason in its place.
+// The Timeline's own unavailable panel: its heading and sentence about this Session, or "Dashboard unavailable" and the access text in their place.
+const NO_HISTORY_TEXT = "Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it."
 function paintNoHistory(access) {
-  el.noHistoryHeading.textContent = access ? access.text : NO_HISTORY
-  el.noHistoryText.hidden = !!access
+  el.noHistoryHeading.textContent = access ? DASHBOARD_UNAVAILABLE : NO_HISTORY
+  el.noHistoryText.textContent = access ? access.text : NO_HISTORY_TEXT
 }
+const noHistorySaid = access => access ? DASHBOARD_UNAVAILABLE + ". " + access.text : NO_HISTORY + "."
 
 // Each link says where it is among the choices of its group, outside the title and as part of its accessible name, because titles repeat and can be
 // missing. The position describes where to act; it is never a name, an identity or a rank (DS-004 "Choosing between links"). Only the selected
@@ -1213,11 +1230,11 @@ async function loadList(state, focus, move) {
   if (page.unavailable) {
     if (state.cont || state.trail.length) { const access = await accessProblem(); if (mine !== nav) return false; changed(access); return false }
     // No earlier answer to keep: the page asks why (ARS-026 section 4.1). The answer is read as data and its values are only ever set as text.
-    const status = await post("/dashboard/status", {})
+    const said = await statusProblem()
     if (mine !== nav) return false
-    const explained = status.status === 200 ? explainStatus(status.data) : null
-    if (explained) problem("down", explained.text, explained.retry)
-    else problem("down", "Loom isn't answering. Retry.")
+    // "available" is the catalog's own row and keeps the view's heading; every other message is about the dashboard's access.
+    if (said.available) problem("down", said.available.text, said.available.retry)
+    else problem("down", said.text, said.retry, DASHBOARD_UNAVAILABLE)
     return false
   }
   // The list keeps the handles it names; every name comes from the title states, so a rename seen on another route shows here too.
@@ -2420,7 +2437,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
   } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? (page.access ? page.access.text : NO_HISTORY + ".")
+  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? noHistorySaid(page.access)
     : page.superseded ? "This view changed."
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
@@ -3096,7 +3113,7 @@ async function more() {
   // The owner could not decide just now (ARS-023 B8, transient): the rows shown are still what they were, and Retry asks for the same continuation.
   if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
-  if (page.unavailable) { endChain(); paintNoHistory(page.access); el.noHistory.hidden = false; say(page.access ? page.access.text : NO_HISTORY + "."); el.timelineHeading.focus(); return }
+  if (page.unavailable) { endChain(); paintNoHistory(page.access); el.noHistory.hidden = false; say(noHistorySaid(page.access)); el.timelineHeading.focus(); return }
   const sameScope = !page.superseded && page.scope === owner.scope
   if (page.superseded || !accepts(page) || (!sameScope && !(owner.scope === "retained" && page.scope === "this-instance")) || (sameScope && (page.occurrences.length === 0 && page.continuation !== null))) {
     if (!page.superseded && !accepts(page)) { changed(); return }

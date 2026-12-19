@@ -1566,15 +1566,26 @@ test("a first-load unavailable catalog explains itself from the compatibility st
       const suffix = typeof given.host.version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/.test(given.host.version) ? " OpenCode " + given.host.version : " OpenCode did not report its version"
       expect([given.state, given.reason, tab.dom.text("down-text")]).toEqual([given.state, given.reason, text + suffix])
       expect([given.state, given.reason, tab.dom.visible("retry-unavailable")]).toEqual([given.state, given.reason, retry])
+      // 2842980: an access reason is headed "Dashboard unavailable"; the `available` row is the catalog's own and keeps "Catalog unavailable".
+      expect([given.state, given.reason, tab.dom.text("h-unavailable")]).toEqual([given.state, given.reason, given.state === "available" ? "Catalog unavailable" : "Dashboard unavailable"])
       expect(tab.dom.all().join("\n")).not.toMatch(/<img|onerror|"state"/)
     }
-    // A status request that fails, or answers anything but the closed object, is "Loom isn't answering. Retry."
-    for (const answer of [() => new Response("no", { status: 500 }), () => json({ status: "unavailable" }), () => json({ ...status("available"), extra: 1 })]) {
+    // 2842980: a status request with no HTTP answer is "Loom isn't answering. Retry."; any other answer than the closed object is "Loom couldn't say
+    // why this isn't available right now. Retry." Both have a Retry and the heading "Dashboard unavailable".
+    for (const [name, answer, text] of [
+      ["network", () => Promise.reject(new TypeError("Failed to fetch")), "Loom isn't answering. Retry."],
+      ["status 500", () => new Response("no", { status: 500 }), "Loom couldn't say why this isn't available right now. Retry."],
+      ["the unavailable body", () => json({ status: "unavailable" }), "Loom couldn't say why this isn't available right now. Retry."],
+      ["an extra key", () => json({ ...status("available"), extra: 1 }), "Loom couldn't say why this isn't available right now. Retry."],
+    ] as const) {
       const tab = await openTab(origin, path => path === "/catalog/sessions" ? json({ status: "unavailable" }) : path === "/dashboard/status" ? answer() : undefined)
       await until("no status", () => tab.dom.views()[0] === "unavailable" && tab.count("/dashboard/status") === 1)
-      expect(tab.dom.text("down-text")).toBe("Loom isn't answering. Retry.")
-      expect(tab.dom.visible("retry-unavailable")).toBe(true)
+      expect([name, tab.dom.text("down-text"), tab.dom.text("h-unavailable"), tab.dom.visible("retry-unavailable")]).toEqual([name, text, "Dashboard unavailable", true])
     }
+    // Any other failure of the rail itself keeps the view's own heading.
+    const tab = await openTab(origin, path => path === "/catalog/sessions" ? new Response("no", { status: 500 }) : undefined)
+    await until("rail failure", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("h-unavailable")).toBe("Catalog unavailable")
   })
 })
 

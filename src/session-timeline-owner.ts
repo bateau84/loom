@@ -50,8 +50,8 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  * evidence (`RefusedRecord`, ARS-025 section 12.5), taken from X's own admission read of this request and attached to EVERY `journal-rule`, so the O3 owner
  * needs no second read of X and the evidence never rides the optional family input.
  *
- * X's admission read follows ARS-025 section 4.3: a record that is not admitted, and the positive absence of this profile's own NotFound tag with X's
- * `sessionID` (`isEstablishedSessionLoss`), are completed refusals (5a, never Interrupted); every other rejection, a record without a valid creation
+ * X's admission read follows ARS-025 section 4.3 and ARS-026 section 2: a record that is not admitted, and a positive absence of X (either NotFound tag,
+ * on any OpenCode version, with X's `sessionID`: `isEstablishedSessionLoss`), are completed refusals (5a, never Interrupted); every other rejection, a record without a valid creation
  * time and an unavailable placement are transient failures (5b). A superseded request handle still outranks Interrupted (the release block, step 6).
  *
  * Outcomes of steps 1 to 4 of ARS-025 section 4.1, decided here because they need this answer's issuance: an unknown handle or continuation
@@ -233,7 +233,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
    */
   async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
     let record: Record<string, unknown>
-    // ARS-025 section 4.3: only this profile's own positive absence is a completed refusal (5a); every other rejection is a transient failure (5b).
+    // ARS-025 section 4.3, ARS-026 section 2: only a positive absence of X (either NotFound tag with X's `sessionID`, on any OpenCode version) is a completed
+    // refusal (5a); every other rejection is a transient failure (5b).
     try { record = await deps.get(id) } catch (error) { signal.throwIfAborted(); return isEstablishedSessionLoss(error, id) ? { kind: "refused", evidence: null } : { kind: "failed" } }
     signal.throwIfAborted()
     if (record.id !== id) return { kind: "refused", evidence: null }

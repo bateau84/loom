@@ -15,7 +15,7 @@ const SUBTOTAL = "Subtotal · counted Sessions only", OWN_ONLY = "This Session o
 
 type Reply = Response | Promise<Response>
 /** A page whose rail lists the Session of `fixture` (its own handle) and whose statistics answer is `reply(request handle, number of requests so far)`. */
-async function inSession<T>(fixture: string, body: (tab: Tab, sent: Array<{ handle: string }>) => Promise<T>, options: { viewport?: number; reply?: (handle: string, count: number) => Reply; status?: object } = {}) {
+async function inSession<T>(fixture: string, body: (tab: Tab, sent: Array<{ handle: string }>) => Promise<T>, options: { viewport?: number; reply?: (handle: string, count: number) => Reply; status?: object | (() => Reply) } = {}) {
   const wire = activityFixture(fixture)
   const handle: string = wire.session?.handle ?? X
   return withSite(undefined, async origin => {
@@ -23,7 +23,7 @@ async function inSession<T>(fixture: string, body: (tab: Tab, sent: Array<{ hand
     const tab = await openTab(origin, (path, text) => {
       if (path === "/catalog/sessions") return json(railOf(handle, RAIL_TITLE))
       if (path === "/catalog/session/timeline") return json(shortTimeline(JSON.parse(text).handle, RAIL_TITLE))
-      if (path === "/dashboard/status" && options.status) return json(options.status)
+      if (path === "/dashboard/status" && options.status) return typeof options.status === "function" ? options.status() : json(options.status)
       if (path === STATISTICS) { const request = JSON.parse(text) as { handle: string }; sent.push(request); return (options.reply ?? (() => json(activityText(fixture))))(request.handle, sent.length) }
       return json({ status: "unavailable" })
     }, options.viewport, undefined, { bridge: false })
@@ -259,17 +259,21 @@ test("rows are shown by descending count with equal counts in supplied order, an
 })
 
 // ARS-026 section 4.1 (a334e66, section 7 item 5): the unavailable answer asks the status once. degraded or unsupported: the access reason replaces Recorded
-// activity's generic sentence; available: the generic sentences stay (the unavailable-answer test below runs with no readable status, which keeps them too).
+// activity's generic sentence; available: the generic sentences stay (the unavailable-answer test below runs with status `available`).
 test("an unavailable answer with a degraded or unsupported status shows the access reason in Recorded activity; available keeps its sentence", async () => {
   const host = { version: "2.6.4", channel: "latest" }
   for (const [status, text] of [
     [{ state: "degraded", reason: "busy", element: null, found: null, consecutive_failures: 3, host }, "Loom hasn't been able to read OpenCode's database for the last 3 tries (busy). Retry; if it keeps failing, restart OpenCode. OpenCode 2.6.4"],
     [{ state: "unsupported", reason: "platform", element: "platform", found: null, consecutive_failures: 0, host }, "The dashboard reads OpenCode's database only on Linux. OpenCode 2.6.4"],
     [{ state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host }, "Recorded activity unavailable. That is not a statement that nothing was recorded."],
+    // 2842980: a status request that fails never keeps the generic sentence.
+    [{ status: "unavailable" }, "Loom couldn't say why this isn't available right now. Retry."],
+    [() => new Response("no", { status: 500 }), "Loom couldn't say why this isn't available right now. Retry."],
+    [() => Promise.reject(new TypeError("Failed to fetch")), "Loom isn't answering. Retry."],
   ] as const) {
     await inSession("valid/unavailable.json", async tab => {
       await openIt(tab); await until("unavailable", () => tab.dom.text("activity-state") !== "Reading recorded activity…")
-      expect([status.state, tab.dom.text("activity-state")]).toEqual([status.state, text])
+      expect([text, tab.dom.text("activity-state")]).toEqual([text, text])
       expect(tab.sent.filter(request => request.path === "/dashboard/status")).toHaveLength(1)
       expect(tab.dom.visible("activity-retry")).toBe(false)
     }, { status })
@@ -291,7 +295,7 @@ test("an unavailable answer is one plain status in all three places, with no num
     // The unavailable answer about the Session on screen is an observation of "no title", and the journal stays usable.
     expect(titleOf(tab.dom.get("h-session"))).toBe("Title unavailable")
     expect(entriesOf(tab).length).toBe(1)
-  })
+  }, { status: { state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" } } })
 })
 
 test("every valid body is accepted and shows no raw identifier: no handle, no Action, no private task, and a task only as the one recorded task of shown work", async () => {

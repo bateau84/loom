@@ -482,17 +482,28 @@ specification leaves a value open, the implementation chooses as follows:
   the generic unsupported text "The dashboard can't read OpenCode's
   database here (<reason>). The dashboard stays off for this OpenCode
   process."
-- Section 4.1 on the Session routes (as amended at `a334e66`): the
-  page does not call the select route (`/catalog/session`); it opens a
-  Session with the Timeline's first page, so "select" is that open. The
-  message replaces each route's own generic sentence: the heading of the
-  Timeline's "History isn't available" panel (its second paragraph is
-  hidden) on a first page, a continuation, a reload or a redisplay; the
-  "This view changed" sentence where the route already showed that view
-  (an entry, a rail continuation, an entry link or a return that reads
-  on); and the Recorded activity sentence for statistics (the team and
-  skill-load sentences stay). A status that cannot be read is treated
-  like `available`: the route keeps its own view.
+- Section 4.1 on the Session routes (as amended at `a334e66` and
+  `2842980`): the page does not call the select route
+  (`/catalog/session`); it opens a Session with the Timeline's first
+  page, so "select" is that open. Only a section 3 status with state
+  `available` keeps a route's view, wording and heading. Any other state,
+  and a failed status request (its two neutral texts), replaces the
+  route's own generic sentence and heading:
+  - the Timeline's unavailable panel, on a first page, a continuation, a
+    reload or a redisplay: heading "Dashboard unavailable", and the text
+    in place of its sentence;
+  - the changed view, where the route already showed it (an entry, a
+    rail continuation, an entry link, or a return that reads on or
+    re-reads opened entries): heading "Dashboard unavailable" in place of
+    "This view changed", and the text in place of its sentence;
+  - statistics: the Recorded activity sentence only. The team and
+    skill-load sentences stay, and so does the Session view's heading,
+    which is the Session's title, not a cause;
+  - the rail with no earlier answer: heading "Dashboard unavailable" for
+    every state but `available`, whose row keeps "Catalog unavailable".
+  These views keep their existing controls: the Session view's way back,
+  the changed view's Start again, and the rail's Retry. The Timeline panel
+  and Recorded activity have no Retry control of their own.
 
 ## Depends on
 

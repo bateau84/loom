@@ -149,8 +149,8 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     let record: Record<string, unknown>
     try { record = await deps.get(id) } catch (error) {
       signal.throwIfAborted()
-      // ARS-025 section 4.3, the one shared rule: only this instance's own positive absence is a completed refusal (nothing to report). Any other rejection is a
-      // transient failure and is reported once, as a fixed message. Both give the same unavailable answer; the rule changes no wire body.
+      // ARS-025 section 4.3, the one shared rule: only a positive absence of X (either NotFound tag with X's sessionID, on any version) is a completed
+      // refusal (nothing to report). Any other rejection is a transient failure and is reported once, as a fixed message. Both give the same unavailable answer; the rule changes no wire body.
       if (isEstablishedSessionLoss(error, id)) return { kind: "refused" }
       diagnose()
       return { kind: "failed" }
