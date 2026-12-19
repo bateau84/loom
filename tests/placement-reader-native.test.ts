@@ -1225,16 +1225,24 @@ describe("static constraints on the module", () => {
     // The plugin, the Session roots source bridge and the retained Timeline owner name the reader's TYPES only: each is handed a bound reader (or the result of one of its operations) and has no way to bind one.
     // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the plugin names the reader's TYPE only (`SharedReader`, the parameter of the owner callback the placement
     // source calls once). It has no way to bind one, and no value import (checked below, and in session-marks-plugin-native.test.ts).
-    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/placement-qualification.ts", "src/plugin.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"])
+    // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.3): the dashboard route composition names the reader's TYPE only, for the
+    // reader slot it is handed (`Pick<SharedReader, "readRecipients" | "state">`, exactly): no binder, no `read` or `readLookup`, no `dispose`. Its one call, the Timeline
+    // owner's `source.recipients`, is reached only through the reported-recipient capability, which that composition passes as `() => false`.
+    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/dashboard-routes.ts", "src/placement-qualification.ts", "src/plugin.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"])
     expect(readFileSync(root + "src/plugin.ts", "utf8")).toMatch(/^import type \{ SharedReader \} from "\.\/placement-reader\.js"$/m)
     expect(readFileSync(root + "src/plugin.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
     const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
-    for (const file of ["src/roots-source-bridge.ts", "src/session-timeline-owner.ts"]) {
+    for (const file of ["src/dashboard-routes.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"]) {
       const body = withoutComments(readFileSync(root + file, "utf8"))
       // Exactly one statement, a `import type { ... }`, and no other mention of the module: not a value import (also `import { type X }`, which still loads it), `export ... from`, side-effect, dynamic or `require` form.
       expect(body.match(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/gm), file).toHaveLength(1)
       expect(body.match(/placement-reader/g), file).toHaveLength(1)
     }
+    // The route composition's one statement and the one reader shape it may hold, exactly. Widening the slot to `read`, `readLookup` or `dispose` fails here (and the compiler rejects any use of them).
+    const routes = withoutComments(readFileSync(root + "src/dashboard-routes.ts", "utf8"))
+    expect(routes.match(/^import .*placement-reader.*$/gm)).toEqual(['import type { SharedReader } from "./placement-reader.js"'])
+    expect(routes.match(/\bPick<SharedReader,[^>]*>/g)).toEqual(['Pick<SharedReader, "readRecipients" | "state">'])
+    expect(routes.match(/\bSharedReader\b/g)).toHaveLength(2) // the import and that one slot type
     expect(files.filter(file => /bindPlacementReaderOnHost/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-qualification.ts", "src/placement-reader.ts"])
     expect(bindPlacementReader.length).toBe(1)
     expect(code).not.toMatch(/placement-qualification|injectPlacementFault|PlacementFault/)

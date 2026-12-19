@@ -495,15 +495,20 @@ describe("what stays as it was, and what is refused of a caller", () => {
     expect(createEntryMarks(closed.connection).direct(ASKER)).toBe("unavailable")
   })
 
-  test("not activated: no source module imports it, and it reads the private marks only through its own fixed statements", () => {
+  test("reached only through the route composition and the entry route owner, and it reads the private marks only through its own fixed statements", () => {
     const root = join(import.meta.dir, "..")
     const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
     const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-    // DELIBERATE PIN UPDATE (Action e3d57090, entry route owner): the isolated entry route owner is the one importer, and by TYPES only (the owner method is handed in).
-    // Nothing else imports it, and the route owner is itself imported by no source module (tests/entry-route-owner-native.test.ts).
-    expect(importers("entry-question-link")).toEqual([join("src", "entry-route-owner.ts")])
-    expect(readFileSync(join(root, "src", "entry-route-owner.ts"), "utf8").match(/^import .* from "\.\/entry-question-link\.js"$/m)![0])
-      .toBe('import type { EntryQuestionInput, EntryQuestionLinks } from "./entry-question-link.js"')
+    const importLines = (file: string) => readFileSync(join(root, file), "utf8").match(/^import .* from "\.\/entry-question-link\.js"$/gm)
+    // DELIBERATE PIN UPDATE (Action e3d57090, entry route owner): the entry route owner imports it by TYPES only (the owner method is handed in).
+    // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.6): the lifetime's route composition (`composeDashboardOwners`) is the one VALUE
+    // importer. It builds the entry's links once, over the registry, history, entry codec, bridge source and the Store connection, and hands them to the route owner. It
+    // names exactly these two constructors; nothing else imports the module, and the route owner is imported by the composition alone (tests/entry-route-owner-native.test.ts).
+    expect(importers("entry-question-link")).toEqual([join("src", "dashboard-routes.ts"), join("src", "entry-route-owner.ts")])
+    expect(importLines(join("src", "dashboard-routes.ts"))).toEqual(['import { createEntryMarks, createEntryQuestionLinks } from "./entry-question-link.js"'])
+    expect(importLines(join("src", "entry-route-owner.ts"))).toEqual(['import type { EntryQuestionInput, EntryQuestionLinks } from "./entry-question-link.js"'])
+    // The composition reaches the private marks only through `createEntryMarks`: it names neither the mark module nor its table.
+    expect(readFileSync(join(root, "src", "dashboard-routes.ts"), "utf8")).not.toMatch(/session-lifetime-marks|SESSION_LIFETIME_MARK_TABLE|session_lifetime_mark/)
     expect(importers("session-lifetime-marks")).not.toContain(join("src", "entry-question-link.ts"))
     expect(readFileSync(join(root, "src", "session-journal.ts"), "utf8")).not.toContain("entry-question-link")
   })
