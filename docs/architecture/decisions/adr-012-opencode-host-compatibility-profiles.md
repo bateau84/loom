@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-012 — Admit OpenCode hosts by per-version profiles of reviewed builds, judged on the serving process wherever it is installed
 description: "Replaces ADR-011's single executable SHA-256 and the single qualified host version with exact per-version profiles. A profile lists the reviewed official builds of that version (executable digest, package provenance, build channel) and the dashboard capabilities they are qualified for. The serving process is judged by the executable it actually runs, never by its path, name, launcher, package manager or PATH order. The database path is derived exactly from the verified build's channel by the host's own rule, and ADR-011's lstat, descriptor and lock proof is unchanged. 2.5.1 and 2.6.1 are profiled; 2.6.1 is limited to the dashboard."
 tags: [architecture, opencode, compatibility, upgrade, dashboard, admission, sqlite]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
 
 **Superseded for the dashboard by [ADR-018](adr-018-opencode-host-data-contract-compatibility.md)
@@ -15,9 +15,13 @@ migration inventory. They depend only on the runtime data contract of
 P-1 below is answered for the dashboard by ADR-018 (admit on runtime
 evidence; its decision D-1 was decided A by the user on 2026-12-19). The profile table, the
 build rules and section 6 remain in force only for `semantic-native-read`,
-`request-local-routing`, `session-fingerprint-read` and
-`dashboard-dispatch-recipient`, until those get their own decision. The
-text below is otherwise unchanged history.
+`session-fingerprint-read` and `dashboard-dispatch-recipient`, until those
+get their own decision.
+
+[Loom omits managed model routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+The `request-local-routing` profile entry and its tests below document a
+past experiment, not an active capability or a pending compatibility
+decision. The rest of this record preserves the original proposal and evidence.
 
 **Status:** Proposed, second revision, approved for design and bounded
 implementation by Critic QA `585f5557`, with a source closure addendum (end of

@@ -8,6 +8,9 @@ timestamp: 2026-12-20T00:00:00Z
 
 ## 2026-12-20
 
+- Corrected [ADR-012's current scope](decisions/adr-012-opencode-host-compatibility-profiles.md)
+  and the [decisions index](decisions/index.md): `request-local-routing`
+  is historical evidence, not a capability awaiting a decision.
 - Recorded the user's [support-tool boundary](design/ard-001-implementation-boundaries.md#product-and-ownership).
   Omit managed routing rather than adding transport enforcement, approvals
   or an upstream dependency. Removed routing from [ADR-018's open compatibility scope](decisions/adr-018-opencode-host-data-contract-compatibility.md#7-outside-this-decision).
