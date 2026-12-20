@@ -1,12 +1,16 @@
 ---
 type: Architectural Design
-title: "Draft: role model classes and provider-first subscription routing"
-description: "Draft model-class and provider-first route selection contract; live failover is not implemented."
-tags: [loom, routing, draft]
-timestamp: 2026-11-27T00:00:00Z
+title: "Historical proposal: role model classes and provider-first subscription routing"
+description: "Withdrawn routing design and version-specific adapter evidence, not a product contract."
+tags: [loom, routing, historical]
+timestamp: 2026-12-20T00:00:00Z
 ---
 
-# Draft: role model classes and provider-first subscription routing
+**Status:** Withdrawn. [OpenCode and the provider own dispatch](ard-001-implementation-boundaries.md#product-and-ownership).
+The rules, version claims and checklists below record the earlier experiment.
+They are not current requirements or work to resume.
+
+# Historical proposal: role model classes and provider-first subscription routing
 
 > **Disabled-by-default foundation, not operational routing approval.**
 > The guarded initial-routing adapter was developed with OpenCode CLI
@@ -372,7 +376,7 @@ config fails closed under the existing Loom configuration-read policy.
 - The pure planner needs a runtime-supplied inventory with `billing`,
   `quota`, `tools`, `enabled`, and optional supported reasoning levels.
 
-## Runtime adapter: remaining work for live fallback (initial routing is implemented)
+## Historical checklist for the withdrawn fallback proposal
 
 This feature is not complete until the following are independently verified.
 

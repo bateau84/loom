@@ -3,8 +3,10 @@ type: Qualification Report
 title: "OpenCode 2.1.4 Go subscription eligibility: blocked on supported billing proof"
 description: "Version-pinned native API and Console evidence for Go subscription eligibility, quota signals, model identity and missing pre-request billing controls."
 tags: [loom, model-routing, opencode-go, subscriptions, investigation]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical investigation. [Loom does not decide subscription eligibility](../design/ard-001-implementation-boundaries.md#product-and-ownership).
 
 # OpenCode Go subscription eligibility — 2.1.4 feasibility finding
 

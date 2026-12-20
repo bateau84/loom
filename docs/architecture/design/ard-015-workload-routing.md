@@ -1,14 +1,18 @@
 ---
 type: Architectural Design
 title: Workload-aware model routing — provider-free foundation
-description: Assignment-scoped tier decisions, conservative security floors, model-class reuse, and exact limits before native dispatch qualification.
+description: Historical provider-free planner milestone, not a native dispatch requirement.
 tags: [loom, model-routing, workload, policy, safety]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical provider-free milestone only. [Managed routing is omitted](ard-001-implementation-boundaries.md#product-and-ownership).
+The planner rules and follow-up references below describe that experiment,
+not a path to production dispatch.
 
 # Workload-aware model routing — provider-free foundation (#239)
 
-**Status:** The user accepted this **provider-free foundation** as a separately mergeable milestone on 2026-11-19, following independent review of [PR #240](https://github.com/bateau84/loom/pull/240) at `e393132beba4286cb13c13156cf06a5257aff0f0` (F-01, F-02 in provider-free scope, F-03A and F-04 PASS; six CI workflows PASS). This does **not** accept F-03B as proven or authorize production model routing. The production adapter stays disabled/unqualified. [#205](https://github.com/bateau84/loom/issues/205) and [#206](https://github.com/bateau84/loom/issues/206) remain blockers to live included-only dispatch. The separately tracked [#242](https://github.com/bateau84/loom/issues/242) covers protected native assignment-level admission if a future design requires such a guarantee.
+**Milestone history:** The user accepted this **provider-free foundation** as a separately mergeable milestone on 2026-11-19, following independent review of [PR #240](https://github.com/bateau84/loom/pull/240) at `e393132beba4286cb13c13156cf06a5257aff0f0` (F-01, F-02 in provider-free scope, F-03A and F-04 PASS; six CI workflows PASS). That did not establish F-03B or authorize production routing. Earlier questions about live dispatch and assignment admission were recorded in [#205](https://github.com/bateau84/loom/issues/205), [#206](https://github.com/bateau84/loom/issues/206) and [#242](https://github.com/bateau84/loom/issues/242).
 
 **Follow-up:** an internal request-local bridge now connects this planner to the 2.3.0 hooks **only in an isolated qualification fixture**. All 27 installed local-provider mechanics cases pass on exact CLI/SDK 2.3.0, including a prepared-compaction retry that demonstrates a missing per-send guard after fixture eligibility is revoked. It does not activate production routing or make the fixture's supplied assessment/inventory authoritative; see the [request-local qualification boundary](../qualification/initial-routing-qualification-206.md).
 

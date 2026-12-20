@@ -1,6 +1,6 @@
 # Architectural designs
 
-- [Implementation boundaries](ard-001-implementation-boundaries.md)
+- [What Loom supports and who owns execution](ard-001-implementation-boundaries.md#product-and-ownership)
 - [Simple collaboration, native execution](ard-002-coordination.md)
 - [Reported progress and contextual questions](ard-003-collaboration.md)
 - [Useful context without more orchestration](ard-004-context-relevance.md)
@@ -12,10 +12,10 @@
 - [Frozen objective-scoped retrospective populations](ard-010-learning-retrospective-populations.md)
 - [Original-source resolution for frozen retrospective populations](ard-011-learning-original-source-resolution.md)
 - [Restricted Evaluator execution lifecycle](ard-012-learning-restricted-execution.md)
-- [Draft: role model classes and provider-first subscription routing](ard-013-model-routing.md)
-- [Shared subscription quota state and adapter contract](ard-014-shared-subscription-quota.md)
-- [Workload-aware model routing — provider-free foundation](ard-015-workload-routing.md)
-- [Proposal: safe native OpenCode V2 model fallback at a pre-output retry boundary](ard-016-opencode-v2-safe-live-fallback.md)
+- [Historical model routing proposal](ard-013-model-routing.md)
+- [Historical subscription quota experiment](ard-014-shared-subscription-quota.md)
+- [Provider-free workload planner experiment](ard-015-workload-routing.md)
+- [Withdrawn native fallback proposal](ard-016-opencode-v2-safe-live-fallback.md)
 - [Durable Evaluator interpretations](ard-017-learning-evaluator-interpretations.md) — Validated results, atomic publication, attributable revisions and authorized readback; controlled mechanics only.
 
 ## Evidence assets

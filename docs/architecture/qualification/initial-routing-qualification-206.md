@@ -1,19 +1,25 @@
 ---
 type: Qualification Report
 title: "Initial native model-routing qualification — issue 206"
-description: "Exact SDK/host evidence, startup safety boundary, unresolved upstream guarantees and acceptance to enable included-only initial selection."
+description: "Historical SDK/host evidence and limitations of the omitted routing candidate."
 tags: [loom, opencode, model-routing, qualification, billing, safety]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical qualification. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+The unmet checks below explain the experiment's limits, not prerequisites
+for shipping Loom. In particular, preparation checks did not cover every
+retry. Neither a successful fixture nor an upstream change would establish
+a Loom obligation to police sends.
 
 # Initial native model-routing qualification — #206
 
-**Decision: BLOCKED; zero qualified managed provider/account/model routes.**
+**Experiment result: BLOCKED; zero qualified managed provider/account/model routes.**
 Do not add an active version allowlist or call
 `registerModelRoutingCandidate()` or the new request-local candidate in the
 production plugin. Passing local provider mechanics or denial tests cannot
 qualify a paid or included subscription request.
-Issue [#206](https://github.com/bateau84/loom/issues/206) remains **open**.
+Investigation: [#206](https://github.com/bateau84/loom/issues/206).
 
 ## Tested and source-inspected host versions
 

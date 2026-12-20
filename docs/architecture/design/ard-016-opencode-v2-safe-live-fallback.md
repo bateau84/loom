@@ -1,18 +1,16 @@
 ---
 type: Architectural Design
-title: "Proposal: safe native OpenCode V2 model fallback at a pre-output retry boundary"
-description: "Upstream 2.1.4 and dev source audit; proposes a restricted host-owned retry replacement and native account lease, with deterministic acceptance obligations and explicit blockers."
+title: "Withdrawn proposal: native OpenCode V2 model fallback at a pre-output retry boundary"
+description: "Historical upstream source audit and withdrawn retry proposal."
 tags: [loom, opencode, model-routing, compatibility, upstream]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
 
-# Proposal: safe native OpenCode V2 model fallback
+**Status:** Withdrawn, not implemented. [Native execution stays outside Loom](ard-001-implementation-boundaries.md#product-and-ownership).
+No upstream issue or patch is needed. The audit and proposed contract
+below are historical evidence only.
 
-**Status: PROPOSED / NOT IMPLEMENTED.** No upstream patch or installed-host
-fallback acceptance is claimed. The GitHub connection can read
-`anomalyco/opencode` but has **no upstream push permission**. This document
-is an implementation proposal for an upstream review, **not** a Loom-side
-workaround.
+# Withdrawn proposal: native OpenCode V2 model fallback
 
 **Pinned evidence:** OpenCode [`v2.1.4`](https://github.com/anomalyco/opencode/tree/v2.1.4)
 (commit `68bc26b7da1990ce10ffecfbc1e09eb13aa5d824`, dated in the V2

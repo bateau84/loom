@@ -3,9 +3,16 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-19T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
 # Change log
+
+## 2026-12-20
+
+**Update**: Removed managed model routing from the open compatibility
+question in the [topic overview](index.md) and [BR-011's exclusions](../requirements/learning-retrospectives/br-011-local-history-startup.md).
+The user excluded routing from Loom's responsibilities. The history site
+and its access protections are unchanged.
 
 ## 2026-12-19
 

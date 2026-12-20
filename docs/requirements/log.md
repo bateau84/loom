@@ -3,8 +3,13 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-19T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+## 2026-12-20
+
+**Update**: [BR-011 scope clarification](learning-retrospectives/log.md#2026-12-20):
+managed model routing is omitted, not an open compatibility requirement.
 
 ## 2026-12-19
 

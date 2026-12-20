@@ -3,8 +3,20 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+## 2026-12-20
+
+- Recorded the user's [support-tool boundary](design/ard-001-implementation-boundaries.md#product-and-ownership).
+  Omit managed routing rather than adding transport enforcement, approvals
+  or an upstream dependency. Removed routing from [ADR-018's open compatibility scope](decisions/adr-018-opencode-host-data-contract-compatibility.md#7-outside-this-decision).
+- Reclassified [ARD-013 through ARD-016](design/index.md) and the
+  [routing, send identity and billing investigations](qualification/index.md)
+  as historical. The local preparation proposal `26743b3b` is superseded
+  for routing only. The request-local fixture `19ac0451` and HTTP fixture
+  `86074754` remain local experimental references, not published features
+  or proof of per-send coverage.
 
 ## 2026-12-19
 

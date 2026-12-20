@@ -3,12 +3,30 @@ type: Architectural Design
 title: "Implementation boundaries"
 description: "Records Loom plugin design boundaries, decisions and non-goals."
 tags: [loom, design, architecture]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Accepted product and ownership boundary.
 
 # Implementation boundaries
 
 ## Product and ownership
+
+Loom supports LLM work. It is not a policy or rules engine. For example,
+agents can use a saved Plan to coordinate work without asking Loom to
+approve a delegation or a model request.
+
+OpenCode and the provider own model dispatch, execution and retries.
+Loom omits managed model routing. It does not authorize individual sends,
+decide subscription entitlement or spending, or add a layer of approvals.
+The [routing experiments](../qualification/initial-routing-qualification-206.md)
+show why checking a request during preparation does not establish what
+happens on a retry. That gap is not a reason to interpose Loom on the
+transport or a dependency on an upstream change.
+
+This boundary leaves native permissions and Loom's existing access and
+privacy protections intact. Refusing an unsupported configuration or
+withholding protected data is not authority over native execution.
 
 A Session hosts conversation/execution. An Action is a retained goal and may have
 an optional Plan with phase/wave/task/subtask nodes. Levels can be skipped;

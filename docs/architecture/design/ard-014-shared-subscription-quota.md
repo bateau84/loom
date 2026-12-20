@@ -1,14 +1,17 @@
 ---
 type: Architectural Design
 title: "Shared subscription quota state and adapter contract"
-description: "Local SQLite quota state, account isolation, evidence, recovery and integration requirements."
+description: "Historical SQLite quota experiment and adapter evidence, not a spending or entitlement contract."
 tags: [loom, model-routing, quota, concurrency]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical experiment. [Loom does not manage spending or entitlement](ard-001-implementation-boundaries.md#product-and-ownership).
+The integration rules below apply only to the recorded candidate.
 
 # Shared subscription quota state
 
-**Status:** The shared quota manager is implemented in `src/quota-state.ts`
+**Implementation at the time:** The shared quota manager is implemented in `src/quota-state.ts`
 and is exercised by real SQLite and separate-process tests. Its connection
 to guarded **initial** model selection was developed as a historical
 OpenCode 2.1.4 adapter candidate in `src/model-routing-adapter.ts`.

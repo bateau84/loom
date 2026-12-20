@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-011 — Start one local history website on the configured port
 description: Installed startup, OpenCode compatibility independent of release and installation with safe, explained refusal, local read-only access and occupied-port behavior. User decision D-1 presumes workspace placement on unchecked releases behind fail-closed guards.
 tags: [history, dashboard, requirements, compatibility, opencode]
-timestamp: 2026-12-19T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
 
 # BR-011 — Start one local history website on the configured port
@@ -226,11 +226,11 @@ checked.
   records nor compromise concurrent writes or database integrity.
 
 **Outside this requirement.** Other Loom features that read OpenCode data,
-such as native semantic reads (`semantic-native-read`), request-local
-routing (`request-local-routing`), Session fingerprint reads and the
+such as native semantic reads (`semantic-native-read`), Session fingerprint reads and the
 dashboard's dispatch recipient, are still tied to specific releases. The
 user's 2026-12-19 requirement may apply to them too. That is an open
-question for the user, not decided here.
+question for the user, not decided here. The experimental `request-local-routing`
+entry is not part of that question: [Loom omits managed model routing](../../../architecture/design/ard-001-implementation-boundaries.md#product-and-ownership).
 
 ## Derived from
 

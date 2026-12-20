@@ -3,8 +3,11 @@ type: Qualification Report
 title: "Investigation: account-bound included-billing qualification for model routing"
 description: "Evidence and proposed fail-closed contract for Loom issue #204, without enabling subscription routing."
 tags: [loom, model-routing, subscriptions, billing, investigation]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical investigation. The proposed billing checks are not
+a [Loom spending or entitlement policy](../design/ard-001-implementation-boundaries.md#product-and-ownership).
 
 # Account-bound included billing — qualification investigation
 

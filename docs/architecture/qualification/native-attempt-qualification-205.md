@@ -3,8 +3,12 @@ type: Qualification Report
 title: "OpenCode 2.3.0 native send identity and account-binding qualification — issue 205"
 description: "Issue #205: exact OpenCode 2.3.0 source audit, prior installed retry evidence, missing account/attempt guarantees and proposed upstream acceptance contract."
 tags: [loom, opencode, quota, model-routing, upstream, compatibility]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
+
+**Status:** Historical investigation. The proposed per-attempt checks below
+are not [Loom responsibilities](../design/ard-001-implementation-boundaries.md#product-and-ownership)
+or a request for an upstream change.
 
 # Native send identity and effective billing account — OpenCode 2.3.0
 

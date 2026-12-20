@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-018 — Admit any OpenCode release whose serving process meets Loom's runtime data contract, instead of pinning releases and executable digests
 description: "Supersedes ADR-012's per-release profiles and executable digests for the dashboard capabilities. The dashboard works on any OpenCode release when, in the serving process, Loom's runtime checks hold: Linux, an unplaced owner, exactly one --stdio and no --service, the default database location, a database file proven held by the host's live WAL connection at setup and before and after every read, no second SQLite library mapped into the process, SQLite 3.53.4 or later with the read-only controls confirmed on every read, and per-read schema checks: a workspace table, the session_v2 columns Loom reads with their declared types and no other placement-like column, plus per-row agreement with the native record. The version is a label, shown and logged, never compared. A failure names the running version and the failed contract element on the page, in loom_agents and in the warning line, and tells permanent failures from transient ones. A scheduled source and schema watch opens an issue when a release changes anything Loom relies on; it never gates support. The user decided D-1 = A (presume workspace placement on unchecked releases under two fail-closed guards); the remaining engine question, R-1 (the host's database work on another thread), is resolved by evidence as an ordering matter only."
 tags: [architecture, opencode, compatibility, upgrade, dashboard, admission, sqlite]
-timestamp: 2026-12-19T00:00:00Z
+timestamp: 2026-12-20T00:00:00Z
 ---
 
 **Status:** Proposed, second revision, ready for acceptance. It answers
@@ -381,7 +381,9 @@ in Loom's generated baseline. It runs no OpenCode code and gates nothing.
 
 ### 7. Outside this decision
 
-- `semantic-native-read`, `request-local-routing`, `session-fingerprint-read`
+- `request-local-routing` is an experimental profile entry, not a feature
+  awaiting release-independent support. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+- `semantic-native-read`, `session-fingerprint-read`
   and `dashboard-dispatch-recipient` stay under ADR-012's profiles
   (sections 1 and 6), so on 2.6.4 they still refuse. The user's
   requirement probably applies to them too. Each needs its own contract

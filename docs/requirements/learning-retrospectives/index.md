@@ -48,7 +48,7 @@ Session data gains another element that could record placement, the site
 refuses and says why. The user accepted one residual risk: a release that
 silently stops writing placement could expose a Session from another
 instance's workspace until Loom ships a refusal. Whether other
-OpenCode-reading features (native semantic reads, request-local routing, Session
+OpenCode-reading features (native semantic reads, Session
 fingerprints, dispatch recipients) must also become release-independent is
 also open; they stay release-specific for now.
 
