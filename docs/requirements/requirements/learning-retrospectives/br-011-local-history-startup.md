@@ -45,7 +45,15 @@ release really changes that data, the site refuses safely and the page
 says why, for example: "OpenCode 2.7.0 stores Sessions differently from
 what the dashboard reads (session_v2.directory is missing)."
 
-This section applies to the existing standalone configuration: one
+**Loom's OpenCode support policy (Must).** Loom specifies only a minimum
+OpenCode version, never an exact release or a maximum. Set or raise that
+minimum only when required Loom functionality depends on a capability
+missing from older releases. Tested versions are evidence, not limits.
+This decision sets no numeric minimum, drops no existing support and
+introduces no version check. Meeting a minimum does not establish that
+the host data is compatible.
+
+The site rules below apply to the existing standalone configuration: one
 OpenCode instance outside a workspace, started in standalone mode, using
 OpenCode's default database location. It does not extend database path
 support or add launch modes.
@@ -187,6 +195,9 @@ checked.
 
 ### Verification
 
+- **Support minimum.** For any proposed minimum or increase, identify the
+  required functionality older releases cannot provide. A newer release
+  or a change in the versions tested is not sufficient justification.
 - **Version independence.** With the same compatible host data, vary only
   the version the host reports: absent, empty, a known label (2.5.1,
   2.6.1, 2.6.4) and a label no Loom build has seen (for example 9.9.9).
@@ -234,6 +245,7 @@ entry is not part of that question: [Loom omits managed model routing](../../../
 
 ## Derived from
 
+- User's 2026-12-20 support decision: “So loom will operate with a Minimum version requirement instead, and no maximum or absolute version number. We can increase that number later when functionality in loom requires a newer version when that scenario presents it self.”
 - User's 2026-12-19 requirement after upgrading to OpenCode 2.6.4, on
   Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`: “i just upgraded to 2.6.4.
   it cant be dependent on version like this, i think. new updates come all

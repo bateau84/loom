@@ -29,6 +29,11 @@ when another installation comes first on `PATH`. Database location and
 workspace checks still apply. This is a requirement, not a release
 qualification.
 
+## Does Loom require an exact OpenCode version?
+
+No. [Loom's minimum-version policy (BR-011)](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility)
+sets no numeric minimum or upper limit. Tested releases are examples, not a support range.
+
 ## Does the local history site break when OpenCode updates?
 
 It must not, as long as the new release still provides the data the site

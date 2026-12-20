@@ -8,6 +8,8 @@ timestamp: 2026-12-20T00:00:00Z
 
 ## 2026-12-20
 
+**Update**: [BR-011 distinguishes Loom's OpenCode support minimum from dashboard access checks](learning-retrospectives/log.md#2026-12-20).
+
 **Update**: [BR-011 scope clarification](learning-retrospectives/log.md#2026-12-20):
 managed model routing is omitted, not an open compatibility requirement.
 

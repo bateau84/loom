@@ -9,6 +9,9 @@ timestamp: 2026-12-20T00:00:00Z
 
 ## 2026-12-20
 
+**Update**: Recorded the user's [minimum-only OpenCode support policy](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility)
+and linked it from the [overview](index.md). No dashboard admission rule changed.
+
 **Update**: Removed managed model routing from the open compatibility
 question in the [topic overview](index.md) and [BR-011's exclusions](../requirements/learning-retrospectives/br-011-local-history-startup.md).
 The user excluded routing from Loom's responsibilities. The history site
