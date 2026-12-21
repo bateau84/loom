@@ -71,7 +71,9 @@ test("one exclusive loopback listener owns cleanup; occupancy never takes over",
     expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
     const html = await response.text()
     expect(html).toContain("Skip to Sessions")
-    expect(html.toLowerCase()).not.toContain("pair")
+    expect(html).not.toContain("/pair/challenge")
+    expect(html).not.toContain("Pair this tab")
+    expect((await fetch(`http://127.0.0.1:${port}/pair/challenge`, { method: "POST" })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${port}/`, { headers: { Host: `localhost:${port}` } })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${port}/`, { method: "POST" })).status).toBe(404)
   } finally {

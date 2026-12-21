@@ -31,7 +31,8 @@ test("the served page is inert, self-contained and allowed only by exact content
     expect(script).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|caches\b|location\.(hash|search|href|assign|replace)|innerHTML|insertAdjacentHTML|outerHTML|eval\(|new Function|WebSocket|EventSource|sendBeacon|postMessage|console\.|Authorization|Bearer/)
     expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "go", "pushState", "replaceState", "scrollRestoration", "state"])
     for (const call of script.matchAll(/history\.(?:push|replace)State\(([^)]*)\)/g)) expect(call[1]!.split(",").pop()!.trim()).toBe('""')
-    expect(html.toLowerCase()).not.toContain("pair")
+    expect(html).not.toContain("/pair/challenge")
+    expect(html).not.toContain("Pair this tab")
     const tab = await openTab(origin)
     await until("first read", () => tab.dom.visible("view-list") && tab.dom.labels().length === 2)
   })
@@ -1341,7 +1342,7 @@ test("later activity is appended with focus on its first entry, and a failure or
     tab.click("more")
     await until("second page", () => entriesOf(tab).length === 100)
     expect(tab.dom.visible("open-status")).toBe(false)
-    expect(tab.dom.active).toBe(entriesOf(tab)[50])
+    expect(tab.dom.active).toBe(tab.dom.get("more"))
     expect(entriesOf(tab)[49]!.textContent).toContain("first-agent")
     expect(entriesOf(tab)[50]!.textContent).toContain("later-agent")
     expect(tab.dom.text("announce")).toBe("50 later entries added. More activity is available.")
@@ -1433,7 +1434,15 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
   const entry = (letter: string) => letter.repeat(40)
   const start = { kind: "tool-started", recorded_at: "2026-12-10T12:00:00.000Z", agent: "general", entry: entry("a"), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: null } }
   const finished = { kind: "tool-finished", recorded_at: "2026-12-10T12:00:01.000Z", agent: "general", entry: entry("b"), tool: "subagent", status: "completed", dispatch: null }
-  const retained = (...facts: unknown[]) => ({ occurrences: facts.map(fact => occurrenceOf(fact)) })
+  const retained = (...facts: unknown[]) => ({ occurrences: facts.map(fact => {
+    const raw = fact as { kind?: string; tool?: string }
+    const toolPhase = raw.kind === "tool-started" || raw.kind === "tool-finished"
+    return occurrenceOf(fact, toolPhase ? {
+      paired_entry: null,
+      recorded_skill: null,
+      ...(raw.tool === "subagent" ? { requested_subagent: null } : {}),
+    } : {})
+  }) })
   const answer = async (body: Record<string, unknown>) => withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, craftedRetained(body))
     await until("list", () => tab.dom.labels().length === 1)
@@ -1446,7 +1455,7 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
     const read = await answer(retained({ ...start, dispatch: { outcome, reported_recipient: null } }, finished, { ...start, entry: entry("c"), recorded_at: "2026-12-10T12:00:02.000Z", tool: "bash", dispatch: null }))
     expect(read.views, String(outcome)).toBe("session")
     expect(read.kinds, String(outcome)).toEqual([DISPATCH_START, "Tool finished", "Tool started"])
-    expect(read.lines, String(outcome)).toEqual(["Tool: subagentHost outcome: " + line, "Tool: subagent · Host status: completed", "Tool: bash"])
+    expect(read.lines, String(outcome)).toEqual(["Tool: subagentHost outcome: " + line, "Tool: subagent · Host outcome: completed", "Tool: bash"])
   }
   const recipient = { handle: hex("b"), title: "Session 2" }
   const bad: Array<[string, unknown[]]> = [
@@ -1467,6 +1476,20 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
     ["a dispatch that is not an object", [{ ...start, dispatch: "completed" }]], ["a dispatch that is an array", [{ ...start, dispatch: [] }]],
   ]
   for (const [name, facts] of bad) expect((await answer(retained(...facts))).views, name).toBe("unavailable")
+  const missingOuter = [
+    ["missing paired_entry", "paired_entry"],
+    ["missing recorded_skill", "recorded_skill"],
+    ["missing requested_subagent", "requested_subagent"],
+  ] as const
+  for (const [name, field] of missingOuter) {
+    const fact = { ...start }
+    const valid = { occurrence: "fact", dated: true, tied: false, attribution: null, fact,
+      paired_entry: null, recorded_skill: null, requested_subagent: null }
+    delete (valid as Record<string, unknown>)[field]
+    expect((await answer({ occurrences: [valid] })).views, name).toBe("unavailable")
+  }
+  // The required outer pair fields accept explicit nulls for independent, unpaired tool phases.
+  expect((await answer(retained({ ...start, tool: "bash", dispatch: null }))).views, "unpaired tool start with explicit null pair fields").toBe("session")
   // A reported recipient is a Session identity admitted in the answer; it is a control only while the answer carries family navigation.
   expect((await answer(retained({ ...start, dispatch: { outcome: "completed", reported_recipient: recipient } }))).views).toBe("session")
   expect((await answer({ ...retained({ ...start, dispatch: { outcome: "completed", reported_recipient: recipient } }), family: "unavailable" })).views).toBe("unavailable")

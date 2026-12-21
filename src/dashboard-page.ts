@@ -92,6 +92,7 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .by{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;font-size:14px;margin:3px 0 4px}
 .actor{font-weight:700}
 .kind{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
+.kind.call-kind{font:650 12px/1.4 ui-monospace,monospace;letter-spacing:normal;text-transform:none}
 .warn .kind{color:#973b17}
 .qual{display:block;color:#53656b;font-size:13px}
 .qual.inline{display:inline}
@@ -1646,12 +1647,13 @@ function renderSequence(from) {
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
     const body = make("div", fact && (raises(fact) || partner && raises(partner.fact)) ? "entry warn" : "entry")
+    const callKind = !note && (recordedSkill || fact.tool === "skill" || partner && fact.kind === "tool-started")
     const kindText = note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown")
       : recordedSkill ? "Skill requested: " + recordedSkill
         : fact.tool === "skill" ? "Tool: skill · Skill name unavailable"
-          : partner && fact.kind === "tool-started" ? fact.tool === "subagent" ? "Tool call · Dispatch" : "Tool call · execute"
+          : partner && fact.kind === "tool-started" ? fact.tool === "subagent" ? "Tool call · Dispatch" : "Tool call · " + fact.tool
             : rowName(fact)
-    const kind = make("span", "kind", kindText)
+    const kind = make("span", callKind ? "kind call-kind" : "kind", kindText)
     kind.setAttribute("id", "ek-" + index)
     const by = make("p", "by")
     if (!note) {
@@ -1713,7 +1715,7 @@ function renderSequence(from) {
         const phaseHandle = phase.fact.entry
         const button = make("button", "disclose", phase.label)
         button.type = "button"
-        button.id = "eb-" + index + (phaseIndex === 0 ? "" : "-finish")
+        button.setAttribute("id", "eb-" + index + (phaseIndex === 0 ? "" : "-finish"))
         if (toolPhase) {
           const time = phase.occurrence.dated ? clock.format(new Date(phase.occurrence.at)) : "Time unknown"
           const date = phase.occurrence.dated && occurrence.dated &&
@@ -1724,7 +1726,7 @@ function renderSequence(from) {
         button.setAttribute("aria-expanded", "false")
         button.setAttribute("aria-controls", "en-" + phaseHandle)
         const region = make("div", "detail")
-        region.id = "en-" + phaseHandle
+        region.setAttribute("id", "en-" + phaseHandle)
         region.hidden = true
         button.addEventListener("click", () => toggleEntry(phaseHandle))
         controls.appendChild(button)
@@ -2603,12 +2605,13 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
   // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
   const place = extra.arrive && !invoker && reading && extra.pane === "timeline" ? reading.occurrences.findIndex(occurrence => occurrence.type === "fact" && occurrence.fact.entry === extra.arrive) : -1
+  const exactPhaseControl = place >= 0 && reading ? reading.nodes.get(extra.arrive)?.button : undefined
   const arrived = place >= 0 && !kept ? place : -1
   if (touched) keepSight()
   else if (extra.lost) lostReturn(extra.lost, !!page.unavailable)
   else if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }); else reveal(invoker) }
-  else if (arrived >= 0) reading.items[arrived].focus()
-  else if (place >= 0) focusInView(reading.items[place])
+  else if (arrived >= 0) (exactPhaseControl || reading.items[arrived]).focus()
+  else if (place >= 0) focusInView(exactPhaseControl || reading.items[place])
   // An ordinary Back or Forward (a restored place, no invoking link) with the heading scrolled out of view: focus goes to a control the
   // reader can see and the restored place does not move. Focus on an off-screen heading would be invisible.
   else if (kept && !inView(extra.pane === "plan" ? el.planHeading : el.sessionHeading) && extra.heading !== "timeline") {
