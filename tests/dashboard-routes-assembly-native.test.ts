@@ -255,11 +255,28 @@ describe("both production capabilities are disabled", () => {
       sessionID: "ses_a", agent: "author", messageID: "message-agent-accessor", id: "dispatch-agent-accessor",
       tool: "subagent", input: agentAccessorInput,
     })
+    let enumerableAccessorRead = false
+    const enumerableAccessorInput = Object.defineProperty({ agent: "NoCapture" }, "name", {
+      enumerable: true, get: () => { enumerableAccessorRead = true; return "NoCapture" },
+    })
+    await w.f.hooks.get("execute.before")({
+      sessionID: "ses_a", agent: "author", messageID: "message-enumerable-accessor", id: "dispatch-enumerable-accessor",
+      tool: "subagent", input: enumerableAccessorInput,
+    })
+    await w.f.hooks.get("execute.before")({
+      sessionID: "ses_a", agent: "author", messageID: "message-after-gap", id: "dispatch-after-gap",
+      tool: "subagent", input: { agent: "AfterGap" },
+    })
     const retained = w.requestedSubagentRows()
-    expect(retained.requests.map((row: any) => row.requested_subagent)).toEqual(["Reviewer", "Reviewer"])
+    expect(retained.requests.map((row: any) => row.requested_subagent)).toEqual(["Reviewer", "Reviewer", "AfterGap"])
     expect(accessorRead).toBe(false)
-    expect(retained.observations).toHaveLength(inputs.length + 2)
-    expect(retained.observations.every((row: any) => !row.data.includes("Reviewer"))).toBe(true)
+    expect(enumerableAccessorRead).toBe(false)
+    const starts = retained.observations.map((row: any) => JSON.parse(row.data))
+    expect(starts).toHaveLength(inputs.length + 3)
+    expect(starts.some((start: any) => start.data.call_id === "dispatch-enumerable-accessor")).toBe(false)
+    expect(starts.find((start: any) => start.data.call_id === "dispatch-after-gap")?.data.capture_gap).toBe(true)
+    expect(JSON.stringify(retained.observations)).not.toContain("Reviewer")
+    expect(JSON.stringify(retained.observations)).not.toContain("AfterGap")
     expect(retained.finishes).toHaveLength(1)
     expect(JSON.stringify(retained.finishes)).not.toContain("Reviewer")
   })
