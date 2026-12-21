@@ -6,7 +6,7 @@ tags: [loom, model-routing, quota, concurrency]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Historical experiment. [Loom does not manage spending or entitlement](ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Historical experiment. [Loom does not manage spending or entitlement](ard-001-implementation-boundaries.md) (see “Product and ownership”).
 The integration rules below apply only to the recorded candidate.
 
 # Shared subscription quota state

@@ -6,7 +6,7 @@ tags: [loom, model-routing, opencode-go, subscriptions, investigation]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Historical investigation. [Loom does not decide subscription eligibility](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Historical investigation. [Loom does not decide subscription eligibility](../design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 
 # OpenCode Go subscription eligibility — 2.1.4 feasibility finding
 

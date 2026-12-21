@@ -6,7 +6,7 @@ tags: [loom, opencode, model-routing, compatibility, upstream]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Withdrawn, not implemented. [Native execution stays outside Loom](ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Withdrawn, not implemented. [Native execution stays outside Loom](ard-001-implementation-boundaries.md) (see “Product and ownership”).
 No upstream issue or patch is needed. The audit and proposed contract
 below are historical evidence only.
 

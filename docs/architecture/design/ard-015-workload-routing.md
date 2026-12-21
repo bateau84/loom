@@ -6,7 +6,7 @@ tags: [loom, model-routing, workload, policy, safety]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Historical provider-free milestone only. [Managed routing is omitted](ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Historical provider-free milestone only. [Managed routing is omitted](ard-001-implementation-boundaries.md) (see “Product and ownership”).
 The planner rules and follow-up references below describe that experiment,
 not a path to production dispatch.
 

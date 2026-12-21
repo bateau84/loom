@@ -7,7 +7,7 @@ timestamp: 2026-12-20T00:00:00Z
 ---
 
 **Status:** Historical investigation. The proposed per-attempt checks below
-are not [Loom responsibilities](../design/ard-001-implementation-boundaries.md#product-and-ownership)
+are not [Loom responsibilities](../design/ard-001-implementation-boundaries.md) (see “Product and ownership”)
 or a request for an upstream change.
 
 # Native send identity and effective billing account — OpenCode 2.3.0

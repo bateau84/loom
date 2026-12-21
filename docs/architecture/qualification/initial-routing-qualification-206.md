@@ -6,7 +6,7 @@ tags: [loom, opencode, model-routing, qualification, billing, safety]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Historical qualification. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Historical qualification. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 The unmet checks below explain the experiment's limits, not prerequisites
 for shipping Loom. In particular, preparation checks did not cover every
 retry. Neither a successful fixture nor an upstream change would establish

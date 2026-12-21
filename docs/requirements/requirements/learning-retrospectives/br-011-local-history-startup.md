@@ -241,7 +241,7 @@ such as native semantic reads (`semantic-native-read`), Session fingerprint read
 dashboard's dispatch recipient, are still tied to specific releases. The
 user's 2026-12-19 requirement may apply to them too. That is an open
 question for the user, not decided here. The experimental `request-local-routing`
-entry is not part of that question: [Loom omits managed model routing](../../../architecture/design/ard-001-implementation-boundaries.md#product-and-ownership).
+entry is not part of that question: [Loom omits managed model routing](../../../architecture/design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 
 ## Derived from
 

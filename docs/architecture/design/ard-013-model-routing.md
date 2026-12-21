@@ -6,7 +6,7 @@ tags: [loom, routing, historical]
 timestamp: 2026-12-20T00:00:00Z
 ---
 
-**Status:** Withdrawn. [OpenCode and the provider own dispatch](ard-001-implementation-boundaries.md#product-and-ownership).
+**Status:** Withdrawn. [OpenCode and the provider own dispatch](ard-001-implementation-boundaries.md) (see “Product and ownership”).
 The rules, version claims and checklists below record the earlier experiment.
 They are not current requirements or work to resume.
 

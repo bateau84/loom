@@ -7,7 +7,7 @@ timestamp: 2026-12-20T00:00:00Z
 ---
 
 **Status:** Historical investigation. The proposed billing checks are not
-a [Loom spending or entitlement policy](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+a [Loom spending or entitlement policy](../design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 
 # Account-bound included billing — qualification investigation
 
