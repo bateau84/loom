@@ -9,6 +9,8 @@ timestamp: 2026-12-21T00:00:00Z
 ## 2026-12-21
 
 - Updated the [manual backup verifier](/docs/user-docs/manual-backup-restore.md#2-restore-and-verify-on-separate-copies) to compare `timeline_subagent_request` as a private table and print only its table name, row count and private status. Documented that current Store initialization creates it and older supported copies reopen with an empty table, without backfill. Added synthetic non-disclosure and name-mismatch coverage to the manual verifier test.
+- Restored the Bun support floor, pin and CI asset checks to 1.4.2 after replacing the 1.4.4-only SQLite function with adapter-private `Statement.iterate()` hashing. The preceding same-day 1.4.4 update is historical and superseded by this correction.
+- Raised the documented and CI Bun minimum from 1.4.2 to 1.4.4 for an initial off-page row-version projection using `bun:sqlite` user-defined SQL functions. That support-floor change was later withdrawn; see the newer correction above.
 
 ## 2026-12-19
 

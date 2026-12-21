@@ -55,3 +55,17 @@ test("failed SQL executions release native handles while retaining rollback and 
     expect(f.statements.every(item => item.finalized)).toBe(true)
   } finally { f.close() }
 })
+
+test("adapter row iteration consumes Statement.iterate and finalizes on success or callback failure", () => {
+  const f = fixture()
+  try {
+    const values: unknown[] = []
+    f.sql.prepare("SELECT 1 AS value UNION ALL SELECT 2 AS value").forEachRow!([], row => values.push(row))
+    expect(values).toEqual([{ value: 1 }, { value: 2 }])
+    expect(f.statements.at(-1)!.finalized).toBe(true)
+    const beforeFailure = f.statements.length
+    expect(() => f.sql.prepare("SELECT 1 AS value").forEachRow!([], () => { throw new Error("visit failed") })).toThrow("visit failed")
+    expect(f.statements).toHaveLength(beforeFailure + 1)
+    expect(f.statements.at(-1)!.finalized).toBe(true)
+  } finally { f.close() }
+})

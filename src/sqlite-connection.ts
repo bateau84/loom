@@ -42,6 +42,9 @@ export function sqliteConnection(db: Database): RetirableSQL {
         get: (...params) => execute(sql, statement => statement.get(...params)),
         all: (...params) => execute(sql, statement => statement.all(...params)),
         run: (...params) => execute(sql, statement => statement.run(...params)),
+        forEachRow: (params, visit) => execute(sql, statement => {
+          for (const row of statement.iterate(...params)) visit(row)
+        }),
       }
     },
     retire() {

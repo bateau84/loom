@@ -54,6 +54,7 @@ const MARK_COLUMNS = "m.subject,m.subject_id,m.role,m.session_id,m.fp,m.key_id,m
 
 /** One fresh admission of a Session as the answer's own read and `issue` left it: the registry's reference and the fingerprint of that read. */
 export type TimelineSubject = Readonly<{ reference: Reference; cur: Evidence }>
+export type TimelineEntryTarget = Pick<JournalFact, "record_id" | "seq" | "sha256" | "recorded_at">
 
 /**
  * The owner's one decision per instance about fingerprints (ADR-014 section 2, "Decided once"): the CONFIRMED current key ID every mark and
@@ -133,7 +134,7 @@ export type TimelineInput = Readonly<{
   /** The member's identity as issued in this request. Its `handle` must be the member's own. */
   identity: (member: FamilyMember) => SessionIdentity
   /** The sealed entry handle of a fact, or undefined when it cannot be sealed (the whole answer is then unavailable, as today). */
-  entry: (fact: JournalFact) => string | undefined
+  entry: (fact: TimelineEntryTarget) => string | undefined
   /** Stores the next position in the owner's continuation table (bound 64) and returns its opaque key. Called once, only for a page that is released. */
   remember: (next: DispatchPosition) => string
 }>
@@ -245,15 +246,18 @@ export class RetainedTimeline {
     let marks: Marks = new Map(), direct: readonly unknown[] = []
     let final: DispatchReads["final"] = { status: "failed" }
     let associationVersions: ReadonlyMap<number, string> = new Map()
-    let associationFacts: ReadonlyMap<number, JournalFact> = new Map()
+    let associationFacts: ReadonlyMap<number, TimelineEntryTarget> = new Map()
     if (rows.status === "available") {
       try {
         if (input.tracking) { marks = this.rowMarks(input.session, input.boundary); direct = this.directMarks(input.session) }
         const associationRows = rows.rows.filter(row => row.call !== null || row.skillReceipt !== undefined)
-        const versions = this.journal.timelineFacts(input.session, input.boundary, associationRows)
-        if (versions.status !== "available" || associationRows.some(row => !versions.facts.has(row.seq))) throw new Error("timeline association version read unavailable")
-        associationVersions = new Map(Array.from(versions.facts, ([seq, fact]) => [seq, fact.sha256]))
-        associationFacts = versions.facts
+        const versions = this.journal.timelineAssociationVersions(input.session, input.boundary, associationRows)
+        if (versions.status !== "available" || associationRows.some(row => !versions.versions.has(row.seq))) throw new Error("timeline association version read unavailable")
+        associationVersions = new Map(Array.from(versions.versions, ([seq, fact]) => [seq, fact.sha256]))
+        associationFacts = new Map(associationRows.map(row => {
+          const version = versions.versions.get(row.seq)!
+          return [row.seq, { ...version, recorded_at: row.recorded_at }] as const
+        }))
         final = { status: "ok", facts: [] }
       } catch { /* A failed read is a failed L_f, decided with the owner's loss first (precedence 1). */ }
     }
@@ -417,7 +421,9 @@ type Released = Readonly<{
   kind: "released"; items: readonly DispatchItem[]; next: DispatchPosition | null; modes: Modes
   facts: ReadonlyMap<number, JournalFact>; classes: ReadonlyMap<number, Classification>; recordedSkills: ReadonlyMap<number, string>
   requestedSubagents: ReadonlyMap<number, string | null>
-  pairs: ReadonlyMap<number, number>; associationFacts: ReadonlyMap<number, JournalFact>; replaced: boolean
+  pairs: ReadonlyMap<number, number>; replaced: boolean
+  // `associationFacts` contains only the entry-target metadata selected for this page; off-page bodies are never hydrated.
+  associationFacts: ReadonlyMap<number, TimelineEntryTarget>
 }>
 
 /** The exact stored start name, or null, for each eligible subagent phase in this read. */

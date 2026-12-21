@@ -19,6 +19,11 @@ test("Bun support metadata excludes older runtimes and CI uses the tested baseli
     expect(workflow).toContain("bun-version-file: .bun-version")
     expect(workflow).not.toMatch(/\bbun-version:/)
   }
+  const installedLearning = await readFile(new URL("../.github/workflows/learning-workspace.yml", import.meta.url), "utf8")
+  expect(installedLearning).toContain("bun-v1.4.2/bun-linux-x64.zip")
+  expect(installedLearning).toContain("36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913")
+  expect(installedLearning).toContain("bun-v1.4.2/bun-linux-x64-baseline.zip")
+  expect(installedLearning).toContain("c678040f14fe0440eb839d37cbd0ce4c051a32da72806ac97de6a6aab6bf728f")
 })
 
 test("pinned host loads the server with optional TUI and RPC entrypoints absent", async () => {
