@@ -7,7 +7,7 @@ import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
 import { writeReportedChildMark, type ReportedChildSeam } from "./reported-child-mark.js"
-import { installTimelineRequestSchema, validRequestedSubagent, writeRequestedSubagent } from "./timeline-subagent-request.js"
+import { installTimelineRequestSchema, inspectTimelineRequestSchema, validRequestedSubagent, writeRequestedSubagent } from "./timeline-subagent-request.js"
 import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, installSessionMarksForStore, loadSessionKey, markCaptureAvailable, ownedReadTransaction, OwnerReadUnavailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionKeyResult, type SessionMarkCapture, type SessionMarkInstall, type TransactionContainment } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -150,7 +150,8 @@ export class Store {
   /** Mark capture needs a retirable adapter; on any other the caller's marks are ignored and the Store writes as it did before. */
   private readonly captureAvailable: boolean
   private readonly marksInstall: SessionMarkInstall
-  private readonly timelineRequestCaptureAvailable: boolean
+  private timelineRequestCaptureAvailable: boolean
+  private timelineRequestSchemaVersion: number
   constructor(private db: SQL, _projectScope = "", private refuseAffected = false, options: StoreOptions = {}) {
     this.captureAvailable = markCaptureAvailable(db)
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -185,6 +186,7 @@ export class Store {
       `)
       initializeClassification(db, refuseAffected)
       this.timelineRequestCaptureAvailable = installTimelineRequestSchema(db) === "intact"
+      this.timelineRequestSchemaVersion = this.currentTimelineRequestSchemaVersion()
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
@@ -280,6 +282,20 @@ export class Store {
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
     try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) { return this.failTransaction(e) }
+  }
+  /** Revalidate the optional private capture schema only after SQLite's schema cookie changes. Called inside startObservation's write transaction. */
+  private refreshTimelineRequestCapture(): boolean {
+    const version = this.currentTimelineRequestSchemaVersion()
+    if (version === this.timelineRequestSchemaVersion) return this.timelineRequestCaptureAvailable
+    this.timelineRequestCaptureAvailable = inspectTimelineRequestSchema(this.db) === "intact"
+    this.timelineRequestSchemaVersion = version
+    return this.timelineRequestCaptureAvailable
+  }
+  private currentTimelineRequestSchemaVersion(): number {
+    const row = this.db.prepare("PRAGMA schema_version").get() as { schema_version?: unknown } | undefined
+    if (!row || typeof row.schema_version !== "number" || !Number.isSafeInteger(row.schema_version) || row.schema_version < 0)
+      throw new Error("Timeline request schema generation unavailable")
+    return row.schema_version
   }
   /**
    * The one failure path of a write transaction that this Store's adapter began, shared with a collaborator's transaction that carries
@@ -534,6 +550,8 @@ export class Store {
   startObservation(actor: Actor, data: Record<string, unknown>, requested?: SessionMarkCapture, requestedSubagent?: unknown): LedgerRecord {
     const marks = this.captured(requested, actor)
     return this.transaction(() => {
+      const captureRequestedSubagent = data.phase === "started" && data.tool === "subagent"
+        && validRequestedSubagent(requestedSubagent) && this.refreshTimelineRequestCapture()
       const saved = this.selected(actor.session_id)
       // Rule 3.3: decided here, in the start's own write transaction, before any scope-dependent step. A blocked selection is not
       // inherited: the start has no Action and an unscoped work scope, as with no selection.
@@ -561,7 +579,7 @@ export class Store {
         }
       }
       const started = this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
-      if (this.timelineRequestCaptureAvailable && data.phase === "started" && data.tool === "subagent" && validRequestedSubagent(requestedSubagent)) {
+      if (captureRequestedSubagent) {
         const row = this.db.prepare("SELECT seq FROM ledger WHERE id=? AND session_id=? AND kind='observation'").get(started.id, actor.session_id) as { seq?: unknown } | undefined
         if (!row || typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1)
           throw new Error("Inserted observation start is unavailable")

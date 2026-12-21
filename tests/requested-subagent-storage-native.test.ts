@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test"
 import { Database } from "bun:sqlite"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Store } from "../src/store.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { RetainedJournal } from "../src/retained-journal.js"
@@ -14,6 +17,15 @@ function fixture() {
   const connection = sqliteConnection(db)
   const store = new Store(connection)
   return { db, connection, store, close: () => db.close(true) }
+}
+
+function fileFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "loom-request-schema-"))
+  const path = join(dir, "ledger.sqlite")
+  const db = new Database(path)
+  const connection = sqliteConnection(db)
+  const store = new Store(connection)
+  return { db, path, connection, store, close() { db.close(true); rmSync(dir, { recursive: true, force: true }) } }
 }
 
 test("requested subagent names are private start metadata and do not change ledger bytes", () => {
@@ -107,13 +119,21 @@ test("the owner read seam returns a name only for the exact visible started suba
 })
 
 test("a private insert failure rolls back its ledger start in the same Store transaction", () => {
-  const f = fixture()
+  const db = new Database(":memory:")
+  const connection = sqliteConnection(db)
+  const prepare = connection.prepare.bind(connection)
+  connection.prepare = sql => {
+    const statement = prepare(sql)
+    return sql.startsWith("INSERT INTO timeline_subagent_request")
+      ? { ...statement, run: () => { throw new Error("injected private insert failure") } }
+      : statement
+  }
+  const store = new Store(connection)
   try {
-    f.db.exec("CREATE TRIGGER reject_timeline_subagent BEFORE INSERT ON timeline_subagent_request BEGIN SELECT RAISE(ABORT,'injected'); END")
-    expect(() => f.store.startObservation(actor, startData, undefined, "Reviewer")).toThrow()
-    expect(f.db.query("SELECT count(*) AS n FROM ledger").get()).toEqual({ n: 0 })
-    expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
-  } finally { f.close() }
+    expect(() => store.startObservation(actor, startData, undefined, "Reviewer")).toThrow()
+    expect(db.query("SELECT count(*) AS n FROM ledger").get()).toEqual({ n: 0 })
+    expect(db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
+  } finally { db.close(true) }
 })
 
 test("a conflicting optional schema stays untouched and does not disable ordinary Store writes", () => {
@@ -128,6 +148,35 @@ test("a conflicting optional schema stays untouched and does not disable ordinar
     expect(db.query("SELECT name FROM sqlite_schema WHERE lower(name)='timeline_subagent_request'").get()).toEqual({ name: "TIMELINE_SUBAGENT_REQUEST" })
     expect(db.query("PRAGMA table_info(timeline_subagent_request)").all()).toHaveLength(1)
   } finally { db.close(true) }
+})
+
+test("a long-lived Store revalidates an intact schema after another schema change", () => {
+  const f = fileFixture()
+  try {
+    const other = new Database(f.path)
+    try { other.exec("CREATE TABLE unrelated_schema_change(id INTEGER PRIMARY KEY)") } finally { other.close() }
+    const start = f.store.startObservation(actor, startData, undefined, "Reviewer")
+    expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request WHERE start_id=?").get(start.id)).toEqual({ n: 1 })
+    const deleter = new Database(f.path)
+    try { deleter.query("DELETE FROM ledger WHERE id=?").run(start.id) } finally { deleter.close() }
+    expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
+  } finally { f.close() }
+})
+
+test("a long-lived Store with a missing delete trigger omits the name and creates no orphan", () => {
+  const f = fileFixture()
+  try {
+    const other = new Database(f.path)
+    try { other.exec("DROP TRIGGER timeline_subagent_request_delete") } finally { other.close() }
+    expect(inspectTimelineRequestSchema(f.connection)).toBe("defective")
+    const start = f.store.startObservation(actor, startData, undefined, "Reviewer")
+    expect(f.db.query("SELECT count(*) AS n FROM ledger WHERE id=?").get(start.id)).toEqual({ n: 1 })
+    expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
+    const deleter = new Database(f.path)
+    try { deleter.query("DELETE FROM ledger WHERE id=?").run(start.id) } finally { deleter.close() }
+    expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
+    expect(inspectTimelineRequestSchema(f.connection)).toBe("defective")
+  } finally { f.close() }
 })
 
 test("a requested name cannot attach to a non-subagent start", () => {
