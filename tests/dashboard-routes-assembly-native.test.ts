@@ -242,16 +242,23 @@ describe("both production capabilities are disabled", () => {
     const accessorInput = Object.defineProperty({ agent: "Reviewer" }, "name", {
       get: () => { accessorRead = true; return "Reviewer" },
     })
+    const agentAccessorInput = Object.defineProperty({}, "agent", {
+      get: () => { accessorRead = true; return "Reviewer" },
+    })
     await w.f.hooks.get("execute.before")({
       sessionID: "ses_a", agent: "author", messageID: "message-accessor", id: "dispatch-accessor",
       // Keep the pre-existing input digest serializable; the private selector
       // reader still sees this own property and vetoes it without invoking it.
       tool: "subagent", input: accessorInput,
     })
+    await w.f.hooks.get("execute.before")({
+      sessionID: "ses_a", agent: "author", messageID: "message-agent-accessor", id: "dispatch-agent-accessor",
+      tool: "subagent", input: agentAccessorInput,
+    })
     const retained = w.requestedSubagentRows()
     expect(retained.requests.map((row: any) => row.requested_subagent)).toEqual(["Reviewer", "Reviewer"])
     expect(accessorRead).toBe(false)
-    expect(retained.observations).toHaveLength(inputs.length + 1)
+    expect(retained.observations).toHaveLength(inputs.length + 2)
     expect(retained.observations.every((row: any) => !row.data.includes("Reviewer"))).toBe(true)
     expect(retained.finishes).toHaveLength(1)
     expect(JSON.stringify(retained.finishes)).not.toContain("Reviewer")
