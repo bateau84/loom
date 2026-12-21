@@ -387,7 +387,7 @@ export class RetainedJournal {
           if (tool && typeof row.tool !== "string") throw new JournalGap("row")
           let requestedSubagent: string | undefined
           if (kind === "tool-started" && row.tool === "subagent") {
-            const request = readRequestedSubagent(this.db, { session: id, boundary, startSeq: row.seq, startId: row.id })
+            const request = this.requestedSubagent({ session: id, boundary, startSeq: row.seq, startId: row.id })
             if (request.status === "unavailable") throw new JournalGap("read-error")
             if (request.status === "value") requestedSubagent = request.requested_subagent
           }
