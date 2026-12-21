@@ -3,6 +3,8 @@
 ## Where do I find child Sessions and what counts toward the parent?
 
 Follow the [parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+Its compact tool calls keep both original entries. A requested subagent
+label does not identify a recipient.
 Two calls to one child remain two calls, but its work counts once in
 [family statistics (BR-012)](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md).
 Family alone cannot identify a call. These are accepted targets under

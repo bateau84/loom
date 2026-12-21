@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -149,9 +149,39 @@ fingerprint exception, no new access, capture, retention or disclosure is
 authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
+The Timeline has one placement exception for exact tool pairs below.
 Proximity alone establishes neither overlap nor causation. Preserve native
 dispatch and its observation hooks; a child relationship alone proves neither
 the assignment text nor successful execution.
+
+**Compact tool calls.** In the Session Timeline, show one compact call at
+the start's position instead of two full entries when both phases are in
+view and permitted evidence uniquely pairs them to the same invocation
+in that Session. Keep both phase times, attribution, finish status and
+individually usable evidence handles and return targets. A finish shown
+with its start did not necessarily precede the next entry. Keep intervening
+events, receipts and family notes in their own positions. Never move a
+start to a known finish time or invent order for unknown times.
+
+Judge uniqueness across the eligible evidence, not just the visible page.
+Keep unmatched, ambiguous or conflicting phases separate at their own
+positions. If only one phase is loaded or selected, show that phase;
+regroup when both qualify without losing or duplicating either. Grouping
+changes presentation only: two journal entries remain two for entry and
+acting-agent counts, one finished call counts once, and a family note is
+not an entry. Keep BR-012 statistics independent of the displayed groups.
+
+**Call labels.** Show the skill name or requested subagent identifier on
+the relevant call when permitted evidence establishes that value for that
+invocation. Identify a request as such, not a successful load, acting
+agent, actual recipient or delivery. A label never supplies a child link
+or replaces a family note; Dispatch A governs reported links independently.
+For past skill calls, use a permitted load receipt only when its association
+is unique and supported, never just the nearest or only visible receipt.
+Do not reconstruct historical requested roles from children, reports or
+current configuration. Without sufficient evidence keep the generic tool
+activity and any independent receipt. This display rule does not expand
+capture or retention, permit raw inputs or results, or relax witness limits.
 
 Use one programmatically readable EngineeringHistory for the website and future
 consumers, with selective expansion. From relevant entries, let the reader
@@ -240,6 +270,15 @@ fingerprint. Verify a supported future link after restart, an older
 unbound call with family navigation, missing finish evidence and a delayed
 response after a detected replacement. A reported link does not
 meet the separate exact assignment proof.
+
+Verify starts A, B followed by B's finish and A's error across a page
+boundary: two start-ordered groups when fully loaded, four accessible
+phase records with original times, two finished calls. Select only A's
+finish and verify its own position and handle. Introduce a competing
+match and verify no ambiguous grouping. Compare uniquely linked and
+ambiguous historical skill receipts, a requested role with no reported
+link and a reported child with no recorded request. Check labels, load
+counts, independent family notes and return to each phase after regrouping.
 
 Compare current and retained Timelines with permitted history: two calls to
 one child separated by another tool, a failed call, an unbound call and a
@@ -334,12 +373,21 @@ by the site.
 
 ## Depends on
 
+- [BR-012 — Recorded Session statistics](br-012-session-statistics-by-scope.md)
+  governs counts independently of Timeline grouping.
+
 - [Best-effort Session attribution (BR-013)](br-013-separate-session-generations.md).
 
 - [BR-011 — Local read-only access](br-011-local-history-startup.md): the title
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator's 2026-12-21 Timeline screenshot feedback, relayed in specification
+  assignment `ses_d68677babffeRj2mNRP10fT6GG`: identify skills and requested
+  subagents and save space by grouping starts and finishes. Start placement
+  and partial-view behavior specify this presentation change, not a new
+  collection permission.
 
 - Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` on the same
   Action permits the reported child's private fingerprint at finish and
