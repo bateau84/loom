@@ -614,6 +614,25 @@ try {
     const size = (await layoutOf(page)).body
     check(tag + "the text is " + (double ? "doubled (body 32 px)" : "at its own size (body 16 px)"), size === (double ? 32 : 16), String(size))
 
+    // A split raw pair is regrouped only after the real continuation is read;
+    // its finish remains independently inspectable from the start-position row.
+    state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(load("timeline/valid/retained-paired-skill.json"), X, "Fix cache expiry")
+    const paired = await openPage(width, double, height)
+    await openSelf(paired.page)
+    await paired.page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length === 1)
+    const pairView = await paired.page.evaluate(() => ({
+      skill: document.querySelector("#journal .kind")?.textContent,
+      calls: document.querySelectorAll("#journal .phase-result").length,
+      finishes: [...document.querySelectorAll("#journal .kind")].filter(n => n.textContent === "Tool finished").length,
+      noteRemains: !!document.querySelector("#journal .note"),
+      chronology: document.querySelector(".phase-result")?.textContent,
+      finishButton: document.querySelector(".phase-entry")?.getAttribute("aria-controls"),
+    }))
+    check(tag + "paired phases make one skill headline at the start position, retain finish chronology and its own entry control",
+      pairView.skill === "Skill recorded: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains && /Paired finish · completed/.test(pairView.chronology ?? "") && !!pairView.finishButton, JSON.stringify(pairView))
+    await paired.context.close()
+    state.timeline = wholeTimeline
+
     // 1. The sequence: four entries and two notes, the dated ones in order, the undated note in its own last group.
     const shape = await page.evaluate(() => ({
       rows: [...document.querySelectorAll("#journal .events > li")].map(li => li.className || "entry"),
