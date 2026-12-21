@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { setSystemTime, test, expect } from "bun:test"
 import { releasedFact } from "../src/engineering-history.js"
 import { HOST_PROFILES, hostCapability } from "../src/host-version.js"
 import { ENTRY_HANDLE_CHARS } from "../src/session-catalog.js"
@@ -13,12 +13,13 @@ import { SessionNotFoundError } from "@opencode/protocol/errors"
 
 const alpha = { id: "alpha", name: "alpha", description: "d", content: "Alpha body" }
 
-// An `entry` is a sealed handle (ADR-007): canonical base64url of ciphertext under a per-owner random key, so any three characters, `seq`
-// included, occur in one by chance. The sealed sequence number is not a field of the answer, so `seq` is checked everywhere except inside
-// a handle that has the handle's own shape; every other forbidden text is still checked on the whole response.
+// An `entry` and its `paired_entry` reference are sealed handles (ADR-007): canonical base64url of ciphertext under a per-owner random key,
+// so any three characters, `seq` included, occur in one by chance. The sealed sequence number is not a field of the answer, so `seq` is
+// checked everywhere except inside a handle that has the handle's own shape; every other forbidden text is still checked on the whole response.
 const isHandle = (value: unknown): value is string => typeof value === "string" && value.length >= 40 && value.length <= ENTRY_HANDLE_CHARS
   && /^[A-Za-z0-9_-]+$/.test(value) && Buffer.from(value, "base64url").toString("base64url") === value
-const withoutHandles = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "entry" && isHandle(value) ? "<handle>" : value)
+const withoutHandles = (text: string) => JSON.stringify(JSON.parse(text), (key, value) =>
+  (key === "entry" || key === "paired_entry") && isHandle(value) ? "<handle>" : value)
 
 type Identity = { handle: string; title: string | null }
 const title = (id: string) => `Title ${id.replace(/^ses_/, "")}`
@@ -68,6 +69,8 @@ test("the retained Timeline route emits the Session's tool, skill and authored f
     ]))
     expect(body.occurrences.slice(6).map(Object.keys)).toEqual(Array(2).fill(["occurrence", "dated", "tied", "attribution", "fact"]))
     expect(body.occurrences.every((item: { occurrence: string; dated: boolean; attribution: unknown }) => item.occurrence === "fact" && item.dated && item.attribution === null)).toBe(true)
+    const pairedEntry = body.occurrences[1].paired_entry
+    expect(isHandle(pairedEntry)).toBe(true)
     const facts = o.factsOf(body)
     expect(facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
       ["tool-started", "author"], ["tool-finished", "author"], ["tool-started", "investigator"], ["tool-finished", "investigator"],
@@ -89,11 +92,44 @@ test("the retained Timeline route emits the Session's tool, skill and authored f
     for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "\"id\"", "digest", "sha256"])
       expect(answer.text).not.toContain(secret)
     expect(withoutHandles(answer.text)).not.toContain("seq")
+    const pairedCanary = JSON.parse(answer.text)
+    pairedCanary.occurrences[1].paired_entry = "seq" + pairedEntry.slice(3)
+    expect(withoutHandles(JSON.stringify(pairedCanary))).not.toContain("seq")
     // Programmatic and browser readers also agree after more activity.
     await o.call("ses_main", "author", "c4")
     const later = await o.timeline(handle.handle)
     expect(o.factsOf(later).map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
   } finally { await o.close() }
+})
+
+test("a prior-page paired_entry reproduces the exact existing entry handle", async () => {
+  const o = await owner()
+  const base = Date.UTC(2026, 11, 21, 10, 0, 0)
+  try {
+    const rows = await o.list("ses_main")
+    const handle = rows.get("ses_main")!
+    for (let i = 0; i < 49; i++) {
+      setSystemTime(new Date(base + i * 1000))
+      await o.f.invoke("record", { operation: "add", kind: "claim", statement: `before-${i}` }, "ses_main", "author")
+    }
+    const event = { sessionID: "ses_main", agent: "author", messageID: "split-message", id: "split-call", tool: "shell", input: { command: "safe" } }
+    setSystemTime(new Date(base + 49_000))
+    await o.f.hooks.get("execute.before")(event)
+    setSystemTime(new Date(base + 50_000))
+    await o.f.hooks.get("execute.after")({ ...event, status: "completed", result: { content: "done" } })
+    setSystemTime()
+    const first = await o.timeline(handle.handle)
+    expect(first.continuation).toBeString()
+    const start = first.occurrences.at(-1)!
+    expect(start.fact.kind).toBe("tool-started")
+    const second = await o.timeline(handle.handle, first.continuation)
+    expect(second.occurrences).toHaveLength(1)
+    expect(second.occurrences[0].fact.kind).toBe("tool-finished")
+    expect(second.occurrences[0].paired_entry).toBe(start.fact.entry)
+    const opened = await o.post("/catalog/session/entry", { handle: handle.handle, entry: second.occurrences[0].paired_entry })
+    expect(opened.status).toBe(200)
+    expect(opened.json.entry.kind).toBe("tool-started")
+  } finally { setSystemTime(); await o.close() }
 })
 
 test("the sequence check passes a real handle that happens to spell it, and still fails a seq field at any depth or any other seq text", async () => {
@@ -120,6 +156,7 @@ test("the sequence check passes a real handle that happens to spell it, and stil
       ["a field of the answer", (copy: any) => { copy.seq = 7 }],
       ["a fact's text value", (copy: any) => { copy.occurrences[0].fact.tool = "seq" }],
       ["an entry that is not shaped like a handle", (copy: any) => { copy.occurrences[0].fact.entry = "seq" }],
+      ["a paired entry that is not shaped like a handle", (copy: any) => { copy.occurrences[0].paired_entry = "seq" }],
     ] as const) expect([shape, inject(change).includes("seq")]).toEqual([shape, true])
   } finally { await o.close() }
 })

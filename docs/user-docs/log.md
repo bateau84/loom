@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-21
+
+- Raised the documented and CI Bun minimum from 1.4.2 to 1.4.4. The retained Timeline now uses `bun:sqlite`'s user-defined SQL function to return exact off-page association row hashes without hydrating complete off-page facts. Updated the pinned toolchain, package engine and type declarations, install guidance, package-entry checks and the installed-learning workflow's verified release asset hashes.
+
 ## 2026-12-19
 
 - Replaced that pointer's link with a plain reference to the repository `README.md` and its section "Install or update the candidate in a separate checkout". The README is outside this OKF corpus and file fragments are unsupported, so the link failed the corpus link check. The meaning is unchanged.

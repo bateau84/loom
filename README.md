@@ -264,10 +264,11 @@ Explicitly disabled routing preserves native OpenCode behavior.
 No test-only billing attestation proves real provider eligibility;
 see [model routing](docs/architecture/design/ard-013-model-routing.md).
 
-**Bun support: `>=1.4.2 <2.0.0`. Use Bun 1.4.2 to reproduce validation.**
-The exact tested baseline is recorded in `.bun-version` and used by the CI jobs.
-This is a supported minimum based on that tested baseline, not a claim that
-1.4.2 was the first release to fix the issue or that every newer release was tested.
+**Bun support: `>=1.4.4 <2.0.0`. Use the pinned Bun 1.4.4 for validation.**
+The CI baseline is recorded in `.bun-version`. The minimum includes
+`bun:sqlite` user-defined SQL functions (added in 1.4.4) used to return
+off-page association row versions as fixed-size digests without hydrating bodies
+([Bun 1.4.4 release notes](https://bun.sh/blog/bun-v1.4.4)).
 
 **Bun 1.3.14 is not supported with the pinned SDK.** The local review found that
 its missing-module value is not an `Error` instance. OpenCode's resolver then
@@ -308,7 +309,7 @@ candidate; they do not qualify the host or the build.
 **Install**
 
 1. In the separate plugin checkout, at the commit you want to test, run
-   `bun install --frozen-lockfile` (Bun `>=1.4.2 <2.0.0`, as above).
+   `bun install --frozen-lockfile` (Bun `>=1.4.4 <2.0.0`, as above).
 2. Add that checkout to your existing OpenCode configuration, without replacing
    your other entries. Keep one Loom entry only; to change the dashboard port,
    edit that entry instead of adding a second one (see Configuration):
@@ -878,7 +879,7 @@ legacy workflow-ledger import is provided. See
 See the maintained [test, script and CI guide](docs/user-docs/testing.md) for every entrypoint,
 fixture, prerequisite, safety boundary and workflow trigger.
 
-Use the Bun version in `.bun-version` (currently **1.4.2**).
+Use the Bun version in `.bun-version` (currently **1.4.4**).
 
 ```sh
 bun --version

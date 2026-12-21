@@ -91,6 +91,9 @@ export type TimelineRow = Readonly<{
 }>
 export type TimelineRowsRead = { status: "available"; rows: TimelineRow[] } | { status: "unavailable"; reason: JournalUnavailable }
 export type TimelineFactsRead = { status: "available"; facts: Map<number, JournalFact> } | { status: "unavailable"; reason: JournalUnavailable }
+export type TimelineAssociationVersionsRead =
+  | { status: "available"; versions: Map<number, Readonly<{ record_id: string; seq: number; sha256: string }>> }
+  | { status: "unavailable"; reason: JournalUnavailable }
 
 /** Task positions with a `last_report` beyond which no task link is offered (ADR-007 section 4). */
 export const TASK_LINK_POSITIONS = 50
@@ -408,6 +411,34 @@ export class RetainedJournal {
           for (const [seq, fact] of this.bodies(id, boundary, metadata.slice(offset, offset + this.limits.page))) facts.set(seq, fact)
         }
         return { status: "available" as const, facts }
+      })
+    } catch (error) { return failure(error) }
+  }
+
+  /**
+   * Exact versions needed by off-page association and entry sealing. Hash each
+   * bounded row batch's encoded bytes, but do not JSON-parse or retain list/detail
+   * fields; complete JournalFacts are hydrated only for the current page.
+   */
+  timelineAssociationVersions(session: string, boundary: number, rows: readonly TimelineRow[]): TimelineAssociationVersionsRead {
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const id = uid(session, "session_id")
+        this.requireEligible(id, boundary)
+        const versions = new Map<number, Readonly<{ record_id: string; seq: number; sha256: string }>>()
+        for (let offset = 0; offset < rows.length; offset += this.limits.page) {
+          const batch = rows.slice(offset, offset + this.limits.page)
+          const stored = this.db.prepare(`SELECT seq,id,loom_exact_sha256(data) AS sha256,octet_length(data) AS bytes FROM ledger
+            WHERE ${factWhere("seq IN (SELECT value FROM json_each(?))")} ORDER BY seq`).all(id, boundary, JSON.stringify(batch.map(row => row.seq))) as
+            { seq: number; id: string; sha256: string; bytes: number }[]
+          const bySeq = new Map(stored.map(row => [row.seq, row]))
+          for (const meta of batch) {
+            const row = bySeq.get(meta.seq)
+            if (!row || row.id !== meta.id || row.bytes !== meta.bytes || !sha(row.sha256)) throw new JournalGap("row")
+            versions.set(meta.seq, { record_id: row.id, seq: row.seq, sha256: row.sha256 })
+          }
+        }
+        return { status: "available" as const, versions }
       })
     } catch (error) { return failure(error) }
   }

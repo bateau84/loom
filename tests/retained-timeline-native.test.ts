@@ -8,7 +8,7 @@ import type { GenerationGuard, ReleasedAnswer } from "../src/dispatch-release.js
 import type { JournalFact } from "../src/retained-journal.js"
 import { classifyFresh, classifyRecipientLifetime, prepareSession } from "../src/session-window.js"
 import { readOccurrencePage } from "../src/occurrence-sequence.js"
-import { stoppedAnswer, type TimelineAnswer, type TimelineInput, type TimelinePage, type TimelineSubject } from "../src/retained-timeline.js"
+import { stoppedAnswer, type TimelineAnswer, type TimelineEntryTarget, type TimelineInput, type TimelinePage, type TimelineSubject } from "../src/retained-timeline.js"
 import { installSessionMarkSchema, writeSessionMarks } from "../src/session-lifetime-marks.js"
 import { createSessionRegistry, type Evidence, type IssueOutcome, type MarksSince } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
@@ -49,6 +49,7 @@ class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-retained-timeline-"))
   readonly db = new Database(join(this.dir, "ledger.sqlite"))
   readonly raw = sqliteConnection(this.db)
+  readonly allReads: Array<{ sql: string; params: unknown[] }> = []
   /** A statement matching this fails on the real connection with an external I/O failure (the only thing faked), never inside the code under test. */
   fail: RegExp | undefined
   /** A statement matching this fails when it is EXECUTED with these parameters (a read of one Session's marks, not another's). */
@@ -65,7 +66,11 @@ class World {
       if (this.fail?.test(sql)) throw ioFailure()
       const statement = this.raw.prepare(sql), failRun = () => this.failRun
       return { get: (...p) => statement.get(...p), run: (...p) => statement.run(...p),
-        all: (...p) => { if (failRun()?.(sql, p)) throw ioFailure(); return statement.all(...p) } }
+        all: (...p) => {
+          world.allReads.push({ sql, params: p })
+          if (failRun()?.(sql, p)) throw ioFailure()
+          return statement.all(...p)
+        } }
     },
   }
   /** What the Store runs on: the adapter above, or `options.adapter` over it (ADR-016 fault injection). */
@@ -145,7 +150,7 @@ const reportedChildMark = (w: World, finishId: string, fp: number) => w.db.query
   .run(w.seq(finishId), fpOf(fp), KEY)
 const classify = (w: World, id: string) => w.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
 
-type Ask = Partial<Omit<TimelineInput, "session" | "self" | "child" | "identity" | "entry" | "remember">> & { owner?: OwnerRead; sealed?: (fact: JournalFact) => string | undefined }
+type Ask = Partial<Omit<TimelineInput, "session" | "self" | "child" | "identity" | "entry" | "remember">> & { owner?: OwnerRead; sealed?: (fact: TimelineEntryTarget) => string | undefined }
 const table: Array<DispatchPosition> = []
 function ask(w: World, o: Ask = {}): TimelineAnswer {
   const boundary = o.boundary ?? w.boundary()
@@ -189,12 +194,29 @@ function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicate
 }
 
 describe("owner-private recorded skill association", () => {
+  test("off-page rows return only exact version digests; complete facts are hydrated only for the selected page", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const { start, finish, receiptID } = recordedSkillRows(w)
+      w.allReads.length = 0
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
+      const versionReads = w.allReads.filter(read => read.sql.includes("loom_exact_sha256(data)"))
+      expect(versionReads).toHaveLength(1)
+      expect(JSON.parse(versionReads[0]!.params[2] as string)).toEqual([w.seq(start), w.seq(finish), w.seq(receiptID)])
+      const bodyReads = w.allReads.filter(read => /SELECT seq,id,kind,data,octet_length\(data\) AS bytes FROM ledger/.test(read.sql))
+      expect(bodyReads).toHaveLength(1)
+      expect(JSON.parse(bodyReads[0]!.params[2] as string)).toEqual([w.seq(start)])
+      expect((body.occurrences[0] as { fact: { kind: string } }).fact.kind).toBe("tool-started")
+    } finally { w.close() }
+  })
+
   test("associates across raw pages and emits the exact receipt label", () => {
     const w = open()
     try {
       w.admitX()
       recordedSkillRows(w)
-      const entry = (fact: JournalFact) => `entry-${w.seq(fact.record_id)}`
+      const entry = (fact: TimelineEntryTarget) => `entry-${w.seq(fact.record_id)}`
       const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
       expect(body.occurrences).toHaveLength(1)
       expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
@@ -232,7 +254,7 @@ describe("owner-private recorded skill association", () => {
         data: { phase: "started", ...key, capture_gap: false } })
       rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
         data: { phase: "finished", ...key, status: "completed", attribution: "captured-at-start", start_id: start } })
-      const entry = (fact: JournalFact) => `entry-${w.seq(fact.record_id)}`
+      const entry = (fact: TimelineEntryTarget) => `entry-${w.seq(fact.record_id)}`
       const finishPage = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
       const earlier = finishPage.occurrences[0] as { fact: { kind: string; entry: string }; paired_entry: string | null }
       expect(earlier.fact.kind).toBe("tool-finished")
