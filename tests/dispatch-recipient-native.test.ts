@@ -404,30 +404,37 @@ describe("B8 chain: modes, digests, decision table V1-V4 and interleavings F1-F8
   const later = [...trace, finish(110, 70, { key: 2 })]
   const failedLookups: LookupRead = { status: "failed" }
 
-  test("page 1 is a recipients chain: s40 is bound, C's note is suppressed, and the position holds only three digests beyond ADR-013's fields", () => {
+  test("page 1 is a recipients chain and its position binds dispatch outcomes plus association state", () => {
     const one = page1()
     expect(one.modes).toEqual({ family: "family-links", dispatch: "recipients" })
     expect(one.items.map(label)).toEqual(["#40", "#60", "#70"])
     expect(one.items.map(item => item.dispatch)).toEqual([{ outcome: "completed", handle: "hC" }, null, { outcome: null, handle: null }])
     const held = position()
-    expect(Object.keys(held).sort()).toEqual(["bind", "lifetime", "modes", "out", "sequence"])
+    expect(Object.keys(held).sort()).toEqual(["associationTracking", "bind", "lifetime", "modes", "out", "outBase", "sequence"])
     expect(Object.keys(held.sequence).sort()).toEqual(["boundary", "consumed", "prefix"])
     for (const secret of ["ses_C", "hC", "s40", "e60", "LC"]) expect(bytes(held)).not.toContain(secret) // no start, recipient, handle or pair
-    for (const digest of [held.out, held.bind, held.sequence.prefix]) expect(digest).toMatch(/^[0-9a-f]{64}$/)
-    expect(new Set([held.out, held.bind, held.sequence.prefix]).size).toBe(3)
+    for (const digest of [held.out, held.outBase, held.bind, held.sequence.prefix]) expect(digest).toMatch(/^[0-9a-f]{64}$/)
+    expect(new Set([held.out, held.outBase, held.bind, held.sequence.prefix]).size).toBe(4)
+    expect(held.associationTracking).toBe(true)
     expect(held.lifetime).toBe("LX")
   })
 
   test("the digests are keyed with the owner key and a label each: another key gives other digests", () => {
     const other = page(readDispatchPage({ boundary: 100, limit: 3, key: "another", reads: reads(trace, { lookups: lookupFor(trace, 100) }), recipientClass: matched })).next!
     const held = position()
-    expect([other.out, other.bind, other.sequence.prefix].some((digest, i) => digest === [held.out, held.bind, held.sequence.prefix][i])).toBe(false)
+    expect([other.out, other.outBase, other.bind, other.sequence.prefix]
+      .some((digest, i) => digest === [held.out, held.outBase, held.bind, held.sequence.prefix][i])).toBe(false)
   })
 
   test("each digest is HMAC-SHA256(owner key, label || canonical list), with a label of its own (known answers)", () => {
     const held = position()
     const mac = (label: string, list: unknown) => createHmac("sha256", KEY).update(label + JSON.stringify(list)).digest("hex")
-    expect(held.out).toBe(mac("loom.prefix.out.v1", [[40, "s40", "completed"], [70, "s70", null]]))
+    const outBase = mac("loom.prefix.out.v1:base", [
+      [40, "s40", "m40", null, "completed"], [60, "e60", "m60", null, null], [70, "s70", "m70", null, null],
+    ])
+    const attribution = mac("loom.prefix.out.v1:association-attribution", [])
+    expect(held.outBase).toBe(outBase)
+    expect(held.out).toBe(mac("loom.prefix.out.v1", JSON.stringify([outBase, attribution])))
     expect(held.bind).toBe(mac("loom.prefix.bind.v1", [[40, "s40", "hC"], [70, "s70", null]]))
     // C_seq is ADR-013's evidence over the merged sequence, without any call control's target: facts and (here no) notes, keys and ties.
     const identity = (seq: number) => JSON.stringify(["fact", `m${seq}`, "matched"])
