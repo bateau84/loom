@@ -145,7 +145,7 @@ cannot establish attribution, qualify coverage without exposing protected
 contents or their existence, subject only to Family A's accepted effect
 on availability. Do not imply that unrecorded or unavailable work
 did not occur. Beyond the reported-recipient check and OC-003's private
-fingerprint exception, no new access, capture, retention or disclosure is
+fingerprint and requested-name exceptions, no new access, capture, retention or disclosure is
 authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
@@ -178,10 +178,16 @@ agent, actual recipient or delivery. A label never supplies a child link
 or replaces a family note; Dispatch A governs reported links independently.
 For past skill calls, use a permitted load receipt only when its association
 is unique and supported, never just the nearest or only visible receipt.
-Do not reconstruct historical requested roles from children, reports or
-current configuration. Without sufficient evidence keep the generic tool
-activity and any independent receipt. This display rule does not expand
-capture or retention, permit raw inputs or results, or relax witness limits.
+Use existing recorded skill evidence only; capture no new skill identifier.
+
+For new dispatches, save the reliably observed requested subagent name
+under OC-003's bounded exception. On authorized Timeline reads, including
+after restart, distinguish the recorded caller from the requested role:
+“General requested Reviewer” when both are established. Never substitute
+the requested role for an unknown caller. Do not reconstruct historical
+requests from children, reports or current configuration. Without a
+supported name keep the generic tool activity and any independent receipt;
+absence does not mean nobody was requested. Witness limits still apply.
 
 Use one programmatically readable EngineeringHistory for the website and future
 consumers, with selective expansion. From relevant entries, let the reader
@@ -279,6 +285,10 @@ match and verify no ambiguous grouping. Compare uniquely linked and
 ambiguous historical skill receipts, a requested role with no reported
 link and a reported child with no recorded request. Check labels, load
 counts, independent family notes and return to each phase after regrouping.
+Compare a new failed dispatch by General requesting Reviewer before and
+after restart with an older call to the same child lacking a recorded
+request. Only the new call names Reviewer as requested; neither request
+evidence nor failure establishes a recipient or changes the acting agent.
 
 Compare current and retained Timelines with permitted history: two calls to
 one child separated by another tool, a failed call, an unbound call and a
@@ -382,6 +392,11 @@ by the site.
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator's subsequent “yes” on 2026-12-21 to saving just the requested
+  subagent name on new dispatches for “General requested Reviewer”
+  (follow-up to `ses_d68677babffeRj2mNRP10fT6GG`). This adds only the
+  requested-name exception to the earlier display change.
 
 - Operator's 2026-12-21 Timeline screenshot feedback, relayed in specification
   assignment `ses_d68677babffeRj2mNRP10fT6GG`: identify skills and requested

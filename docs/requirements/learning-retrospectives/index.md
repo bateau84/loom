@@ -3,8 +3,9 @@
 ## Where do I find child Sessions and what counts toward the parent?
 
 Follow the [parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
-Its compact tool calls keep both original entries. A requested subagent
-label does not identify a recipient.
+Its compact tool calls keep both original entries. On new dispatches,
+[saving the requested name](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception)
+can explain “General requested Reviewer” without identifying a recipient.
 Two calls to one child remain two calls, but its work counts once in
 [family statistics (BR-012)](../requirements/learning-retrospectives/br-012-session-statistics-by-scope.md).
 Family alone cannot identify a call. These are accepted targets under
