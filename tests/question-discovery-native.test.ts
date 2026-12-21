@@ -35,6 +35,8 @@ test("configured context teaches routed questions without changing opt-outs or n
     expect(guidance).toBeDefined()
     expect(guidance).toContain("loom_record operation=ask")
     expect(guidance).toContain("explicit blocking")
+    expect(guidance).toContain("routed through its parent")
+    expect(guidance).toContain("Explicit peer session_id stays answerable")
     expect(guidance).toContain("do not manufacture OQs")
     expect(guidance!.length).toBeLessThanOrEqual(2000)
     expect(f.nativeInputs).toHaveLength(0)

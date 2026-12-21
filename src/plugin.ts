@@ -2300,6 +2300,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   result = { ...stored, dispatch,
                     guidance: dispatch.status === "admission-observed"
                       ? "Native input admitted; recipient execution/answer is not guaranteed. Read the question thread for a real answer; blocking is advisory."
+                      : dispatch.reason === "target-not-local" && input.blocking === true &&
+                          plannedRoute.expected_parent_session !== undefined
+                        ? "No send was attempted because the planned native parent is not local to this project. The saved question ID cannot be bound or answered by a native respondent. Include the actual question, needed decision, and blocked work in your normal native handback to your parent, who can arrange consultation; any typed answer requires a fresh question that is successfully routed."
                       : recipient?.kind === "user" && route.mode === "manual"
                         ? "Ask the user using native interaction; record the actual user decision with its source. No user was contacted by Loom."
                         : "Automatic delivery was not confirmed. Inspect the dispatch result and use native handling; do not assume the question was answered." }
