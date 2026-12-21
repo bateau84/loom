@@ -1028,18 +1028,20 @@ try {
       skillLabelWrongTool.occurrences[2].fact.tool = "shell"
       const skillLabelOnError = JSON.parse(JSON.stringify(skillPair))
       skillLabelOnError.occurrences[0].fact.status = "error"
-      const readFinishWithSkill = JSON.parse(JSON.stringify(ordinary))
-      readFinishWithSkill.continuation = "a".repeat(64)
-      const malformedReadFinish = readFinishWithSkill.occurrences.find((item: any) =>
+      const malformedReadFirstPage = JSON.parse(JSON.stringify(ordinary))
+      malformedReadFirstPage.continuation = "a".repeat(64)
+      const malformedReadFinish = malformedReadFirstPage.occurrences.find((item: any) =>
         item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
       malformedReadFinish.fact.tool = "read"
       delete malformedReadFinish.requested_subagent
       malformedReadFinish.recorded_skill = "review-skill"
-      const skillErrorOnLaterPage = load("timeline/valid/retained-tracking-page-2.json")
-      skillErrorOnLaterPage.continuation = "b".repeat(64)
-      const malformedSkillError = skillErrorOnLaterPage.occurrences.find((item: any) => item.fact?.kind === "tool-finished")
+      const firstContinuationPage = load("timeline/valid/retained-tracking-page-1.json")
+      const malformedLaterPage = load("timeline/valid/retained-tracking-page-2.json")
+      malformedLaterPage.continuation = "b".repeat(64)
+      const malformedSkillError = malformedLaterPage.occurrences.find((item: any) => item.fact?.kind === "tool-finished")
       malformedSkillError.fact.tool = "skill"
       malformedSkillError.fact.status = "error"
+      delete malformedSkillError.requested_subagent
       malformedSkillError.recorded_skill = "review-skill"
       const labelledSkillOnNonterminalPage = load("timeline/valid/retained-paired-skill.json")
       labelledSkillOnNonterminalPage.continuation = "c".repeat(64)
@@ -1058,31 +1060,73 @@ try {
         ["unequal paired skill labels", unequalSkills, true],
         ["skill label on another tool", skillLabelWrongTool, false],
         ["skill label on an error finish", skillLabelOnError, false],
-        ["recorded skill on a lone read finish on a nonterminal first page", malformedReadFinish, false],
-        ["recorded skill on a lone skill error finish on a later nonterminal page", skillErrorOnLaterPage, false],
         ["dispatch outcome inconsistent with finish", dispatchMismatch, true],
       ] as const
       for (const [caseName, malformed, changed] of malformedCases) {
         state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
         const rejected = await openPage(width, double, height)
         await rejected.page.click("#sessions a:first-of-type .name")
-        try {
-          await rejected.page.waitForFunction((changedView: boolean) => changedView
-            ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
-          changed)
-        } catch (error) {
-          throw new Error("did not reach the expected rejection for " + caseName + ": " + String(error))
-        }
+        await rejected.page.waitForFunction(() => !document.getElementById("view-changed")!.hidden ||
+          !document.getElementById("view-unavailable")!.hidden)
         const rejection = await rejected.page.evaluate(() => ({
+          changed: !document.getElementById("view-changed")!.hidden,
           heading: document.querySelector("#view-changed h1")?.textContent,
           message: document.getElementById("down-text")?.textContent || document.getElementById("changed-text")?.textContent,
           visibleRows: [...document.querySelectorAll("#view-session #journal .events > li")].filter(row => row.getBoundingClientRect().height > 0).length,
         }))
         check(tag + "the closed decoder rejects " + caseName + " without displaying timeline rows",
-          (changed ? rejection.heading === "This view changed" :
+          (changed ? rejection.changed && rejection.heading === "This view changed" :
+            !rejection.changed &&
             /unexpected answer/.test(rejection.message ?? "")) && rejection.visibleRows === 0, JSON.stringify(rejection))
         await rejected.context.close()
       }
+      state.requests.length = 0
+      state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformedReadFirstPage, X, "Fix cache expiry")
+      const rejectedReadFirstPage = await openPage(width, double, height)
+      await rejectedReadFirstPage.page.click("#sessions a:first-of-type .name")
+      await rejectedReadFirstPage.page.waitForFunction(() => !document.getElementById("view-unavailable")!.hidden ||
+        !document.getElementById("view-session")!.hidden)
+      const firstPageRejection = await rejectedReadFirstPage.page.evaluate(() => ({
+        down: !document.getElementById("view-unavailable")!.hidden,
+        message: document.getElementById("down-text")?.textContent,
+        rows: document.querySelectorAll("#view-session #journal .events > li").length,
+      }))
+      const firstRequests = state.requests.filter(request => request.handle === X)
+      check(tag + "a complete malformed first nonterminal page is rejected before any Timeline row renders",
+        firstPageRejection.down && /unexpected answer/.test(firstPageRejection.message ?? "") && firstPageRejection.rows === 0 &&
+        firstRequests.length === 1 && firstRequests[0]?.continuation === undefined && malformedReadFirstPage.occurrences.length > 1 &&
+        malformedReadFirstPage.continuation !== null, JSON.stringify({ ...firstPageRejection, requests: firstRequests }))
+      await rejectedReadFirstPage.context.close()
+
+      state.requests.length = 0
+      state.timeline = request => request.handle !== X ? own(request.handle)
+        : request.continuation === undefined
+          ? withHandle(firstContinuationPage, X, "Fix cache expiry")
+          : request.continuation === firstContinuationPage.continuation
+            ? withHandle(malformedLaterPage, X, "Fix cache expiry")
+            : own(request.handle)
+      const rejectedSkillErrorLater = await openPage(width, double, height)
+      await rejectedSkillErrorLater.page.click("#sessions a:first-of-type .name")
+      await rejectedSkillErrorLater.page.waitForFunction(() => !document.getElementById("view-session")!.hidden &&
+        !document.getElementById("more")!.hidden)
+      const firstRows = await rejectedSkillErrorLater.page.locator("#view-session #journal .events > li").count()
+      await rejectedSkillErrorLater.page.click("#more")
+      await rejectedSkillErrorLater.page.waitForFunction((initialRows: number) => !document.getElementById("view-unavailable")!.hidden ||
+        document.querySelectorAll("#view-session #journal .events > li").length > initialRows, firstRows)
+      const laterPageRejection = await rejectedSkillErrorLater.page.evaluate(() => ({
+        down: !document.getElementById("view-unavailable")!.hidden,
+        message: document.getElementById("down-text")?.textContent,
+        rows: document.querySelectorAll("#view-session #journal .events > li").length,
+      }))
+      const laterRequests = state.requests.filter(request => request.handle === X)
+      check(tag + "a malformed later nonterminal page is rejected on its saved continuation request",
+        laterPageRejection.down && /unexpected answer/.test(laterPageRejection.message ?? "") && laterPageRejection.rows === 0 &&
+        laterRequests.length === 2 && laterRequests[0]?.continuation === undefined &&
+        laterRequests[1]?.continuation === firstContinuationPage.continuation && malformedLaterPage.continuation !== null &&
+        malformedSkillError.requested_subagent === undefined,
+        JSON.stringify({ ...laterPageRejection, requests: laterRequests }))
+      await rejectedSkillErrorLater.context.close()
+
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelledSkillOnNonterminalPage, X, "Fix cache expiry")
       const acceptedPartialLabel = await openPage(width, double, height)
       await acceptedPartialLabel.page.click("#sessions a:first-of-type .name")
