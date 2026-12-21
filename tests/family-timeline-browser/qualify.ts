@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { inflateSync } from "node:zlib"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
+import { openRouteAssembly } from "../helpers/route-assembly-world.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
 const require = createRequire(process.env.LOOM_TIMELINE_BROWSER_DEPS.replace(/\/?$/, "/") + "package.json")
@@ -606,6 +607,137 @@ async function browseEdgeCase({ width, height, double, tag }: Mode) {
   }
 }
 
+/** Real core, owner, listener and Chrome: fixture-only coverage cannot exercise owner-produced page splits. */
+async function realOwnerPairCase() {
+  const owner = await openRouteAssembly({ skills: [{ id: "alpha", name: "alpha", description: "fixture skill", content: "Alpha body" }] })
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const entryReads: Array<{ handle: string; entry: string }> = []
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/catalog/session/entry" && request.method() === "POST") entryReads.push(request.postDataJSON())
+  })
+  const id = "ses_paired_browser"
+  const tool = async (callId: string, name: string, status: "completed" | "error" = "completed", input: unknown = { command: "true" }) =>
+    owner.call(id, "reviewer", callId, name, input, status)
+  try {
+    owner.session({ id, created: 1000, title: "Title paired_browser" })
+    for (let i = 0; i < 22; i++) {
+      await tool("ordinary-" + i, "shell")
+      await Bun.sleep(5)
+    }
+    await tool("failed-skill", "skill", "error", { id: "alpha" })
+    await Bun.sleep(5)
+    await owner.claim(id, "An independently recorded event before the page boundary.")
+    await Bun.sleep(5)
+    const ordinary = { sessionID: id, agent: "reviewer", messageID: "overlap-message", id: "ordinary-boundary",
+      tool: "ordinary-boundary", input: { command: "echo ordinary" } }
+    const failed = { sessionID: id, agent: "reviewer", messageID: "overlap-message", id: "error-boundary",
+      tool: "error-boundary", input: { command: "echo error" } }
+    await owner.f.hooks.get("execute.before")(ordinary)
+    await Bun.sleep(5)
+    await owner.f.hooks.get("execute.before")(failed)
+    await Bun.sleep(5)
+    await owner.claim(id, "An interleaved event separates the overlapping tool phases.")
+    await Bun.sleep(5)
+    await owner.f.hooks.get("execute.after")({ ...ordinary, status: "completed", result: { content: "done" } })
+    await Bun.sleep(5)
+    await owner.f.hooks.get("execute.after")({ ...failed, status: "error", error: { message: "not retained in the Timeline" } })
+
+    const catalog = (await owner.post("/catalog/sessions", {})).json
+    const session = catalog.rows.find((row: { title: string | null }) => row.title === "Title paired_browser")
+    const firstBody = (await owner.post("/catalog/session/timeline", { handle: session.handle })).json
+    const secondBody = (await owner.post("/catalog/session/timeline", { handle: session.handle, continuation: firstBody.continuation })).json
+    const findPhase = (body: any, name: string, kind: string) => body.occurrences.find((item: any) =>
+      item.occurrence === "fact" && item.fact.kind === kind && item.fact.tool === name)
+    const ordinaryStart = findPhase(firstBody, "ordinary-boundary", "tool-started")
+    const errorStart = findPhase(firstBody, "error-boundary", "tool-started")
+    const ordinaryFinish = findPhase(secondBody, "ordinary-boundary", "tool-finished")
+    const errorFinish = findPhase(secondBody, "error-boundary", "tool-finished")
+    const failedSkillStart = findPhase(firstBody, "skill", "tool-started")
+    const failedSkillFinish = findPhase(firstBody, "skill", "tool-finished")
+    check("[real owner] page boundary contains both overlapping starts and both finishes on the continuation",
+      firstBody.continuation !== null && !!ordinaryStart && !!errorStart && !!ordinaryFinish && !!errorFinish &&
+      ordinaryFinish.paired_entry === ordinaryStart.fact.entry && errorFinish.paired_entry === errorStart.fact.entry &&
+      ordinaryFinish.fact.status === "completed" && errorFinish.fact.status === "error", JSON.stringify({
+        first: firstBody.occurrences.length, second: secondBody.occurrences.length, continuation: !!firstBody.continuation,
+        ordinary: !!ordinaryStart && !!ordinaryFinish, error: !!errorStart && !!errorFinish,
+      }))
+    check("[real owner] failed skill phases on the first page remain paired with no invented skill label",
+      !!failedSkillStart && !!failedSkillFinish && failedSkillFinish.paired_entry === failedSkillStart.fact.entry &&
+      failedSkillFinish.fact.status === "error" && failedSkillStart.recorded_skill === null && failedSkillFinish.recorded_skill === null,
+      JSON.stringify({ start: !!failedSkillStart, finish: !!failedSkillFinish, status: failedSkillFinish?.fact.status,
+        startSkill: failedSkillStart?.recorded_skill, finishSkill: failedSkillFinish?.recorded_skill }))
+
+    await page.goto(owner.origin + "/")
+    await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
+    await page.click("#sessions a:first-of-type .name")
+    try { await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden || !document.getElementById("timeline-notice")!.hidden) }
+    catch { throw new Error("real-owner first page not shown: " + (await page.locator("body").innerText()).slice(0, 1200)) }
+    const before = await page.evaluate((names: string[]) => {
+      const rows = [...document.querySelectorAll("#journal .events > li")]
+      const find = (name: string) => rows.find(row => row.textContent?.includes("Tool: " + name))
+      const ordinary = find(names[0]!), error = find(names[1]!)
+      return { rows: rows.length, phases: document.querySelectorAll("#journal .phase-result").length, ordinaryStart: !!ordinary, errorStart: !!error,
+        ordinaryButtons: ordinary?.querySelectorAll("button.disclose").length,
+        errorButtons: error?.querySelectorAll("button.disclose").length,
+        skillHeadline: [...rows].find(row => row.textContent?.includes("Skill load · skill name not recorded"))?.textContent,
+        skillWarn: [...rows].some(row => !!row.querySelector(".entry.warn") && row.textContent?.includes("Skill load · skill name not recorded")),
+        ordinaryTop: ordinary?.getBoundingClientRect().top }
+    }, ["ordinary-boundary", "error-boundary"])
+    check("[real owner] first page presents both overlapping starts and keeps the failed skill name unknown",
+      firstBody.occurrences.length === 50 && before.rows < firstBody.occurrences.length && before.ordinaryStart && before.errorStart && before.ordinaryButtons === 1 && before.errorButtons === 1 &&
+      !!before.skillHeadline && before.skillWarn, JSON.stringify(before))
+    await page.click("#more")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length >= 2 && document.getElementById("more")!.hidden)
+    const after = await page.evaluate((names: string[]) => {
+      const rows = [...document.querySelectorAll("#journal .events > li")]
+      const find = (name: string) => rows.find(row => row.textContent?.includes("Tool: " + name))
+      const ordinary = find(names[0]!), error = find(names[1]!)
+      return { rows: rows.length, phases: document.querySelectorAll("#journal .phase-result").length,
+        ordinary: ordinary?.querySelector(".phase-result")?.textContent, error: error?.querySelector(".phase-result")?.textContent,
+        ordinaryButtons: ordinary?.querySelectorAll("button.disclose").length, errorButtons: error?.querySelectorAll("button.disclose").length,
+        focusedOrdinary: document.activeElement === ordinary, ordinaryTop: ordinary?.getBoundingClientRect().top }
+    }, ["ordinary-boundary", "error-boundary"])
+    check("[real owner] continuation regroups at the exact visible start card and preserves both host outcomes",
+      after.rows === before.rows && after.phases === before.phases + 2 && /Host status: completed/.test(after.ordinary ?? "") &&
+      /Host status: error/.test(after.error ?? "") && after.ordinaryButtons === 1 && after.errorButtons === 1 &&
+      after.focusedOrdinary && (after.ordinaryTop ?? -1) >= 0 && (after.ordinaryTop ?? 801) < 800, JSON.stringify({ before, after }))
+
+    const ordinaryRow = page.locator("#journal .events > li").filter({ hasText: "Tool: ordinary-boundary" }).first()
+    await ordinaryRow.locator("button.disclose").focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-detail h3")].filter(node =>
+      /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 2)
+    const phaseEvidence = await page.evaluate((reads: Array<{ handle: string; entry: string }>) => ({
+      expanded: [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Tool: ordinary-boundary"))
+        ?.querySelector("button.disclose")?.getAttribute("aria-expanded"),
+      labels: [...document.querySelectorAll("#journal .phase-detail h3")].map(node => node.textContent),
+      focused: document.activeElement?.getAttribute("aria-label"),
+      entryIds: reads.slice(-2).map(read => read.entry),
+    }), entryReads)
+    check("[real owner] one accessible Entry details control reads both exact phase entries",
+      phaseEvidence.expanded === "true" && phaseEvidence.labels.length === 2 &&
+      phaseEvidence.entryIds.includes(ordinaryStart.fact.entry) && phaseEvidence.entryIds.includes(ordinaryFinish.fact.entry) &&
+      /both tool phases/.test(phaseEvidence.focused ?? ""), JSON.stringify(phaseEvidence))
+    await page.goBack()
+    await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+    await page.goForward()
+    await page.waitForFunction(() => !document.getElementById("view-session")!.hidden &&
+      [...document.querySelectorAll("#journal .phase-detail h3")].filter(node => /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 2)
+    const returnedPair = await page.evaluate(() => ({
+      labels: [...document.querySelectorAll("#journal .phase-detail h3")].map(node => node.textContent),
+      expanded: [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Tool: ordinary-boundary"))
+        ?.querySelector("button.disclose")?.getAttribute("aria-expanded"),
+      phaseCount: document.querySelectorAll("#journal .phase-result").length,
+    }))
+    check("[real owner] Back and Forward restore the same two-phase disclosure on its start row",
+      returnedPair.labels.length === 2 && returnedPair.expanded === "true" && returnedPair.phaseCount >= 2, JSON.stringify(returnedPair))
+  } finally {
+    await context.close()
+    await owner.close()
+  }
+}
+
 try {
   for (const mode of [{ width: 1280, height: 800, double: false, tag: "[1280x800] " }, { width: 320, height: 800, double: false, tag: "[320x800] " }, { width: 320, height: 800, double: true, tag: "[320x800, text doubled] " },
     { width: 320, height: 2600, double: false, tag: "[320x2600] " }, { width: 320, height: 2600, double: true, tag: "[320x2600, text doubled] " }]) {
@@ -629,18 +761,29 @@ try {
       finishes: [...document.querySelectorAll("#journal .kind")].filter(n => n.textContent === "Tool finished").length,
       noteRemains: !!document.querySelector("#journal .note"),
       chronology: document.querySelector(".phase-result")?.textContent,
-      finishButton: document.querySelector(".phase-entry")?.getAttribute("aria-controls"),
+      detailButtons: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelectorAll("button.disclose").length,
+      phaseOnlyButtons: document.querySelectorAll("#journal .phase-entry").length,
     }))
     check(tag + "paired phases make one skill headline at the start position, retain finish chronology and its own entry control",
-      pairView.skill === "Skill recorded: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains && /Paired finish · completed/.test(pairView.chronology ?? "") && !!pairView.finishButton, JSON.stringify(pairView))
-    await paired.page.locator(".phase-entry").focus()
-    await paired.page.keyboard.press("Enter")
-    const finishFocus = await paired.page.evaluate(() => ({ active: document.activeElement?.textContent,
-      expanded: document.querySelector(".phase-entry")?.getAttribute("aria-expanded"),
-      visible: !document.getElementById(document.querySelector(".phase-entry")?.getAttribute("aria-controls") ?? "")?.hidden }))
-    check(tag + "keyboard opens the matched finish handle's own details and keeps focus on its control",
-      /Finish entry details/.test(finishFocus.active ?? "") && finishFocus.expanded === "true" && finishFocus.visible, JSON.stringify(finishFocus))
+      pairView.skill === "Skill recorded: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains &&
+      /Finish phase · Host status: completed/.test(pairView.chronology ?? "") && /Relative order unknown/.test(pairView.chronology ?? "") &&
+      pairView.detailButtons === 1 && pairView.phaseOnlyButtons === 0, JSON.stringify(pairView))
     await paired.context.close()
+    if (width >= 700) {
+      const labelMismatch = load("timeline/valid/retained-paired-skill.json")
+      labelMismatch.occurrences[0].recorded_skill = "other-recorded-name"
+      state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelMismatch, X, "Fix cache expiry")
+      const missingLabel = await openPage(width, double, height)
+      await openSelf(missingLabel.page)
+      const honest = await missingLabel.page.evaluate(() => ({
+        pairs: document.querySelectorAll("#journal .phase-result").length,
+        headline: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelector(".kind")?.textContent,
+        finishes: [...document.querySelectorAll("#journal .kind")].filter(node => node.textContent === "Tool finished").length,
+      }))
+      check(tag + "mismatched optional skill labels do not undo a valid phase pair or invent a skill name",
+        honest.pairs === 1 && honest.headline === "Skill load · skill name not recorded" && honest.finishes === 0, JSON.stringify(honest))
+      await missingLabel.context.close()
+    }
     state.timeline = wholeTimeline
 
     // 1. The sequence: four entries and two notes, the dated ones in order, the undated note in its own last group.
@@ -889,6 +1032,7 @@ try {
     await railTripCase(mode, problems)
     await browseEdgeCase(mode)
   }
+  await realOwnerPairCase()
 } finally {
   await browser.close()
   await listener.close()

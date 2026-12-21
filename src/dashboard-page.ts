@@ -1359,7 +1359,7 @@ function grow(chain, page) {
       if (child && chain.noted.has(child.handle)) return false
     }
   }
-  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences], page.continuation === null)) return false
+  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences])) return false
   for (const occurrence of page.occurrences) {
     chain.occurrences.push(occurrence)
     if (occurrence.type === "note") chain.noted.add(occurrence.child.handle)
@@ -1376,14 +1376,13 @@ function grow(chain, page) {
 }
 // Validate the owner’s backward references against raw merged occurrence order, including
 // previously consumed pages. Never repair or infer a pair in the browser.
-function validToolPairs(occurrences, complete) {
+function validToolPairs(occurrences) {
   const byEntry = new Map()
   for (let index = 0; index < occurrences.length; index++) {
     const occurrence = occurrences[index]
     if (occurrence.type === "fact" && occurrence.fact.entry !== undefined) byEntry.set(occurrence.fact.entry, { occurrence, index })
   }
   const used = new Set()
-  const labelled = new Set()
   for (let index = 0; index < occurrences.length; index++) {
     const current = occurrences[index]
     if (current.type !== "fact" || current.pairedEntry === undefined) continue
@@ -1393,14 +1392,10 @@ function validToolPairs(occurrences, complete) {
     const a = prior.occurrence, af = a.fact, bf = current.fact
     if (a.pairedEntry !== null || (af.kind !== "tool-started" && af.kind !== "tool-finished") ||
         (bf.kind !== "tool-started" && bf.kind !== "tool-finished") || af.kind === bf.kind ||
-        af.tool !== "skill" || bf.tool !== "skill" || af.agent !== bf.agent ||
-        af.kind === "tool-finished" && af.status !== "completed" || bf.kind === "tool-finished" && bf.status !== "completed" ||
-        a.recordedSkill !== current.recordedSkill) return false
+        af.tool !== bf.tool || af.agent !== bf.agent) return false
     used.add(current.pairedEntry)
-    labelled.add(current.fact.entry)
-    labelled.add(af.entry)
+    used.add(current.fact.entry)
   }
-  if (complete && occurrences.some(o => o.type === "fact" && o.recordedSkill !== undefined && o.recordedSkill !== null && !labelled.has(o.fact.entry))) return false
   return true
 }
 // The facts of an occurrence list, keyed by their entry handle: what an opened entry is read for.
@@ -1567,6 +1562,7 @@ function renderSequence(from) {
   reading.items = []
   reading.nodes = new Map()
   const paired = new Map()
+  const pairedSkill = new Map()
   const pairedFinishes = new Set()
   const factsByEntry = new Map(reading.occurrences.filter(o => o.type === "fact").map(o => [o.fact.entry, o]))
   const indexByEntry = new Map(reading.occurrences.flatMap((o, i) => o.type === "fact" ? [[o.fact.entry, i]] : []))
@@ -1577,6 +1573,9 @@ function renderSequence(from) {
       const start = earlier.fact.kind === "tool-started" ? earlier : occurrence
       const finish = earlier.fact.kind === "tool-finished" ? earlier : occurrence
       paired.set(start.fact.entry, finish)
+      pairedSkill.set(start.fact.entry,
+        start.recordedSkill && start.recordedSkill === finish.recordedSkill && start.fact.tool === "skill" &&
+        finish.fact.tool === "skill" && finish.fact.status === "completed" ? start.recordedSkill : null)
       pairedFinishes.add(finish.fact.entry)
     }
   }
@@ -1585,7 +1584,8 @@ function renderSequence(from) {
   reading.occurrences.forEach((occurrence, index) => {
     const note = occurrence.type === "note", fact = note ? null : occurrence.fact
     const partner = !note ? paired.get(fact.entry) : null
-    // A verified finish belongs in the start's card, not at its independently
+    const recordedSkill = !note ? pairedSkill.get(fact.entry) : null
+    // An owner-paired finish belongs in the start's card, not at its independently
     // recorded timestamp. Its time/status and exact phase entry remain available there.
     if (!note && pairedFinishes.has(fact.entry)) return
     // A comparable time starts or continues a date group; everything the owner could not place stays in the one final group, never moved out of it.
@@ -1606,9 +1606,10 @@ function renderSequence(from) {
     }
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
-    const body = make("div", fact && raises(fact) ? "entry warn" : "entry")
+    const body = make("div", fact && (raises(fact) || partner && raises(partner.fact)) ? "entry warn" : "entry")
     const kind = make("span", "kind", note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown") :
-      occurrence.recordedSkill ? "Skill recorded: " + occurrence.recordedSkill : rowName(fact))
+      recordedSkill ? "Skill recorded: " + recordedSkill :
+        partner && fact.tool === "skill" ? "Skill load · skill name not recorded" : rowName(fact))
     kind.setAttribute("id", "ek-" + index)
     const by = make("p", "by")
     if (!note) by.appendChild(make("bdi", "actor", fact.agent))
@@ -1617,21 +1618,12 @@ function renderSequence(from) {
     if (!note && fact.entry !== undefined) body.appendChild(summaryOf(fact))
     if (partner) {
       const finish = partner.fact
-      const phase = make("p", "note phase-result")
-      phase.appendChild(make("span", "qual", "Paired finish · " + finish.status + " · recorded " +
+      const phase = make("p", "phase-result")
+      phase.appendChild(make("span", finish.status === "error" ? "qual warn" : "qual", "Finish phase · Host status: " + finish.status + " · recorded " +
         (partner.dated ? clock.format(new Date(partner.at)) : "time unknown") + ". "))
-      const finishButton = make("button", "disclose phase-entry", "Finish entry details")
-      finishButton.type = "button"
-      finishButton.setAttribute("aria-expanded", reading.opened.has(finish.entry) ? "true" : "false")
-      finishButton.addEventListener("click", () => toggleEntry(finish.entry))
-      phase.appendChild(finishButton)
+      if (partner.tied) phase.appendChild(make("span", "qual tie", "Relative order unknown: another entry shares the finish's recorded time."))
+      if (partner.attribution !== null) phase.appendChild(make("span", "qual", ATTRIBUTION_TEXT.get(partner.attribution)))
       body.appendChild(phase)
-      const finishRegion = make("div", "detail")
-      finishRegion.hidden = !reading.opened.has(finish.entry)
-      finishRegion.id = "paired-en-" + index
-      finishButton.setAttribute("aria-controls", finishRegion.id)
-      body.appendChild(finishRegion)
-      reading.nodes.set(finish.entry, { button: finishButton, region: finishRegion, index })
     }
     // A reported recipient stands directly before its control, under the call and outside every disclosure (DS-004 "Family path and reported recipients").
     if (!note && fact.dispatch && fact.dispatch.recipient) {
@@ -1662,11 +1654,12 @@ function renderSequence(from) {
     }
     if (note) item.className = (item.className ? item.className + " " : "") + "note"
     if (!note && fact.entry !== undefined) {
-      // Opening an entry is an inline disclosure, not a destination: a native button that keeps focus, and no history entry.
+      // A matched call has one disclosure containing both exact phase entries.
       const button = make("button", "disclose", "Entry details")
       button.setAttribute("type", "button")
       button.setAttribute("id", "eb-" + index)
       button.setAttribute("aria-labelledby", "eb-" + index + " ek-" + index)
+      if (partner) button.setAttribute("aria-label", "Entry details for both tool phases")
       button.setAttribute("aria-expanded", "false")
       button.setAttribute("aria-controls", "en-" + index)
       const region = make("div", "detail")
@@ -1674,7 +1667,13 @@ function renderSequence(from) {
       region.hidden = true
       button.addEventListener("click", () => { toggleEntry(fact.entry) })
       body.appendChild(button); body.appendChild(region)
-      reading.nodes.set(fact.entry, { button, region, index })
+      const handles = partner ? [fact.entry, partner.fact.entry] : [fact.entry]
+      const node = { button, region, index, handles }
+      reading.nodes.set(fact.entry, node)
+      if (partner) {
+        reading.nodes.set(partner.fact.entry, node)
+        if (handles.some(handle => reading.opened.has(handle))) for (const handle of handles) if (!reading.opened.has(handle)) reading.opened.set(handle, null)
+      }
     }
     if (occurrence.dated) {
       const time = document.createElement("time")
@@ -1705,39 +1704,60 @@ function syncOpen() {
 }
 
 function toggleEntry(handle) {
-  if (!reading || !reading.nodes.has(handle) || !validState(current)) return
-  if (reading.opened.has(handle)) {
-    reading.opened.delete(handle)
+  const node = reading?.nodes.get(handle)
+  if (!reading || !node || !validState(current)) return
+  const handles = node.handles || [handle]
+  if (handles.some(entry => reading.opened.has(entry))) {
+    for (const entry of handles) reading.opened.delete(entry)
     paintEntry(handle)
     syncOpen()
     say("Entry closed.")
     return
   }
-  // Every opened entry is remembered by its handle, so one more than can be remembered is not opened, and says why.
-  if (reading.opened.size >= MAX_OPEN) {
+  // Every exact phase is remembered by its handle, so one more than can be remembered is not opened.
+  if (reading.opened.size + handles.length > MAX_OPEN) {
     el.openStatus.textContent = "Too many entries are open to keep them for Back and Forward. Close one to open another."
     el.openStatus.hidden = false
     say(el.openStatus.textContent)
     return
   }
-  reading.opened.set(handle, null)
+  for (const entry of handles) reading.opened.set(entry, null)
   paintEntry(handle)
   syncOpen()
-  void loadEntry(handle, false)
+  handles.forEach((entry, index) => void loadEntry(entry, index !== 0))
 }
 
 // One entry's disclosure: closed, loading or its detail. Nothing here is kept but the detail the reader asked for.
 function paintEntry(handle) {
   const node = reading && reading.nodes.get(handle)
   if (!node) return
-  const open = reading.opened.has(handle), detail = reading.opened.get(handle)
+  const handles = node.handles || [handle]
+  const open = handles.some(entry => reading.opened.has(entry))
   node.button.setAttribute("aria-expanded", String(open))
   node.region.hidden = !open
   node.region.replaceChildren()
   node.region.removeAttribute("aria-busy")
   if (!open) return
-  if (!detail) { node.region.setAttribute("aria-busy", "true"); node.region.appendChild(make("p", "note", "Loading entry…")); return }
-  fillEntry(node.region, handle, detail)
+  if (handles.some(entry => reading.opened.get(entry) === null)) {
+    node.region.setAttribute("aria-busy", "true")
+    node.region.appendChild(make("p", "note", "Loading entry details…"))
+    return
+  }
+  for (const entry of handles) {
+    const detail = reading.opened.get(entry)
+    if (!detail) continue
+    if (handles.length === 1) {
+      fillEntry(node.region, entry, detail)
+      continue
+    }
+    const phase = make("section", "phase-detail")
+    const fact = reading.byEntry.get(entry)
+    const label = fact?.kind === "tool-started" ? "Start phase" : "Finish phase"
+    const recorded = fact?.at ? clock.format(new Date(fact.at)) : "time unknown"
+    phase.appendChild(make("h3", "phase-heading", label + " · recorded " + recorded))
+    fillEntry(phase, entry, detail)
+    node.region.appendChild(phase)
+  }
 }
 
 async function fetchEntry(target, handle, fact) {

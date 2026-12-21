@@ -10,7 +10,7 @@
     {
       "occurrence": "fact",
       "dated": true,
-      "tied": false,
+      "tied": true,
       "attribution": "best-effort",
       "fact": {
         "kind": "tool-finished",
@@ -27,9 +27,9 @@
     {
       "occurrence": "note",
       "dated": true,
-      "tied": false,
+      "tied": true,
       "attribution": null,
-      "created_at": "2026-12-18T09:59:30.000Z",
+      "created_at": "2026-12-18T09:59:00.000Z",
       "child": {
         "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "title": "Run tests"
