@@ -27,11 +27,11 @@ Discover syntax; use verified IDs/hashes and unchanged returned requests. Except
 
 ### Code Mode
 
-Use the discovered callable path. Parse JSON `result`/`config_errors` once. Record `response_format:json` is query-only. Assessment/QA and `full_thread` default to Markdown; history supports Markdown/HTML. Join Markdown lenses as text.
+Use discovered paths. Parse JSON result/config_errors once. `response_format:json` is query-only. Assessment/QA and full_thread default to Markdown; history supports Markdown/HTML.
 
-Use `Date.now()`, not `performance.now()` or Node globals. `text.length` counts UTF-16 units; host-measured UTF-8 bytes do not establish token savings.
+Use `Date.now()`, not `performance.now()` or Node globals. `text.length` is UTF-16 units; bytes do not establish token savings.
 
-Await writes before using IDs. Use `Promise.allSettled` for independent calls and inspect every outcome; sequence dependent calls.
+Await writes before IDs. Use `Promise.allSettled` and inspect outcomes; sequence dependent calls.
 
 ## Start or resume work
 
@@ -43,13 +43,13 @@ Select Action/node through `loom_context`; retain original `work_ref`. Each chil
 
 Independent first review: fresh Session, `mode:"independent"`; only Loom context history is withheld. No Action means no saved selection.
 
-At review start query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per producer; follow `navigation.next` and match reused Sessions to the task. Choose relevant `skill_ids` plus required domains. Without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer) or `loom_qa` (Critic). Role/native permission apply; missing companions return `available:false`. Record findings before comparison; loading a lens does not establish acceptance.
+At review start query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per producer; follow `navigation.next` and match reused Sessions. Choose relevant `skill_ids` and domains; without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer) or `loom_qa` (Critic). Permissions apply; missing companions return `available:false`. Record findings before comparison; loading a lens does not establish acceptance.
 
 ## Own scratch and work directories
 
 **Scratch** serves one operation: remove it after required evidence capture and stopped use. **Work** survives Sessions/restarts until its owning work is resolved and outputs preserved, or explicitly discarded with a reason.
 
-Search `loom_workspace`. Create with stable `request_id`, retention and purpose; keep `result.id` and owner in the handoff. Worktrees are detached; native permission also admits configured Git filters. No Action is required; creation-time selection stays frozen.
+Search `loom_workspace`. Create with stable `request_id`, retention and purpose; keep `result.id` and owner in the handoff. Worktrees are detached; native permission also admits configured Git filters.
 
 Use `get` for state/bounded usage, then `acquire` before use. `retain` promotes scratch with a reason without moving it; registry retention, not the category path, governs cleanup. `handoff` transfers ownership to a verified local Session without releasing holders.
 
@@ -59,9 +59,9 @@ Read/create/manage/remove permissions are separate; denial/failure permits no ma
 
 ## Read evidence before using conclusions
 
-Read known records with `loom_record query`, action_id and record_id, without a node filter.
+Read records with `loom_record query`, action_id and record_id, without a node filter.
 
-For known Session records use `source_session_id`+`record_id` with native read permission. Use `projection:"fields"`+`fields` for selected content, `projection:"metadata"` for inventory. Only exact reads give full statements. Empty results prove no absence. `contract_match:null` is unknown; a match is not correctness.
+For Session records use `source_session_id`+`record_id` with native read permission. Use `projection:"fields"`+`fields` for content, `projection:"metadata"` for inventory. Only exact reads give full statements. Empty results prove no absence. `contract_match:null` is unknown; a match is not correctness.
 
 ### Discover, connect, then inspect
 
@@ -99,18 +99,19 @@ Every agent records results, claims and concerns, distinguishing suspected from 
 
 Investigate facts within your role. Route consequential scope choices to dispatcher, judgment to role/agent, approval to user. Recorded assumptions do not authorize changed goals, behavior or risk.
 
-Ask needs question, blocking, exactly one typed recipient, verified session_id or legacy to_agent. Agent/role needs id; dispatcher/user does not. action_id and reference conflict; caller stays author. Native peer delivery requires permission; denial stores nothing.
+Ask needs question, blocking, and one typed recipient, session_id or legacy to_agent. Agent/role needs id. action_id conflicts with reference; caller is author. Native peer delivery needs permission; denial stores nothing.
 
 Legacy recipient is NOT contacted (`policy-capability-unavailable`). For dispatcher targets, answer directly even after consultation. For agent/role OQs, natively delegate and bind the verified child. For user targets, ask the user and cite their actual decision.
 
-Answer with question_id, source-backed answer and relevant context_attachments.
+Only child blocking agent/role asks routed through a parent get this `target-not-local` guidance: no send; saved ID cannot bind/answer. Hand back actual question, needed decision and blocked work; parent may consult. Typed answer needs a fresh routed ask. Explicit peer `session_id` remains answerable. `outcome-unknown` may follow effects; never retry blindly.
 
-Multi-choice uses one choice_id or cannot-select with reason; no text answer. Read thread/inbox for stored questions and replies. An answer is not necessarily approval or resolution. Only FIRST committed blocking legacy/forwarded/explicit-Session answers attempt exact-asker resume. No retries/replay. 5000ms bounds waiting, not I/O; not an atomic lease. Do not repeat an
-answer to try delivery. Historical records remain readable.
+Answer question_id with supported content and context_attachments.
+
+Multi-choice uses one choice_id or cannot-select with reason; no text answer. Read thread/inbox for questions/replies. An answer is not necessarily approval or resolution. Only FIRST committed eligible blocking answers attempt exact-asker resume. No retries; 5000ms bounds waiting, not I/O, not an atomic lease. Do not repeat an answer to try delivery. Historical records remain readable.
 
 ## Native and complete stored history
 
-`loom_trace`: timeline reads caller context/authorized export; children inventories direct children; parts gives metadata; source reads exact fields. Raw fields/matching are caller-only; export/cross-Session reads allow structural/status/dispatch data. Page `next_cursor`, pin hashes. History may be incomplete, exports unverified and inner calls hidden. Masking is best effort; never store transcripts/secrets.
+`loom_trace`: timeline shows caller context/export; children lists direct children; parts gives metadata; source reads exact fields. Raw fields/matching are caller-only; export/cross-Session reads allow structure/status/dispatch. Page cursors, pin hashes. History may be incomplete, exports unverified and inner calls hidden. Masking is best effort; never store transcripts/secrets.
 
 Exhaust ledger/thread only when complete history is required:
 

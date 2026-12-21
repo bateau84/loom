@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-21
+
+- Clarified that a child blocking question downgraded for a non-local parent was not sent, cannot be rebound under its saved ID, and must be included with its actual decision need and blocked work in the native handback; typed answers need a freshly routed question.
+
 ## 2026-12-15
 
 - Added an [expandable Session timeline](/docs/user-docs/retrospective-trace.md#read-usage-on-one-page) and examples of how to distinguish reported zero usage from missing measurements.

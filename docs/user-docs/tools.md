@@ -571,6 +571,14 @@ A user-targeted question from a child reaches the parent for user interaction;
 the parent asks the user and cites the actual decision. A primary agent must
 ask the user itself through the native interface. Unavailable or ambiguous role
 assignments are not auto-dispatched.
+This guidance applies only when a child blocking agent/role ask was routed
+through its parent and returns `dispatch.reason:"target-not-local"`: no send was
+attempted, and the saved ID cannot be bound or answered. Include the actual
+question, needed decision and blocked work in the normal native parent handback;
+the parent may arrange consultation. A typed answer requires a fresh successfully
+routed question. Explicit `session_id` peer asks keep the peer as authorized
+respondent and do not use this rule. `outcome-unknown` means an attempted native
+operation may have had effects; do not blindly retry it.
 When guarded model routing is enabled but the native host is unqualified,
 Loom records questions requiring native contact without dispatch
 (`dispatch.reason:"model-routing-host-unqualified"`). This avoids

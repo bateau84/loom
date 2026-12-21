@@ -391,6 +391,69 @@ test("forwarded specialist OQ requires an explicit dispatcher-selected Session, 
   } finally { await f.close() }
 })
 
+test("non-local planned parent notice is explicit and its saved question cannot be rebound", async () => {
+  const f = await registeredLoom()
+  try {
+    f.sessions.set("asking-child", { id: "asking-child", parentID: "dispatcher", agent: "author",
+      projectID: "tool-help", location: { directory: f.directory } })
+    f.sessions.set("dispatcher", { id: "dispatcher", agent: "author",
+      projectID: "other-project", location: { directory: "/other-project" } })
+    f.sessions.set("specialist", { id: "specialist", parentID: "dispatcher", agent: "investigator",
+      projectID: "tool-help", location: { directory: f.directory } })
+    const q = (await f.invoke("record", { operation: "ask", question: "Which migration?",
+      recipient: { kind: "agent", id: "investigator" }, blocking: true }, "asking-child", "author")).result
+    expect(q.dispatch).toMatchObject({ status: "not-attempted", attempted: false, reason: "target-not-local" })
+    expect(q.guidance).toContain("No send was attempted")
+    expect(q.guidance).toContain("cannot be bound or answered")
+    expect(q.guidance).toContain("normal native handback")
+    expect(f.nativeInputs).toHaveLength(0)
+    const nonblocking = (await f.invoke("record", { operation: "ask", question: "Which migration?",
+      recipient: { kind: "agent", id: "investigator" }, blocking: false }, "asking-child", "author")).result
+    expect(nonblocking.dispatch).toMatchObject({ status: "not-attempted", attempted: false, reason: "target-not-local" })
+    expect(nonblocking.guidance).toContain("Automatic delivery was not confirmed")
+    expect(nonblocking.guidance).not.toContain("normal native handback")
+    f.sessions.set("dispatcher", { id: "dispatcher", agent: "author",
+      projectID: "tool-help", location: { directory: f.directory } })
+    await expect(f.invoke("record", { operation: "bind-respondent", question_id: q.id,
+      respondent_session_id: "specialist" }, "dispatcher", "author")).rejects.toThrow("not routed for forwarded-specialist binding")
+    await expect(f.invoke("record", { operation: "answer", question_id: q.id, answer: "SQLite" },
+      "specialist", "investigator")).rejects.toThrow("no authorized respondent")
+    const fresh = (await f.invoke("record", { operation: "ask", question: "Which migration?",
+      recipient: { kind: "agent", id: "investigator" }, blocking: true }, "asking-child", "author")).result
+    expect(fresh.dispatch.status).toBe("admission-observed")
+    expect(fresh.id).not.toBe(q.id)
+    expect(f.nativeInputs).toHaveLength(1)
+  } finally { await f.close() }
+})
+
+test("non-local explicit peer with a saved typed respondent does not get parent handback guidance", async () => {
+  const f = await registeredLoom()
+  try {
+    let locationReads = 0
+    const peer = { id: "peer", agent: "author", projectID: "tool-help",
+      get location() {
+        locationReads++
+        return { directory: locationReads === 2 ? "/other-project" : f.directory }
+      } }
+    f.sessions.set("peer", peer)
+    const q = (await f.invoke("record", { operation: "ask", question: "Which migration?",
+      session_id: "peer", blocking: true }, "asker", "author")).result
+    expect(locationReads).toBe(3)
+    expect(q.dispatch).toMatchObject({ status: "not-attempted", attempted: false, reason: "target-not-local" })
+    expect(q.guidance).toContain("Automatic delivery was not confirmed")
+    expect(q.guidance).not.toContain("cannot be bound or answered")
+    expect(q.guidance).not.toContain("native handback")
+    expect(f.nativeInputs).toHaveLength(0)
+
+    f.sessions.set("peer", { id: "peer", agent: "author", projectID: "tool-help",
+      location: { directory: f.directory } })
+    const answer = (await f.invoke("record", { operation: "answer", question_id: q.id,
+      answer: "Use the staged migration." }, "peer", "author")).result
+    expect(answer.data).toMatchObject({ question_id: q.id, answer: "Use the staged migration." })
+    expect(answer.session_id).toBe("peer")
+  } finally { await f.close() }
+})
+
 test("cross-task OQ context matches the actual agent, not a colliding role ID", async () => {
   const f = await registeredLoom()
   try {
