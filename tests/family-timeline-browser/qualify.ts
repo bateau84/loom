@@ -941,16 +941,16 @@ try {
       const labelMismatch = load("timeline/valid/retained-paired-skill.json")
       labelMismatch.occurrences[0].recorded_skill = "other-recorded-name"
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelMismatch, X, "Fix cache expiry")
-      const missingLabel = await openPage(width, double, height)
-      await openSelf(missingLabel.page)
-      const honest = await missingLabel.page.evaluate(() => ({
-        pairs: document.querySelectorAll("#journal .phase-result").length,
-        headline: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelector(".kind")?.textContent,
-        finishes: [...document.querySelectorAll("#journal .kind")].filter(node => node.textContent === "Tool finished").length,
+      const changedLabels = await openPage(width, double, height)
+      await changedLabels.page.click("#sessions a:first-of-type .name")
+      await changedLabels.page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
+      const inconsistentLabels = await changedLabels.page.evaluate(() => ({
+        changed: document.querySelector("#view-changed h1")?.textContent,
+        rows: document.querySelectorAll("#view-session #journal .events > li").length,
       }))
-      check(tag + "mismatched optional skill labels do not undo a valid phase pair or invent a skill name",
-        honest.pairs === 1 && honest.headline === "Tool: skill · Skill name unavailable" && honest.finishes === 0, JSON.stringify(honest))
-      await missingLabel.context.close()
+      check(tag + "unequal skill labels make the owner page changed rather than displaying a contradictory pair",
+        inconsistentLabels.changed === "This view changed" && inconsistentLabels.rows === 0, JSON.stringify(inconsistentLabels))
+      await changedLabels.context.close()
 
       const ordinary = load("timeline/valid/retained-tracking-first-page.json")
       const missing = load("timeline/invalid/retained-subagent-missing-requested-name.json")
@@ -964,21 +964,44 @@ try {
       start.requested_subagent = "investigator"
       finish.requested_subagent = null
       finish.paired_entry = start.fact.entry
-      for (const [caseName, malformed] of [["missing required field", missing], ["misplaced field", misplaced],
-        ["invalid requested name", invalidName], ["pair-inconsistent requested name", inconsistentPair]] as const) {
+      const skillPair = load("timeline/valid/retained-paired-skill.json")
+      const unequalSkills = JSON.parse(JSON.stringify(skillPair))
+      unequalSkills.occurrences[0].recorded_skill = "other-skill"
+      const skillLabelWrongTool = JSON.parse(JSON.stringify(skillPair))
+      skillLabelWrongTool.occurrences[0].fact.tool = "shell"
+      skillLabelWrongTool.occurrences[2].fact.tool = "shell"
+      const skillLabelOnError = JSON.parse(JSON.stringify(skillPair))
+      skillLabelOnError.occurrences[0].fact.status = "error"
+      const dispatchMismatch = JSON.parse(JSON.stringify(ordinary))
+      const dispatchStart = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-started" && item.fact.tool === "subagent")
+      const dispatchFinish = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
+      dispatchFinish.paired_entry = dispatchStart.fact.entry
+      dispatchFinish.fact.status = "error"
+      dispatchStart.fact.dispatch.outcome = "completed"
+      const malformedCases = [
+        ["missing required field", missing, false],
+        ["misplaced field", misplaced, false],
+        ["invalid requested name", invalidName, false],
+        ["pair-inconsistent requested name", inconsistentPair, true],
+        ["unequal paired skill labels", unequalSkills, true],
+        ["skill label on another tool", skillLabelWrongTool, true],
+        ["skill label on an error finish", skillLabelOnError, true],
+        ["dispatch outcome inconsistent with finish", dispatchMismatch, true],
+      ] as const
+      for (const [caseName, malformed, changed] of malformedCases) {
         state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
         const rejected = await openPage(width, double, height)
         await rejected.page.click("#sessions a:first-of-type .name")
-        await rejected.page.waitForFunction((changed: boolean) => changed
+        await rejected.page.waitForFunction((changedView: boolean) => changedView
           ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
-        caseName === "pair-inconsistent requested name")
+        changed)
         const rejection = await rejected.page.evaluate(() => ({
           heading: document.querySelector("#view-changed h1")?.textContent,
           message: document.getElementById("down-text")?.textContent || document.getElementById("changed-text")?.textContent,
           visibleRows: [...document.querySelectorAll("#view-session #journal .events > li")].filter(row => row.getBoundingClientRect().height > 0).length,
         }))
         check(tag + "the closed decoder rejects " + caseName + " without displaying timeline rows",
-          (caseName === "pair-inconsistent requested name" ? rejection.heading === "This view changed" :
+          (changed ? rejection.heading === "This view changed" :
             /unexpected answer/.test(rejection.message ?? "")) && rejection.visibleRows === 0, JSON.stringify(rejection))
         await rejected.context.close()
       }

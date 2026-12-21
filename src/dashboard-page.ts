@@ -1377,7 +1377,7 @@ function grow(chain, page) {
       if (child && chain.noted.has(child.handle)) return false
     }
   }
-  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences])) return false
+  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences], page.continuation === null)) return false
   for (const occurrence of page.occurrences) {
     chain.occurrences.push(occurrence)
     if (occurrence.type === "note") chain.noted.add(occurrence.child.handle)
@@ -1394,13 +1394,14 @@ function grow(chain, page) {
 }
 // Validate the owner’s backward references against raw merged occurrence order, including
 // previously consumed pages. Never repair or infer a pair in the browser.
-function validToolPairs(occurrences) {
+function validToolPairs(occurrences, complete) {
   const byEntry = new Map()
   for (let index = 0; index < occurrences.length; index++) {
     const occurrence = occurrences[index]
     if (occurrence.type === "fact" && occurrence.fact.entry !== undefined) byEntry.set(occurrence.fact.entry, { occurrence, index })
   }
   const used = new Set()
+  const labelledSkills = new Set()
   for (let index = 0; index < occurrences.length; index++) {
     const current = occurrences[index]
     if (current.type !== "fact" || current.pairedEntry === undefined) continue
@@ -1412,9 +1413,22 @@ function validToolPairs(occurrences) {
         (bf.kind !== "tool-started" && bf.kind !== "tool-finished") || af.kind === bf.kind ||
         af.tool !== bf.tool || af.agent !== bf.agent ||
         af.tool === "subagent" && a.requestedSubagent !== current.requestedSubagent) return false
+    const start = af.kind === "tool-started" ? af : bf
+    const finish = af.kind === "tool-finished" ? af : bf
+    const startOccurrence = af.kind === "tool-started" ? a : current
+    const finishOccurrence = af.kind === "tool-finished" ? a : current
+    if (start.dispatch && start.dispatch.outcome !== null && start.dispatch.outcome !== finish.status) return false
+    if (startOccurrence.recordedSkill !== finishOccurrence.recordedSkill) return false
+    if (startOccurrence.recordedSkill !== null) {
+      if (start.tool !== "skill" || finish.status !== "completed") return false
+      labelledSkills.add(start.entry)
+      labelledSkills.add(finish.entry)
+    }
     used.add(current.pairedEntry)
     used.add(current.fact.entry)
   }
+  if (complete && occurrences.some(occurrence => occurrence.type === "fact" && occurrence.recordedSkill !== undefined &&
+      occurrence.recordedSkill !== null && !labelledSkills.has(occurrence.fact.entry))) return false
   return true
 }
 // The facts of an occurrence list, keyed by their entry handle: what an opened entry is read for.
