@@ -8,7 +8,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-21
 
-- Raised the documented and CI Bun minimum from 1.4.2 to 1.4.4. The retained Timeline now uses `bun:sqlite`'s user-defined SQL function to return exact off-page association row hashes without hydrating complete off-page facts. Updated the pinned toolchain, package engine and type declarations, install guidance, package-entry checks and the installed-learning workflow's verified release asset hashes.
+- Restored the Bun support floor, pin and CI asset checks to 1.4.2 after replacing the 1.4.4-only SQLite function with adapter-private `Statement.iterate()` hashing. The preceding same-day 1.4.4 update is historical and superseded by this correction.
+- Raised the documented and CI Bun minimum from 1.4.2 to 1.4.4 for an initial off-page row-version projection using `bun:sqlite` user-defined SQL functions. That support-floor change was later withdrawn; see the newer correction above.
 
 ## 2026-12-19
 

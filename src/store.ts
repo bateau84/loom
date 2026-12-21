@@ -16,7 +16,13 @@ export interface SQL {
   /** Whether this connection holds an open transaction. Absent when the adapter cannot report it. */
   readonly inTransaction?: boolean
   exec(sql: string): unknown
-  prepare(sql: string): { get(...params: any[]): unknown; all(...params: any[]): unknown[]; run(...params: any[]): unknown }
+  prepare(sql: string): {
+    get(...params: any[]): unknown
+    all(...params: any[]): unknown[]
+    run(...params: any[]): unknown
+    /** Adapter-private streaming read: consumes Statement.iterate() before returning and never exposes its iterator. */
+    forEachRow?(params: unknown[], visit: (row: unknown) => void): void
+  }
 }
 /** An adapter that can be taken out of service for good. Only such an adapter may carry mark capture (ADR-014 F3a): a mark-bearing
  * transaction whose rollback cannot be confirmed must be able to release its lock and fail every sharer closed. */

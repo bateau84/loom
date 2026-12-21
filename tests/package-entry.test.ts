@@ -6,24 +6,24 @@ import { readFile } from "node:fs/promises"
 test("Bun support metadata excludes older runtimes and CI uses the tested baseline", async () => {
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"))
   const baseline = (await readFile(new URL("../.bun-version", import.meta.url), "utf8")).trim()
-  expect(baseline).toBe("1.4.4")
+  expect(baseline).toBe("1.4.2")
   expect(pkg.engines.bun).toBe(`>=${baseline} <2.0.0`)
-  for (const version of ["1.3.0", "1.3.14", "1.4.0", "1.4.1", "1.4.2", "1.4.3", "1.4.4-canary.1", "2.0.0"]) {
+  for (const version of ["1.3.0", "1.3.14", "1.4.0", "1.4.1", "1.4.2-canary.1", "2.0.0"]) {
     expect(Bun.semver.satisfies(version, pkg.engines.bun)).toBe(false)
   }
   expect(Bun.semver.satisfies(baseline, pkg.engines.bun)).toBe(true)
   // Range admission is not a claim that this other version has been host-tested.
-  expect(Bun.semver.satisfies("1.4.5", pkg.engines.bun)).toBe(true)
+  expect(Bun.semver.satisfies("1.4.3", pkg.engines.bun)).toBe(true)
   for (const file of ["ci.yml", "installed-host.yml"]) {
     const workflow = await readFile(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8")
     expect(workflow).toContain("bun-version-file: .bun-version")
     expect(workflow).not.toMatch(/\bbun-version:/)
   }
   const installedLearning = await readFile(new URL("../.github/workflows/learning-workspace.yml", import.meta.url), "utf8")
-  expect(installedLearning).toContain("bun-v1.4.4/bun-linux-x64.zip")
-  expect(installedLearning).toContain("bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c")
-  expect(installedLearning).toContain("bun-v1.4.4/bun-linux-x64-baseline.zip")
-  expect(installedLearning).toContain("e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76")
+  expect(installedLearning).toContain("bun-v1.4.2/bun-linux-x64.zip")
+  expect(installedLearning).toContain("36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913")
+  expect(installedLearning).toContain("bun-v1.4.2/bun-linux-x64-baseline.zip")
+  expect(installedLearning).toContain("c678040f14fe0440eb839d37cbd0ce4c051a32da72806ac97de6a6aab6bf728f")
 })
 
 test("pinned host loads the server with optional TUI and RPC entrypoints absent", async () => {

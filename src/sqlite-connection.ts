@@ -1,5 +1,4 @@
 import type { Database, Statement } from "bun:sqlite"
-import { createHash } from "node:crypto"
 import type { RetirableSQL } from "./store.js"
 
 /** Every operation on a retired connection fails with this error. The message is fixed and there is no `cause`: it names no SQLite
@@ -20,12 +19,6 @@ export class SqlAdapterRetiredError extends Error {
  * force-closes the connection once, which makes SQLite roll back and release the write lock. A retired adapter is final: every
  * operation, cached prepared handle and the `inTransaction` getter throw `SqlAdapterRetiredError`; nothing reopens or retries. */
 export function sqliteConnection(db: Database): RetirableSQL {
-  // Keep exact ledger-version hashing inside SQLite's result projection. The
-  // caller receives a fixed-size digest instead of materializing off-page data.
-  db.function("loom_exact_sha256", { deterministic: true, directOnly: true }, (value: unknown) => {
-    if (typeof value !== "string") throw new TypeError("ledger row data is not text")
-    return createHash("sha256").update(value, "utf8").digest("hex")
-  })
   let retired = false
   const live = () => { if (retired) throw new SqlAdapterRetiredError() }
   function execute<T>(sql: string, operation: (statement: Statement) => T): T {
@@ -49,6 +42,9 @@ export function sqliteConnection(db: Database): RetirableSQL {
         get: (...params) => execute(sql, statement => statement.get(...params)),
         all: (...params) => execute(sql, statement => statement.all(...params)),
         run: (...params) => execute(sql, statement => statement.run(...params)),
+        forEachRow: (params, visit) => execute(sql, statement => {
+          for (const row of statement.iterate(...params)) visit(row)
+        }),
       }
     },
     retire() {

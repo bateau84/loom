@@ -5,7 +5,7 @@
   "type": "module",
   "exports": { ".": "./server.ts", "./server": "./server.ts" },
   "files": ["server.ts", "src", "README.md", "docs", "examples"],
-  "engines": { "bun": ">=1.4.4 <2.0.0" },
+  "engines": { "bun": ">=1.4.2 <2.0.0" },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:core": "tsc -p tsconfig.core.json && node --test tests/*.test.mjs",
@@ -15,5 +15,5 @@
     "test": "bun run test:core && bun run test:native"
   },
   "dependencies": { "@opencode/plugin": "2.4.2", "js-yaml": "4.3.2" },
-  "devDependencies": { "@types/bun": "1.4.4", "@types/node": "^22.0.0", "typescript": "7.0.2" }
+  "devDependencies": { "@types/bun": "1.4.2", "@types/node": "^22.0.0", "typescript": "7.0.2" }
 }

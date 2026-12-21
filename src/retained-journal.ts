@@ -428,14 +428,20 @@ export class RetainedJournal {
         const versions = new Map<number, Readonly<{ record_id: string; seq: number; sha256: string }>>()
         for (let offset = 0; offset < rows.length; offset += this.limits.page) {
           const batch = rows.slice(offset, offset + this.limits.page)
-          const stored = this.db.prepare(`SELECT seq,id,loom_exact_sha256(data) AS sha256,octet_length(data) AS bytes FROM ledger
-            WHERE ${factWhere("seq IN (SELECT value FROM json_each(?))")} ORDER BY seq`).all(id, boundary, JSON.stringify(batch.map(row => row.seq))) as
-            { seq: number; id: string; sha256: string; bytes: number }[]
-          const bySeq = new Map(stored.map(row => [row.seq, row]))
+          const statement = this.db.prepare(`SELECT seq,id,data,octet_length(data) AS bytes FROM ledger
+            WHERE ${factWhere("seq IN (SELECT value FROM json_each(?))")} ORDER BY seq`)
+          const metadata = new Map<number, Readonly<{ id: string; sha256: string; bytes: number }>>()
+          if (statement.forEachRow === undefined) throw new JournalGap("read-error")
+          const visit = statement.forEachRow
+          visit([id, boundary, JSON.stringify(batch.map(row => row.seq))], raw => {
+            if (!object(raw) || !integer(raw.seq) || typeof raw.id !== "string" || typeof raw.data !== "string" || !integer(raw.bytes))
+              throw new JournalGap("row")
+            metadata.set(raw.seq, { id: raw.id, sha256: hash(raw.data), bytes: raw.bytes })
+          })
           for (const meta of batch) {
-            const row = bySeq.get(meta.seq)
+            const row = metadata.get(meta.seq)
             if (!row || row.id !== meta.id || row.bytes !== meta.bytes || !sha(row.sha256)) throw new JournalGap("row")
-            versions.set(meta.seq, { record_id: row.id, seq: row.seq, sha256: row.sha256 })
+            versions.set(meta.seq, { record_id: row.id, seq: meta.seq, sha256: row.sha256 })
           }
         }
         return { status: "available" as const, versions }

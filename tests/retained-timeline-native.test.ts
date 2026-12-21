@@ -49,7 +49,7 @@ class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-retained-timeline-"))
   readonly db = new Database(join(this.dir, "ledger.sqlite"))
   readonly raw = sqliteConnection(this.db)
-  readonly allReads: Array<{ sql: string; params: unknown[] }> = []
+  readonly allReads: Array<{ sql: string; params: unknown[]; mode: "all" | "iterate" }> = []
   /** A statement matching this fails on the real connection with an external I/O failure (the only thing faked), never inside the code under test. */
   fail: RegExp | undefined
   /** A statement matching this fails when it is EXECUTED with these parameters (a read of one Session's marks, not another's). */
@@ -67,9 +67,14 @@ class World {
       const statement = this.raw.prepare(sql), failRun = () => this.failRun
       return { get: (...p) => statement.get(...p), run: (...p) => statement.run(...p),
         all: (...p) => {
-          world.allReads.push({ sql, params: p })
+          world.allReads.push({ sql, params: p, mode: "all" })
           if (failRun()?.(sql, p)) throw ioFailure()
           return statement.all(...p)
+        },
+        forEachRow: (params, visit) => {
+          world.allReads.push({ sql, params, mode: "iterate" })
+          if (!statement.forEachRow) throw new Error("fixture: no SQL row iterator")
+          statement.forEachRow(params, visit)
         } }
     },
   }
@@ -201,10 +206,11 @@ describe("owner-private recorded skill association", () => {
       const { start, finish, receiptID } = recordedSkillRows(w)
       w.allReads.length = 0
       const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
-      const versionReads = w.allReads.filter(read => read.sql.includes("loom_exact_sha256(data)"))
+      const versionReads = w.allReads.filter(read => read.mode === "iterate")
       expect(versionReads).toHaveLength(1)
+      expect(versionReads[0]!.sql).toContain("SELECT seq,id,data,octet_length(data) AS bytes")
       expect(JSON.parse(versionReads[0]!.params[2] as string)).toEqual([w.seq(start), w.seq(finish), w.seq(receiptID)])
-      const bodyReads = w.allReads.filter(read => /SELECT seq,id,kind,data,octet_length\(data\) AS bytes FROM ledger/.test(read.sql))
+      const bodyReads = w.allReads.filter(read => read.mode === "all" && /SELECT seq,id,kind,data,octet_length\(data\) AS bytes FROM ledger/.test(read.sql))
       expect(bodyReads).toHaveLength(1)
       expect(JSON.parse(bodyReads[0]!.params[2] as string)).toEqual([w.seq(start)])
       expect((body.occurrences[0] as { fact: { kind: string } }).fact.kind).toBe("tool-started")

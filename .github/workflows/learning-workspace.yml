@@ -226,12 +226,12 @@ jobs:
           # including when setup-bun reused a cached or pre-existing executable.
           test "$(readlink -f "$(command -v bun)")" = "$(readlink -f "$BUN_PATH")"
           case "$BUN_DOWNLOAD_URL" in
-            https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip)
-              digest=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip)
+              digest=36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913
               member=bun-linux-x64/bun
               ;;
-            https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip)
-              digest=e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64-baseline.zip)
+              digest=c678040f14fe0440eb839d37cbd0ce4c051a32da72806ac97de6a6aab6bf728f
               member=bun-linux-x64-baseline/bun
               ;;
             *) echo "Unsupported setup-bun download URL" >&2; exit 1 ;;

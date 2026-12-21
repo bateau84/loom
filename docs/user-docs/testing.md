@@ -16,11 +16,8 @@ removing or renaming an entrypoint or support input.
 
 ## Environment and commands
 
-Install with `bun install --frozen-lockfile`. `.bun-version` pins **Bun 1.4.4**;
-the supported package range is `>=1.4.4 <2.0.0`. The 1.4.4 minimum is required
-for `bun:sqlite` user-defined SQL functions, used by the Timeline to obtain
-digest-only off-page row versions ([Bun 1.4.4 release notes](https://bun.sh/blog/bun-v1.4.4)).
-CI uses **Node 22**; Node
+Install with `bun install --frozen-lockfile`. `.bun-version` pins **Bun 1.4.2**;
+the supported package range is `>=1.4.2 <2.0.0`. CI uses **Node 22**; Node
 **22.16+** is required for core SQLite tests. Python 3 and Git are also needed as
 noted below. The complete Python profile also needs test-only `jsonschema==4.26.0`
 in an external prefix (`PYTHONPATH`), as provisioned by main CI. The current source SDK is `@opencode/plugin@2.4.2`, YAML dependency
