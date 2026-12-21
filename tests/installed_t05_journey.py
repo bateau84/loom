@@ -180,6 +180,7 @@ def run(args):
                 host=boot("t05-location",{"LOOM_T05_PROBE":"1"})
                 require((root/"location.json").is_file(),"Actual project identity missing")
                 host.close();host=None
+                stage = "fixture_setup"
                 subprocess.run([str(args.bun.resolve()),str(repo/"tests/t05-host/prepare.ts"),str(root),env["XDG_STATE_HOME"]],
                                cwd=repo,env=env,check=True,timeout=90)
                 jobs={}
