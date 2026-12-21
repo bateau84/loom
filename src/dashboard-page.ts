@@ -1400,7 +1400,7 @@ function validToolPairs(occurrences, complete) {
     labelled.add(current.fact.entry)
     labelled.add(af.entry)
   }
-  if (complete && occurrences.some(o => o.type === "fact" && o.recordedSkill !== null && !labelled.has(o.fact.entry))) return false
+  if (complete && occurrences.some(o => o.type === "fact" && o.recordedSkill !== undefined && o.recordedSkill !== null && !labelled.has(o.fact.entry))) return false
   return true
 }
 // The facts of an occurrence list, keyed by their entry handle: what an opened entry is read for.
@@ -1569,6 +1569,7 @@ function renderSequence(from) {
   const paired = new Map()
   const pairedFinishes = new Set()
   const factsByEntry = new Map(reading.occurrences.filter(o => o.type === "fact").map(o => [o.fact.entry, o]))
+  const indexByEntry = new Map(reading.occurrences.flatMap((o, i) => o.type === "fact" ? [[o.fact.entry, i]] : []))
   for (const occurrence of reading.occurrences) {
     if (occurrence.type !== "fact" || !occurrence.pairedEntry) continue
     const earlier = factsByEntry.get(occurrence.pairedEntry)
@@ -1686,7 +1687,8 @@ function renderSequence(from) {
     item.appendChild(body)
     list.appendChild(item)
     reading.items[index] = item
-    if (index === from) focus = item
+    if (partner) reading.items[indexByEntry.get(partner.fact.entry)] = item
+    if (index === from || (partner && indexByEntry.get(partner.fact.entry) === from)) focus = item
   })
   for (const handle of reading.opened.keys()) paintEntry(handle)
   el.empty.hidden = reading.occurrences.length > 0

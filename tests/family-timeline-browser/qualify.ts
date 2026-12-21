@@ -90,7 +90,10 @@ async function openPage(width: number, double: boolean, height: number) {
 }
 const openSelf = async (page: any) => {
   await page.click("#sessions a:first-of-type .name")
-  await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 || !document.getElementById("family")!.hidden)
+  try { await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 || !document.getElementById("family")!.hidden || !document.getElementById("timeline-notice")!.hidden) }
+  catch { throw new Error("session did not open; requests=" + JSON.stringify(state.requests) + "; page=" + (await page.locator("body").innerText()).slice(0, 1200)) }
+  const notice = await page.evaluate(() => document.getElementById("timeline-notice-text")?.textContent)
+  if (notice) throw new Error("session did not open: " + notice)
 }
 /** The index among the Timeline's child controls of the element with focus, or -1. */
 const focusedChild = (page: any) => page.evaluate(() => [...document.querySelectorAll("#journal .child a")].indexOf(document.activeElement as Element))
@@ -621,7 +624,7 @@ try {
     await openSelf(paired.page)
     await paired.page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length === 1)
     const pairView = await paired.page.evaluate(() => ({
-      skill: document.querySelector("#journal .kind")?.textContent,
+      skill: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelector(".kind")?.textContent,
       calls: document.querySelectorAll("#journal .phase-result").length,
       finishes: [...document.querySelectorAll("#journal .kind")].filter(n => n.textContent === "Tool finished").length,
       noteRemains: !!document.querySelector("#journal .note"),
@@ -630,6 +633,13 @@ try {
     }))
     check(tag + "paired phases make one skill headline at the start position, retain finish chronology and its own entry control",
       pairView.skill === "Skill recorded: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains && /Paired finish · completed/.test(pairView.chronology ?? "") && !!pairView.finishButton, JSON.stringify(pairView))
+    await paired.page.locator(".phase-entry").focus()
+    await paired.page.keyboard.press("Enter")
+    const finishFocus = await paired.page.evaluate(() => ({ active: document.activeElement?.textContent,
+      expanded: document.querySelector(".phase-entry")?.getAttribute("aria-expanded"),
+      visible: !document.getElementById(document.querySelector(".phase-entry")?.getAttribute("aria-controls") ?? "")?.hidden }))
+    check(tag + "keyboard opens the matched finish handle's own details and keeps focus on its control",
+      /Finish entry details/.test(finishFocus.active ?? "") && finishFocus.expanded === "true" && finishFocus.visible, JSON.stringify(finishFocus))
     await paired.context.close()
     state.timeline = wholeTimeline
 

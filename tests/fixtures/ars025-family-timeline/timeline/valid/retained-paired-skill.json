@@ -45,7 +45,8 @@
         "recorded_at": "2026-12-18T10:00:00.000Z",
         "agent": "reviewer",
         "entry": "e2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "tool": "skill"
+        "tool": "skill",
+        "dispatch": null
       },
       "paired_entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "recorded_skill": "review-skill"
