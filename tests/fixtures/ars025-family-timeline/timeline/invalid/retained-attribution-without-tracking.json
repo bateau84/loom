@@ -25,7 +25,8 @@
             "title": "Run tests"
           }
         }
-      }
+      },
+      "requested_subagent": null
     },
     {
       "occurrence": "fact",
@@ -79,7 +80,8 @@
         "tool": "subagent",
         "status": "completed",
         "dispatch": null
-      }
+      },
+      "requested_subagent": null
     },
     {
       "occurrence": "note",

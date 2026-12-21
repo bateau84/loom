@@ -25,7 +25,8 @@
             "title": "Run tests"
           }
         }
-      }
+      },
+      "requested_subagent": null
     }
   ],
   "continuation": null

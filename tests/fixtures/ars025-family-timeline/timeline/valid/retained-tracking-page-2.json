@@ -33,7 +33,8 @@
         "dispatch": null
       },
       "paired_entry": null,
-      "recorded_skill": null
+      "recorded_skill": null,
+      "requested_subagent": null
     },
     {
       "occurrence": "note",

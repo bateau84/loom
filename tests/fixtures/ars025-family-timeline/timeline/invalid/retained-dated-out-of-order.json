@@ -20,7 +20,8 @@
         "tool": "subagent",
         "status": "completed",
         "dispatch": null
-      }
+      },
+      "requested_subagent": null
     },
     {
       "occurrence": "fact",
@@ -40,7 +41,8 @@
             "title": "Run tests"
           }
         }
-      }
+      },
+      "requested_subagent": null
     }
   ],
   "continuation": null

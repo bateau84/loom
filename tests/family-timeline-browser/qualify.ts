@@ -621,11 +621,16 @@ async function realOwnerPairCase() {
     owner.call(id, "reviewer", callId, name, input, status)
   try {
     owner.session({ id, created: 1000, title: "Title paired_browser" })
-    for (let i = 0; i < 22; i++) {
+    owner.session({ id: "ses_pair_child", parentID: id, created: 1_900_000_000_000, title: "Title pair child" })
+    for (let i = 0; i < 20; i++) {
       await tool("ordinary-" + i, "shell")
       await Bun.sleep(5)
     }
     await tool("failed-skill", "skill", "error", { id: "alpha" })
+    await Bun.sleep(5)
+    await tool("historical-subagent", "subagent", "completed", { description: "No requested agent was captured." })
+    await Bun.sleep(5)
+    await tool("new-named-subagent-error", "subagent", "error", { agent: "investigator", description: "Named request that failed." })
     await Bun.sleep(5)
     await owner.claim(id, "An independently recorded event before the page boundary.")
     await Bun.sleep(5)
@@ -642,11 +647,19 @@ async function realOwnerPairCase() {
     await owner.f.hooks.get("execute.after")({ ...ordinary, status: "completed", result: { content: "done" } })
     await Bun.sleep(5)
     await owner.f.hooks.get("execute.after")({ ...failed, status: "error", error: { message: "not retained in the Timeline" } })
+    for (let i = 0; i < 25; i++) {
+      await tool("later-" + i, "shell")
+      await Bun.sleep(5)
+    }
+    const loneRequestedStart = { sessionID: id, agent: "reviewer", messageID: "lone-subagent-message", id: "lone-named-subagent",
+      tool: "subagent", input: { agent: "researcher", description: "Start-only named request." } }
+    await owner.f.hooks.get("execute.before")(loneRequestedStart)
 
     const catalog = (await owner.post("/catalog/sessions", {})).json
     const session = catalog.rows.find((row: { title: string | null }) => row.title === "Title paired_browser")
     const firstBody = (await owner.post("/catalog/session/timeline", { handle: session.handle })).json
     const secondBody = (await owner.post("/catalog/session/timeline", { handle: session.handle, continuation: firstBody.continuation })).json
+    const thirdBody = (await owner.post("/catalog/session/timeline", { handle: session.handle, continuation: secondBody.continuation })).json
     const findPhase = (body: any, name: string, kind: string) => body.occurrences.find((item: any) =>
       item.occurrence === "fact" && item.fact.kind === kind && item.fact.tool === name)
     const ordinaryStart = findPhase(firstBody, "ordinary-boundary", "tool-started")
@@ -655,6 +668,14 @@ async function realOwnerPairCase() {
     const errorFinish = findPhase(secondBody, "error-boundary", "tool-finished")
     const failedSkillStart = findPhase(firstBody, "skill", "tool-started")
     const failedSkillFinish = findPhase(firstBody, "skill", "tool-finished")
+    const namedSubagentStart = firstBody.occurrences.find((item: any) => item.occurrence === "fact" &&
+      item.fact.kind === "tool-started" && item.fact.tool === "subagent" && item.requested_subagent === "investigator")
+    const namedSubagentFinish = firstBody.occurrences.find((item: any) => item.occurrence === "fact" &&
+      item.fact.kind === "tool-finished" && item.fact.tool === "subagent" && item.requested_subagent === "investigator")
+    const historicalSubagent = firstBody.occurrences.find((item: any) => item.occurrence === "fact" &&
+      item.fact.kind === "tool-started" && item.fact.tool === "subagent" && item.requested_subagent === null)
+    const loneSubagent = thirdBody.occurrences.find((item: any) => item.occurrence === "fact" &&
+      item.fact.kind === "tool-started" && item.fact.tool === "subagent" && item.requested_subagent === "researcher")
     check("[real owner] page boundary contains both overlapping starts and both finishes on the continuation",
       firstBody.continuation !== null && !!ordinaryStart && !!errorStart && !!ordinaryFinish && !!errorFinish &&
       ordinaryFinish.paired_entry === ordinaryStart.fact.entry && errorFinish.paired_entry === errorStart.fact.entry &&
@@ -667,6 +688,20 @@ async function realOwnerPairCase() {
       failedSkillFinish.fact.status === "error" && failedSkillStart.recorded_skill === null && failedSkillFinish.recorded_skill === null,
       JSON.stringify({ start: !!failedSkillStart, finish: !!failedSkillFinish, status: failedSkillFinish?.fact.status,
         startSkill: failedSkillStart?.recorded_skill, finishSkill: failedSkillFinish?.recorded_skill }))
+    check("[real owner] new requested role is distinct from its caller; an unnamed earlier call remains unavailable",
+      !!namedSubagentStart && !!namedSubagentFinish && namedSubagentStart.fact.agent === "reviewer" &&
+      namedSubagentStart.requested_subagent === "investigator" && namedSubagentFinish.requested_subagent === "investigator" &&
+      !!historicalSubagent && historicalSubagent.requested_subagent === null, JSON.stringify({
+        named: !!namedSubagentStart && !!namedSubagentFinish, caller: namedSubagentStart?.fact.agent,
+        requested: namedSubagentStart?.requested_subagent, historical: historicalSubagent?.requested_subagent,
+      }))
+    check("[real owner] family note and paging keep the owner occurrence count unchanged",
+      firstBody.occurrences.length === 50 && secondBody.occurrences.length === 50 && thirdBody.occurrences.length === 4 &&
+      !!firstBody.continuation && !!secondBody.continuation && thirdBody.continuation === null &&
+      !!loneSubagent &&
+      thirdBody.occurrences.filter((item: any) => item.occurrence === "note").length === 1,
+      JSON.stringify({ pages: [firstBody.occurrences.length, secondBody.occurrences.length, thirdBody.occurrences.length],
+        loneRequested: loneSubagent?.requested_subagent, notes: thirdBody.occurrences.filter((item: any) => item.occurrence === "note").length }))
 
     await page.goto(owner.origin + "/")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
@@ -678,60 +713,190 @@ async function realOwnerPairCase() {
       const find = (name: string) => rows.find(row => row.textContent?.includes("Tool: " + name))
       const ordinary = find(names[0]!), error = find(names[1]!)
       return { rows: rows.length, phases: document.querySelectorAll("#journal .phase-result").length, ordinaryStart: !!ordinary, errorStart: !!error,
-        ordinaryButtons: ordinary?.querySelectorAll("button.disclose").length,
-        errorButtons: error?.querySelectorAll("button.disclose").length,
-        skillHeadline: [...rows].find(row => row.textContent?.includes("Skill load · skill name not recorded"))?.textContent,
-        skillWarn: [...rows].some(row => !!row.querySelector(".entry.warn") && row.textContent?.includes("Skill load · skill name not recorded")),
+        ordinaryButtons: ordinary?.querySelectorAll(".phase-details button").length,
+        errorButtons: error?.querySelectorAll(".phase-details button").length,
+        skillHeadline: [...rows].find(row => row.textContent?.includes("Tool: skill · Skill name unavailable"))?.textContent,
+        skillWarn: [...rows].some(row => !!row.querySelector(".entry.warn") && row.textContent?.includes("Tool: skill · Skill name unavailable")),
+        namedRole: [...rows].find(row => row.textContent?.includes("Requested subagent: investigator"))?.textContent,
+        namedCaller: [...rows].find(row => row.textContent?.includes("Requested subagent: investigator"))?.querySelector(".actor")?.textContent,
+        namedRoleCount: [...rows].find(row => row.textContent?.includes("Requested subagent: investigator"))?.querySelectorAll(".requested-subagent").length,
+        historicalRole: [...rows].find(row => row.textContent?.includes("Requested subagent unavailable"))?.textContent,
+        requestedLinks: [...rows].filter(row => row.querySelector(".requested-subagent a")).length,
+        calls: [...rows].filter(row => row.querySelector(".phase-result")).length,
         ordinaryTop: ordinary?.getBoundingClientRect().top }
     }, ["ordinary-boundary", "error-boundary"])
     check("[real owner] first page presents both overlapping starts and keeps the failed skill name unknown",
       firstBody.occurrences.length === 50 && before.rows < firstBody.occurrences.length && before.ordinaryStart && before.errorStart && before.ordinaryButtons === 1 && before.errorButtons === 1 &&
-      !!before.skillHeadline && before.skillWarn, JSON.stringify(before))
-    await page.click("#more")
-    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length >= 2 && document.getElementById("more")!.hidden)
+      !!before.skillHeadline && before.skillWarn && !!before.namedRole && before.namedCaller === "Caller: reviewer" &&
+      before.namedRoleCount === 1 && !!before.historicalRole && before.requestedLinks === 0 && before.calls === 23, JSON.stringify(before))
+    await page.locator("#more").focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length === 49 && !document.getElementById("more")!.hidden)
     const after = await page.evaluate((names: string[]) => {
       const rows = [...document.querySelectorAll("#journal .events > li")]
       const find = (name: string) => rows.find(row => row.textContent?.includes("Tool: " + name))
       const ordinary = find(names[0]!), error = find(names[1]!)
       return { rows: rows.length, phases: document.querySelectorAll("#journal .phase-result").length,
         ordinary: ordinary?.querySelector(".phase-result")?.textContent, error: error?.querySelector(".phase-result")?.textContent,
-        ordinaryButtons: ordinary?.querySelectorAll("button.disclose").length, errorButtons: error?.querySelectorAll("button.disclose").length,
-        focusedOrdinary: document.activeElement === ordinary, ordinaryTop: ordinary?.getBoundingClientRect().top }
+        ordinaryTimes: [...(ordinary?.querySelectorAll(".phase-time-label") ?? [])].map(label => label.textContent),
+        ordinaryButtons: ordinary?.querySelectorAll(".phase-details button").length, errorButtons: error?.querySelectorAll(".phase-details button").length,
+        focusedMore: document.activeElement?.id === "more", ordinaryTop: ordinary?.getBoundingClientRect().top }
     }, ["ordinary-boundary", "error-boundary"])
-    check("[real owner] continuation regroups at the exact visible start card and preserves both host outcomes",
-      after.rows === before.rows && after.phases === before.phases + 2 && /Host status: completed/.test(after.ordinary ?? "") &&
-      /Host status: error/.test(after.error ?? "") && after.ordinaryButtons === 1 && after.errorButtons === 1 &&
-      after.focusedOrdinary && (after.ordinaryTop ?? -1) >= 0 && (after.ordinaryTop ?? 801) < 800, JSON.stringify({ before, after }))
+    check("[real owner] continuation groups ordinary/error calls and leaves focus on the still-available continuation",
+      after.rows === before.rows + 24 && after.phases === before.phases + 26 && /Host outcome: completed/.test(after.ordinary ?? "") &&
+      /Host outcome: error/.test(after.error ?? "") && JSON.stringify(after.ordinaryTimes) === JSON.stringify(["Started", "Finished"]) &&
+      after.ordinaryButtons === 2 && after.errorButtons === 2 && after.focusedMore, JSON.stringify({ before, after }))
+
+    await page.locator("#more").focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => document.getElementById("more")!.hidden && document.querySelectorAll("#journal .phase-result").length === 50 &&
+      document.querySelectorAll("#journal .events > li.note").length === 1)
+    const finalCounts = await page.evaluate(() => ({
+      rows: document.querySelectorAll("#journal .events > li").length,
+      calls: document.querySelectorAll("#journal .phase-result").length,
+      familyNotes: document.querySelectorAll("#journal .events > li.note").length,
+      moreHidden: document.getElementById("more")!.hidden,
+    }))
+    check("[real owner] role labels add no calls or family notes to the complete history",
+      finalCounts.rows === 54 && finalCounts.calls === 50 && finalCounts.familyNotes === 1 && finalCounts.moreHidden, JSON.stringify(finalCounts))
+    const loneRequestView = await page.evaluate(() => {
+      const row = [...document.querySelectorAll("#journal .events > li")].find(item => item.textContent?.includes("Requested subagent: researcher"))
+      return { requested: row?.querySelector(".requested-subagent")?.textContent,
+        caller: row?.querySelector(".actor")?.textContent,
+        times: [...(row?.querySelectorAll(".phase-time-label") ?? [])].map(label => label.textContent),
+        details: row?.querySelectorAll(".phase-details button").length,
+        phaseResult: !!row?.querySelector(".phase-result"),
+        running: /running/i.test(row?.textContent ?? "") }
+    })
+    check("[real owner] a named start-only phase uses its own role without inventing a finish or recipient",
+      loneRequestView.requested === "Requested subagent: researcher" && loneRequestView.caller === "Caller: reviewer" &&
+      JSON.stringify(loneRequestView.times) === JSON.stringify(["Started"]) && loneRequestView.details === 1 &&
+      !loneRequestView.phaseResult && !loneRequestView.running, JSON.stringify(loneRequestView))
 
     const ordinaryRow = page.locator("#journal .events > li").filter({ hasText: "Tool: ordinary-boundary" }).first()
-    await ordinaryRow.locator("button.disclose").focus()
+    const ordinaryButtons = ordinaryRow.locator(".phase-details button")
+    await ordinaryButtons.nth(0).focus()
     await page.keyboard.press("Enter")
-    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-detail h3")].filter(node =>
-      /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 2)
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-details button")].some(button =>
+      button.textContent === "Start details" && button.getAttribute("aria-expanded") === "true"))
+    await ordinaryButtons.nth(1).focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-details button")].some(button =>
+      button.textContent === "Finish details" && button.getAttribute("aria-expanded") === "true"))
+    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-detail h3").length === 2)
     const phaseEvidence = await page.evaluate((reads: Array<{ handle: string; entry: string }>) => ({
-      expanded: [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Tool: ordinary-boundary"))
-        ?.querySelector("button.disclose")?.getAttribute("aria-expanded"),
+      buttons: [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Tool: ordinary-boundary"))
+        ?.querySelectorAll(".phase-details button").length,
       labels: [...document.querySelectorAll("#journal .phase-detail h3")].map(node => node.textContent),
       focused: document.activeElement?.getAttribute("aria-label"),
       entryIds: reads.slice(-2).map(read => read.entry),
     }), entryReads)
-    check("[real owner] one accessible Entry details control reads both exact phase entries",
-      phaseEvidence.expanded === "true" && phaseEvidence.labels.length === 2 &&
+    check("[real owner] independent Start details and Finish details read only their exact phase entries",
+      phaseEvidence.buttons === 2 && phaseEvidence.labels.length === 2 &&
       phaseEvidence.entryIds.includes(ordinaryStart.fact.entry) && phaseEvidence.entryIds.includes(ordinaryFinish.fact.entry) &&
-      /both tool phases/.test(phaseEvidence.focused ?? ""), JSON.stringify(phaseEvidence))
+      /Finish details · Tool: ordinary-boundary · Recorded/.test(phaseEvidence.focused ?? ""), JSON.stringify(phaseEvidence))
+
+    const namedRow = page.locator("#journal .events > li").filter({ hasText: "Requested subagent: investigator" }).first()
+    const namedButtons = namedRow.locator(".phase-details button")
+    const namedNames = await namedButtons.evaluateAll((buttons: HTMLButtonElement[]) => buttons.map(button => ({
+      text: button.textContent, name: button.getAttribute("aria-label"),
+    })))
+    await namedButtons.nth(0).focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-details button")].some(button =>
+      button.textContent === "Start details" && button.getAttribute("aria-expanded") === "true" &&
+      button.closest("li")?.textContent?.includes("Requested subagent: investigator")))
+    await namedButtons.nth(1).focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-details button")].some(button =>
+      button.textContent === "Finish details" && button.getAttribute("aria-expanded") === "true" &&
+      button.closest("li")?.textContent?.includes("Requested subagent: investigator")))
+    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .requested-subagent").length === 2)
+    const namedEvidence = await page.evaluate((reads: Array<{ handle: string; entry: string }>) => ({
+      names: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
+      callers: [...document.querySelectorAll("#journal .phase-detail .phase-caller")].map(node => node.textContent),
+      start: [...document.querySelectorAll("#journal .phase-details button")].find(button => button.textContent === "Start details" &&
+        button.closest("li")?.textContent?.includes("Requested subagent: investigator"))?.getAttribute("aria-expanded"),
+      finish: [...document.querySelectorAll("#journal .phase-details button")].find(button => button.textContent === "Finish details" &&
+        button.closest("li")?.textContent?.includes("Requested subagent: investigator"))?.getAttribute("aria-expanded"),
+      entries: reads.slice(-2).map(read => read.entry),
+      navigationState: JSON.stringify(history.state),
+      href: location.href,
+    }), entryReads)
+    check("[real owner] new/error phases keep caller and requested role distinct in each accessible phase detail",
+      namedNames.length === 2 && namedNames.every(entry => entry.name?.includes("Tool: subagent · Recorded") && entry.name?.includes(entry.text ?? "")) &&
+      namedEvidence.names.length === 2 && namedEvidence.names.every(name => name === "Requested subagent: investigator") &&
+      namedEvidence.callers.length === 2 && namedEvidence.callers.every(caller => caller === "Caller: reviewer") &&
+      namedEvidence.start === "true" && namedEvidence.finish === "true" &&
+      namedEvidence.entries.includes(namedSubagentStart.fact.entry) && namedEvidence.entries.includes(namedSubagentFinish.fact.entry) &&
+      !namedEvidence.navigationState.includes("investigator") && !namedEvidence.href.includes("investigator"),
+      JSON.stringify({ namedNames, namedEvidence }))
+    for (const double of [false, true]) {
+      const narrow = await context.newPage()
+      await narrow.setViewportSize({ width: 320, height: 800 })
+      if (double) await narrow.route(owner.origin + "/", async (route: any) => {
+        const response = await route.fetch()
+        const adjusted = doubledPage(await response.text(), response.headers())
+        await route.fulfill({ response, headers: adjusted.headers, body: adjusted.body })
+      })
+      await narrow.goto(owner.origin + "/")
+      await narrow.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
+      await narrow.click("#sessions a:first-of-type .name")
+      await narrow.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden)
+      while (await narrow.locator("#more").isVisible()) {
+        await narrow.locator("#more").focus()
+        await narrow.keyboard.press("Enter")
+        await narrow.waitForFunction(() => document.getElementById("more")!.hidden ||
+          document.querySelector("#announce")?.textContent?.includes("later entries added"))
+        if (await narrow.locator("#more").isHidden()) break
+      }
+      const roleRow = narrow.locator("#journal .events > li").filter({ hasText: "Requested subagent: investigator" }).first()
+      const controls = roleRow.locator(".phase-details button")
+      await controls.nth(0).focus()
+      await narrow.keyboard.press("Enter")
+      await narrow.waitForFunction(() => [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].length >= 1)
+      await controls.nth(1).focus()
+      await narrow.keyboard.press("Enter")
+      await narrow.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .requested-subagent").length === 2)
+      const narrowView = await narrow.evaluate(() => ({
+        width: document.documentElement.scrollWidth, viewport: innerWidth,
+        overflow: [...document.querySelectorAll("body *")].filter(node => {
+          const rect = node.getBoundingClientRect()
+          return rect.width > 0 && (rect.right > innerWidth + 1 || rect.left < -1 || node.scrollWidth > node.clientWidth + 1)
+        }).slice(0, 12).map(node => ({ tag: node.tagName, id: (node as HTMLElement).id, className: (node as HTMLElement).className,
+          right: Math.round(node.getBoundingClientRect().right), scroll: node.scrollWidth, client: node.clientWidth,
+          text: node.textContent?.slice(0, 80) })),
+        names: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
+        callers: [...document.querySelectorAll("#journal .phase-detail .phase-caller")].map(node => node.textContent),
+        buttons: [...document.querySelectorAll("#journal .phase-details button")].map(button => {
+          const rect = button.getBoundingClientRect()
+          return { label: button.textContent, width: rect.width, height: rect.height }
+        }),
+        outcome: [...document.querySelectorAll("#journal .phase-result")].find(node => node.closest("li")?.textContent?.includes("Requested subagent: investigator"))?.textContent,
+      }))
+      check("[real owner] 320px" + (double ? " doubled-text" : "") + " retains caller, requested role, outcome and both phase controls without overflow",
+        narrowView.width === narrowView.viewport && narrowView.names.length === 2 &&
+        narrowView.names.every(name => name === "Requested subagent: investigator") &&
+        narrowView.callers.length === 2 && narrowView.callers.every(caller => caller === "Caller: reviewer") &&
+        /Host outcome: error/.test(narrowView.outcome ?? "") &&
+        narrowView.buttons.some(button => button.label === "Start details" && button.width >= 24 && button.height >= 24) &&
+        narrowView.buttons.some(button => button.label === "Finish details" && button.width >= 24 && button.height >= 24),
+        JSON.stringify(narrowView))
+      await narrow.close()
+    }
     await page.goBack()
     await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
     await page.goForward()
     await page.waitForFunction(() => !document.getElementById("view-session")!.hidden &&
-      [...document.querySelectorAll("#journal .phase-detail h3")].filter(node => /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 2)
+      [...document.querySelectorAll("#journal .phase-detail h3")].filter(node => /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 4)
     const returnedPair = await page.evaluate(() => ({
       labels: [...document.querySelectorAll("#journal .phase-detail h3")].map(node => node.textContent),
-      expanded: [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Tool: ordinary-boundary"))
-        ?.querySelector("button.disclose")?.getAttribute("aria-expanded"),
+      requested: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
       phaseCount: document.querySelectorAll("#journal .phase-result").length,
     }))
     check("[real owner] Back and Forward restore the same two-phase disclosure on its start row",
-      returnedPair.labels.length === 2 && returnedPair.expanded === "true" && returnedPair.phaseCount >= 2, JSON.stringify(returnedPair))
+      returnedPair.labels.length === 4 && returnedPair.requested.length === 2 &&
+      returnedPair.requested.every(name => name === "Requested subagent: investigator") && returnedPair.phaseCount >= 50, JSON.stringify(returnedPair))
   } finally {
     await context.close()
     await owner.close()
@@ -761,13 +926,16 @@ try {
       finishes: [...document.querySelectorAll("#journal .kind")].filter(n => n.textContent === "Tool finished").length,
       noteRemains: !!document.querySelector("#journal .note"),
       chronology: document.querySelector(".phase-result")?.textContent,
+      phaseTimes: [...(document.querySelector(".phase-result")?.closest("li")?.querySelectorAll(".phase-time-label") ?? [])].map(label => label.textContent),
+      finishDate: document.querySelector(".phase-result")?.closest("li")?.querySelector(".phase-date")?.textContent,
       detailButtons: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelectorAll("button.disclose").length,
       phaseOnlyButtons: document.querySelectorAll("#journal .phase-entry").length,
     }))
     check(tag + "paired phases make one skill headline at the start position, retain finish chronology and its own entry control",
-      pairView.skill === "Skill recorded: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains &&
-      /Finish phase · Host status: completed/.test(pairView.chronology ?? "") && /Relative order unknown/.test(pairView.chronology ?? "") &&
-      pairView.detailButtons === 1 && pairView.phaseOnlyButtons === 0, JSON.stringify(pairView))
+      pairView.skill === "Skill requested: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains &&
+      /Host outcome: completed/.test(pairView.chronology ?? "") && /Relative order unknown/.test(pairView.chronology ?? "") &&
+      JSON.stringify(pairView.phaseTimes) === JSON.stringify(["Started", "Finished"]) && !!pairView.finishDate &&
+      pairView.detailButtons === 2 && pairView.phaseOnlyButtons === 0, JSON.stringify(pairView))
     await paired.context.close()
     if (width >= 700) {
       const labelMismatch = load("timeline/valid/retained-paired-skill.json")
@@ -781,8 +949,39 @@ try {
         finishes: [...document.querySelectorAll("#journal .kind")].filter(node => node.textContent === "Tool finished").length,
       }))
       check(tag + "mismatched optional skill labels do not undo a valid phase pair or invent a skill name",
-        honest.pairs === 1 && honest.headline === "Skill load · skill name not recorded" && honest.finishes === 0, JSON.stringify(honest))
+        honest.pairs === 1 && honest.headline === "Tool: skill · Skill name unavailable" && honest.finishes === 0, JSON.stringify(honest))
       await missingLabel.context.close()
+
+      const ordinary = load("timeline/valid/retained-tracking-first-page.json")
+      const missing = load("timeline/invalid/retained-subagent-missing-requested-name.json")
+      const misplaced = JSON.parse(JSON.stringify(ordinary))
+      misplaced.occurrences.find((item: any) => item.fact?.kind === "claim").requested_subagent = null
+      const invalidName = JSON.parse(JSON.stringify(ordinary))
+      invalidName.occurrences.find((item: any) => item.fact?.tool === "subagent").requested_subagent = "bad role"
+      const inconsistentPair = JSON.parse(JSON.stringify(ordinary))
+      const start = inconsistentPair.occurrences.find((item: any) => item.fact?.kind === "tool-started" && item.fact.tool === "subagent")
+      const finish = inconsistentPair.occurrences.find((item: any) => item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
+      start.requested_subagent = "investigator"
+      finish.requested_subagent = null
+      finish.paired_entry = start.fact.entry
+      for (const [caseName, malformed] of [["missing required field", missing], ["misplaced field", misplaced],
+        ["invalid requested name", invalidName], ["pair-inconsistent requested name", inconsistentPair]] as const) {
+        state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
+        const rejected = await openPage(width, double, height)
+        await rejected.page.click("#sessions a:first-of-type .name")
+        await rejected.page.waitForFunction((changed: boolean) => changed
+          ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
+        caseName === "pair-inconsistent requested name")
+        const rejection = await rejected.page.evaluate(() => ({
+          heading: document.querySelector("#view-changed h1")?.textContent,
+          message: document.getElementById("down-text")?.textContent || document.getElementById("changed-text")?.textContent,
+          visibleRows: [...document.querySelectorAll("#view-session #journal .events > li")].filter(row => row.getBoundingClientRect().height > 0).length,
+        }))
+        check(tag + "the closed decoder rejects " + caseName + " without displaying timeline rows",
+          (caseName === "pair-inconsistent requested name" ? rejection.heading === "This view changed" :
+            /unexpected answer/.test(rejection.message ?? "")) && rejection.visibleRows === 0, JSON.stringify(rejection))
+        await rejected.context.close()
+      }
     }
     state.timeline = wholeTimeline
 

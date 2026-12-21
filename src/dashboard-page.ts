@@ -77,6 +77,16 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .events time,.events .untimed{font:13px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#53656b;padding-top:12px}
 .events time{white-space:nowrap}
 .events .untimed{overflow-wrap:anywhere}
+.events>.call-times{grid-column:1;grid-row:1;display:grid;align-content:start;gap:5px;padding-top:8px;min-width:0}
+.phase-time{display:grid;gap:1px;margin:0;font:13px/1.35 ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#53656b}
+.phase-time-label{font:650 11px/1.3 system-ui,sans-serif;color:#41575c}
+.call-times time{padding:0}
+.call-times .untimed{grid-column:auto}
+.phase-date{font:12px/1.3 ui-monospace,monospace;overflow-wrap:anywhere}
+.phase-details{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;min-width:0}
+.phase-details>button{max-width:100%;white-space:normal;text-align:left}
+.phase-detail-panels>.detail{width:min(42rem,100%);box-sizing:border-box}
+.requested-subagent{overflow-wrap:anywhere}
 .entry{min-width:0}
 .entry.warn{padding:13px 16px 10px;border-left:3px solid #b35425;background:#faeee2}
 .by{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;font-size:14px;margin:3px 0 4px}
@@ -208,6 +218,9 @@ main{padding:22px 16px}.paper{padding:16px}
 .events>li{grid-template-columns:36px minmax(0,1fr);gap:0 10px}
 .events time,.events .untimed{grid-column:2;grid-row:1;padding:2px 0 0}
 .events time{white-space:normal}
+.events>.call-times{grid-column:2;grid-row:1;padding:0}
+.phase-details{width:100%}
+.phase-details>button{flex:0 1 auto}
 .events>li>.face{grid-column:1;grid-row:1 / span 2;width:36px;height:36px}
 .events>li>.entry{grid-column:2;grid-row:2}
 .events>li:not(:last-child)::before{left:18px;top:42px}
@@ -790,16 +803,21 @@ function readOccurrence(raw, page) {
   if (!attributions.includes(raw.attribution)) return null
   if (raw.occurrence === "fact") {
     const toolPhase = raw.fact && (raw.fact.kind === "tool-started" || raw.fact.kind === "tool-finished")
+    const requestedSubagent = toolPhase && raw.fact.tool === "subagent"
     const expected = toolPhase
-      ? ["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill"]
+      ? ["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill",
+        ...(requestedSubagent ? ["requested_subagent"] : [])]
       : ["occurrence", "dated", "tied", "attribution", "fact"]
     if (!inOrder(raw, expected)) return null
     const fact = readFact(raw.fact, "retained")
     if (!fact || (page.family === "unavailable" && fact.dispatch && fact.dispatch.recipient)) return null
     if (toolPhase && (raw.paired_entry !== null && (typeof raw.paired_entry !== "string" || !ENTRY.test(raw.paired_entry)))) return null
     if (toolPhase && (raw.recorded_skill !== null && (typeof raw.recorded_skill !== "string" || raw.recorded_skill.length < 1 || raw.recorded_skill.length > 200))) return null
+    if (requestedSubagent && (raw.requested_subagent !== null &&
+        (typeof raw.requested_subagent !== "string" || !AGENT.test(raw.requested_subagent)))) return null
     return { type: "fact", dated: raw.dated, tied: raw.tied, attribution: raw.attribution, at: raw.dated ? fact.at : null, fact,
-      ...(toolPhase ? { pairedEntry: raw.paired_entry, recordedSkill: raw.recorded_skill } : {}) }
+      ...(toolPhase ? { pairedEntry: raw.paired_entry, recordedSkill: raw.recorded_skill } : {}),
+      ...(requestedSubagent ? { requestedSubagent: raw.requested_subagent } : {}) }
   }
   if (raw.occurrence !== "note" || page.family === "unavailable" || !inOrder(raw, ["occurrence", "dated", "tied", "attribution", "created_at", "child"])) return null
   if (raw.dated ? !isTime(raw.created_at) : raw.created_at !== null) return null
@@ -1392,7 +1410,8 @@ function validToolPairs(occurrences) {
     const a = prior.occurrence, af = a.fact, bf = current.fact
     if (a.pairedEntry !== null || (af.kind !== "tool-started" && af.kind !== "tool-finished") ||
         (bf.kind !== "tool-started" && bf.kind !== "tool-finished") || af.kind === bf.kind ||
-        af.tool !== bf.tool || af.agent !== bf.agent) return false
+        af.tool !== bf.tool || af.agent !== bf.agent ||
+        af.tool === "subagent" && a.requestedSubagent !== current.requestedSubagent) return false
     used.add(current.pairedEntry)
     used.add(current.fact.entry)
   }
@@ -1468,15 +1487,15 @@ const inline = (parent, label, value) => { parent.appendChild(make("span", "", l
 // What the list says of one entry beyond its kind and agent, from the closed keys of its kind: the tool, skill or lens, the
 // host's status, the agent's verdict and the start of its text. Text is marked as an excerpt when it was cut. What Loom knows
 // as a subject (a tool, a skill, a lens, a verdict) is the entry's headline; an agent's own text is never promoted to one.
-function summaryOf(fact) {
+function summaryOf(fact, paired = false) {
   const box = make("div", "what")
   switch (fact.kind) {
     case "tool-started":
       box.appendChild(inline(make("h3"), "Tool: ", fact.tool))
       // DS-004 A1: the host status of its finish, or unknown. Plain text in the row: no control, no tab stop, and never a claim about the work.
-      if (fact.dispatch) box.appendChild(make("p", "", "Host outcome: " + (fact.dispatch.outcome ?? "unknown")))
+      if (fact.dispatch && !paired) box.appendChild(make("p", "", "Host outcome: " + (fact.dispatch.outcome ?? "unknown")))
       break
-    case "tool-finished": { const line = inline(make("h3"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host status: " + fact.status)); box.appendChild(line); break }
+    case "tool-finished": { const line = inline(make("h3"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host outcome: " + fact.status)); box.appendChild(line); break }
     case "skill-loaded": box.appendChild(inline(make("h3"), "Skill requested: ", fact.skill)); break
     case "review-lens-loaded": box.appendChild(inline(make("h3"), "Lens: " + LENSES.get(fact.lens) + " · Skill: ", fact.skill)); break
     default:
@@ -1490,7 +1509,7 @@ function summaryOf(fact) {
 }
 
 // A concern the agent reported, a verdict of fail it reported, or a call the host says ended in error. Only these are set apart; the
-// treatment never says more than their own text does (the verdict stays "as reported by the agent", the status "Host status: error").
+// treatment never says more than their own text does (the verdict stays "as reported by the agent", the outcome "Host outcome: error").
 const raises = fact => fact.kind === "concern" || fact.verdict === "fail" || (fact.kind === "tool-finished" && fact.status === "error")
 
 // DESIGN.md "Portraits": only an agent whose configured name is exactly one of the study's five gets its portrait; everyone else, and an
@@ -1561,6 +1580,9 @@ function renderSequence(from) {
   el.journal.replaceChildren()
   reading.items = []
   reading.nodes = new Map()
+  reading.requestedSubagentByEntry = new Map(reading.occurrences.flatMap(occurrence =>
+    occurrence.type === "fact" && occurrence.fact.tool === "subagent"
+      ? [[occurrence.fact.entry, occurrence.requestedSubagent]] : []))
   const paired = new Map()
   const pairedSkill = new Map()
   const pairedFinishes = new Set()
@@ -1584,7 +1606,10 @@ function renderSequence(from) {
   reading.occurrences.forEach((occurrence, index) => {
     const note = occurrence.type === "note", fact = note ? null : occurrence.fact
     const partner = !note ? paired.get(fact.entry) : null
-    const recordedSkill = !note ? pairedSkill.get(fact.entry) : null
+    const recordedSkill = !note
+      ? partner ? pairedSkill.get(fact.entry)
+        : fact.tool === "skill" && (fact.kind !== "tool-finished" || fact.status === "completed") ? occurrence.recordedSkill : null
+      : null
     // An owner-paired finish belongs in the start's card, not at its independently
     // recorded timestamp. Its time/status and exact phase entry remain available there.
     if (!note && pairedFinishes.has(fact.entry)) return
@@ -1607,20 +1632,29 @@ function renderSequence(from) {
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
     const body = make("div", fact && (raises(fact) || partner && raises(partner.fact)) ? "entry warn" : "entry")
-    const kind = make("span", "kind", note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown") :
-      recordedSkill ? "Skill recorded: " + recordedSkill :
-        partner && fact.tool === "skill" ? "Skill load · skill name not recorded" : rowName(fact))
+    const kindText = note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown")
+      : recordedSkill ? "Skill requested: " + recordedSkill
+        : fact.tool === "skill" ? "Tool: skill · Skill name unavailable"
+          : partner && fact.kind === "tool-started" ? fact.tool === "subagent" ? "Tool call · Dispatch" : "Tool call · execute"
+            : rowName(fact)
+    const kind = make("span", "kind", kindText)
     kind.setAttribute("id", "ek-" + index)
     const by = make("p", "by")
-    if (!note) by.appendChild(make("bdi", "actor", fact.agent))
+    if (!note) {
+      if (fact.tool === "subagent") by.appendChild(inline(make("span", "actor"), "Caller: ", fact.agent))
+      else by.appendChild(make("bdi", "actor", fact.agent))
+    }
     by.appendChild(kind)
     body.appendChild(by)
-    if (!note && fact.entry !== undefined) body.appendChild(summaryOf(fact))
+    if (!note && fact.tool === "subagent") {
+      body.appendChild(make("p", "requested-subagent", occurrence.requestedSubagent === null
+        ? "Requested subagent unavailable" : "Requested subagent: " + occurrence.requestedSubagent))
+    }
+    if (!note && fact.entry !== undefined) body.appendChild(summaryOf(fact, !!partner))
     if (partner) {
       const finish = partner.fact
       const phase = make("p", "phase-result")
-      phase.appendChild(make("span", finish.status === "error" ? "qual warn" : "qual", "Finish phase · Host status: " + finish.status + " · recorded " +
-        (partner.dated ? clock.format(new Date(partner.at)) : "time unknown") + ". "))
+      phase.appendChild(make("span", finish.status === "error" ? "qual warn" : "qual", "Host outcome: " + finish.status + "."))
       if (partner.tied) phase.appendChild(make("span", "qual tie", "Relative order unknown: another entry shares the finish's recorded time."))
       if (partner.attribution !== null) phase.appendChild(make("span", "qual", ATTRIBUTION_TEXT.get(partner.attribution)))
       body.appendChild(phase)
@@ -1654,28 +1688,62 @@ function renderSequence(from) {
     }
     if (note) item.className = (item.className ? item.className + " " : "") + "note"
     if (!note && fact.entry !== undefined) {
-      // A matched call has one disclosure containing both exact phase entries.
-      const button = make("button", "disclose", "Entry details")
-      button.setAttribute("type", "button")
-      button.setAttribute("id", "eb-" + index)
-      button.setAttribute("aria-labelledby", "eb-" + index + " ek-" + index)
-      if (partner) button.setAttribute("aria-label", "Entry details for both tool phases")
-      button.setAttribute("aria-expanded", "false")
-      button.setAttribute("aria-controls", "en-" + index)
-      const region = make("div", "detail")
-      region.setAttribute("id", "en-" + index)
-      region.hidden = true
-      button.addEventListener("click", () => { toggleEntry(fact.entry) })
-      body.appendChild(button); body.appendChild(region)
-      const handles = partner ? [fact.entry, partner.fact.entry] : [fact.entry]
-      const node = { button, region, index, handles }
-      reading.nodes.set(fact.entry, node)
-      if (partner) {
-        reading.nodes.set(partner.fact.entry, node)
-        if (handles.some(handle => reading.opened.has(handle))) for (const handle of handles) if (!reading.opened.has(handle)) reading.opened.set(handle, null)
+      const toolPhase = fact.kind === "tool-started" || fact.kind === "tool-finished"
+      const phases = toolPhase
+        ? [{ occurrence, fact, label: fact.kind === "tool-started" ? "Start details" : "Finish details" },
+          ...(partner ? [{ occurrence: partner, fact: partner.fact, label: "Finish details" }] : [])]
+        : [{ occurrence, fact, label: "Entry details" }]
+      const controls = toolPhase ? make("div", "phase-details") : body
+      const phasePanels = toolPhase ? make("div", "phase-detail-panels") : null
+      for (const [phaseIndex, phase] of phases.entries()) {
+        const phaseHandle = phase.fact.entry
+        const button = make("button", "disclose", phase.label)
+        button.type = "button"
+        button.id = "eb-" + index + (phaseIndex === 0 ? "" : "-finish")
+        if (toolPhase) {
+          const time = phase.occurrence.dated ? clock.format(new Date(phase.occurrence.at)) : "Time unknown"
+          const date = phase.occurrence.dated && occurrence.dated &&
+            day.format(new Date(phase.occurrence.at)) !== day.format(new Date(occurrence.at))
+            ? " · " + day.format(new Date(phase.occurrence.at)) : ""
+          button.setAttribute("aria-label", phase.label + " · Tool: " + phase.fact.tool + " · Recorded " + time + date)
+        } else button.setAttribute("aria-labelledby", button.id + " ek-" + index)
+        button.setAttribute("aria-expanded", "false")
+        button.setAttribute("aria-controls", "en-" + phaseHandle)
+        const region = make("div", "detail")
+        region.id = "en-" + phaseHandle
+        region.hidden = true
+        button.addEventListener("click", () => toggleEntry(phaseHandle))
+        controls.appendChild(button)
+        if (toolPhase) phasePanels.appendChild(region)
+        else controls.appendChild(region)
+        reading.nodes.set(phaseHandle, { button, region, index, handles: [phaseHandle] })
+      }
+      if (toolPhase) {
+        body.appendChild(controls)
+        body.appendChild(phasePanels)
       }
     }
-    if (occurrence.dated) {
+    if (!note && (fact.kind === "tool-started" || fact.kind === "tool-finished")) {
+      const baseDay = occurrence.dated ? day.format(new Date(occurrence.at)) : null
+      const phaseTime = (phase, label) => {
+        const line = make("p", "phase-time")
+        line.appendChild(make("span", "phase-time-label", label))
+        if (!phase.dated) line.appendChild(make("span", "untimed", "Time unknown"))
+        else {
+          const time = document.createElement("time")
+          time.dateTime = phase.at
+          time.textContent = clock.format(new Date(phase.at))
+          line.appendChild(time)
+          const date = day.format(new Date(phase.at))
+          if (baseDay && date !== baseDay) line.appendChild(make("span", "phase-date", date))
+        }
+        return line
+      }
+      const times = make("div", "call-times")
+      times.appendChild(phaseTime(occurrence, fact.kind === "tool-started" ? "Started" : "Finished"))
+      if (partner) times.appendChild(phaseTime(partner, "Finished"))
+      item.appendChild(times)
+    } else if (occurrence.dated) {
       const time = document.createElement("time")
       time.setAttribute("datetime", occurrence.at)
       time.textContent = clock.format(new Date(occurrence.at))
@@ -1746,17 +1814,21 @@ function paintEntry(handle) {
   for (const entry of handles) {
     const detail = reading.opened.get(entry)
     if (!detail) continue
-    if (handles.length === 1) {
-      fillEntry(node.region, entry, detail)
-      continue
-    }
-    const phase = make("section", "phase-detail")
     const fact = reading.byEntry.get(entry)
-    const label = fact?.kind === "tool-started" ? "Start phase" : "Finish phase"
-    const recorded = fact?.at ? clock.format(new Date(fact.at)) : "time unknown"
-    phase.appendChild(make("h3", "phase-heading", label + " · recorded " + recorded))
-    fillEntry(phase, entry, detail)
-    node.region.appendChild(phase)
+    if (fact && (fact.kind === "tool-started" || fact.kind === "tool-finished")) {
+      const phase = make("section", "phase-detail")
+      const label = fact.kind === "tool-started" ? "Start phase" : "Finish phase"
+      const recorded = fact.at ? clock.format(new Date(fact.at)) : "time unknown"
+      phase.appendChild(make("h3", "phase-heading", label + " · recorded " + recorded))
+      if (fact.tool === "subagent") {
+        phase.appendChild(make("p", "phase-caller", "Caller: " + fact.agent))
+        const requested = reading.requestedSubagentByEntry.get(entry)
+        phase.appendChild(make("p", "requested-subagent", requested === null
+          ? "Requested subagent unavailable" : "Requested subagent: " + requested))
+      }
+      fillEntry(phase, entry, detail)
+      node.region.appendChild(phase)
+    } else fillEntry(node.region, entry, detail)
   }
 }
 
@@ -2470,6 +2542,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.scopeNote.hidden = page.scope !== "this-instance"
     el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
       "Entries and Child Session notes with the same time are marked: their relative order is unknown. Anything Loom could not place in time is listed last, under Time unknown. " +
+      "Paired calls appear at their start. A call may finish after entries shown below it. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
     // DS-004 "Instance-only family navigation (O3)": a witnessed answer's links are one compact list after the loaded entries and their paging control, in the Timeline,
     // the parent first unless the named return already goes to that same parent, then the children in the order supplied. A retained answer has none. The key a return
@@ -3189,6 +3262,7 @@ function endChain() {
 async function more() {
   if (!reading || reading.loading || reading.continuation === null || !validState(current)) return
   const owner = reading, target = reading.target, requested = reading.continuation
+  const continuationFocused = document.activeElement === el.more
   const input = inputs   // the press that asked for this page; anything after it is the reader going elsewhere
   const mine = ++nav
   owner.loading = true
@@ -3258,8 +3332,12 @@ async function more() {
     else { owner.seeking = undefined; if (inputs === seeking.input) lostReturn(seeking.rk); else keepSight(); say("This view changed.") }
     return
   }
-  // The new occurrences are appended after the old ones; focus goes to the first of them, not the top.
-  if (first) first.focus(); else if (owner.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
+  const keepContinuationFocus = continuationFocused || document.activeElement === el.more
+  // Keep focus on an active continuation while further pages remain. A last page
+  // hides that control, so move focus to its new row (or the Timeline when empty).
+  if (first && (!keepContinuationFocus || owner.continuation === null)) first.focus()
+  else if (!first && owner.continuation !== null && !keepContinuationFocus) el.more.focus()
+  else if (!first && owner.continuation === null) el.sessionHeading.focus()
   const facts = page.occurrences.filter(occurrence => occurrence.type === "fact").length, notes = page.occurrences.length - facts
   say((facts === 1 ? "1 later entry" : facts + " later entries") + (notes ? " and " + (notes === 1 ? "1 Child Session note" : notes + " Child Session notes") : "") + " added." + (owner.continuation ? " More activity is available." : ""))
 }

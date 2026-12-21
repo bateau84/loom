@@ -14,7 +14,7 @@
       "attribution": "best-effort",
       "fact": {
         "kind": "tool-finished",
-        "recorded_at": "2026-12-18T09:59:00.000Z",
+        "recorded_at": "2026-12-17T22:59:00.000Z",
         "agent": "reviewer",
         "entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "tool": "skill",
@@ -29,7 +29,7 @@
       "dated": true,
       "tied": true,
       "attribution": null,
-      "created_at": "2026-12-18T09:59:00.000Z",
+      "created_at": "2026-12-17T22:59:00.000Z",
       "child": {
         "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "title": "Run tests"
@@ -42,7 +42,7 @@
       "attribution": "best-effort",
       "fact": {
         "kind": "tool-started",
-        "recorded_at": "2026-12-18T10:00:00.000Z",
+        "recorded_at": "2026-12-17T23:00:00.000Z",
         "agent": "reviewer",
         "entry": "e2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "tool": "skill",
