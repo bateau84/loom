@@ -37,7 +37,17 @@ def assert_inert_originals(markdown, expected):
     quoted = [block for block in blocks if block.startswith("\\{")]
     require(quoted == encoded, "Markdown originals duplicated or outside their labelled groups")
 
-def public_report(report, journey, failed):
+PUBLIC_FAILURE_STAGES = {
+    "candidate_validation": "Candidate validation did not complete.",
+    "fixture_setup": "Controlled fixture setup did not complete.",
+    "host_startup": "Private host startup did not complete.",
+    "native_request": "A native request did not complete.",
+    "proof": "A required journey proof check failed or did not complete.",
+    "prerequisite_check": "A required journey prerequisite is unavailable.",
+}
+
+
+def public_report(report, journey, failed, stage="unknown", missing_prerequisite=None):
     statuses = {
         "T06": "CONTROLLED INSTALLED ACTUAL GITHUB OWNER JOURNEY PASS",
         "T07": "CONTROLLED INSTALLED ACTUAL GITHUB DOCUMENT JOURNEY PASS",
@@ -46,6 +56,14 @@ def public_report(report, journey, failed):
     passed = not failed and report.get("status") == statuses[journey]
     public = {"journey": journey, "verdict": "PASS" if passed else ("FAIL" if failed else "UNPROVEN")}
     if not passed:
+        if failed:
+            stage = stage if stage in PUBLIC_FAILURE_STAGES else "unknown"
+            public["failure"] = {
+                "stage": stage,
+                "summary": PUBLIC_FAILURE_STAGES.get(stage, "The journey stopped before a known checkpoint."),
+            }
+            if stage == "prerequisite_check" and missing_prerequisite == "scoped_read_only_github_token":
+                public["failure"]["missing_prerequisite"] = missing_prerequisite
         return public
     repo = {"host": "github.com", "repository_id": 1378151150}
     if journey == "T06":
@@ -109,18 +127,26 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     report = {"status":"UNPROVEN", "production_authority":"UNAVAILABLE", "cases":[]}
     host = None
+    stage = "candidate_validation"
+    missing_prerequisite = None
     try:
         report["identity"] = verify_candidate(args, repo)
+        stage = "fixture_setup"
         with tempfile.TemporaryDirectory(prefix="loom-t05-") as tmp:
             root = Path(tmp).resolve()
             try:
                 env = isolated_environment(root)
                 host_output=output
                 if args.t06_github or args.t07_document or args.t07_continuity:
-                    require(bool(os.environ.get("GH_TOKEN")), "Scoped read-only GitHub Actions token unavailable")
+                    stage = "prerequisite_check"
+                    if not os.environ.get("GH_TOKEN"):
+                        missing_prerequisite = "scoped_read_only_github_token"
+                        raise RuntimeError("Missing prerequisite: scoped read-only GitHub Actions token")
+                    missing_prerequisite = None
                     env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1" if args.t06_github else "0","LOOM_T07_DOCUMENT":"1" if args.t07_document else "0",
                                 "LOOM_T07_CONTINUITY":"1" if args.t07_continuity else "0"})
                     host_output=root/"host-evidence";host_output.mkdir()
+                    stage = "fixture_setup"
                 env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
                             "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
                             "OPENCODE_FLAGS":"sqlite_fts,-media_blob,-full_codemode"})
@@ -142,6 +168,8 @@ def run(args):
                           "compaction":{"auto":False,"background":False,"keep":{"tokens":0}}}
                 (Path(env["OPENCODE_CONFIG_DIR"])/"opencode.json").write_text(json.dumps(config))
                 def boot(label, extra):
+                    nonlocal stage
+                    stage = "host_startup"
                     h=PrivateHost(str(args.opencode.resolve()),project,{**env,**extra},host_output,label)
                     try:
                         require(json.loads(h.get("/api/info","info"))["version"]==HOST_VERSION,"Wrong running host")
@@ -158,14 +186,19 @@ def run(args):
                 (root/"jobs.json").write_text("{}")
                 host=boot("t05",{})
                 def session(role):
+                    nonlocal stage
+                    stage = "native_request"
                     return request(host,"POST","/api/session",{"agent":"t05-"+role,"title":"Synthetic T05",
                         "model":{"providerID":"question-fixture","id":role},"location":{"directory":str(project)}})["id"]
                 def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False,readable_contains=None,capture=None):
+                    nonlocal stage
                     nonce=secrets.token_hex(8)
                     jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
                     (root/"jobs.json").write_text(json.dumps(jobs))
                     start=event_count(root)
+                    stage = "native_request"
                     request(host,"POST",f"/api/session/{sid}/prompt",{"text":jobs[sid]["prompt"]})
+                    stage = "proof"
                     if final_action:
                         deadline=time.monotonic()+30
                         while time.monotonic()<deadline and not any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)):
@@ -1091,7 +1124,9 @@ def run(args):
         (output/"report.json").write_text(json.dumps(report,indent=2))
         if public_path:
             journey = "T06" if args.t06_github else "T07" if args.t07_document else "T07.1"
-            public_path.write_text(json.dumps(public_report(report,journey,sys.exc_info()[0] is not None),indent=2))
+            public_path.write_text(json.dumps(public_report(
+                report, journey, sys.exc_info()[0] is not None, stage, missing_prerequisite
+            ),indent=2))
 def reconstruct_t06_original(first,history,document=False):
     """Independent reconstruction oracle. Keep owner bytes in process only."""
     def u16(s):return len(s.encode("utf-16-le"))//2
