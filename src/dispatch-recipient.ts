@@ -203,12 +203,16 @@ export function selectCandidates(facts: readonly DispatchFact[], boundary: numbe
 const isDispatchStart = (fact: DispatchFact) => fact.call?.phase === "started" && fact.call.tool === "subagent"
 
 /** ADR-007 pairing over J(b): each start's finish when conditions 1 to 7 hold (the two uniqueness counts are over J(b), N2). */
-function pairedFinishes(joined: readonly DispatchFact[]): Map<string, DispatchFact> {
+export function pairedFinishes(joined: readonly DispatchFact[]): Map<string, DispatchFact> {
   const startsByKey = new Map<string, number>(), finishesByStart = new Map<string, DispatchFact[]>()
   for (const fact of joined) {
     const call = fact.call
     if (call?.phase === "started" && call.correlationKey !== null) startsByKey.set(call.correlationKey, (startsByKey.get(call.correlationKey) ?? 0) + 1)
-    if (call?.phase === "finished" && call.startId !== null) finishesByStart.set(call.startId, [...(finishesByStart.get(call.startId) ?? []), fact])
+    if (call?.phase === "finished" && call.startId !== null) {
+      const finishes = finishesByStart.get(call.startId) ?? []
+      finishes.push(fact)
+      finishesByStart.set(call.startId, finishes)
+    }
   }
   const paired = new Map<string, DispatchFact>()
   for (const start of joined) {

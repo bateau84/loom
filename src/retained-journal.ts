@@ -82,7 +82,13 @@ export type TimelineCall = Readonly<{
   startId: string | null; captureGap: boolean
 }>
 /** One fact of a Session as the Timeline projection reads it (ARS-025 section 3): its place and its call evidence, never its text. */
-export type TimelineRow = Readonly<{ seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; call: TimelineCall | null }>
+export type TimelineRow = Readonly<{
+  seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; call: TimelineCall | null
+  /** Private receipt evidence for the retained Timeline owner; never part of a Timeline occurrence. */
+  skillReceipt?: Readonly<{ skillId: string | null; messageId: string | null; callId: string | null; actionId: string | null; nodeId: string | null; workScope: unknown }>
+  /** Recorded Action, node and work-scope evidence for exact skill receipt matching. */
+  skillCallContext?: Readonly<{ actionId: string | null; nodeId: string | null; workScope: unknown }>
+}>
 export type TimelineRowsRead = { status: "available"; rows: TimelineRow[] } | { status: "unavailable"; reason: JournalUnavailable }
 export type TimelineFactsRead = { status: "available"; facts: Map<number, JournalFact> } | { status: "unavailable"; reason: JournalUnavailable }
 
@@ -92,6 +98,17 @@ export const TASK_LINK_POSITIONS = 50
 const JOURNAL_RECORD_KINDS = ["observation", "claim", "result", "concern", "assessment", "qa", "completion", "reopen", "question", "answer"] as const
 const KINDS_SQL = JOURNAL_RECORD_KINDS.map(kind => `'${kind}'`).join(",")
 const text = (path: string) => `json_type(data,'$.data.${path}')='text'`
+const canonicalJSON = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJSON((value as Record<string, unknown>)[key])}`).join(",")}}`
+  }
+  return JSON.stringify(value) ?? "null"
+}
+const workScopeEvidence = (raw: unknown): Readonly<{ sha256: string }> | undefined => {
+  if (raw == null) return undefined
+  return { sha256: createHash("sha256").update(canonicalJSON(JSON.parse(String(raw))), "utf8").digest("hex") }
+}
 // Every field a list fact or an entry reads is checked here, so an entry that is listed can always be opened and a malformed row is
 // simply not a fact. (`IS NULL` / `IS NOT`: a missing path is NULL, and a NULL comparison would otherwise pass a violation.)
 // (`json_array_length` is a scalar over the row's cached parse; `json_each` parses again. The Store writes `[]` almost always, so that is checked first.)
@@ -331,16 +348,23 @@ export class RetainedJournal {
         const id = uid(session, "session_id")
         this.requireEligible(id, boundary)
         const phase = "json_extract(data,'$.data.phase')", isTool = `kind='observation' AND ${phase} IN ('started','finished')`
+        const isReceipt = `kind='observation' AND ${phase}='skill-load-result'`
         const field = (name: string) => `CASE WHEN ${isTool} AND json_type(data,'$.data.${name}')='text' THEN json_extract(data,'$.data.${name}') END`
+        const receiptField = (name: string) => `CASE WHEN ${isReceipt} AND json_type(data,'$.data.${name}')='text' THEN json_extract(data,'$.data.${name}') END`
         const rows = this.db.prepare(`SELECT seq,id,kind,octet_length(data) AS bytes,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,
+          action_id,json_extract(data,'$.node_id') AS node_id,
           CASE WHEN kind='observation' THEN ${phase} END AS phase, CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status,
           ${field("tool")} AS tool, ${field("message_id")} AS message_id, ${field("call_id")} AS call_id, ${field("correlation_key")} AS correlation_key,
           ${field("observer_epoch")} AS observer_epoch, ${field("input_digest")} AS input_digest,
+          ${receiptField("skill_id")} AS skill_id,${receiptField("message_id")} AS receipt_message_id,${receiptField("call_id")} AS receipt_call_id,
+          CASE WHEN ${isReceipt} THEN data -> '$.data.work_scope' END AS receipt_work_scope,
+          data -> '$.data.work_scope' AS work_scope,
           CASE WHEN kind='observation' AND ${phase}='finished' AND json_extract(data,'$.data.attribution')='captured-at-start' AND json_type(data,'$.data.start_id')='text'
             THEN json_extract(data,'$.data.start_id') END AS start_id,
           CASE WHEN kind='observation' AND ${phase}='started' THEN coalesce(json_type(data,'$.data.capture_gap')='true',0) END AS gap
           FROM ledger WHERE ${factWhere()} ORDER BY seq`).all(id, boundary) as
-          { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; phase: unknown; status: unknown; tool: unknown;
+          { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; action_id: unknown; node_id: unknown; phase: unknown; status: unknown; tool: unknown;
+            skill_id: unknown; receipt_message_id: unknown; receipt_call_id: unknown; receipt_work_scope: unknown; work_scope: unknown;
             message_id: unknown; call_id: unknown; correlation_key: unknown; observer_epoch: unknown; input_digest: unknown; start_id: unknown; gap: unknown }[]
         const text = (value: unknown) => typeof value === "string" ? value : null
         return { status: "available" as const, rows: rows.map((row): TimelineRow => {
@@ -351,6 +375,17 @@ export class RetainedJournal {
           const tool = kind === "tool-started" || kind === "tool-finished"
           if (tool && typeof row.tool !== "string") throw new JournalGap("row")
           return { seq: row.seq, id: row.id, kind, recorded_at: row.created_at, agent: stored, bytes: row.bytes,
+            ...(kind === "skill-loaded" ? { skillReceipt: {
+              skillId: text(row.skill_id),
+              messageId: text(row.receipt_message_id),
+              callId: text(row.receipt_call_id),
+              actionId: text(row.action_id), nodeId: text(row.node_id),
+              workScope: workScopeEvidence(row.receipt_work_scope),
+            } } : {}),
+            ...(tool ? { skillCallContext: {
+              actionId: text(row.action_id), nodeId: text(row.node_id),
+              workScope: workScopeEvidence(row.work_scope),
+            } } : {}),
             call: !tool ? null : { phase: kind === "tool-started" ? "started" : "finished", tool: row.tool as string, status: kind === "tool-finished" ? text(row.status) : null,
               messageId: text(row.message_id), callId: text(row.call_id), correlationKey: text(row.correlation_key), observerEpoch: text(row.observer_epoch),
               inputDigest: text(row.input_digest), startId: text(row.start_id), captureGap: row.gap === 1 } }

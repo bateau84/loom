@@ -170,6 +170,59 @@ const kinds = (body: TimelinePage) => body.occurrences.map(o => o.occurrence ===
 const startOf = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "fact" && (o.fact as { kind: string }).kind === "tool-started" ? [o] : [])
 const dispatchOf = (body: TimelinePage, index = 0) => (startOf(body)[index]!.fact as { dispatch: { outcome: unknown; reported_recipient: { handle: string; title: string } | null } }).dispatch
 const notes = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "note" ? [o] : [])
+const recordedSkills = (body: TimelinePage): ReadonlyMap<number, string> => {
+  const value = Object.getOwnPropertySymbols(body).map(symbol => Reflect.get(body, symbol)).find(item => item instanceof Map)
+  if (!(value instanceof Map)) throw new Error("owner-private recorded skill map is missing")
+  return value as ReadonlyMap<number, string>
+}
+
+function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicateReceipt?: boolean } = {}) {
+  const context = { work_scope: { task: "review", tags: ["server"] } }
+  const common = { tool: "skill", message_id: "skill-message", call_id: "skill-call", correlation_key: "skill-key",
+    observer_epoch: "skill-epoch", input_digest: "a".repeat(64), capture_gap: false, ...context }
+  const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
+    action: "action-1", node: "task-1", data: { phase: "started", ...common } })
+  const finish = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(11),
+    action: "action-1", node: "task-1", data: { phase: "finished", ...common, status: "completed", attribution: "captured-at-start", start_id: start } })
+  const receipt = () => rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(12),
+    action: "action-1", node: "task-1", data: { phase: "skill-load-result", skill_id: "review-skill", message_id: "skill-message",
+      call_id: "skill-call", work_scope: { tags: ["server"], task: "review" } } })
+  receipt()
+  if (options.extraFinish) rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(13),
+    action: "action-1", node: "task-1", data: { phase: "finished", ...common, status: "completed", attribution: "captured-at-start", start_id: start } })
+  if (options.duplicateReceipt) receipt()
+  return { start, finish }
+}
+
+describe("owner-private recorded skill association", () => {
+  test("associates across raw pages from one full eligible read without adding wire keys", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const { start, finish } = recordedSkillRows(w)
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
+      const associations = recordedSkills(body)
+      expect(associations.get(w.seq(start))).toBe("review-skill")
+      expect(associations.get(w.seq(finish))).toBe("review-skill")
+      expect(body.occurrences).toHaveLength(1)
+      expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
+      expect(JSON.stringify(body)).not.toContain("review-skill")
+    } finally { w.close() }
+  })
+
+  test("does not associate an orphan extra finish or a duplicate exact receipt", () => {
+    for (const options of [{ extraFinish: true }, { duplicateReceipt: true }]) {
+      const w = open()
+      try {
+        w.admitX()
+        const { start, finish } = recordedSkillRows(w, options)
+        const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
+        expect(recordedSkills(body).has(w.seq(start))).toBe(false)
+        expect(recordedSkills(body).has(w.seq(finish))).toBe(false)
+      } finally { w.close() }
+    }
+  })
+})
 
 /** Every page of one chain, by the continuation the `remember` callback stored. */
 function walk(w: World, o: Ask = {}) {

@@ -1,10 +1,11 @@
 import {
-  pairedRowLocal, selectCandidates,
+  pairedFinishes, pairedRowLocal, selectCandidates,
   type CandidateIdentity, type Classification, type DispatchFact, type DispatchItem, type DispatchPosition, type DispatchReads, type FamilyMember, type Modes, type OwnerRead,
 } from "./dispatch-recipient.js"
 import { releaseDispatchPage, type GenerationGuard, type ReleasedAnswer } from "./dispatch-release.js"
 import type { NoteEvidence } from "./occurrence-sequence.js"
 import { releasedRetainedFact, type JournalFact, type RetainedJournal, type TimelineRow } from "./retained-journal.js"
+import { associateRecordedSkill, type SkillPair, type SkillPhase, type SkillReceipt } from "./retained-skill-association.js"
 import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { SessionIdentity } from "./session-catalog.js"
 import { attributionContext, directHistory } from "./session-fingerprint.js"
@@ -74,9 +75,12 @@ export type NoteOccurrence = Readonly<{
   child: SessionIdentity
 }>
 export type Occurrence = FactOccurrence | NoteOccurrence
+/** Internal-only association evidence; symbol-keyed so it never changes the public JSON wire. */
+const timelineRecordedSkills = Symbol("timelineRecordedSkills")
 /** The wire body, with exactly these keys in this order. `continuation` is what `remember` returned for the next position, or null at the end. */
 export type TimelinePage = Readonly<{
   session: SessionIdentity; scope: "retained"; tracking: boolean; family: "links" | "unavailable"; occurrences: Occurrence[]; continuation: string | null
+  [timelineRecordedSkills]?: ReadonlyMap<number, string>
 }>
 
 /**
@@ -263,6 +267,8 @@ export class RetainedTimeline {
       const snapshot = children.get(child)
       return snapshot ? classifyRecipientLifetime(snapshot, mark) : "unestablished"
     }
+    const recordedSkills = rows.status === "available" && final.status === "ok"
+      ? recordedSkillAssociations(rows.rows, final.facts, classes) : new Map<number, string>()
     const released = releaseDispatchPage({ boundary: input.boundary, limit: input.limit, ...(input.after ? { after: input.after } : {}), key: input.key,
       reads: { owner: input.reads.owner, final, family: input.reads.family, lookups: input.reads.lookups }, recipientClass, generations: input.generations,
       noteEvidence: tracked?.note ?? UNREAD_NOTE })
@@ -270,7 +276,8 @@ export class RetainedTimeline {
     const onPage = new Set(released.items.flatMap(item => item.kind === "fact" ? [item.fact.seq] : []))
     const bodies = this.journal.timelineFacts(input.session, input.boundary, rows.status === "available" ? rows.rows.filter(row => onPage.has(row.seq)) : [])
     if (bodies.status !== "available") return { kind: "stopped", status: later ? "interrupted" : "unavailable" }
-    return { kind: "released", items: released.items, next: released.next, modes: released.modes, facts: bodies.facts, classes, replaced: tracked?.replaced === true }
+    return { kind: "released", items: released.items, next: released.next, modes: released.modes, facts: bodies.facts, classes, recordedSkills,
+      replaced: tracked?.replaced === true }
   }
 
   /** A read that failed outside the journal's own guards: the release block decides it as a failed L_f, with X's loss and generation first. */
@@ -359,15 +366,60 @@ export class RetainedTimeline {
       occurrences.push({ occurrence: "fact", dated: item.dated, tied: item.tied, attribution: label(item.fact.seq), fact: releasedRetainedFact(listed, entry, recipient) })
     }
     return { session: input.self, scope: "retained", tracking: input.tracking, family: read.modes.family === "family-links" ? "links" : "unavailable", occurrences,
-      continuation: read.next === null ? null : input.remember(read.next) }
+      continuation: read.next === null ? null : input.remember(read.next), [timelineRecordedSkills]: read.recordedSkills }
   }
 }
 
 type Stopped = Readonly<{ kind: "stopped"; status: "changed" | "interrupted" | "unavailable" | "journal-rule" }>
 type Released = Readonly<{
   kind: "released"; items: readonly DispatchItem[]; next: DispatchPosition | null; modes: Modes
-  facts: ReadonlyMap<number, JournalFact>; classes: ReadonlyMap<number, Classification>; replaced: boolean
+  facts: ReadonlyMap<number, JournalFact>; classes: ReadonlyMap<number, Classification>; recordedSkills: ReadonlyMap<number, string>; replaced: boolean
 }>
+
+/** Build the private per-read receipt association from the complete eligible fact population, before the occurrence page is selected. */
+function recordedSkillAssociations(
+  rows: readonly TimelineRow[],
+  facts: readonly DispatchFact[],
+  classes: ReadonlyMap<number, Classification>,
+): ReadonlyMap<number, string> {
+  const eligible = facts.filter(fact => classes.get(fact.seq) !== "different")
+  const pairsByStart = pairedFinishes(eligible)
+  const phaseRows = eligible.filter(fact => fact.call?.tool === "skill" && fact.call.messageId !== null && fact.call.callId !== null
+    && fact.call.messageId.length > 0 && fact.call.callId.length > 0)
+  const phases: SkillPhase[] = phaseRows.map(fact => ({
+    messageId: fact.call!.messageId!, callId: fact.call!.callId!, phase: fact.call!.phase,
+  }))
+  const rowBySeq = new Map(rows.map(row => [row.seq, row]))
+  const pairs: SkillPair[] = []
+  for (const start of phaseRows) {
+    if (start.call?.phase !== "started") continue
+    const finish = pairsByStart.get(start.id)
+    if (finish?.call?.tool !== "skill" || finish.call.messageId === null || finish.call.callId === null
+      || finish.call.messageId.length === 0 || finish.call.callId.length === 0) continue
+    const context = rowBySeq.get(finish.seq)?.skillCallContext
+    pairs.push({
+      messageId: finish.call.messageId, callId: finish.call.callId, finishStatus: finish.call.status, finishSeq: finish.seq,
+      agent: finish.agent, actionId: context?.actionId ?? null, nodeId: context?.nodeId ?? null, workScope: context?.workScope,
+    })
+  }
+  const receipts: SkillReceipt[] = rows.flatMap(row => {
+    const value = row.skillReceipt
+    if (!value || classes.get(row.seq) === "different" || value.messageId === null || value.callId === null
+      || value.messageId.length === 0 || value.callId.length === 0) return []
+    return [{ messageId: value.messageId, callId: value.callId, seq: row.seq, skillId: value.skillId,
+      agent: row.agent, actionId: value.actionId, nodeId: value.nodeId, workScope: value.workScope }]
+  })
+  const associated = associateRecordedSkill(phases, pairs, receipts)
+  const startByKey = new Map(phaseRows.filter(fact => fact.call?.phase === "started").map(fact =>
+    [JSON.stringify([fact.call!.messageId, fact.call!.callId]), fact]))
+  const out = new Map<number, string>()
+  for (const [key, skill] of associated) {
+    const start = startByKey.get(key)
+    const finish = start && pairsByStart.get(start.id)
+    if (finish) { out.set(start.seq, skill); out.set(finish.seq, skill) }
+  }
+  return out
+}
 
 const isCall = (fact: JournalFact) => fact.kind === "tool-started" || fact.kind === "tool-finished"
 
