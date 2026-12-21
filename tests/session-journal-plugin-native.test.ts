@@ -47,7 +47,7 @@ async function owner(hostVersion: string | null = "2.5.1") {
   return { w, f: w.f, post: w.post, text, local, list, timeline, notes, factsOf, facts, call: w.call, close: () => w.close() }
 }
 
-test("the browser sees the Session's retained facts: what the owner's witness projects, plus the tool, skill and authored text, and nothing native", async () => {
+test("the retained Timeline route emits the Session's tool, skill and authored facts without native internals", async () => {
   const o = await owner()
   try {
     const rows = await o.list("ses_main")
@@ -63,7 +63,10 @@ test("the browser sees the Session's retained facts: what the owner's witness pr
     expect(body).toMatchObject({ scope: "retained", tracking: false, family: "links", continuation: null })
     expect(body.session).toEqual(handle)
     // Every occurrence is a dated fact of this Session, with no attribution while Loom tracks no identity.
-    expect(body.occurrences.map((item: object) => Object.keys(item))).toEqual(Array(8).fill(["occurrence", "dated", "tied", "attribution", "fact"]))
+    expect(body.occurrences.slice(0, 6).map(Object.keys)).toEqual(Array(6).fill([
+      "occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill",
+    ]))
+    expect(body.occurrences.slice(6).map(Object.keys)).toEqual(Array(2).fill(["occurrence", "dated", "tied", "attribution", "fact"]))
     expect(body.occurrences.every((item: { occurrence: string; dated: boolean; attribution: unknown }) => item.occurrence === "fact" && item.dated && item.attribution === null)).toBe(true)
     const facts = o.factsOf(body)
     expect(facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
@@ -81,6 +84,7 @@ test("the browser sees the Session's retained facts: what the owner's witness pr
     expect(facts.filter((fact: { dispatch?: unknown }) => "dispatch" in fact).map((fact: { dispatch: unknown }) => fact.dispatch)).toEqual(Array(6).fill(null))
     expect(facts[6]).toMatchObject({ skill: "alpha" })
     expect(facts[7]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
+    expect(body.occurrences.slice(4, 6).map((item: { recorded_skill: string | null }) => item.recorded_skill)).toEqual(["alpha", "alpha"])
     // Never a tool input, output or error text, skill text, a digest, a native identifier or a path.
     for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "\"id\"", "digest", "sha256"])
       expect(answer.text).not.toContain(secret)

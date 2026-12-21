@@ -400,8 +400,15 @@ export class RetainedJournal {
    */
   timelineFacts(session: string, boundary: number, rows: readonly TimelineRow[]): TimelineFactsRead {
     try {
-      return withOwnerSnapshots([this.db], () => ({ status: "available" as const,
-        facts: this.bodies(uid(session, "session_id"), boundary, rows.map(row => ({ seq: row.seq, id: row.id, kind: row.kind, recorded_at: row.recorded_at, agent: row.agent, bytes: row.bytes, tied: false }))) }))
+      return withOwnerSnapshots([this.db], () => {
+        const id = uid(session, "session_id"), facts = new Map<number, JournalFact>()
+        const metadata = rows.map(row => ({ seq: row.seq, id: row.id, kind: row.kind, recorded_at: row.recorded_at, agent: row.agent, bytes: row.bytes, tied: false }))
+        // Association versions can cover the full journal ceiling. Keep each body batch bounded; only the projected fields and digest survive it.
+        for (let offset = 0; offset < metadata.length; offset += this.limits.page) {
+          for (const [seq, fact] of this.bodies(id, boundary, metadata.slice(offset, offset + this.limits.page))) facts.set(seq, fact)
+        }
+        return { status: "available" as const, facts }
+      })
     } catch (error) { return failure(error) }
   }
 

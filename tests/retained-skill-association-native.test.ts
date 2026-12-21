@@ -21,6 +21,11 @@ describe("associateRecordedSkill", () => {
     expect(associate()).toBe("review-skill")
   })
 
+  test("does not label an errored phase pair or a receipt that precedes its finish", () => {
+    expect(associate(phases, [{ ...pair, finishStatus: "error" }])).toBeUndefined()
+    expect(associate(phases, [pair], [{ ...receipt, seq: pair.finishSeq }])).toBeUndefined()
+  })
+
   test("rejects duplicate receipts even when their contents are identical", () => {
     expect(associate(phases, [pair], [receipt, receipt])).toBeUndefined()
   })

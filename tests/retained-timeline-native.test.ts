@@ -170,12 +170,6 @@ const kinds = (body: TimelinePage) => body.occurrences.map(o => o.occurrence ===
 const startOf = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "fact" && (o.fact as { kind: string }).kind === "tool-started" ? [o] : [])
 const dispatchOf = (body: TimelinePage, index = 0) => (startOf(body)[index]!.fact as { dispatch: { outcome: unknown; reported_recipient: { handle: string; title: string } | null } }).dispatch
 const notes = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "note" ? [o] : [])
-const recordedSkills = (body: TimelinePage): ReadonlyMap<number, string> => {
-  const value = Object.getOwnPropertySymbols(body).map(symbol => Reflect.get(body, symbol)).find(item => item instanceof Map)
-  if (!(value instanceof Map)) throw new Error("owner-private recorded skill map is missing")
-  return value as ReadonlyMap<number, string>
-}
-
 function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicateReceipt?: boolean } = {}) {
   const context = { work_scope: { task: "review", tags: ["server"] } }
   const common = { tool: "skill", message_id: "skill-message", call_id: "skill-call", correlation_key: "skill-key",
@@ -187,26 +181,32 @@ function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicate
   const receipt = () => rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(12),
     action: "action-1", node: "task-1", data: { phase: "skill-load-result", skill_id: "review-skill", message_id: "skill-message",
       call_id: "skill-call", work_scope: { tags: ["server"], task: "review" } } })
-  receipt()
+  const receiptID = receipt()
   if (options.extraFinish) rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(13),
     action: "action-1", node: "task-1", data: { phase: "finished", ...common, status: "completed", attribution: "captured-at-start", start_id: start } })
   if (options.duplicateReceipt) receipt()
-  return { start, finish }
+  return { start, finish, receiptID }
 }
 
 describe("owner-private recorded skill association", () => {
-  test("associates across raw pages from one full eligible read without adding wire keys", () => {
+  test("associates across raw pages and emits the exact receipt label", () => {
     const w = open()
     try {
       w.admitX()
-      const { start, finish } = recordedSkillRows(w)
-      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
-      const associations = recordedSkills(body)
-      expect(associations.get(w.seq(start))).toBe("review-skill")
-      expect(associations.get(w.seq(finish))).toBe("review-skill")
+      recordedSkillRows(w)
+      const entry = (fact: JournalFact) => `entry-${w.seq(fact.record_id)}`
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
       expect(body.occurrences).toHaveLength(1)
       expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
-      expect(JSON.stringify(body)).not.toContain("review-skill")
+      expect(JSON.stringify(body)).toContain('"recorded_skill":"review-skill"')
+      const firstPhase = body.occurrences[0] as { fact: { entry: string }; paired_entry: string | null; recorded_skill: string | null }
+      expect(firstPhase.paired_entry).toBeNull()
+      expect(firstPhase.recorded_skill).toBe("review-skill")
+      const next = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: table.at(-1), sealed: entry }))
+      const finishPhase = next.occurrences[0] as { fact: { kind: string }; paired_entry: string | null; recorded_skill: string | null }
+      expect(finishPhase.fact.kind).toBe("tool-finished")
+      expect(finishPhase.paired_entry).toBe(firstPhase.fact.entry)
+      expect(finishPhase.recorded_skill).toBe("review-skill")
     } finally { w.close() }
   })
 
@@ -215,12 +215,83 @@ describe("owner-private recorded skill association", () => {
       const w = open()
       try {
         w.admitX()
-        const { start, finish } = recordedSkillRows(w, options)
+        recordedSkillRows(w, options)
         const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
-        expect(recordedSkills(body).has(w.seq(start))).toBe(false)
-        expect(recordedSkills(body).has(w.seq(finish))).toBe(false)
+        expect((body.occurrences[0] as { recorded_skill: string | null }).recorded_skill).toBeNull()
       } finally { w.close() }
     }
+  })
+
+  test("when finish sorts first, the later raw start points back to its sealed finish entry", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const key = { tool: "edit", message_id: "reverse-message", call_id: "reverse-call", correlation_key: "reverse-key",
+        observer_epoch: "reverse-epoch", input_digest: "b".repeat(64) }
+      const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(20),
+        data: { phase: "started", ...key, capture_gap: false } })
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
+        data: { phase: "finished", ...key, status: "completed", attribution: "captured-at-start", start_id: start } })
+      const entry = (fact: JournalFact) => `entry-${w.seq(fact.record_id)}`
+      const finishPage = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
+      const earlier = finishPage.occurrences[0] as { fact: { kind: string; entry: string }; paired_entry: string | null }
+      expect(earlier.fact.kind).toBe("tool-finished")
+      expect(earlier.paired_entry).toBeNull()
+      const startPage = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: table.at(-1), sealed: entry }))
+      const later = startPage.occurrences[0] as { fact: { kind: string }; paired_entry: string | null }
+      expect(later.fact.kind).toBe("tool-started")
+      expect(later.paired_entry).toBe(earlier.fact.entry)
+    } finally { w.close() }
+  })
+
+  test("changed receipt association invalidates a consumed phase even when the family read is unavailable", () => {
+    const w = open()
+    try {
+      w.admitX()
+      recordedSkillRows(w)
+      const reads = { owner: { status: "admitted" as const, lifetime: w.x.handle }, family: { status: "failed" as const },
+        lookups: { status: "failed" as const } }
+      page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, reads }))
+      const after = table.at(-1)
+      expect(after).toBeDefined()
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(14),
+        action: "action-1", node: "task-1", data: { phase: "skill-load-result", skill_id: "review-skill",
+          message_id: "skill-message", call_id: "skill-call", work_scope: { task: "review", tags: ["server"] } } })
+      expect(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after, reads }).status).toBe("changed")
+    } finally { w.close() }
+  })
+
+  test("a competing later finish invalidates the consumed phase pair despite unavailable family reads", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const { start } = recordedSkillRows(w)
+      const reads = { owner: { status: "admitted" as const, lifetime: w.x.handle }, family: { status: "failed" as const },
+        lookups: { status: "failed" as const } }
+      page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, reads }))
+      const after = table.at(-1)
+      expect(after).toBeDefined()
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(14),
+        action: "action-1", node: "task-1", data: { phase: "finished", tool: "skill", message_id: "skill-message", call_id: "skill-call",
+          correlation_key: "skill-key", observer_epoch: "skill-epoch", input_digest: "a".repeat(64), status: "completed",
+          attribution: "captured-at-start", start_id: start, work_scope: { task: "review", tags: ["server"] } } })
+      expect(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after, reads }).status).toBe("changed")
+    } finally { w.close() }
+  })
+
+  test("a same-length receipt edit invalidates a consumed label from the same stored boundary", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const { receiptID } = recordedSkillRows(w)
+      const reads = { owner: { status: "admitted" as const, lifetime: w.x.handle }, family: { status: "failed" as const },
+        lookups: { status: "failed" as const } }
+      page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, reads }))
+      const after = table.at(-1)
+      expect(after).toBeDefined()
+      w.db.query("UPDATE ledger SET data=json_set(data,'$.data.skill_id',?) WHERE id=?").run("review-skilx", receiptID)
+      expect(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after, reads }).status).toBe("changed")
+    } finally { w.close() }
   })
 })
 
@@ -258,8 +329,11 @@ describe("the merged page (ARS-025 section 3)", () => {
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: { handle: recipient, title: "Title of c" } })
       expect(Object.keys(dispatchOf(body))).toEqual(["outcome", "reported_recipient"])
       expect((body.occurrences[2] as { fact: { dispatch: unknown } }).fact.dispatch).toBeNull()
+      expect(Object.keys(body.occurrences[1]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill"])
+      expect((body.occurrences[1] as { paired_entry: string | null }).paired_entry).toBeNull()
+      expect((body.occurrences[2] as { paired_entry: string | null }).paired_entry).toBe((body.occurrences[1] as { fact: { entry: string } }).fact.entry)
+      expect((body.occurrences[2] as { recorded_skill: string | null }).recorded_skill).toBeNull()
       expect(notes(body).map(n => [n.created_at, n.child.handle])).toEqual([[iso(30), w.children.get("ses_d")!.handle], [null, w.children.get("ses_e")!.handle]])
-      expect(Object.keys(body.occurrences[1]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact"])
       expect(Object.keys(notes(body)[0]!)).toEqual(["occurrence", "dated", "tied", "attribution", "created_at", "child"])
       expect(Object.keys((body.occurrences[1] as { fact: object }).fact)).toEqual(["kind", "recorded_at", "agent", "entry", "tool", "dispatch"])
       // OC-003: no native ID, ledger position, record ID, digest, key or fingerprint reaches the wire.

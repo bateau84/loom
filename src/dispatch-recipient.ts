@@ -66,6 +66,10 @@ export type DispatchFact = Readonly<{
   time: number | null
   /** The opaque consumed-range text of the fact (see the header). */
   meta: string
+  /** Exact private row version for tool phases and skill receipts; never serialized. */
+  associationEvidence?: string | null
+  /** Private attribution contribution, separate so an unavailable tracking key is not mistaken for a changed association. */
+  associationAttribution?: string | null
   /** The author class at the final release. A `different` row is outside J(b): it is neither shown nor counted. */
   author: Classification
   call: Call | null
@@ -93,11 +97,15 @@ export type DispatchReads = Readonly<{ owner: OwnerRead; final: FinalRead; famil
 
 export type Modes = Readonly<{ family: "family-links" | "no-family-links"; dispatch: "recipients" | "outcomes-only" }>
 
-/** Owner-side only, never serialized to a client. Beyond ADR-013's own fields it holds exactly the two digests C_out and C_bind. */
+/** Owner-side only, never serialized to a client. It binds consumed sequence, compound C_out, recipient bindings and their read mode. */
 export type DispatchPosition = Readonly<{
   /** ADR-013 rule 5 and rule 6: count, boundary and tie keys, and C_seq as `prefix` (and `group`). */
   sequence: OccurrencePosition
+  /** C_out: dispatch outcomes plus exact association and attribution evidence. */
   out: string
+  /** Structural/outcome part used to distinguish changed evidence from unavailable attribution. */
+  outBase: string
+  associationTracking: boolean
   bind: string
   lifetime: string
   modes: Modes
@@ -136,6 +144,8 @@ export type DispatchPageInput = Readonly<{
   recipientClass: (finish: Readonly<{ seq: number; id: string }>, child: string) => Classification
   /** The epoch, conflict state and qualification every note of this read carries (ADR-013 rule 4), bound into C_seq. Absent: none is bound. */
   noteEvidence?: NoteEvidence
+  /** Whether attribution needed by compact associations is authoritative in this read. */
+  associationAttributionsKnown?: boolean
 }>
 
 const LABELS = { seq: "loom.prefix.seq.v1", out: "loom.prefix.out.v1", bind: "loom.prefix.bind.v1" } as const
@@ -297,9 +307,20 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
   if (modes.dispatch === "recipients" && familyKnown) lookups ??= reads.lookups
   const lookupsKnown = modes.dispatch === "outcomes-only" || lookups?.status === "ok"
 
-  // C_out needs only N_X and L_f. C_bind needs the binding reads only in a `recipients` chain. C_seq needs every input to the notes.
+  // C_out uses the complete final fact read and association evidence. C_bind needs binding reads only in a `recipients` chain. C_seq needs note inputs.
   const starts = (key: MergedKey) => joined.filter(fact => isDispatchStart(fact) && compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
-  const outDigest = (key: MergedKey) => mac(LABELS.out, starts(key).map(start => [start.seq, start.id, outcomeOf(start)]))
+  const outBaseDigest = (key: MergedKey) => mac(LABELS.out + ":base", joined
+    .filter(fact => (fact.call !== null || fact.associationEvidence != null) && compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+    .map(fact => [fact.seq, fact.id, fact.meta, fact.associationEvidence ?? null, isDispatchStart(fact) ? outcomeOf(fact) : null]))
+  const associationRows = joined.filter(fact => fact.associationAttribution != null)
+  const associationTrackingAt = (key: MergedKey) => !associationRows.some(fact => compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+    || input.associationAttributionsKnown !== false
+  const associationAttributionDigest = (key: MergedKey) => mac(LABELS.out + ":association-attribution", associationRows
+    .filter(fact => compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+    .map(fact => [fact.seq, fact.id, fact.meta, fact.associationAttribution]))
+  const outDigest = (key: MergedKey) => mac(LABELS.out, JSON.stringify([
+    outBaseDigest(key), associationAttributionDigest(key),
+  ]))
   const bindDigest = (key: MergedKey, bound: ReadonlyMap<number, Binding>) =>
     mac(LABELS.bind, starts(key).map(start => [start.seq, start.id, bound.get(start.seq)?.handle ?? null]))
   const computeBound = () => {
@@ -315,8 +336,11 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
     const boundary = after.sequence.boundary
     const bindKnown = modes.dispatch === "outcomes-only" || (familyKnown && lookupsKnown)
     if (bindKnown) seen = computeBound()
+    const associationTracking = associationTrackingAt(boundary)
     // A computable component that differs is a completed changed read, whatever else could not be computed (F5).
-    if (outDigest(boundary) !== after.out || (seen && bindDigest(boundary, seen.bound) !== after.bind)) return { status: "changed" }
+    if ((associationTracking === after.associationTracking ? outDigest(boundary) !== after.out : outBaseDigest(boundary) !== after.outBase)
+      || (seen && bindDigest(boundary, seen.bound) !== after.bind)) return { status: "changed" }
+    if (associationTracking !== after.associationTracking) return { status: "interrupted" }
     // Everything equal so far; an unknown component is not a change and is never guessed (F6): no C_seq is formed from an assumed binding.
     if (!familyKnown || !lookupsKnown) return { status: "interrupted" }
   }
@@ -336,7 +360,9 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
     return { ...occurrence, dispatch: fact && isDispatchStart(fact) ? { outcome: outcomeOf(fact), handle: computed.bound.get(fact.seq)?.handle ?? null } : null }
   })
   const next: DispatchPosition | null = page.next && {
-    sequence: page.next, out: outDigest(page.next.boundary), bind: bindDigest(page.next.boundary, computed.bound), lifetime: owner.lifetime, modes,
+    sequence: page.next, out: outDigest(page.next.boundary),
+    outBase: outBaseDigest(page.next.boundary), associationTracking: associationTrackingAt(page.next.boundary),
+    bind: bindDigest(page.next.boundary, computed.bound), lifetime: owner.lifetime, modes,
   }
   return { status: "page", items, next, modes }
 }
