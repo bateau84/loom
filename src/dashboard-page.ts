@@ -789,10 +789,17 @@ function readOccurrence(raw, page) {
   const attributions = raw.occurrence === "fact" ? (page.tracking ? ATTRIBUTIONS : [null]) : (page.tracking ? ["provisional", null] : [null])
   if (!attributions.includes(raw.attribution)) return null
   if (raw.occurrence === "fact") {
-    if (!inOrder(raw, ["occurrence", "dated", "tied", "attribution", "fact"])) return null
+    const toolPhase = raw.fact && (raw.fact.kind === "tool-started" || raw.fact.kind === "tool-finished")
+    const expected = toolPhase
+      ? ["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill"]
+      : ["occurrence", "dated", "tied", "attribution", "fact"]
+    if (!inOrder(raw, expected)) return null
     const fact = readFact(raw.fact, "retained")
     if (!fact || (page.family === "unavailable" && fact.dispatch && fact.dispatch.recipient)) return null
-    return { type: "fact", dated: raw.dated, tied: raw.tied, attribution: raw.attribution, at: raw.dated ? fact.at : null, fact }
+    if (toolPhase && (raw.paired_entry !== null && (typeof raw.paired_entry !== "string" || !ENTRY.test(raw.paired_entry)))) return null
+    if (toolPhase && (raw.recorded_skill !== null && (typeof raw.recorded_skill !== "string" || raw.recorded_skill.length < 1 || raw.recorded_skill.length > 200))) return null
+    return { type: "fact", dated: raw.dated, tied: raw.tied, attribution: raw.attribution, at: raw.dated ? fact.at : null, fact,
+      ...(toolPhase ? { pairedEntry: raw.paired_entry, recordedSkill: raw.recorded_skill } : {}) }
   }
   if (raw.occurrence !== "note" || page.family === "unavailable" || !inOrder(raw, ["occurrence", "dated", "tied", "attribution", "created_at", "child"])) return null
   if (raw.dated ? !isTime(raw.created_at) : raw.created_at !== null) return null
@@ -1352,6 +1359,7 @@ function grow(chain, page) {
       if (child && chain.noted.has(child.handle)) return false
     }
   }
+  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences], page.continuation === null)) return false
   for (const occurrence of page.occurrences) {
     chain.occurrences.push(occurrence)
     if (occurrence.type === "note") chain.noted.add(occurrence.child.handle)
@@ -1364,6 +1372,35 @@ function grow(chain, page) {
   chain.continuation = page.continuation
   // A witnessed row carries no tie flag: rows with one recorded time are tied, whichever page they came on (the owner never splits such a group but by length).
   if (chain.scope === "this-instance") chain.occurrences.forEach((occurrence, index, list) => { occurrence.tied = [list[index - 1], list[index + 1]].some(other => other && other.at === occurrence.at) })
+  return true
+}
+// Validate the owner’s backward references against raw merged occurrence order, including
+// previously consumed pages. Never repair or infer a pair in the browser.
+function validToolPairs(occurrences, complete) {
+  const byEntry = new Map()
+  for (let index = 0; index < occurrences.length; index++) {
+    const occurrence = occurrences[index]
+    if (occurrence.type === "fact" && occurrence.fact.entry !== undefined) byEntry.set(occurrence.fact.entry, { occurrence, index })
+  }
+  const used = new Set()
+  const labelled = new Set()
+  for (let index = 0; index < occurrences.length; index++) {
+    const current = occurrences[index]
+    if (current.type !== "fact" || current.pairedEntry === undefined) continue
+    if (current.pairedEntry === null) continue
+    const prior = byEntry.get(current.pairedEntry)
+    if (!prior || prior.index >= index || used.has(current.pairedEntry)) return false
+    const a = prior.occurrence, af = a.fact, bf = current.fact
+    if (a.pairedEntry !== null || (af.kind !== "tool-started" && af.kind !== "tool-finished") ||
+        (bf.kind !== "tool-started" && bf.kind !== "tool-finished") || af.kind === bf.kind ||
+        af.tool !== "skill" || bf.tool !== "skill" || af.agent !== bf.agent ||
+        af.kind === "tool-finished" && af.status !== "completed" || bf.kind === "tool-finished" && bf.status !== "completed" ||
+        a.recordedSkill !== current.recordedSkill) return false
+    used.add(current.pairedEntry)
+    labelled.add(current.fact.entry)
+    labelled.add(af.entry)
+  }
+  if (complete && occurrences.some(o => o.type === "fact" && o.recordedSkill !== undefined && o.recordedSkill !== null && !labelled.has(o.fact.entry))) return false
   return true
 }
 // The facts of an occurrence list, keyed by their entry handle: what an opened entry is read for.
@@ -1529,10 +1566,28 @@ function renderSequence(from) {
   el.journal.replaceChildren()
   reading.items = []
   reading.nodes = new Map()
+  const paired = new Map()
+  const pairedFinishes = new Set()
+  const factsByEntry = new Map(reading.occurrences.filter(o => o.type === "fact").map(o => [o.fact.entry, o]))
+  const indexByEntry = new Map(reading.occurrences.flatMap((o, i) => o.type === "fact" ? [[o.fact.entry, i]] : []))
+  for (const occurrence of reading.occurrences) {
+    if (occurrence.type !== "fact" || !occurrence.pairedEntry) continue
+    const earlier = factsByEntry.get(occurrence.pairedEntry)
+    if (earlier) {
+      const start = earlier.fact.kind === "tool-started" ? earlier : occurrence
+      const finish = earlier.fact.kind === "tool-finished" ? earlier : occurrence
+      paired.set(start.fact.entry, finish)
+      pairedFinishes.add(finish.fact.entry)
+    }
+  }
   for (const key of [...familyLinks.keys()]) if (key.startsWith("note:") || key.startsWith("recipient:")) familyLinks.delete(key)
   let list = null, last = "", undated = false, focus = null, number = 0
   reading.occurrences.forEach((occurrence, index) => {
     const note = occurrence.type === "note", fact = note ? null : occurrence.fact
+    const partner = !note ? paired.get(fact.entry) : null
+    // A verified finish belongs in the start's card, not at its independently
+    // recorded timestamp. Its time/status and exact phase entry remain available there.
+    if (!note && pairedFinishes.has(fact.entry)) return
     // A comparable time starts or continues a date group; everything the owner could not place stays in the one final group, never moved out of it.
     if (occurrence.dated) {
       const heading = day.format(new Date(occurrence.at))
@@ -1552,13 +1607,32 @@ function renderSequence(from) {
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
     const body = make("div", fact && raises(fact) ? "entry warn" : "entry")
-    const kind = make("span", "kind", note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown") : rowName(fact))
+    const kind = make("span", "kind", note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown") :
+      occurrence.recordedSkill ? "Skill recorded: " + occurrence.recordedSkill : rowName(fact))
     kind.setAttribute("id", "ek-" + index)
     const by = make("p", "by")
     if (!note) by.appendChild(make("bdi", "actor", fact.agent))
     by.appendChild(kind)
     body.appendChild(by)
     if (!note && fact.entry !== undefined) body.appendChild(summaryOf(fact))
+    if (partner) {
+      const finish = partner.fact
+      const phase = make("p", "note phase-result")
+      phase.appendChild(make("span", "qual", "Paired finish · " + finish.status + " · recorded " +
+        (partner.dated ? clock.format(new Date(partner.at)) : "time unknown") + ". "))
+      const finishButton = make("button", "disclose phase-entry", "Finish entry details")
+      finishButton.type = "button"
+      finishButton.setAttribute("aria-expanded", reading.opened.has(finish.entry) ? "true" : "false")
+      finishButton.addEventListener("click", () => toggleEntry(finish.entry))
+      phase.appendChild(finishButton)
+      body.appendChild(phase)
+      const finishRegion = make("div", "detail")
+      finishRegion.hidden = !reading.opened.has(finish.entry)
+      finishRegion.id = "paired-en-" + index
+      finishButton.setAttribute("aria-controls", finishRegion.id)
+      body.appendChild(finishRegion)
+      reading.nodes.set(finish.entry, { button: finishButton, region: finishRegion, index })
+    }
     // A reported recipient stands directly before its control, under the call and outside every disclosure (DS-004 "Family path and reported recipients").
     if (!note && fact.dispatch && fact.dispatch.recipient) {
       const row = make("p", "child")
@@ -1612,8 +1686,9 @@ function renderSequence(from) {
     if (note) { const blank = make("span", "face blank"); blank.setAttribute("aria-hidden", "true"); item.appendChild(blank) } else item.appendChild(portrait(fact.agent))
     item.appendChild(body)
     list.appendChild(item)
-    reading.items.push(item)
-    if (index === from) focus = item
+    reading.items[index] = item
+    if (partner) reading.items[indexByEntry.get(partner.fact.entry)] = item
+    if (index === from || (partner && indexByEntry.get(partner.fact.entry) === from)) focus = item
   })
   for (const handle of reading.opened.keys()) paintEntry(handle)
   el.empty.hidden = reading.occurrences.length > 0

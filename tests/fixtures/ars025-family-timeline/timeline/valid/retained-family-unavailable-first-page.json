@@ -22,7 +22,9 @@
           "outcome": "completed",
           "reported_recipient": null
         }
-      }
+      },
+      "paired_entry": null,
+      "recorded_skill": null
     }
   ],
   "continuation": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"

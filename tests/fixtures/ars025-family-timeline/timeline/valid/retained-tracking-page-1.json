@@ -25,7 +25,9 @@
             "title": "Run tests"
           }
         }
-      }
+      },
+      "paired_entry": null,
+      "recorded_skill": null
     },
     {
       "occurrence": "fact",

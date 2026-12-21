@@ -25,7 +25,9 @@
             "title": "Run tests"
           }
         }
-      }
+      },
+      "paired_entry": null,
+      "recorded_skill": null
     },
     {
       "occurrence": "fact",
@@ -79,7 +81,9 @@
         "tool": "subagent",
         "status": "completed",
         "dispatch": null
-      }
+      },
+      "paired_entry": null,
+      "recorded_skill": null
     },
     {
       "occurrence": "note",
