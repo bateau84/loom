@@ -753,7 +753,8 @@ Loom's conservative ambiguity check under OC-003, not host alias support:
   equals the validated `agent` exactly. All three checks must pass.
 - An unequal value (including case only), invalid value (including null,
   undefined or a non-string), accessor, failed descriptor inspection or
-  detected duplicate of any of the four keys omits **only the name**.
+  detected duplicate of any of the four keys omits **only the name
+  from an otherwise eligible start**.
   Inspect own descriptors without invoking getters. Do not search inherited
   or nested fields, parse strings, reconstruct pre-decoding duplicates,
   log or persist comparison values, or report which check failed.
@@ -763,7 +764,17 @@ Loom's conservative ambiguity check under OC-003, not host alias support:
   `model` and `sessionID` are not vetoes. Never use wrapper contents,
   prompts, results, the after hook, configuration, Session titles or
   family evidence as alternative sources.
-No capture when skipped, disabled or outside current ownership.
+
+**Ordinary capture eligibility is unchanged.** Never invoke a selector
+getter. A non-enumerable own selector accessor vetoes the name but is
+ignored by the ordinary digest: preserve the otherwise eligible start.
+An enumerable own selector accessor makes the original input
+unserializable: preserve the existing capture-gap path, with no start
+and no private name (`src/model.ts:71–97`, `src/context.ts:366–373` at
+`242d7970`). Do not strip fields, substitute a digest, retry with altered
+input or change marking or pairing. Verify both cases through the hook
+with zero getter calls. No capture when skipped, disabled or outside
+current ownership.
 
 **Persistence.** Apply [ADR-019](../decisions/adr-019-requested-subagent-name-storage.md)
 in `Store.startObservation` only. Do not change ordinary observation JSON

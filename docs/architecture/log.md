@@ -8,6 +8,8 @@ timestamp: 2026-12-21T00:00:00Z
 
 ## 2026-12-21
 
+- Clarified [ARS-025 §3.2 ordinary capture eligibility](spec/ars-025-family-dashboard-projection-and-wire.md#32-requested-subagent-name):
+  a selector veto never overrides existing input digest rejection.
 - Clarified [ARS-025 §3.2 selector conflicts](spec/ars-025-family-dashboard-projection-and-wire.md#32-requested-subagent-name):
   only `agent` supplies the requested name; three other keys can veto
   capture but never supply a value.
