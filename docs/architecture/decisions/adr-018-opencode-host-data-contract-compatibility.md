@@ -382,7 +382,8 @@ in Loom's generated baseline. It runs no OpenCode code and gates nothing.
 ### 7. Outside this decision
 
 - `request-local-routing` is an experimental profile entry, not a feature
-  awaiting release-independent support. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+  awaiting release-independent support. [Loom omits managed routing](../design/ard-001-implementation-boundaries.md)
+  (see “Product and ownership”).
 - `semantic-native-read`, `session-fingerprint-read`
   and `dashboard-dispatch-recipient` stay under ADR-012's profiles
   (sections 1 and 6), so on 2.6.4 they still refuse. The user's
