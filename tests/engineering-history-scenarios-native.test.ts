@@ -91,6 +91,26 @@ for (const planned of [false, true]) test(`${planned ? "planned" : "unplanned"} 
     expect(overview.coverage.branches_omitted).toBeGreaterThan(0)
     const targetIDs = Object.values(scenario.records).map(record => record.id)
     expect(overview.highlights.map((record: any) => record.source.record_id).some((id: string) => targetIDs.includes(id))).toBe(false)
+    for (const index of [0, scenario.unrelatedSessions - 1]) {
+      const session_id = `parallel-session-${index}`
+      const noise = (await f.invoke("record", {
+        operation: "query", action_id: action.id, source_session_id: session_id, limit: 50,
+      }, "unfamiliar-reader")).result
+      const authored = noise.items.filter((record: LedgerRecord) => record.kind !== "observation")
+      expect(authored.map((record: LedgerRecord) => [record.kind, record.data.statement])).toEqual([
+        ["concern", `Exporter concern ${index}: timeout remains unexplained; this is independent of cache invalidation.`],
+        ["result", `Exporter check ${index}: an unchanged rerun passed, without establishing the cause.`],
+        ["qa", `Exporter check ${index}: reconnect acceptance still fails.`],
+        ["qa", `Exporter check ${index}: retry acceptance still fails independently.`],
+        ["qa", `Exporter check ${index}: its original cause remains uncertain.`],
+        ["qa", `Exporter check ${index}: a narrower timeout check passed.`],
+        ["claim", `Exporter work ${index}: completion reported by its author, pending independent review.`],
+      ])
+      expect(authored.map((record: LedgerRecord) => record.session_id)).toEqual(Array(7).fill(session_id))
+      expect(authored.map((record: LedgerRecord) => record.node_id)).toEqual(Array(7).fill(planned ? `parallel-${index}` : undefined))
+      expect(new Set(authored.map((record: LedgerRecord) => record.fingerprint)).size).toBe(1)
+      if (!planned) expect(authored[0].fingerprint).toBe(scenario.records.originalFailure.fingerprint)
+    }
 
     const discovered = await newRead("history", { operation: "read", action_id: action.id, match: search })
     expect(discovered.mode).toBe("discovery")

@@ -31,9 +31,19 @@ async function trajectory(unrelated = 0) {
     ]) records.push((await f.invoke("record", { operation: "add", action_id: action.id, kind: item.kind,
       statement: item.statement, ...(item.verdict ? { verdict: item.verdict } : {}),
       artifact_refs: ["https://example.test/controlled-source"], evidence_ids: [] }, item.session)).result)
-    for (let n = 0; n < unrelated; n++) for (let i = 0; i < 3; i++) await f.invoke("record", {
-      operation: "add", action_id: action.id, kind: "claim", statement: `Unrelated branch ${n}, activity ${i}`,
-    }, "unrelated_" + n)
+    if (unrelated > 0) {
+      const { db, store } = openFixtureStore(f)
+      try {
+        const fingerprint = subject(store.action(action.id), store.plan(action.id))
+        db.transaction(() => {
+          for (let n = 0; n < unrelated; n++) for (let i = 0; i < 3; i++) store.append({
+            session_id: "unrelated_" + n, agent: "author", action_id: action.id, fingerprint, kind: "claim",
+            data: { statement: `Unrelated branch ${n}, activity ${i}`, evidence_ids: [], artifact_refs: [],
+              verification: "agent-reported; not independently validated by Loom" },
+          })
+        })()
+      } finally { db.close() }
+    }
     f.permissionRequests.length = 0
     return { f, action, records }
   } catch (error) { await f.close(); throw error }
@@ -50,6 +60,14 @@ test("registered history starts at an Action, selects relevant branches and reso
     expect(view.totals.native_dispatches).toBeNull()
     expect(view.coverage.branches_omitted).toBeGreaterThan(0)
     expect(view.intended_plan).toBeNull()
+    const unrelated = (await f.invoke("record", { operation: "query", action_id: action.id,
+      source_session_id: "unrelated_0", limit: 10 }, "reader")).result.items
+    expect(unrelated.map((record: any) => [record.session_id, record.kind, record.node_id, record.data.statement])).toEqual([
+      ["unrelated_0", "claim", undefined, "Unrelated branch 0, activity 0"],
+      ["unrelated_0", "claim", undefined, "Unrelated branch 0, activity 1"],
+      ["unrelated_0", "claim", undefined, "Unrelated branch 0, activity 2"],
+    ])
+    expect(new Set(unrelated.map((record: any) => record.fingerprint))).toEqual(new Set([records[0].fingerprint]))
     const concern = view.highlights.find((r: any) => r.kind === "concern")
     expect(concern.excerpt).toContain("cause remains unproven")
     const selected = (await f.invoke("history", { operation: "read", ...concern.expand }, "reader")).result
@@ -263,14 +281,8 @@ test("pre-authorization contributor limits return no protected count or threshol
   const f = await registeredLoom(), { db, store } = openFixtureStore(f)
   try {
     const action = store.create("Protected scope", "Read only when all source grants exist", { session_id: "owner", agent: "author" })
-    const fingerprint = subject(store.action(action.id), store.plan(action.id))
-    db.transaction(() => {
-      for (let i = 0; i < 2001; i++) store.append({
-        session_id: "private_" + i, agent: "author", action_id: action.id, fingerprint, kind: "claim",
-        data: { statement: "Protected contributor", evidence_ids: [], artifact_refs: [],
-          verification: "agent-reported; not independently validated by Loom" },
-      })
-    })()
+    for (let i = 0; i < 2001; i++) store.record({ session_id: "private_" + i, agent: "author" }, { action_id: action.id },
+      { kind: "claim", statement: "Protected contributor" })
     f.permission.beforeReturn = async () => {
       if (f.permissionRequests.at(-1).resources.some((resource: string) => resource.includes(":session:private_")))
         throw new Error("Contributor denied")

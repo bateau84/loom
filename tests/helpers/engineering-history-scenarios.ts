@@ -66,31 +66,34 @@ export async function engineeringHistoryScenario(options: {
       operation: "add", ...focus(node), kind, statement, evidence_ids: evidence.map(record => record.id),
       artifact_refs: artifacts, ...(verdict ? { verdict } : {}),
     }, session)).result as LedgerRecord
-    const noise = async (i: number) => {
+    const appendNoise = (i: number) => {
       const source = "parallel-session-" + i, node = "parallel-" + i
       const fingerprint = subject(store.action(action.id), store.plan(action.id), options.planned ? node : undefined)
       const append = (kind: "concern" | "result" | "qa" | "claim", statement: string, verdict?: "fail" | "pass" | "inconclusive") =>
-        store.append({ session_id: source, agent: "author", action_id: action.id, node_id: node, fingerprint, kind,
+        store.append({ session_id: source, agent: "author", action_id: action.id,
+          ...(options.planned ? { node_id: node } : {}), fingerprint, kind,
           data: { statement, evidence_ids: [], ...(verdict ? { verdict } : {}), artifact_refs: [],
             verification: "agent-reported; not independently validated by Loom" } })
-      db!.transaction(() => {
-        append("concern", `Exporter concern ${i}: timeout remains unexplained; this is independent of cache invalidation.`)
-        append("result", `Exporter check ${i}: an unchanged rerun passed, without establishing the cause.`)
-        append("qa", `Exporter check ${i}: reconnect acceptance still fails.`, "fail")
-        append("qa", `Exporter check ${i}: retry acceptance still fails independently.`, "fail")
-        append("qa", `Exporter check ${i}: its original cause remains uncertain.`, "inconclusive")
-        append("qa", `Exporter check ${i}: a narrower timeout check passed.`, "pass")
-        append("claim", `Exporter work ${i}: completion reported by its author, pending independent review.`)
-      })()
-      if (i >= unrelatedSessions - 2) {
-        store.select(source, focus(node))
-        const event = { sessionID: source, agent: "author", messageID: "exporter-check", id: "exporter-call", tool: "shell", input: { fixture: i } }
-        await fixture.hooks.get("execute.before")(event)
-        await fixture.hooks.get("execute.after")({ ...event, status: "error", error: { message: "Independent exporter assertion failed" } })
-      }
+      append("concern", `Exporter concern ${i}: timeout remains unexplained; this is independent of cache invalidation.`)
+      append("result", `Exporter check ${i}: an unchanged rerun passed, without establishing the cause.`)
+      append("qa", `Exporter check ${i}: reconnect acceptance still fails.`, "fail")
+      append("qa", `Exporter check ${i}: retry acceptance still fails independently.`, "fail")
+      append("qa", `Exporter check ${i}: its original cause remains uncertain.`, "inconclusive")
+      append("qa", `Exporter check ${i}: a narrower timeout check passed.`, "pass")
+      append("claim", `Exporter work ${i}: completion reported by its author, pending independent review.`)
+    }
+    const noiseWithObservation = async (i: number) => {
+      db!.transaction(() => appendNoise(i))()
+      const source = "parallel-session-" + i, node = "parallel-" + i
+      store.select(source, focus(node))
+      const event = { sessionID: source, agent: "author", messageID: "exporter-check", id: "exporter-call", tool: "shell", input: { fixture: i } }
+      await fixture.hooks.get("execute.before")(event)
+      await fixture.hooks.get("execute.after")({ ...event, status: "error", error: { message: "Independent exporter assertion failed" } })
     }
     const preceding = Math.floor(unrelatedSessions / 3)
-    for (let i = 0; i < preceding; i++) await noise(i)
+    db!.transaction(() => {
+      for (let i = 0; i < preceding; i++) appendNoise(i)
+    })()
 
     const sourceRecords = () => store.records({ session_id: sessions.target, limit: 50 })
     const allSourceRecords = () => {
@@ -177,7 +180,11 @@ export async function engineeringHistoryScenario(options: {
 
     // Later competing concerns, failures and native errors occupy the default
     // representative lanes and branch slots before continuity is degraded.
-    for (let i = preceding; i < unrelatedSessions; i++) await noise(i)
+    const observationNoiseStart = Math.max(preceding, unrelatedSessions - 2)
+    db!.transaction(() => {
+      for (let i = preceding; i < observationNoiseStart; i++) appendNoise(i)
+    })()
+    for (let i = observationNoiseStart; i < unrelatedSessions; i++) await noiseWithObservation(i)
 
     // A host call identity can name multiple starts. The actual Observer refuses
     // to choose an invocation; the finish is deliberately Session-only.
