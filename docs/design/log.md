@@ -3,8 +3,16 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
+
+## 2026-12-21
+
+- Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md#compact-retained-calls)
+  and its [index](design-spec/index.md). Replace separate retained rows
+  for selected exact pairs with one call and two evidence targets. Preserve
+  Part A as the earlier presentation. Distinguish receipt-backed skill
+  names from requested subagent names under the separate `05bdcade` exception.
 
 ## 2026-12-18
 

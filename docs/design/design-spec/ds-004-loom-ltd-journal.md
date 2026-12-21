@@ -3,7 +3,7 @@ type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
 description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
@@ -293,6 +293,111 @@ own journal. Parent statistics include eligible descendants; the parent's
 sequence does not absorb their entries.
 
 ### Dispatch and family navigation
+
+#### Compact retained calls
+
+An operator scanning repeated `execute` calls wants to spot which failed,
+what skill or subagent was requested and who made the call, then inspect
+either observation without losing their place. Show one call, not two
+full rows, without turning a nearby child into the answer.
+
+This intended retained Timeline treatment supersedes the separate-row
+presentation in Part A below and the earlier delivery slices. It follows
+[BR-010, Compact tool calls and Call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
+and [ARS-025 §3.1](../../architecture/spec/ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment).
+Witness-only rows, tracking, recipient availability and fixed coverage
+wording do not change.
+
+**Read the call.** Keep the journal thread, one portrait and the acting
+agent's name. For an exact pair show **Tool call · execute** or **Tool
+call · Dispatch** with **Tool: subagent**. Use the start's position and
+time gutter. Label the two recording times **Started** and **Finished**
+under the journal's recording-time qualification, repeating the date
+across midnight. Show **Host outcome: completed** or **Host outcome:
+error** once, with the existing concern treatment for error. This is the
+tool's outcome, not the assignment's. No duration or success tint.
+
+Keep each phase's attribution and time qualifications visible beside its
+time, including **Time unknown** and **Relative order unknown**. Keep
+those qualifications on its original peers too. Beside the Timeline's
+reading note say “Paired calls appear at their start. A call may finish after
+entries shown below it.” Never sort the times within a call to make a
+range. Leave other calls, receipts, reports and family notes in their
+own order and date or unknown-time groups.
+
+**Read the subject.** On a `skill` call show **Skill requested:
+web-ui-design** in place of the generic tool headline only for the exact
+existing receipt-backed name supplied under §3.1, even on a lone phase.
+Otherwise show **Tool: skill · Skill name unavailable**. Keep the separate
+load receipt in place; neither a request nor a load proves application.
+Display identifiers literally as selectable, wrapping text, not links.
+
+Keep the recorded caller **General** (for example) beside **Requested
+subagent: Reviewer**. If the caller is unknown, keep **Agent** generic.
+Show the permitted name once per grouped call or on either lone phase,
+including errors, only from that new call's own start or its exact
+eligible start when viewing a finish. Otherwise show **Requested subagent
+unavailable** without a reason, including on older calls. This does not
+mean nobody was requested. A lone finish remains a tool finish, not a
+reconstructed dispatch.
+Never substitute a child, report or configured role. The name supplies
+no portrait, team membership, recipient, link or evidence of delivery.
+Keep **Family relationship only** on the separate note.
+
+The operator's 21 December 2026 decision covers the requested name alone
+for new calls, not backfill, actual recipients or payloads. Implementing
+the positive label depends on the separate BR-010 and OC-003 requested-name
+exception at `05bdcade` and its authorized release to the Timeline;
+§3.1 at `ac2a723a` supplies no such name. Until supported use the
+unavailable wording. Recheck eligibility after restart. Never shorten
+an unsupported value into a name or carry a name between attempts.
+
+**Load and inspect.** Group only when both exact phases are loaded and
+selected in this Session's validated read. Suppress only the standalone
+finish. With one phase, ambiguity, conflicting evidence or a pairing gap,
+keep each visible phase in its own position with its own kind and evidence.
+Keep A1's independent outcome on a lone dispatch start. Never infer
+“running” or match by proximity. A page that only completes earlier rows
+still advances normally. Preserve entry and acting-agent counts for both
+observations, one finished call, and loads from receipts only. Notes and
+labels add no entries.
+
+Use independent **Start details** and **Finish details** disclosures on
+one compact line, wrapping in order. A lone phase offers just its own
+disclosure. Each opens only its own existing
+entry evidence. Include the subject and phase time in the accessible
+name after the visible label. Preserve native keyboard behavior below.
+Following a phase link opens and focuses that exact phase, even if it
+was previously standalone. Across regrouping preserve each open state,
+the focused control and the reading anchor by Session and original entry,
+including when a finish appeared first. Do not steal focus from the
+continuation control. Back and Forward recheck both the journal and
+requested evidence before restoration. An older link to either observation
+still targets that observation, not the combined row. A lost target uses changed-view
+recovery, never its partner. Retry an interrupted continuation in place;
+a changed association requires a fresh read, not a splice.
+
+**Scenario checks** (apply the WCAG 2.2 AA checks below):
+
+- Start A then B. Load B's finish, a child note and A's error next.
+  Find two calls at their starts, A's error visible when closed, and the
+  independent note between the two recorded finish times. Neither call
+  links to the child.
+- Open a finish first by keyboard. Load its start across a page cut,
+  then follow a citation to that finish and return. Recover its open
+  evidence and exact invoking link. Repeat with a split 51-way tie,
+  unknown time, a finish-only selection and a page of finishes only.
+  No peer loses its uncertainty or becomes a substitute target.
+- Compare a uniquely named skill with duplicate receipts: the second
+  exact pair stays grouped but unnamed. An ambiguous pair stays separate.
+  A newly conflicting receipt on continuation asks for reload; simply
+  loading an already established mate does not.
+- After restart compare an older dispatch, an oversized request name and
+  a new eligible named request ending in error. Only the last names the
+  requested role, even when viewing just its finish. Withdraw access and
+  check that returning cannot restore the protected name.
+  At 320 CSS px and doubled text, read caller, subject, outcome and both
+  times and operate both disclosures without clipping or horizontal scroll.
 
 #### Isolated Part A · calls without recipients
 
