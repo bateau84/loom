@@ -79,7 +79,7 @@ no sensitive output or native write, and preservation of valid records.
 
 ## Derived from
 - Operator's 2026-12-21 approval to save just the requested subagent name
-  on new dispatches for [BR-010's Timeline call labels](../../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+  on new dispatches for [BR-010's Timeline call labels](../../requirements/learning-retrospectives/br-010-layered-engineering-history.md) (Installed Session timeline increment).
 - Operator adjustment `b5ac80ef-1972-43f0-b3fd-b43269626bf3` on Action
   `e3d57090-6332-4e77-9edf-b81ef452a3a5` (2026-12-18).
 - [BR-005 — Expose source evidence and coverage gaps](../../requirements/learning-retrospectives/br-005-expose-source-evidence-and-gaps.md)

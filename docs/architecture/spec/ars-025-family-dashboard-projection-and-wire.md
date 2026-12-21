@@ -214,10 +214,10 @@ reads the chain again from the first page and refocuses link 2.
 
 ## Satisfies
 
-- [BR-010, compact tool calls and call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
+- [BR-010, compact tool calls and call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) (Installed Session timeline increment)
   at `e55f879b`: section 3.1 covers retained pairs and existing eligible
   skill receipts only. Section 3.2 specifies the separate `05bdcade`
-  request-name direction under [OC-003's narrow exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception).
+  request-name direction under [OC-003's narrow exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) (requested subagent name exception).
 - [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
   bounded traversal, identity, access and return checks in 3.1 contribute
   to, but do not replace, its full planned/unplanned investigation.
