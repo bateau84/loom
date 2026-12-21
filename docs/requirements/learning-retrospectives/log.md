@@ -11,7 +11,12 @@ timestamp: 2026-12-21T00:00:00Z
 
 **Update**: [BR-010](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
 places exact tool pairs at their start and distinguishes evidenced request
-labels from recipients. Updated the [overview](index.md). No new retention.
+labels from recipients. Updated the [overview](index.md). The initial
+display change did not authorize new retention.
+
+**Update**: The operator subsequently approved [saving only the requested
+subagent name on new dispatches (OC-003)](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception)
+for BR-010. Existing skill evidence, readers and retention lifecycle remain unchanged.
 
 ## 2026-12-20
 

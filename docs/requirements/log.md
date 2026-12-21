@@ -8,7 +8,7 @@ timestamp: 2026-12-21T00:00:00Z
 
 ## 2026-12-21
 
-**Update**: [Compact Timeline calls and evidence-based labels](learning-retrospectives/log.md#2026-12-21).
+**Update**: [Compact Timeline calls, evidence-based labels and subsequent approval to save the requested subagent name](learning-retrospectives/log.md#2026-12-21).
 
 ## 2026-12-20
 
