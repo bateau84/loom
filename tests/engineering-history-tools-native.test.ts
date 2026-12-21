@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { EngineeringHistory } from "../src/engineering-history.js"
 import { Store } from "../src/store.js"
-import { digest } from "../src/model.js"
+import { digest, subject } from "../src/model.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 type Fixture = Awaited<ReturnType<typeof registeredLoom>>
@@ -263,8 +263,14 @@ test("pre-authorization contributor limits return no protected count or threshol
   const f = await registeredLoom(), { db, store } = openFixtureStore(f)
   try {
     const action = store.create("Protected scope", "Read only when all source grants exist", { session_id: "owner", agent: "author" })
-    for (let i = 0; i < 2001; i++) store.record({ session_id: "private_" + i, agent: "author" }, { action_id: action.id },
-      { kind: "claim", statement: "Protected contributor" })
+    const fingerprint = subject(store.action(action.id), store.plan(action.id))
+    db.transaction(() => {
+      for (let i = 0; i < 2001; i++) store.append({
+        session_id: "private_" + i, agent: "author", action_id: action.id, fingerprint, kind: "claim",
+        data: { statement: "Protected contributor", evidence_ids: [], artifact_refs: [],
+          verification: "agent-reported; not independently validated by Loom" },
+      })
+    })()
     f.permission.beforeReturn = async () => {
       if (f.permissionRequests.at(-1).resources.some((resource: string) => resource.includes(":session:private_")))
         throw new Error("Contributor denied")

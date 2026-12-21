@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Observer, type CaptureEvent } from "../../src/context.js"
-import { digest, type Action, type LedgerRecord, type Plan, type PlanNode } from "../../src/model.js"
+import { digest, subject, type Action, type LedgerRecord, type Plan, type PlanNode } from "../../src/model.js"
 import { Store } from "../../src/store.js"
 import { registeredLoom } from "./registered-loom.js"
 
@@ -68,13 +68,20 @@ export async function engineeringHistoryScenario(options: {
     }, session)).result as LedgerRecord
     const noise = async (i: number) => {
       const source = "parallel-session-" + i, node = "parallel-" + i
-      await add(source, node, "concern", `Exporter concern ${i}: timeout remains unexplained; this is independent of cache invalidation.`)
-      await add(source, node, "result", `Exporter check ${i}: an unchanged rerun passed, without establishing the cause.`)
-      await add(source, node, "qa", `Exporter check ${i}: reconnect acceptance still fails.`, [], "fail")
-      await add(source, node, "qa", `Exporter check ${i}: retry acceptance still fails independently.`, [], "fail")
-      await add(source, node, "qa", `Exporter check ${i}: its original cause remains uncertain.`, [], "inconclusive")
-      await add(source, node, "qa", `Exporter check ${i}: a narrower timeout check passed.`, [], "pass")
-      await add(source, node, "claim", `Exporter work ${i}: completion reported by its author, pending independent review.`)
+      const fingerprint = subject(store.action(action.id), store.plan(action.id), options.planned ? node : undefined)
+      const append = (kind: "concern" | "result" | "qa" | "claim", statement: string, verdict?: "fail" | "pass" | "inconclusive") =>
+        store.append({ session_id: source, agent: "author", action_id: action.id, node_id: node, fingerprint, kind,
+          data: { statement, evidence_ids: [], ...(verdict ? { verdict } : {}), artifact_refs: [],
+            verification: "agent-reported; not independently validated by Loom" } })
+      db!.transaction(() => {
+        append("concern", `Exporter concern ${i}: timeout remains unexplained; this is independent of cache invalidation.`)
+        append("result", `Exporter check ${i}: an unchanged rerun passed, without establishing the cause.`)
+        append("qa", `Exporter check ${i}: reconnect acceptance still fails.`, "fail")
+        append("qa", `Exporter check ${i}: retry acceptance still fails independently.`, "fail")
+        append("qa", `Exporter check ${i}: its original cause remains uncertain.`, "inconclusive")
+        append("qa", `Exporter check ${i}: a narrower timeout check passed.`, "pass")
+        append("claim", `Exporter work ${i}: completion reported by its author, pending independent review.`)
+      })()
       if (i >= unrelatedSessions - 2) {
         store.select(source, focus(node))
         const event = { sessionID: source, agent: "author", messageID: "exporter-check", id: "exporter-call", tool: "shell", input: { fixture: i } }
