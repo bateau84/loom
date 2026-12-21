@@ -4,6 +4,7 @@ import { PROCESSING_LIMITS, ProcessingLimitError, uid, type RecordKind } from ".
 import { agentLabel, canonicalTime } from "./record-labels.js"
 import { ENTRY_RECORD_ID_BYTES, type SessionIdentity } from "./session-catalog.js"
 import type { SQL, Store } from "./store.js"
+import { readRequestedSubagent, type RequestedSubagentRead } from "./timeline-subagent-request.js"
 import type { SessionPlan, SessionPlanNode, SessionTimelineKind } from "./engineering-history.js"
 
 // The retained Session journal projection (ADR-007).
@@ -250,6 +251,11 @@ export type StatisticRow = Readonly<{
 
 export class RetainedJournal {
   constructor(private store: Store, private db: SQL, private limits: { rows: number; page: number }) {}
+
+  /** Exact optional name for one selected start, read by the Timeline owner in its existing final Store snapshot. */
+  requestedSubagent(input: { session: string; boundary: number; startSeq: number; startId: string }): RequestedSubagentRead {
+    return readRequestedSubagent(this.db, input)
+  }
 
   /** The Store's largest ledger sequence. A plain read: nothing is held or released. */
   ledgerBoundary(): number {

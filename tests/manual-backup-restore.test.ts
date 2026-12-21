@@ -244,20 +244,20 @@ test("manual copy refuses overwrites and invalid sources; SQL verification detec
 })
 
 // ---------------------------------------------------------------------------
-// Private Session-attribution tables: the raw-row verifier must compare them
-// but never print a row, key, fingerprint or session value.
+// Private Session-attribution and Timeline request tables: the raw-row verifier
+// must compare them but never print a row, key, fingerprint, session or name.
 //
-// Everything here is synthetic and test-owned. The production Store does NOT
-// create these tables in this revision; the tests add them to disposable
-// copies so the published verifier is proven before any such table can exist.
+// Everything here is synthetic and test-owned. The tests add these tables to
+// disposable legacy copies so the published verifier is exercised with both
+// old and new private-storage shapes.
 // Suppression must be by table name, not by column type or an encoding error.
 // ---------------------------------------------------------------------------
 type Shape = "blob" | "printable" | "uppercase-name" | "malformed-text"
 type Side = "A" | "B"
 const shapes: Shape[] = ["blob", "printable", "uppercase-name", "malformed-text"]
 const tableNames = (shape: Shape) => shape === "uppercase-name"
-  ? { key: "SESSION_FINGERPRINT_KEY", mark: "SESSION_LIFETIME_MARK" }
-  : { key: "session_fingerprint_key", mark: "session_lifetime_mark" }
+  ? { key: "SESSION_FINGERPRINT_KEY", mark: "SESSION_LIFETIME_MARK", request: "TIMELINE_SUBAGENT_REQUEST" }
+  : { key: "session_fingerprint_key", mark: "session_lifetime_mark", request: "timeline_subagent_request" }
 const CONTROL_SENTINEL = "CONTROLSENT-visible"
 
 // An ASCII marker followed by bytes that are not valid UTF-8. SQLite stores it
@@ -270,14 +270,14 @@ function secretsFor(shape: Shape, side: Side) {
   if (shape === "malformed-text") {
     const key = malformed(`keysent-${side}-`), keyID = malformed(`kidsent-${side}`)
     const fingerprints = [1, 2].map(n => malformed(`fpsent-${side}-${n}`)), sessionID = malformed(`ses_SESSSENT_${side}`)
-    return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID] as (string | Buffer)[] }
+    return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID, `RequestSent${side}`] as (string | Buffer)[] }
   }
   const text = shape === "printable"
   const key = text ? `keysent-${side}-`.padEnd(64, "0") : Buffer.concat([Buffer.from(`KEYSENT-${side}-`), Buffer.alloc(22, 0xa7)])
   const keyID = text ? `kidsent-${side}` : Buffer.from(`KID-${side}-xx`)
   const fingerprints = [1, 2].map(n => text ? `fpsent-${side}-${n}` : Buffer.from(`FPSENT-${side}-${n}`))
   const sessionID = `ses_SESSSENT_${side}`
-  return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID] as (string | Buffer)[] }
+  return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID, `RequestSent${side}`] as (string | Buffer)[] }
 }
 // Every plausible encoding of every secret of both sides, in any output channel.
 function needles(shape: Shape) {
@@ -300,9 +300,11 @@ function addPrivateTables(filename: string, shape: Shape, options: { side?: Side
     const text = shape === "printable" || shape === "malformed-text"
     db.exec(text
       ? `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key TEXT NOT NULL, key_id TEXT NOT NULL);
-         CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp TEXT NOT NULL, key_id TEXT NOT NULL, kind TEXT NOT NULL)`
+          CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp TEXT NOT NULL, key_id TEXT NOT NULL, kind TEXT NOT NULL);
+          CREATE TABLE ${names.request}(start_seq INTEGER PRIMARY KEY, start_id TEXT NOT NULL UNIQUE, requested_subagent TEXT NOT NULL)`
       : `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key BLOB NOT NULL CHECK (length(key) = 32), key_id BLOB NOT NULL CHECK (length(key_id) = 8));
-         CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp BLOB NOT NULL, key_id BLOB NOT NULL, kind TEXT NOT NULL)`)
+          CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp BLOB NOT NULL, key_id BLOB NOT NULL, kind TEXT NOT NULL);
+          CREATE TABLE ${names.request}(start_seq INTEGER PRIMARY KEY, start_id TEXT NOT NULL UNIQUE, requested_subagent TEXT NOT NULL)`)
     // A control table proves other tables still print rows and the detector can see text.
     db.exec(`CREATE TABLE loom_synthetic_control(id INTEGER PRIMARY KEY, note TEXT NOT NULL);
       INSERT INTO loom_synthetic_control VALUES (1, '${CONTROL_SENTINEL}')`)
@@ -313,6 +315,7 @@ function addPrivateTables(filename: string, shape: Shape, options: { side?: Side
       const mark = db.query(`INSERT INTO ${names.mark} VALUES (?, ?, ?, ${asText}, ${asText}, ${asText}, ?)`)
       mark.run("ledger", "1", "author", secret.sessionID, secret.fingerprints[0], secret.keyID, "direct")
       mark.run("ledger", "2", "reported-child", null, secret.fingerprints[1], secret.keyID, "copied")
+      db.query(`INSERT INTO ${names.request} VALUES (1, 'request-start', 'RequestSentA')`).run()
     }
   } finally { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close() }
 }
@@ -365,6 +368,7 @@ for (const shape of shapes) {
       const result = run.verify(), out = success(result), lines = out.split("\n")
       expect(lines).toContain(`TABLE ${names.key} 1 private`)
       expect(lines).toContain(`TABLE ${names.mark} 2 private`)
+      expect(lines).toContain(`TABLE ${names.request} 1 private`)
       expect(lines.filter(line => line.startsWith("ROW ") && line.toLowerCase().startsWith("row session_"))).toEqual([])
       expect(leaked(shape, result.stdout.toString(), result.stderr.toString())).toEqual([])
       // Control: other tables still print rows and a sentinel in text is visible to the detector.
@@ -381,6 +385,7 @@ test("empty private tables are named and counted as private, not silently passed
     const result = run.verify(), lines = success(result).split("\n")
     expect(lines).toContain("TABLE session_fingerprint_key 0 private")
     expect(lines).toContain("TABLE session_lifetime_mark 0 private")
+    expect(lines).toContain("TABLE timeline_subagent_request 0 private")
     expect(lines.filter(line => line.startsWith("ROW ") && line.startsWith("ROW session_"))).toEqual([])
   } finally { rmSync(run.root, { recursive: true, force: true }) }
 })
@@ -401,6 +406,8 @@ const mismatches: { name: string; message: string; shape?: Shape; change: (db: D
       .run(secretsFor("blob", "B").sessionID, secretsFor("blob", "B").fingerprints[0] as Buffer, secretsFor("blob", "B").keyID as Buffer) },
   { name: "key table emptied", message: "SQL content differs in session_fingerprint_key",
     change: (db, n) => db.exec(`DELETE FROM ${n.key}`) },
+  { name: "requested name differs", message: "SQL content differs in timeline_subagent_request",
+    change: (db, n) => db.exec(`UPDATE ${n.request} SET requested_subagent='RequestSentB'`) },
   { name: "private table dropped from one copy", message: "Schema differs",
     change: (db, n) => db.exec(`DROP TABLE ${n.mark}`) },
   { name: "private table schema altered", message: "Schema differs",
@@ -444,6 +451,6 @@ test("verification of private tables leaves source and backup file sets unchange
 })
 
 test("manual names the private tables and forbids a pre-change verifier", () => {
-  for (const name of ["session_fingerprint_key", "session_lifetime_mark"]) expect(manual).toContain(name)
+  for (const name of ["session_fingerprint_key", "session_lifetime_mark", "timeline_subagent_request"]) expect(manual).toContain(name)
   expect(manual).toMatch(/verifier saved before this change\*{0,2} must not be used/i)
 })

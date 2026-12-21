@@ -3,8 +3,12 @@ type: Log
 title: "User documentation documentation history"
 description: "Structural changes to the user-docs documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
+
+## 2026-12-21
+
+- Updated the [manual backup verifier](/docs/user-docs/manual-backup-restore.md#2-restore-and-verify-on-separate-copies) to compare `timeline_subagent_request` as a private table and print only its table name, row count and private status. Documented that current Store initialization creates it and older supported copies reopen with an empty table, without backfill. Added synthetic non-disclosure and name-mismatch coverage to the manual verifier test.
 
 ## 2026-12-19
 

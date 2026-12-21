@@ -3,7 +3,7 @@ type: Playbook
 title: "Manual stopped-writers backup and restore"
 description: "Describes manual stopped-writer backup and restore of Loom state."
 tags: [loom, backup, recovery]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
 
 # Manual stopped-writers backup and restore
@@ -154,9 +154,13 @@ historical Action definitions and delivery bookkeeping. It emits a full audit
 for human inspection, not an empty-database boot check.
 
 **Private tables.** The tables `session_fingerprint_key` and
-`session_lifetime_mark` hold private Session-attribution material. This Loom
-revision does not create them; the verifier handles them in advance so that
-privacy never depends on a table happening to be empty. When either table is
+`session_lifetime_mark` hold private Session-attribution material.
+`timeline_subagent_request` holds a requested subagent name beside its exact
+start; current Store initialization creates it, and it is not a recipient or
+delivery receipt. Older supported backups may omit it; reopening such a Store
+installs an empty table without historical backfill. The verifier handles all
+three by table name so that
+privacy never depends on a table happening to be empty. When a private table is
 present, the verifier still checks its schema and integrity and compares every
 row between the two copies by SQLite storage type and exact bytes, so text that
 is not valid UTF-8 is compared exactly, not decoded. It prints only
@@ -202,7 +206,7 @@ def require(condition, message):
 # row counts are ever printed, and their values are never decoded to text.
 # Matching is by table name (SQLite names are case-insensitive), never by column
 # type or by a serialization failure.
-PRIVATE_TABLES = frozenset({"session_fingerprint_key", "session_lifetime_mark"})
+PRIVATE_TABLES = frozenset({"session_fingerprint_key", "session_lifetime_mark", "timeline_subagent_request"})
 
 require(len(sys.argv) == 3, "usage: verify-ledger.py REFERENCE_DB CHECK_DB")
 paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]

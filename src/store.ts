@@ -7,6 +7,7 @@ import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
 import { writeReportedChildMark, type ReportedChildSeam } from "./reported-child-mark.js"
+import { installTimelineRequestSchema, validRequestedSubagent, writeRequestedSubagent } from "./timeline-subagent-request.js"
 import { containUnclosedTransaction, containUnconfirmedRollback, copyStartMarks, implicitSelection, installSessionMarksForStore, loadSessionKey, markCaptureAvailable, ownedReadTransaction, OwnerReadUnavailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionKeyResult, type SessionMarkCapture, type SessionMarkInstall, type TransactionContainment } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -176,6 +177,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
       initializeClassification(db, refuseAffected)
+      if (installTimelineRequestSchema(db) !== "intact") throw new Error("Timeline request schema is incompatible; Store was not modified")
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
@@ -522,7 +524,7 @@ export class Store {
     return this.append({ ...actor, ...focus, fingerprint, kind: "observation", data })
   }
   /** Capture selection and its contract in the same transaction as the start. */
-  startObservation(actor: Actor, data: Record<string, unknown>, requested?: SessionMarkCapture): LedgerRecord {
+  startObservation(actor: Actor, data: Record<string, unknown>, requested?: SessionMarkCapture, requestedSubagent?: unknown): LedgerRecord {
     const marks = this.captured(requested, actor)
     return this.transaction(() => {
       const saved = this.selected(actor.session_id)
@@ -552,6 +554,12 @@ export class Store {
         }
       }
       const started = this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
+      if (data.phase === "started" && data.tool === "subagent" && validRequestedSubagent(requestedSubagent)) {
+        const row = this.db.prepare("SELECT seq FROM ledger WHERE id=? AND session_id=? AND kind='observation'").get(started.id, actor.session_id) as { seq?: unknown } | undefined
+        if (!row || typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1)
+          throw new Error("Inserted observation start is unavailable")
+        writeRequestedSubagent(this.db, { session: actor.session_id, startSeq: row.seq, startId: started.id, value: requestedSubagent })
+      }
       if (marks) writeRecordMarks(this.db, started.id, actor.session_id, marks.author, focus ? "implicit" : "none", focus ? selection?.mark : undefined)
       return started
     })
