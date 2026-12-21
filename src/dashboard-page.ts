@@ -814,6 +814,8 @@ function readOccurrence(raw, page) {
     if (!fact || (page.family === "unavailable" && fact.dispatch && fact.dispatch.recipient)) return null
     if (toolPhase && (raw.paired_entry !== null && (typeof raw.paired_entry !== "string" || !ENTRY.test(raw.paired_entry)))) return null
     if (toolPhase && (raw.recorded_skill !== null && (typeof raw.recorded_skill !== "string" || raw.recorded_skill.length < 1 || raw.recorded_skill.length > 200))) return null
+    if (toolPhase && raw.recorded_skill !== null &&
+        (fact.tool !== "skill" || (fact.kind === "tool-finished" && fact.status !== "completed"))) return null
     if (requestedSubagent && (raw.requested_subagent !== null &&
         (typeof raw.requested_subagent !== "string" || !AGENT.test(raw.requested_subagent)))) return null
     return { type: "fact", dated: raw.dated, tied: raw.tied, attribution: raw.attribution, at: raw.dated ? fact.at : null, fact,
@@ -1595,9 +1597,6 @@ function renderSequence(from) {
   el.journal.replaceChildren()
   reading.items = []
   reading.nodes = new Map()
-  reading.requestedSubagentByEntry = new Map(reading.occurrences.flatMap(occurrence =>
-    occurrence.type === "fact" && occurrence.fact.tool === "subagent"
-      ? [[occurrence.fact.entry, occurrence.requestedSubagent]] : []))
   const paired = new Map()
   const pairedSkill = new Map()
   const pairedFinishes = new Set()
@@ -1839,9 +1838,6 @@ function paintEntry(handle) {
       phase.appendChild(make("h3", "phase-heading", label + " · recorded " + recorded))
       if (fact.tool === "subagent") {
         phase.appendChild(make("p", "phase-caller", "Caller: " + fact.agent))
-        const requested = reading.requestedSubagentByEntry.get(entry)
-        phase.appendChild(make("p", "requested-subagent", requested === null
-          ? "Requested subagent unavailable" : "Requested subagent: " + requested))
       }
       fillEntry(phase, entry, detail)
       node.region.appendChild(phase)
