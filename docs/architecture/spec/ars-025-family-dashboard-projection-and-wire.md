@@ -735,11 +735,34 @@ No additional host read or await. The hook fixture at
 shape, not universal host support. When the host cannot establish this
 meaning uniquely, evidence conflicts, the value is invalid or reading
 it is unsafe, omit the name without rejecting an otherwise eligible
-start. This includes detected duplicate request fields or contradictory
-role selectors. The caller differing from the request is not a conflict.
-Do not invoke accessors or parse strings. Never try `subagent_type`,
-`name`, `to_agent`, wrapper contents, prompts, results, the after hook,
-configuration, Session titles or family evidence as alternative sources.
+start. The caller differing from the request is not a conflict.
+
+**Selector conflicts.** The native `Input` schema declares `agent` and
+the tool resolves `input.agent` in `packages/core/src/tool/plugin/subagent.ts`
+([v2.5.0](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/core/src/tool/plugin/subagent.ts#L30-L44)
+and [v2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/subagent.ts#L98),
+lines 30–44 and 98; [v2.6.1](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/core/src/tool/plugin/subagent.ts#L36-L50),
+lines 36–50 and 110). None defines a second selector. The following is
+Loom's conservative ambiguity check under OC-003, not host alias support:
+
+- Validate `agent` first. Without it, omit the name even if every other
+  field agrees. Otherwise check exactly `subagent_type`, `name` and
+  `to_agent` as **vetoes only**. For each case-sensitive top-level key,
+  absence of an own property passes. A present own property (enumerable
+  or not) passes only if it is a data property whose primitive string
+  equals the validated `agent` exactly. All three checks must pass.
+- An unequal value (including case only), invalid value (including null,
+  undefined or a non-string), accessor, failed descriptor inspection or
+  detected duplicate of any of the four keys omits **only the name**.
+  Inspect own descriptors without invoking getters. Do not search inherited
+  or nested fields, parse strings, reconstruct pre-decoding duplicates,
+  log or persist comparison values, or report which check failed.
+- Thus `agent=Reviewer` alone or with `name=Reviewer` admits `Reviewer`.
+  Adding `to_agent=reviewer` or `subagent_type=null` vetoes it. A lone
+  `name=Reviewer` supplies nothing. Unrelated fields such as `description`,
+  `model` and `sessionID` are not vetoes. Never use wrapper contents,
+  prompts, results, the after hook, configuration, Session titles or
+  family evidence as alternative sources.
 No capture when skipped, disabled or outside current ownership.
 
 **Persistence.** Apply [ADR-019](../decisions/adr-019-requested-subagent-name-storage.md)
