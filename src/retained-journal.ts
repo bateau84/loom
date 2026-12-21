@@ -85,6 +85,8 @@ export type TimelineCall = Readonly<{
 /** One fact of a Session as the Timeline projection reads it (ARS-025 section 3): its place and its call evidence, never its text. */
 export type TimelineRow = Readonly<{
   seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; call: TimelineCall | null
+  /** Private metadata for an exact, newly captured subagent start; never read from ordinary observation JSON. */
+  requestedSubagent?: string
   /** Private receipt evidence for the retained Timeline owner; never part of a Timeline occurrence. */
   skillReceipt?: Readonly<{ skillId: string | null; messageId: string | null; callId: string | null; actionId: string | null; nodeId: string | null; workScope: unknown }>
   /** Recorded Action, node and work-scope evidence for exact skill receipt matching. */
@@ -380,7 +382,14 @@ export class RetainedJournal {
           const kind = factKind(row.kind, row.phase, row.status)
           const tool = kind === "tool-started" || kind === "tool-finished"
           if (tool && typeof row.tool !== "string") throw new JournalGap("row")
+          let requestedSubagent: string | undefined
+          if (kind === "tool-started" && row.tool === "subagent") {
+            const request = readRequestedSubagent(this.db, { session: id, boundary, startSeq: row.seq, startId: row.id })
+            if (request.status === "unavailable") throw new JournalGap("read-error")
+            if (request.status === "value") requestedSubagent = request.requested_subagent
+          }
           return { seq: row.seq, id: row.id, kind, recorded_at: row.created_at, agent: stored, bytes: row.bytes,
+            ...(requestedSubagent === undefined ? {} : { requestedSubagent }),
             ...(kind === "skill-loaded" ? { skillReceipt: {
               skillId: text(row.skill_id),
               messageId: text(row.receipt_message_id),

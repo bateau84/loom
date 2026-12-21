@@ -189,6 +189,71 @@ function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicate
 }
 
 describe("owner-private recorded skill association", () => {
+  test("projects only the exact stored request onto its subagent phases, including an error finish", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const started = at(10, () => w.store.startObservation(actor(X), callData("started", "requested-error"), undefined, "Reviewer"))
+      expect(w.db.query("SELECT requested_subagent FROM timeline_subagent_request WHERE start_id=?").get(started.id)).toEqual({ requested_subagent: "Reviewer" })
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(11),
+        data: callData("finished", "requested-error", { status: "error", attribution: "captured-at-start", start_id: started.id }) })
+      at(12, () => w.store.startObservation(actor(X), callData("started", "requested-alone"), undefined, "Researcher"))
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(13),
+        data: callData("started", "legacy-unrecorded") })
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(14),
+        data: { ...callData("started", "not-subagent"), tool: "read" } })
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(15),
+        data: callData("finished", "unmatched-finish", { attribution: "captured-at-start", start_id: "missing" }) })
+
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" } }))
+      const subagents = body.occurrences.filter(occurrence => occurrence.occurrence === "fact")
+        .map(occurrence => occurrence as { fact: { kind: string; tool?: string; status?: string }; requested_subagent?: string | null })
+        .filter(occurrence => occurrence.fact.tool === "subagent")
+      expect(subagents).toHaveLength(5)
+      expect(subagents.map(occurrence => occurrence.requested_subagent)).toEqual(["Reviewer", "Reviewer", "Researcher", null, null])
+      expect(subagents[1]!.fact.status).toBe("error")
+      const ordinaryTool = body.occurrences.find(occurrence => occurrence.occurrence === "fact" && "tool" in occurrence.fact && occurrence.fact.tool === "read")!
+      expect(Object.hasOwn(ordinaryTool, "requested_subagent")).toBe(false)
+      expect(body.family).toBe("links")
+      expect(body.occurrences).toHaveLength(6)
+      expect(body.occurrences.filter(occurrence => occurrence.occurrence === "note")).toHaveLength(0)
+    } finally { w.close() }
+  })
+
+  test("withdrawn or changed request metadata invalidates a continuation that consumed the old name", () => {
+    for (const replacement of [null, "Research"]) {
+      const w = open()
+      try {
+        w.admitX()
+        const started = at(10, () => w.store.startObservation(actor(X), callData("started", `stale-${replacement}`), undefined, "Reviewer"))
+        rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(11), data: { statement: "later" } })
+        const first = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
+        expect((first.occurrences[0] as { requested_subagent: string }).requested_subagent).toBe("Reviewer")
+        const position = table.at(-1)!
+        if (replacement === null) w.db.query("DELETE FROM timeline_subagent_request WHERE start_id=?").run(started.id)
+        else w.db.query("UPDATE timeline_subagent_request SET requested_subagent=? WHERE start_id=?").run(replacement, started.id)
+        expect(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: position }).status).toBe("changed")
+      } finally { w.close() }
+    }
+  })
+
+  test("a finish carries its off-page start name and invalidates that consumed association when it changes", () => {
+    const w = open()
+    try {
+      w.admitX()
+      const started = at(20, () => w.store.startObservation(actor(X), callData("started", "off-page-name"), undefined, "Reviewer"))
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
+        data: callData("finished", "off-page-name", { attribution: "captured-at-start", start_id: started.id }) })
+      rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(30), data: { statement: "after" } })
+      const first = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
+      expect((first.occurrences[0] as { fact: { kind: string }; requested_subagent: string }).fact.kind).toBe("tool-finished")
+      expect((first.occurrences[0] as { requested_subagent: string }).requested_subagent).toBe("Reviewer")
+      const position = table.at(-1)!
+      w.db.query("UPDATE timeline_subagent_request SET requested_subagent='Research' WHERE start_id=?").run(started.id)
+      expect(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: position }).status).toBe("changed")
+    } finally { w.close() }
+  })
+
   test("associates across raw pages and emits the exact receipt label", () => {
     const w = open()
     try {
@@ -329,7 +394,8 @@ describe("the merged page (ARS-025 section 3)", () => {
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: { handle: recipient, title: "Title of c" } })
       expect(Object.keys(dispatchOf(body))).toEqual(["outcome", "reported_recipient"])
       expect((body.occurrences[2] as { fact: { dispatch: unknown } }).fact.dispatch).toBeNull()
-      expect(Object.keys(body.occurrences[1]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill"])
+      expect(Object.keys(body.occurrences[1]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill", "requested_subagent"])
+      expect((body.occurrences[1] as { requested_subagent: string | null }).requested_subagent).toBeNull()
       expect((body.occurrences[1] as { paired_entry: string | null }).paired_entry).toBeNull()
       expect((body.occurrences[2] as { paired_entry: string | null }).paired_entry).toBe((body.occurrences[1] as { fact: { entry: string } }).fact.entry)
       expect((body.occurrences[2] as { recorded_skill: string | null }).recorded_skill).toBeNull()
