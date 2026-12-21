@@ -23,9 +23,9 @@ all other readers unchanged.
 
 ## Satisfies
 
-- [BR-010 — Call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment):
+- [BR-010 — Call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) (Installed Session timeline increment):
   reliable new requests survive restart; no historical inference.
-- [OC-003 — Requested subagent name exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception):
+- [OC-003 — Requested subagent name exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) (requested subagent name exception):
   only that name, with its source's access, deletion and recovery.
 
 ## Why not put it directly in the observation?
@@ -46,7 +46,7 @@ database, capture mode, async write or independent retention policy.
   `start_seq` positive integer primary key, `start_id` non-null unique
   text, `requested_subagent` non-null text. The first two are the existing
   ledger keys, not native identifiers. The only new observation value is
-  the name. Enforce the [ARS-025 §3.2](../spec/ars-025-family-dashboard-projection-and-wire.md#32-requested-subagent-name)
+  the name. Enforce the [ARS-025 §3.2](../spec/ars-025-family-dashboard-projection-and-wire.md) (requested subagent name)
   bound at the writer and reader and constrain stored text and byte length
   in SQLite. No name index. Absence is no row.
 - Install the table and its invalidation triggers together in the existing

@@ -18,7 +18,7 @@ build rules and section 6 remain in force only for `semantic-native-read`,
 `session-fingerprint-read` and `dashboard-dispatch-recipient`, until those
 get their own decision.
 
-[Loom omits managed model routing](../design/ard-001-implementation-boundaries.md#product-and-ownership).
+[Loom omits managed model routing](../design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 The `request-local-routing` profile entry and its tests below document a
 past experiment, not an active capability or a pending compatibility
 decision. The rest of this record preserves the original proposal and evidence.

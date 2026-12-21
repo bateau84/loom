@@ -303,8 +303,8 @@ full rows, without turning a nearby child into the answer.
 
 This intended retained Timeline treatment supersedes the separate-row
 presentation in Part A below and the earlier delivery slices. It follows
-[BR-010, Compact tool calls and Call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
-and [ARS-025 §3.1](../../architecture/spec/ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment).
+[BR-010, Compact tool calls and Call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) (Installed Session timeline increment)
+and [ARS-025 §3.1](../../architecture/spec/ars-025-family-dashboard-projection-and-wire.md) (compact retained calls — proposed amendment).
 Witness-only rows, tracking, recipient availability and fixed coverage
 wording do not change.
 
