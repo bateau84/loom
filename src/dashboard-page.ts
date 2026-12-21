@@ -1771,7 +1771,8 @@ function renderSequence(from) {
     list.appendChild(item)
     reading.items[index] = item
     if (partner) reading.items[indexByEntry.get(partner.fact.entry)] = item
-    if (index === from || (partner && indexByEntry.get(partner.fact.entry) === from)) focus = item
+    // A finish grouped into a start from an earlier page is not a newly appended row; choose the first new visible row instead.
+    if (from >= 0 && index >= from && focus === null) focus = item
   })
   for (const handle of reading.opened.keys()) paintEntry(handle)
   el.empty.hidden = reading.occurrences.length > 0
@@ -2605,7 +2606,10 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
   // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
   const place = extra.arrive && !invoker && reading && extra.pane === "timeline" ? reading.occurrences.findIndex(occurrence => occurrence.type === "fact" && occurrence.fact.entry === extra.arrive) : -1
-  const exactPhaseControl = place >= 0 && reading ? reading.nodes.get(extra.arrive)?.button : undefined
+  const arrivedOccurrence = place >= 0 && reading ? reading.occurrences[place] : null
+  const exactPhaseControl = arrivedOccurrence?.type === "fact" &&
+    (arrivedOccurrence.fact.kind === "tool-started" || arrivedOccurrence.fact.kind === "tool-finished")
+    ? reading.nodes.get(extra.arrive)?.button : undefined
   const arrived = place >= 0 && !kept ? place : -1
   if (touched) keepSight()
   else if (extra.lost) lostReturn(extra.lost, !!page.unavailable)

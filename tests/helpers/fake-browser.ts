@@ -49,9 +49,17 @@ export class FakeNode extends Events {
   }
   get textContent(): string { return this.tag === "#text" ? this.text : this.text + this.children.map(child => child.textContent).join("") }
   set textContent(value: string) { this.children = []; this.text = String(value) }
-  setAttribute(name: string, value: string) { this.attributes.set(name, String(value)) }
+  setAttribute(name: string, value: string) {
+    if (name === "id" && this.dom.byId.get(this.id) === this) this.dom.byId.delete(this.id)
+    const text = String(value)
+    this.attributes.set(name, text)
+    if (name === "id" && text) this.dom.byId.set(text, this)
+  }
   getAttribute(name: string) { return this.attributes.get(name) ?? null }
-  removeAttribute(name: string) { this.attributes.delete(name) }
+  removeAttribute(name: string) {
+    if (name === "id" && this.dom.byId.get(this.id) === this) this.dom.byId.delete(this.id)
+    this.attributes.delete(name)
+  }
   appendChild(child: FakeNode) { child.parent = this; this.children.push(child); return child }
   replaceChildren(...nodes: FakeNode[]) { this.children = []; this.text = ""; for (const node of nodes) this.appendChild(node) }
   // Like a browser, focusing brings the element into view unless told not to; geometry is the fake's simple model.
@@ -459,7 +467,8 @@ export const json = (body: unknown, status = 200) => new Response(typeof body ==
 /** The journal's entries: the items of its date lists, not the list items an opened entry's detail holds and not the Child Session notes (which are not entries). */
 export const isEntry = (node: FakeNode) => node.tag === "li" && node.parent?.className === "events" && !node.className.split(" ").includes("note")
 export const entriesOf = (tab: Tab) => tab.dom.get("journal").descendants().filter(isEntry)
-export const withinNode = (node: FakeNode, tag: string, cls = "") => node.descendants().find(child => child.tag === tag && (!cls || child.className === cls))
+export const withinNode = (node: FakeNode, tag: string, cls = "") => node.descendants().find(child =>
+  child.tag === tag && (!cls || cls.split(/\s+/).every(name => child.classList.contains(name))))
 /**
  * "children": the Timeline's child controls (family notes and reported recipients), in reading order. "family": the witnessed (O3) answer's compact
  * "Family links" list in the Timeline, and "parent" its Open parent Session link alone; a retained Timeline has none.

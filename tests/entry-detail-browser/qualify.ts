@@ -131,7 +131,10 @@ async function openEntryByKeyboard(page: any) {
   await page.keyboard.press("Enter")
   return reached
 }
-const detailText = (page: any) => page.evaluate(() => document.getElementById("en-0")!.textContent!)
+const detailText = (page: any) => page.evaluate(() => {
+  const button = document.getElementById("eb-0")!
+  return document.getElementById(button.getAttribute("aria-controls")!)!.textContent!
+})
 const sizes: Record<string, number[]> = {}
 
 try {
@@ -146,9 +149,16 @@ try {
       const { context, page, problems } = await openPage(width, { double })
       await openSelf(page)
       const reached = await openEntryByKeyboard(page)
-      await page.waitForFunction(() => document.getElementById("eb-0")!.getAttribute("aria-expanded") === "true" && !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.waitForFunction(() => {
+        const button = document.getElementById("eb-0")!
+        const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+        return button.getAttribute("aria-expanded") === "true" && !detail.hidden && !detail.getAttribute("aria-busy")
+      })
       const detail = await detailText(page)
-      const links = await page.evaluate(() => document.getElementById("en-0")!.querySelectorAll("a").length)
+      const links = await page.evaluate(() => {
+        const button = document.getElementById("eb-0")!
+        return document.getElementById(button.getAttribute("aria-controls")!)!.querySelectorAll("a").length
+      })
       const expectedLinks = (wire.entry.links?.length ?? 0) + (wire.entry.question ? 1 : 0) + (wire.entry.start ? 1 : 0) + (wire.entry.finish ? 1 : 0)
       check(tag + `valid/${name}: Tab reaches Entry details, Enter opens it, and focus stays on the button`, reached && (await focused(page)) === "eb-0")
       check(tag + `valid/${name}: shows ${wire.entry.attribution ?? "no"} attribution exactly`, detail.includes(BEST) === (wire.entry.attribution === "best-effort") && detail.includes(PROVISIONAL) === (wire.entry.attribution === "provisional"), detail.slice(0, 160))
@@ -170,9 +180,16 @@ try {
       const { context, page } = await openPage(width, { double })
       await openSelf(page)
       await openEntryByKeyboard(page)
-      await page.waitForFunction(() => document.getElementById("en-0")!.querySelectorAll("a").length === 1)
+      await page.waitForFunction(() => {
+        const button = document.getElementById("eb-0")!
+        return document.getElementById(button.getAttribute("aria-controls")!)!.querySelectorAll("a").length === 1
+      })
       await page.keyboard.press("Tab")
-      const onLink = await page.evaluate(() => document.activeElement?.tagName === "A" && document.getElementById("en-0")!.contains(document.activeElement))
+      const onLink = await page.evaluate(() => {
+        const button = document.getElementById("eb-0")!
+        const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+        return document.activeElement?.tagName === "A" && detail.contains(document.activeElement)
+      })
       check(tag + "the one cited record is a native link, the next Tab stop after Entry details", onLink)
       await context.close()
     }
@@ -244,7 +261,11 @@ try {
       await openSelf(page)
       await openEntryByKeyboard(page)
       await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
-      check(tag + "an unavailable entry answer is the page's existing state, with Start again reachable by keyboard", (await tabTo(page, "restart")) && /Start again/.test(await text(page, "changed-text")))
+      const restartReached = await tabTo(page, "restart")
+      const changedText = await text(page, "changed-text")
+      const restartLabel = await text(page, "restart")
+      check(tag + "an unavailable entry answer is the page's existing state, with Start again reachable by keyboard",
+        restartReached && restartLabel === "Start again", JSON.stringify({ restartReached, restartLabel, changedText, active: await focused(page) }))
       await context.close()
     }
     // 5b. An answer that links to its own Session is refused before it can name anyone, also when it arrives after the reader closed the entry; the same answer
@@ -282,7 +303,11 @@ try {
       await page.waitForFunction(() => document.getElementById("return") && !document.getElementById("return")!.hidden && document.querySelectorAll("#journal .events > li").length === 1)
       const child = await page.evaluate(() => document.getElementById("h-session")!.textContent)
       await openEntryByKeyboard(page)
-      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.waitForFunction(() => {
+        const button = document.getElementById("eb-0")!
+        const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+        return !detail.hidden && !detail.getAttribute("aria-busy")
+      })
       await page.goBack()
       await page.waitForFunction(() => /Reported recipient/.test(document.getElementById("journal")!.textContent ?? "") && document.querySelectorAll("#journal .events > li").length > 1)
       state.entry = () => CHANGED
@@ -324,13 +349,20 @@ try {
       await page.keyboard.press("Enter")
       await page.waitForFunction(() => document.getElementById("return") && !document.getElementById("return")!.hidden && document.querySelectorAll("#journal .events > li").length === 1)
       await openEntryByKeyboard(page)
-      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.waitForFunction(() => {
+        const button = document.getElementById("eb-0")!
+        const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+        return !detail.hidden && !detail.getAttribute("aria-busy")
+      })
       await page.goBack()
       await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 1)
       state.entry = () => ({ status: 200, body: familyText("timeline/valid/status-unavailable.json") })
       await page.goForward()
       await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
-      check(tag + "an unavailable entry answer on Forward is the page-level state, with Start again reachable by keyboard and the Session's changed view not shown", (await tabTo(page, "restart")) && !(await shown(page, "journal-changed")))
+      const startAgainReachable = await tabTo(page, "restart")
+      const timelineChanged = await shown(page, "journal-changed")
+      check(tag + "an unavailable entry answer on Forward is the page-level state, with Start again reachable by keyboard and the Session's changed view not shown",
+        startAgainReachable && !timelineChanged, JSON.stringify({ startAgainReachable, timelineChanged, views: await views(page), restart: await shown(page, "restart") }))
       await context.close()
     }
     // 6c. Plan to Timeline with the open entry now changed: the Timeline's changed view in the Timeline pane, Back to Sessions by keyboard, no entry asked again.
@@ -340,7 +372,11 @@ try {
       const { context, page, problems } = await openPage(width, { double, height: 480 })
       await openSelf(page)
       await openEntryByKeyboard(page)
-      await page.waitForFunction(() => !document.getElementById("en-0")!.hidden && !document.getElementById("en-0")!.getAttribute("aria-busy"))
+      await page.waitForFunction(() => {
+        const button = document.getElementById("eb-0")!
+        const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+        return !detail.hidden && !detail.getAttribute("aria-busy")
+      })
       check(tag + "Tab reaches Plan and Enter opens the Plan view", (await tabTo(page, "go-plan")) && await (async () => { await page.keyboard.press("Enter"); await page.waitForFunction(() => !document.getElementById("plan-view")!.hidden); return true })())
       state.entry = () => CHANGED
       const asked = state.asked.length
@@ -389,7 +425,11 @@ try {
       for (let index = 0; index < 6; index++) {
         await tabTo(page, "eb-" + index)
         await page.keyboard.press("Enter")
-        await page.waitForFunction((i: number) => document.getElementById("eb-" + i)!.getAttribute("aria-expanded") === "true" && !document.getElementById("en-" + i)!.hidden && !document.getElementById("en-" + i)!.getAttribute("aria-busy"), index)
+        await page.waitForFunction((i: number) => {
+          const button = document.getElementById("eb-" + i)!
+          const detail = document.getElementById(button.getAttribute("aria-controls")!)!
+          return button.getAttribute("aria-expanded") === "true" && !detail.hidden && !detail.getAttribute("aria-busy")
+        }, index)
       }
       await page.goBack()
       await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)

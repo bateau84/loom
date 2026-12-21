@@ -25,6 +25,8 @@
           }
         }
       },
+      "paired_entry": null,
+      "recorded_skill": null,
       "requested_subagent": null
     },
     {
@@ -80,6 +82,8 @@
         "status": "completed",
         "dispatch": null
       },
+      "paired_entry": null,
+      "recorded_skill": null,
       "requested_subagent": null
     },
     {

@@ -29,8 +29,13 @@ export function timelineWith(handle: string, title: string | null, entry: any) {
   const base = familyFixture("timeline/valid/retained-family-unavailable-last-page.json")
   // The list row is a valid one even where the entry under test is not (an invalid attribution is the entry's, never the list's).
   const attribution = entry.attribution === "best-effort" || entry.attribution === "provisional" ? entry.attribution : null
+  const fact = listRow(entry)
+  const toolPhase = fact.kind === "tool-started" || fact.kind === "tool-finished"
+  const occurrence = { occurrence: "fact", dated: true, tied: false, attribution, fact,
+    ...(toolPhase ? { paired_entry: null, recorded_skill: null,
+      ...(entry.tool === "subagent" ? { requested_subagent: null } : {}) } : {}) }
   return { ...base, session: { handle, title }, tracking: attribution !== null,
-    occurrences: [{ occurrence: "fact", dated: true, tied: false, attribution, fact: listRow(entry) }] }
+    occurrences: [occurrence] }
 }
 
 /** `count` provisional claims of one Session, each with its own sealed handle and its own minute (10:00, 10:01, ...): a Timeline whose rows can all stay open at once. */

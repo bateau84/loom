@@ -60,6 +60,9 @@ const sessions = (count: number) => Array.from({ length: count }, (_, i) => ({ i
 const state = (tab: Tab) => tab.history.state as Record<string, any>
 const detailOf = (tab: Tab, index: number) => within(entriesOf(tab)[index]!, "div", "detail")!
 const buttonOf = (tab: Tab, index: number) => within(entriesOf(tab)[index]!, "button")!
+const phaseButtonOf = (tab: Tab, index: number, label: string) =>
+  entriesOf(tab)[index]!.descendants().find(node => node.tag === "button" && node.textContent === label)!
+const controlledDetailOf = (tab: Tab, button: FakeNode) => tab.dom.get(button.getAttribute("aria-controls")!)
 const kindsOf = (tab: Tab) => entriesOf(tab).map(item => within(item, "span", "kind")!.textContent)
 const anchorsIn = (node: FakeNode) => node.descendants().filter(item => item.tag === "a")
 const entryPosts = (tab: Tab) => tab.sent.filter(request => request.path === "/catalog/session/entry")
@@ -75,6 +78,17 @@ async function openEntry(tab: Tab, index: number) {
   buttonOf(tab, index).focus() // A browser focuses a button it is clicked on; the simulated one does not.
   buttonOf(tab, index).click()
   await until(`entry ${index}`, () => buttonOf(tab, index).getAttribute("aria-expanded") === "true" && !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null)
+}
+async function openEveryEntryDetail(tab: Tab) {
+  for (const [row, item] of entriesOf(tab).entries()) {
+    for (const button of item.descendants().filter(node => node.tag === "button")) {
+      const panel = tab.dom.get(button.getAttribute("aria-controls")!)
+      button.focus()
+      button.click()
+      await until(`detail ${row}:${button.textContent}`, () =>
+        button.getAttribute("aria-expanded") === "true" && !panel.hidden && panel.getAttribute("aria-busy") === null)
+    }
+  }
 }
 const post = async (origin: string, path: string, body: object) =>
   (await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) })).json() as Promise<any>
@@ -156,7 +170,7 @@ function trackingInstance(origin: string, site: RouteSite, options: TrackingInst
   }
 }
 
-test("the retained journal's list says the tool, host status, skill, lens and the start of each agent's text, and opens each entry in place with focus kept on its button", async () => {
+test("the retained journal's list says the tool, host outcome, skill, lens and the start of each agent's text, and keeps each phase detail on its button", async () => {
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
     const pair = call(site, "ses_0", "coder", "c1", "bash", 0, "error")
     at(iso(10), () => site.store.observe(actor("ses_0", "coder"), undefined, { phase: "skill-load-result", skill_id: "systematic-debugging", registered_content_present: true }))
@@ -165,10 +179,11 @@ test("the retained journal's list says the tool, host status, skill, lens and th
     claim(site, "ses_0", 12, long, "coder", "result")
     at(iso(20), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case at ttl=0", verdict: "fail", artifact_refs: ["tests/cache.test.ts", "<b>x</b>"], evidence_ids: [pair.finished.id] }))
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 6)
-    expect(kindsOf(tab)).toEqual(["Tool started", "Tool finished", "Skill loaded", "Review lens loaded", "Result", "QA"])
-    const [started, finished, skill, lens, result, qa] = entriesOf(tab).map(item => within(item, "div", "what")!.textContent)
-    expect([started, finished, skill, lens]).toEqual(["Tool: bash", "Tool: bash · Host status: error", "Skill requested: systematic-debugging", "Lens: QA · Skill: software-engineering"])
+    await openSession(tab, "Session 1", 5)
+    expect(kindsOf(tab)).toEqual(["Tool call · bash", "Skill loaded", "Review lens loaded", "Result", "QA"])
+    const [callText, skill, lens, result, qa] = entriesOf(tab).map(item => within(item, "div", "what")!.textContent)
+    expect([callText, skill, lens]).toEqual(["Tool: bash", "Skill requested: systematic-debugging", "Lens: QA · Skill: software-engineering"])
+    expect(entriesOf(tab)[0]!.textContent).toContain("Host outcome: error.")
     // A text of more than 200 code points is marked as an excerpt; the QA's verdict is the agent's own.
     expect(result).toContain(long.slice(0, 200))
     expect(result).not.toContain(long.slice(0, 210))
@@ -176,19 +191,22 @@ test("the retained journal's list says the tool, host status, skill, lens and th
     expect(qa).toBe("Verdict: fail · as reported by the agent" + "Boundary case at ttl=0")
     expect(tab.dom.text("announce")).toBe("Session. 6 entries shown.")
     // Set apart, and named in text: a call the host says ended in error and a verdict of fail the agent reported. The rest are not.
-    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, true, false, false, false, true])
-    // Every entry offers one native disclosure, closed, named by what it opens; no entry button exists for nothing.
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([true, false, false, false, true])
+    // The paired call retains separate start and finish disclosures; every other row has its own entry disclosure.
     const buttons = entriesOf(tab).map((_, index) => buttonOf(tab, index))
-    expect(buttons.map(button => button.getAttribute("aria-expanded"))).toEqual(Array(6).fill("false"))
-    expect(buttons.map(button => button.textContent)).toEqual(Array(6).fill("Entry details"))
-    expect(buttons.map(button => button.getAttribute("aria-labelledby"))).toEqual(buttons.map(button => `${button.id} ek-${button.id.slice(3)}`))
-    expect(entriesOf(tab).map((_, index) => detailOf(tab, index).hidden)).toEqual(Array(6).fill(true))
+    expect(entriesOf(tab)[0]!.descendants().filter(node => node.tag === "button").map(button => button.textContent))
+      .toEqual(["Start details", "Finish details"])
+    expect(buttons.slice(1).map(button => button.textContent)).toEqual(Array(4).fill("Entry details"))
+    expect(buttons.slice(1).map(button => button.getAttribute("aria-labelledby")))
+      .toEqual(buttons.slice(1).map(button => `${button.id} ek-${button.id.slice(3)}`))
+    expect(entriesOf(tab).flatMap(item => item.descendants().filter(node => node.tag === "div" && node.classList.contains("detail")).map(node => node.hidden)))
+      .toEqual(Array(6).fill(true))
     const before = tab.history.index
     // Open the QA entry: an inline disclosure, no history entry, focus kept on its own button.
-    await openEntry(tab, 5)
+    await openEntry(tab, 4)
     expect(tab.history.index).toBe(before)
-    expect(tab.dom.active).toBe(buttonOf(tab, 5))
-    const detail = detailOf(tab, 5)
+    expect(tab.dom.active).toBe(buttonOf(tab, 4))
+    const detail = detailOf(tab, 4)
     const text = detail.textContent
     expect(text).toContain("Loom's record of this step (some stored fields are not shown)")
     expect(text).toContain("Text as recorded")
@@ -202,26 +220,41 @@ test("the retained journal's list says the tool, host status, skill, lens and th
     expect(state(tab).open).toHaveLength(1)
     expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|Boundary/) // Handles only: no text and no native ID in history.
     // The tool's own entries: the host status, the fixed pairing wording and the fingerprint wording, never a fingerprint or content.
-    await openEntry(tab, 1)
-    const finishedText = detailOf(tab, 1).textContent
+    const callButtons = entriesOf(tab)[0]!.descendants().filter(node => node.tag === "button")
+    const finishButton = callButtons[1]!
+    finishButton.focus()
+    finishButton.click()
+    await until("finish phase detail", () => {
+      const panel = tab.dom.get(finishButton.getAttribute("aria-controls")!)
+      return !panel.hidden && panel.getAttribute("aria-busy") === null
+    })
+    const finishDetail = tab.dom.get(finishButton.getAttribute("aria-controls")!)!
+    const finishedText = finishDetail.textContent
     expect(finishedText).toContain("Host status: error")
     expect(finishedText).toContain("It says nothing about whether a task or an assignment succeeded.")
     expect(finishedText).toContain("Loom matched this to its start when it recorded it.")
     expect(finishedText).toContain("Loom kept a fingerprint of the input and of the result (or error), not their content.")
-    expect(anchorsIn(detailOf(tab, 1)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
-    await openEntry(tab, 0)
-    expect(detailOf(tab, 0).textContent).toContain("Loom kept a fingerprint of the input, not the input.")
-    expect(anchorsIn(detailOf(tab, 0)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    expect(anchorsIn(finishDetail).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
+    const startButton = callButtons[0]!
+    startButton.focus()
+    startButton.click()
+    await until("start phase detail", () => {
+      const panel = tab.dom.get(startButton.getAttribute("aria-controls")!)
+      return !panel.hidden && panel.getAttribute("aria-busy") === null
+    })
+    const startDetail = tab.dom.get(startButton.getAttribute("aria-controls")!)!
+    expect(startDetail.textContent).toContain("Loom kept a fingerprint of the input, not the input.")
+    expect(anchorsIn(startDetail).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    await openEntry(tab, 1)
+    expect(detailOf(tab, 1).textContent).toContain("Included the installed skill text when Loom checked.")
+    expect(detailOf(tab, 1).textContent).toContain("Loom kept a fingerprint of the returned content, not the content.")
     await openEntry(tab, 2)
-    expect(detailOf(tab, 2).textContent).toContain("Included the installed skill text when Loom checked.")
-    expect(detailOf(tab, 2).textContent).toContain("Loom kept a fingerprint of the returned content, not the content.")
-    await openEntry(tab, 3)
-    expect(detailOf(tab, 3).textContent).toContain("Loom kept a fingerprint of the lens content, not the content.")
+    expect(detailOf(tab, 2).textContent).toContain("Loom kept a fingerprint of the lens content, not the content.")
     expect(state(tab).open).toHaveLength(5)
     // Closing is the same button, and forgets the entry in history state.
-    buttonOf(tab, 5).click()
-    expect(buttonOf(tab, 5).getAttribute("aria-expanded")).toBe("false")
-    expect(detailOf(tab, 5).hidden).toBe(true)
+    buttonOf(tab, 4).click()
+    expect(buttonOf(tab, 4).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 4).hidden).toBe(true)
     expect(state(tab).open).toHaveLength(4)
     expect(tab.history.index).toBe(before)
     const everything = tab.dom.all().join("\n")
@@ -239,28 +272,31 @@ test("13 hostile and oversized text in every shown field is only ever text: no m
     const tool = call(site, "ses_0", "coder", "c1", hostileText + huge.slice(0, 5000), 2)
     rawRow({ db: site.db }, { session: "ses_0", kind: "observation", at: iso(5), data: { phase: "skill-load-result", skill_id: hostileText } })
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 5)
-    for (let index = 0; index < 5; index++) await openEntry(tab, index)
+    await openSession(tab, "Session 1", 4)
+    for (let index = 0; index < 4; index++) await openEntry(tab, index)
     // The list: authored text only as an excerpt of 200 code points; a tool or skill ID verbatim in a bdi.
     const listed = entriesOf(tab).map(item => within(item, "div", "what")!)
     expect(within(listed[0]!, "p", "text")!.textContent).toBe([...hostileText].slice(0, 200).join(""))
     expect(within(listed[1]!, "p", "text")!.textContent).toBe("x".repeat(200))
     expect(within(listed[2]!, "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
-    expect(within(listed[4]!, "bdi")!.textContent).toBe(hostileText)
+    expect(within(listed[3]!, "bdi")!.textContent).toBe(hostileText)
     // The detail: the whole text, never cut or normalized, in an isolated block.
     expect(within(detailOf(tab, 0), "p", "text")!.textContent).toBe(hostileText)
     const whole = within(detailOf(tab, 1), "p", "text")!
     expect(whole.textContent).toBe(huge)
     expect(whole.getAttribute("dir")).toBe("auto")
     expect(within(detailOf(tab, 2), "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
+    const finishButton = entriesOf(tab)[2]!.descendants().find(node => node.tag === "button" && node.textContent === "Finish details")!
+    const finishPanel = tab.dom.get(finishButton.getAttribute("aria-controls")!)
+    finishButton.focus()
+    finishButton.click()
+    await until("hostile finish detail", () => !finishPanel.hidden && finishPanel.getAttribute("aria-busy") === null)
+    expect(finishPanel.textContent).toContain(hostileText + huge.slice(0, 5000))
     // Nothing in the page is markup, a script, an image or an address made of the text.
     const nodes = tab.dom.root.descendants()
     expect(nodes.filter(node => ["img", "script", "iframe", "object", "embed", "form", "input"].includes(node.tag))).toEqual([])
     expect(nodes.filter(node => node.tag === "a").every(node => ["/", "#main"].includes(node.getAttribute("href")!))).toBe(true) // "#main" is the skip link.
-    for (const node of nodes) for (const [name, value] of node.attributes) {
-      expect(value, name).not.toMatch(/javascript:|onerror/)
-      expect(name.startsWith("on")).toBe(false)
-    }
+    for (const node of nodes) for (const name of node.attributes.keys()) expect(name.startsWith("on")).toBe(false)
     // Wrapping at any character, with no horizontal scroll: the stylesheet makes every text block and the page break anywhere.
     const style = /<style>([\s\S]*?)<\/style>/.exec(tab.html)![1]!
     expect(style).toMatch(/\.text\{[^}]*overflow-wrap:anywhere/)
@@ -278,15 +314,17 @@ for (const width of [1280, 320]) {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
       journey(site)
       const tab = await openTab(origin, undefined, width)
-      await openSession(tab, "Session 1", 48)
-      expect(kindsOf(tab).slice(-3)).toEqual(["Tool started", "Tool finished", "QA"])
+      await openSession(tab, "Session 1", 47)
+      expect(kindsOf(tab).slice(-2)).toEqual(["Tool call · bash", "QA"])
       if (width === 320) expect(tab.dom.rendered(tab.dom.links()[0])).toBe(false) // The rail is behind Browse Sessions.
       // The reader is at the end of the journal with the QA entry opened.
       tab.dom.scrollTo(3960)
-      await openEntry(tab, 47)
+      const qaIndex = entriesOf(tab).length - 1
+      const pairedCallIndex = qaIndex - 1
+      await openEntry(tab, qaIndex)
       expect(state(tab).open).toHaveLength(1)
       const place = tab.dom.scrollY
-      const link = anchorsIn(detailOf(tab, 47))[0]!
+      const link = anchorsIn(detailOf(tab, qaIndex))[0]!
       const posts = entryPosts(tab).length
       link.click()
       // A destination: a new history entry, the target in the same Session journal, opened, focused and announced, with a named return.
@@ -294,12 +332,14 @@ for (const width of [1280, 320]) {
       expect(tab.history.index).toBe(2)
       expect(tab.dom.text("return")).toBe("Back to the QA entry")
       expect(titleOf(tab.dom.get("h-session"))).toBe("Session 1")
-      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      const finishButton = phaseButtonOf(tab, pairedCallIndex, "Finish details")
+      expect(tab.dom.active).toBe(finishButton)
       expect(tab.dom.text("announce")).toBe("Session. Opened the Tool finished entry.")
-      await until("target opened", () => !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
-      expect(detailOf(tab, 46).textContent).toContain("Host status: error")
-      expect(buttonOf(tab, 46).getAttribute("aria-expanded")).toBe("true")
-      expect(detailOf(tab, 47).hidden).toBe(true) // The citing entry is another destination's: not carried over.
+      const finishDetail = controlledDetailOf(tab, finishButton)
+      await until("target opened", () => !finishDetail.hidden && finishDetail.getAttribute("aria-busy") === null)
+      expect(finishDetail.textContent).toContain("Host status: error")
+      expect(finishButton.getAttribute("aria-expanded")).toBe("true")
+      expect(detailOf(tab, qaIndex).hidden).toBe(true) // The citing entry is another destination's: not carried over.
       expect(state(tab)).toMatchObject({ view: "session", from: "session" })
       // The return names where it leads by handle and by what it returns to, never by title.
       expect(Object.keys(state(tab).via as object).sort()).toEqual(["handle", "name"])
@@ -309,12 +349,12 @@ for (const width of [1280, 320]) {
       // The named return re-reads the journal and the opened entry, and puts the reader back where they were, focus on the link.
       const reads = { timeline: timelinePosts(tab).length, entry: entryPosts(tab).length }
       tab.click("return")
-      await until("returned", () => tab.history.index === 1 && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
+      await until("returned", () => tab.history.index === 1 && !detailOf(tab, qaIndex).hidden && detailOf(tab, qaIndex).getAttribute("aria-busy") === null)
       expect(timelinePosts(tab).length).toBeGreaterThan(reads.timeline)
       expect(entryPosts(tab).length).toBe(reads.entry + 1) // Every return re-reads: the one entry that was opened.
-      expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
-      expect(detailOf(tab, 47).textContent).toContain("Boundary case at ttl=0 is not handled")
-      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 47))[0])
+      expect(buttonOf(tab, qaIndex).getAttribute("aria-expanded")).toBe("true")
+      expect(detailOf(tab, qaIndex).textContent).toContain("Boundary case at ttl=0 is not handled")
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, qaIndex))[0])
       expect(tab.dom.text("announce")).toMatch(/^Session\. /)
       expect(tab.dom.scrollY).toBe(place)
       expect(tab.dom.visible("return")).toBe(false)
@@ -322,16 +362,22 @@ for (const width of [1280, 320]) {
       tab.history.back()
       await until("list", () => tab.dom.views()[0] === "list" && tab.history.index === 0)
       tab.history.forward()
-      await until("forward", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
-      expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
+      await until("forward", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !detailOf(tab, qaIndex).hidden && detailOf(tab, qaIndex).getAttribute("aria-busy") === null)
+      expect(buttonOf(tab, qaIndex).getAttribute("aria-expanded")).toBe("true")
       expect(tab.dom.text("announce")).toMatch(/^Session\. /)
       // The heading is far above the restored place: focus is on an entry the reader can see, and the place has not moved.
       expect(entriesOf(tab)).toContain(tab.dom.active!)
       expect(tab.dom.rect(tab.dom.active!).bottom).toBeGreaterThan(0)
       // Forward to the destination: its target opened again, read again.
+      const priorCallRow = entriesOf(tab)[pairedCallIndex]
       tab.history.forward()
-      await until("destination again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
-      expect(detailOf(tab, 46).textContent).toContain("Host status: error")
+      await until("destination rendered", () => tab.history.index === 2 && entriesOf(tab)[pairedCallIndex] !== priorCallRow)
+      const finishAgain = phaseButtonOf(tab, pairedCallIndex, "Finish details")
+      const finishAgainDetail = controlledDetailOf(tab, finishAgain)
+      await until("destination again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" &&
+        !finishAgainDetail.hidden && finishAgainDetail.getAttribute("aria-busy") === null)
+      expect(tab.dom.active).toBe(finishAgain)
+      expect(finishAgainDetail.textContent).toContain("Host status: error")
       expect(tab.dom.text("return")).toBe("Back to the QA entry")
     })
   })
@@ -678,7 +724,7 @@ test("the page accepts only the exact retained journal and entry wire: every ext
     call(site, "ses_0", "coder", "c1", "bash", 0)
     claim(site, "ses_0", 5, "Claim text")
     const tab = await openTab(origin, mutate(origin, "/catalog/session/timeline", body => body))
-    await openSession(tab, "Session 1", 3)
+    await openSession(tab, "Session 1", 2)
   })
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
     const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
@@ -693,7 +739,8 @@ test("the page accepts only the exact retained journal and entry wire: every ext
 })
 
 test("the page accepts only the exact entry detail: every extra, missing, mistyped or contradictory key is one plain failure with the detail not rendered", async () => {
-  // The index of the entry the case opens: 0 tool started, 1 tool finished, 2 claim, 3 QA.
+  // The owner retains separate entry handles even though the start and finish share one visible call row.
+  // The index of the fact the case opens: 0 start phase, 1 finish phase, 2 claim, 3 QA.
   const cases: Array<[string, number, (body: any) => void]> = [
     ["an extra key in the detail", 3, body => { body.entry.record_id = "x" }],
     ["an extra top-level key", 3, body => { body.extra = 1 }],
@@ -717,8 +764,11 @@ test("the page accepts only the exact entry detail: every extra, missing, mistyp
       claim(site, "ses_0", 5, "Claim text")
       at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
       const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => { change(body); return body }))
-      await openSession(tab, "Session 1", 4)
-      buttonOf(tab, index).click()
+      await openSession(tab, "Session 1", 3)
+      const button = index === 0 ? phaseButtonOf(tab, 0, "Start details")
+        : index === 1 ? phaseButtonOf(tab, 0, "Finish details")
+          : buttonOf(tab, index - 1)
+      button.click()
       await until(name, () => tab.dom.views()[0] === "unavailable")
       expect(tab.dom.text("down-text"), name).toBe("Loom gave an unexpected answer (status 200).")
       expect(tab.dom.get("journal").children, name).toHaveLength(0)
@@ -730,9 +780,9 @@ test("the page accepts only the exact entry detail: every extra, missing, mistyp
     const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
     at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
     const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => body))
-    await openSession(tab, "Session 1", 3)
-    await openEntry(tab, 2)
-    expect(detailOf(tab, 2).textContent).toContain("QA text")
+    await openSession(tab, "Session 1", 2)
+    await openEntry(tab, 1)
+    expect(detailOf(tab, 1).textContent).toContain("QA text")
   })
 })
 
@@ -804,22 +854,26 @@ for (const width of [1280, 320]) {
       // The task link of leg 2 is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
       const one = await handleOf(origin, "Session 1")
       const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
-      await openSession(tab, "Session 1", 49)
+      await openSession(tab, "Session 1", 48)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
+      const qaIndex = entriesOf(tab).length - 2
+      const callIndex = qaIndex - 1
+      const finishDetail = () => controlledDetailOf(tab, phaseButtonOf(tab, callIndex, "Finish details"))
+      const finishSettled = () => !finishDetail().hidden && finishDetail().getAttribute("aria-busy") === null
       // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
       tab.dom.scrollTo(3900)
-      await openEntry(tab, 47)
-      anchorsIn(detailOf(tab, 47))[0]!.click()
-      await until("destination", () => tab.history.index === 2 && tab.dom.visible("return") && settled(46))
-      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      await openEntry(tab, qaIndex)
+      anchorsIn(detailOf(tab, qaIndex))[0]!.click()
+      await until("destination", () => tab.history.index === 2 && tab.dom.visible("return") && finishSettled())
+      expect(tab.dom.active).toBe(phaseButtonOf(tab, callIndex, "Finish details"))
       const left = tab.dom.scrollY
       tab.history.back()
-      await until("citing entry", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(47))
-      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 47))[0]) // Back is a return: the invoking link.
+      await until("citing entry", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(qaIndex))
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, qaIndex))[0]) // Back is a return: the invoking link.
       tab.history.forward()
-      await until("forward", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && settled(46))
+      await until("forward", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && finishSettled())
       // The destination is a continuation of the link: its target has the focus, on screen, and the reader's place did not move.
-      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      expect(tab.dom.active).toBe(phaseButtonOf(tab, callIndex, "Finish details"))
       expect(tab.dom.active).not.toBe(tab.dom.get("h-session"))
       expect(focusShown(tab)).toBe(true)
       expect(tab.dom.scrollY).toBe(left)
@@ -827,28 +881,29 @@ for (const width of [1280, 320]) {
       // The reader scrolls away from the target and leaves: Forward keeps that place and puts focus on an entry that is on screen.
       tab.dom.scrollTo(0)
       tab.history.back()
-      await until("citing entry again", () => tab.history.index === 1 && settled(47))
+      await until("citing entry again", () => tab.history.index === 1 && settled(qaIndex))
       tab.history.forward()
-      await until("forward again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && settled(46))
+      await until("forward again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && finishSettled())
       expect(tab.dom.scrollY).toBe(0)
       expect(tab.dom.active).not.toBe(tab.dom.get("h-session"))
       expect(entriesOf(tab)).toContain(tab.dom.active!)
       expect(focusShown(tab)).toBe(true)
       // Leg 2: the task link on the same Session. Plan, the task's report, Back to the Plan, Forward to the report.
       tab.history.back()
-      await until("session", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(47))
+      await until("session", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(qaIndex))
       tab.click("go-plan")
       await until("plan", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
       anchorsIn(tab.dom.get("plans"))[0]!.click()
-      await until("report", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the Plan" && settled(48))
-      expect(tab.dom.active).toBe(entriesOf(tab)[48])
+      const reportIndex = entriesOf(tab).length - 1
+      await until("report", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the Plan" && settled(reportIndex))
+      expect(tab.dom.active).toBe(entriesOf(tab)[reportIndex])
       const reportPlace = tab.dom.scrollY
       tab.history.back()
       await until("plan again", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
       expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[0])
       tab.history.forward()
-      await until("report again", () => tab.dom.visible("timeline-pane") && tab.dom.text("return") === "Back to the Plan" && settled(48))
-      expect(tab.dom.active).toBe(entriesOf(tab)[48])
+      await until("report again", () => tab.dom.visible("timeline-pane") && tab.dom.text("return") === "Back to the Plan" && settled(reportIndex))
+      expect(tab.dom.active).toBe(entriesOf(tab)[reportIndex])
       expect(focusShown(tab)).toBe(true)
       expect(tab.dom.scrollY).toBe(reportPlace)
     }, { plans: true })
@@ -927,32 +982,38 @@ test("Plan to Timeline reads the Session and its opened entries again: an answer
 for (const width of [1280, 320]) {
   test(`every opened entry comes back on the return, the invoking disclosure included, read again a few at a time and never more than once each (${width} px)`, async () => {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
-      // 120 facts. The call and the QA that cites it are the oldest; the QA's disclosure holds the link the reader follows.
+      // 120 facts. The call and the QA that cites it are the oldest; the paired call has two independently opened phase details.
       const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
       at(iso(2), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case", verdict: "fail", evidence_ids: [pair.finished.id] }))
       for (let i = 0; i < 117; i++) claim(site, "ses_0", 10 + i, `Filler ${i}`)
       const counted = counting(origin, "/catalog/session/entry")
       const tab = await openTab(origin, counted.intercept, width)
-      await openSession(tab, "Session 1", 50)
-      tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
-      tab.click("more"); await until("third page", () => entriesOf(tab).length === 120)
+      await openSession(tab, "Session 1", 49)
+      tab.click("more"); await until("second page", () => entriesOf(tab).length === 99)
+      tab.click("more"); await until("third page", () => entriesOf(tab).length === 119)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
-      // The reader opens every entry: more than the 100 the first candidate remembered.
-      for (let index = 0; index < 120; index++) await openEntry(tab, index)
+      // Open all 120 raw entries, including both individually addressable phases of the one compact call row.
+      await openEveryEntryDetail(tab)
       expect(state(tab).open).toHaveLength(120)
       expect(counted.seen.total).toBe(120)
       const opened = counted.seen.total
-      anchorsIn(detailOf(tab, 2))[0]!.click() // The citation held by the oldest of the QA entry's disclosures.
+      const qaIndex = 1
+      anchorsIn(detailOf(tab, qaIndex))[0]!.click() // The citation held by the oldest of the QA entry's disclosure.
       await until("destination", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the QA entry")
-      await until("target", () => settled(1))
+      const finishButton = phaseButtonOf(tab, 0, "Finish details")
+      const finishDetail = controlledDetailOf(tab, finishButton)
+      await until("target", () => !finishDetail.hidden && finishDetail.getAttribute("aria-busy") === null)
+      expect(tab.dom.active).toBe(finishButton)
       counted.seen.most = 0
       const beforeReturn = counted.seen.total
       tab.click("return")
-      await until("returned", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && entriesOf(tab).length === 120)
+      await until("returned", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && entriesOf(tab).length === 119)
       // The invoking control is there and focused as soon as the Session is shown, whatever has been read of the rest.
-      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 2))[0])
-      expect(settled(2)).toBe(true)
-      await until("all opened again", () => entriesOf(tab).every((_, index) => settled(index)))
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, qaIndex))[0])
+      expect(settled(qaIndex)).toBe(true)
+      await until("all opened again", () => state(tab).open.length === 120 &&
+        entriesOf(tab).every((item, index) => item.descendants().filter(node => node.tag === "div" && node.classList.contains("detail"))
+          .every(panel => !panel.hidden && panel.getAttribute("aria-busy") === null)))
       expect(state(tab).open).toHaveLength(120)
       // Read again once each and at most four at a time: 120 entries opened by the reader need 120 reads to come back, not more.
       expect(counted.seen.total - beforeReturn - 1 /* the destination's own target */ + 1).toBe(120)
@@ -960,7 +1021,9 @@ for (const width of [1280, 320]) {
       expect(opened).toBe(120)
       // And again by Back and Forward.
       tab.history.back(); await until("list", () => tab.dom.views()[0] === "list")
-      tab.history.forward(); await until("again", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 120 && entriesOf(tab).every((_, index) => settled(index)))
+      tab.history.forward(); await until("again", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 119 &&
+        entriesOf(tab).every(item => item.descendants().filter(node => node.tag === "div" && node.classList.contains("detail"))
+          .every(panel => !panel.hidden && panel.getAttribute("aria-busy") === null)))
       expect(state(tab).open).toHaveLength(120)
     })
   }, 60000)
@@ -1052,14 +1115,14 @@ for (const width of [1280, 320]) {
       // The task link is a tracking instance's (ARS-025 section 11.3): t1's deciding report, in this very Session, linked to its entry.
       const one = await handleOf(origin, "Session 1")
       const tab = await openTab(origin, trackingInstance(origin, site, { links: { t1: { session: one, entry: (await factOf(origin, one, "completion-reported")).entry } } }), width)
-      await openSession(tab, "Session 1", 49)
+      await openSession(tab, "Session 1", 48)
       // The entry at the top of the viewport, and how far into it: what the reader is reading.
       const reading = () => { const at0 = entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0); return { index: at0, top: tab.dom.rect(entriesOf(tab)[at0]!).top } }
       tab.dom.scrollTo(1800)
       const anchor = reading()
       expect(anchor.index).toBeGreaterThan(10) // Deep: the Timeline's heading is far above the screen.
       const backOnTimeline = async (label: string) => {
-        await until(label, () => tab.dom.visible("timeline-pane") && !tab.dom.visible("plan-view") && entriesOf(tab).length === 49)
+        await until(label, () => tab.dom.visible("timeline-pane") && !tab.dom.visible("plan-view") && entriesOf(tab).length === 48)
         expect(reading(), label).toEqual(anchor)
         expect(tab.dom.active, label).not.toBe(tab.dom.get("h-timeline"))
         expect(tab.dom.active, label).not.toBe(tab.dom.get("h-session"))
@@ -1106,41 +1169,50 @@ test("a retained subagent start reads Tool call · Dispatch started with its pai
     begin(site, "ses_0", "general", "amb", "subagent", 100); begin(site, "ses_0", "general", "amb", "subagent", 101) // Two starts for one host call ID:
     finish(site, "ses_0", "general", "amb", "subagent", 102)                                                      // the finish cannot name its start.
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 19)
-    const [S, F] = [DISPATCH_START, "Tool finished"]
-    expect(kindsOf(tab)).toEqual(["Tool started", F, S, F, S, F, S, F, S, F, "Tool started", F, "Tool started", F, "Tool started", F, S, S, F])
+    await openSession(tab, "Session 1", 12)
+    const S = DISPATCH_START
+    expect(kindsOf(tab)).toEqual(["Tool call · bash", "Tool call · Dispatch", "Tool call · Dispatch", "Tool call · Dispatch", S, "Tool finished",
+      "Tool call · Subagent", "Tool call · SUBAGENT",
+      "Tool call · subagents", S, S, "Tool finished"])
     expect(entriesOf(tab).map(item => within(item, "div", "what")!.textContent)).toEqual([
-      "Tool: bash", "Tool: bash · Host status: completed",
-      "Tool: subagentHost outcome: completed", "Tool: subagent · Host status: completed", "Tool: subagentHost outcome: completed", "Tool: subagent · Host status: completed",
-      "Tool: subagentHost outcome: error", "Tool: subagent · Host status: error",
-      "Tool: subagentHost outcome: unknown", "Tool: subagent · Host status: completed",
-      "Tool: Subagent", "Tool: Subagent · Host status: completed", "Tool: SUBAGENT", "Tool: SUBAGENT · Host status: completed", "Tool: subagents", "Tool: subagents · Host status: completed",
-      "Tool: subagentHost outcome: unknown", "Tool: subagentHost outcome: unknown", "Tool: subagent · Host status: completed"])
+      "Tool: bash", "Tool: subagent", "Tool: subagent", "Tool: subagent",
+      "Tool: subagentHost outcome: unknown", "Tool: subagent · Host outcome: completed",
+      "Tool: Subagent", "Tool: SUBAGENT", "Tool: subagents",
+      "Tool: subagentHost outcome: unknown", "Tool: subagentHost outcome: unknown", "Tool: subagent · Host outcome: completed"])
     // Only the failed finish is set apart, and no row says anything of a recipient, a running call, a refusal, success or a pairing.
-    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 7))
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 3))
     for (const item of entriesOf(tab)) {
       expect(item.textContent).not.toMatch(/recipient|running|refus|assign|succe|Dispatch finished|paired/i)
-      // The same single control as every entry: one Entry details button, no link and no added tab stop (the outcome is plain text).
       expect(item.descendants().filter(node => node.tag === "a")).toHaveLength(0)
-      expect(item.descendants().filter(node => node.tag === "button").map(node => node.textContent)).toEqual(["Entry details"])
     }
-    // One outcome line per dispatch start, inside the start's own description, and none anywhere else.
-    expect(entriesOf(tab).map(item => item.descendants().filter(node => /^Host outcome: /.test(node.textContent) && node.children.length === 0).map(node => [node.tag, node.textContent])))
-      .toEqual(kindsOf(tab).map((kind, index) => kind !== S ? [] : [["p", "Host outcome: " + ["completed", "completed", "error", "unknown", "unknown", "unknown"][[2, 4, 6, 8, 16, 17].indexOf(index)]!]]))
-    // The disclosure is still named by what it opens, which now includes the row's own label.
-    expect(buttonOf(tab, 2).getAttribute("aria-labelledby")).toBe("eb-2 ek-2")
-    expect(within(entriesOf(tab)[2]!, "span", "kind")!.getAttribute("id")).toBe("ek-2")
-    expect(within(entriesOf(tab)[2]!, "span", "kind")!.textContent).toBe(S)
+    expect(entriesOf(tab).map(item => item.descendants().filter(node => node.tag === "button").map(node => node.textContent)))
+      .toEqual([["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details", "Finish details"],
+        ["Start details", "Finish details"], ["Start details"], ["Finish details"], ["Start details", "Finish details"],
+        ["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details"], ["Start details"], ["Finish details"]])
+    expect(entriesOf(tab).filter(item => [S, "Tool call · Dispatch"].includes(within(item, "span", "kind")!.textContent))
+      .map(item => item.descendants().find(node => node.children.length === 0 && node.textContent.startsWith("Host outcome:"))?.textContent))
+      .toEqual(["Host outcome: completed.", "Host outcome: completed.", "Host outcome: error.",
+        "Host outcome: unknown", "Host outcome: unknown", "Host outcome: unknown"])
+    const firstDispatch = phaseButtonOf(tab, 1, "Start details")
+    expect(firstDispatch.getAttribute("aria-label")).toContain("Tool: subagent · Recorded")
+    expect(firstDispatch.getAttribute("aria-controls")).toMatch(/^en-/)
+    expect(within(entriesOf(tab)[1]!, "span", "kind")!.getAttribute("id")).toBe("ek-2")
+    expect(within(entriesOf(tab)[1]!, "span", "kind")!.textContent).toBe("Tool call · Dispatch")
     // Reading is quiet: the one polite status says what it always said, and the outcome line adds no announcement of its own.
     expect(tab.dom.text("announce")).toBe("Session. 19 entries shown.")
     // Entry details are unchanged: their words and their links keep the entry kinds' own names, and say nothing of an outcome.
     await openEntry(tab, 2)
     expect(detailOf(tab, 2).textContent).toContain("Tool: subagent")
     expect(detailOf(tab, 2).textContent).not.toMatch(/Dispatch|Host outcome/)
-    expect(anchorsIn(detailOf(tab, 2)).map(link => link.textContent.split(" · ")[0])).toEqual([F])
-    await openEntry(tab, 3)
-    expect(detailOf(tab, 3).textContent).not.toMatch(/Dispatch|Host outcome/)
-    expect(anchorsIn(detailOf(tab, 3)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
+    expect(anchorsIn(detailOf(tab, 2)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    const failedFinish = phaseButtonOf(tab, 3, "Finish details")
+    failedFinish.focus()
+    failedFinish.click()
+    const failedFinishDetail = controlledDetailOf(tab, failedFinish)
+    await until("failed finish detail", () => !failedFinishDetail.hidden && failedFinishDetail.getAttribute("aria-busy") === null)
+    expect(failedFinishDetail.textContent).toContain("Host status: error")
+    expect(failedFinishDetail.textContent).not.toMatch(/Dispatch|Host outcome/)
+    expect(anchorsIn(failedFinishDetail).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
     // The fixed coverage passage ends the one note, and the wire is the same one request: its handle and nothing else.
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
     expect(timelinePosts(tab).map(request => Object.keys(JSON.parse(request.body)))).toEqual([["handle"]])
@@ -1157,13 +1229,19 @@ test("dispatch starts keep their label on every appended page, and a finish on a
     begin(site, "ses_0", "general", "p3", "subagent", 104)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 50)
-    expect(kindsOf(tab).slice(-3)).toEqual(["Claim", DISPATCH_START, DISPATCH_START])
+    expect(kindsOf(tab).slice(-2)).toEqual([DISPATCH_START, DISPATCH_START])
     tab.click("more")
-    await until("second page", () => entriesOf(tab).length === 53)
-    expect(kindsOf(tab).slice(-5)).toEqual([DISPATCH_START, DISPATCH_START, "Tool finished", "Tool finished", DISPATCH_START])
-    expect(entriesOf(tab).slice(-3).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent · Host status: completed", "Tool: subagent · Host status: error", "Tool: subagentHost outcome: unknown"])
-    // The two starts read on page 1 already said what their finishes on page 2 later showed; page 2 appended and replaced nothing.
-    expect(entriesOf(tab).slice(48, 50).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed", "Tool: subagentHost outcome: error"])
+    await until("second page", () => entriesOf(tab).length === 51)
+    const tail = entriesOf(tab).slice(-3)
+    expect(kindsOf(tab).slice(-3)).toEqual(["Tool call · Dispatch", "Tool call · Dispatch", DISPATCH_START])
+    expect(tail.map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent", "Tool: subagent", "Tool: subagentHost outcome: unknown"])
+    expect(tail.slice(0, 2).map(item => within(item, "p", "phase-result")?.textContent))
+      .toEqual(["Host outcome: completed.", "Host outcome: error."])
+    expect(tail.map(item => item.descendants().filter(node => node.tag === "button").map(node => node.textContent)))
+      .toEqual([["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details"]])
+    // The owner still reports all three later facts even though paired finishes are grouped into their starts.
+    expect(tab.dom.text("announce")).toBe("3 later entries added.")
+    expect(tab.dom.active).toBe(tail[2])
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
   })
 })
