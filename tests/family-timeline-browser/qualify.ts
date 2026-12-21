@@ -648,12 +648,23 @@ async function realOwnerPairCase() {
     await Bun.sleep(5)
     await owner.f.hooks.get("execute.after")({ ...failed, status: "error", error: { message: "not retained in the Timeline" } })
     for (let i = 0; i < 25; i++) {
-      await tool("later-" + i, "shell")
+      await tool("later-" + i, i === 24 ? "read" : "shell")
       await Bun.sleep(5)
     }
     const loneRequestedStart = { sessionID: id, agent: "reviewer", messageID: "lone-subagent-message", id: "lone-named-subagent",
       tool: "subagent", input: { agent: "researcher", description: "Start-only named request." } }
     await owner.f.hooks.get("execute.before")(loneRequestedStart)
+    const observations = owner.observationRows(id)
+    const observationId = (callId: string, phase: string) => {
+      const row = observations.find(candidate => {
+        const record = JSON.parse(candidate.data)
+        return record.data.call_id === callId && record.data.phase === phase
+      })
+      if (!row) throw new Error("Missing real observation for " + callId + " " + phase)
+      return row.id
+    }
+    await owner.f.invoke("record", { operation: "add", kind: "claim", statement: "Citation to both tool phases.",
+      evidence_ids: [observationId("ordinary-boundary", "started"), observationId("ordinary-boundary", "finished")] }, id, "author")
 
     const catalog = (await owner.post("/catalog/sessions", {})).json
     const session = catalog.rows.find((row: { title: string | null }) => row.title === "Title paired_browser")
@@ -696,7 +707,7 @@ async function realOwnerPairCase() {
         requested: namedSubagentStart?.requested_subagent, historical: historicalSubagent?.requested_subagent,
       }))
     check("[real owner] family note and paging keep the owner occurrence count unchanged",
-      firstBody.occurrences.length === 50 && secondBody.occurrences.length === 50 && thirdBody.occurrences.length === 4 &&
+      firstBody.occurrences.length === 50 && secondBody.occurrences.length === 50 && thirdBody.occurrences.length === 5 &&
       !!firstBody.continuation && !!secondBody.continuation && thirdBody.continuation === null &&
       !!loneSubagent &&
       thirdBody.occurrences.filter((item: any) => item.occurrence === "note").length === 1,
@@ -751,14 +762,16 @@ async function realOwnerPairCase() {
     await page.keyboard.press("Enter")
     await page.waitForFunction(() => document.getElementById("more")!.hidden && document.querySelectorAll("#journal .phase-result").length === 50 &&
       document.querySelectorAll("#journal .events > li.note").length === 1)
-    const finalCounts = await page.evaluate(() => ({
-      rows: document.querySelectorAll("#journal .events > li").length,
-      calls: document.querySelectorAll("#journal .phase-result").length,
-      familyNotes: document.querySelectorAll("#journal .events > li.note").length,
-      moreHidden: document.getElementById("more")!.hidden,
-    }))
+    const finalCounts = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#journal .events > li")]
+      const readKind = rows.find(row => row.textContent?.includes("Tool: read"))?.querySelector(".kind")
+      return { rows: rows.length, calls: document.querySelectorAll("#journal .phase-result").length,
+        familyNotes: document.querySelectorAll("#journal .events > li.note").length, moreHidden: document.getElementById("more")!.hidden,
+        read: readKind ? { heading: readKind.textContent, transform: getComputedStyle(readKind).textTransform } : null }
+    })
     check("[real owner] role labels add no calls or family notes to the complete history",
-      finalCounts.rows === 54 && finalCounts.calls === 50 && finalCounts.familyNotes === 1 && finalCounts.moreHidden, JSON.stringify(finalCounts))
+      finalCounts.rows === 55 && finalCounts.calls === 50 && finalCounts.familyNotes === 1 && finalCounts.moreHidden &&
+      finalCounts.read?.heading === "Tool call · read" && finalCounts.read.transform === "none", JSON.stringify(finalCounts))
     const loneRequestView = await page.evaluate(() => {
       const row = [...document.querySelectorAll("#journal .events > li")].find(item => item.textContent?.includes("Requested subagent: researcher"))
       return { requested: row?.querySelector(".requested-subagent")?.textContent,
@@ -831,6 +844,37 @@ async function realOwnerPairCase() {
       namedEvidence.entries.includes(namedSubagentStart.fact.entry) && namedEvidence.entries.includes(namedSubagentFinish.fact.entry) &&
       !namedEvidence.navigationState.includes("investigator") && !namedEvidence.href.includes("investigator"),
       JSON.stringify({ namedNames, namedEvidence }))
+    const citationRow = page.locator("#journal .events > li").filter({ hasText: "Citation to both tool phases." }).first()
+    await citationRow.locator("button.disclose").focus()
+    await page.keyboard.press("Enter")
+    await page.waitForFunction(() => [...document.querySelectorAll("#journal .events > li")].some(row =>
+      row.textContent?.includes("Citation to both tool phases.") && row.querySelectorAll(".detail a").length === 2))
+    for (const [index, phaseLabel, entry] of [
+      [0, "Start details · Tool: ordinary-boundary · Recorded", ordinaryStart.fact.entry],
+      [1, "Finish details · Tool: ordinary-boundary · Recorded", ordinaryFinish.fact.entry],
+    ] as const) {
+      const citation = citationRow.locator(".detail a").nth(index)
+      await citation.focus()
+      await page.keyboard.press("Enter")
+      await page.waitForFunction((prefix: string) => (document.activeElement as HTMLElement | null)?.getAttribute("aria-label")?.startsWith(prefix) === true, phaseLabel)
+      const landed = await page.evaluate((reads: Array<{ entry: string }>) => ({
+        entry: reads.at(-1)?.entry,
+        active: document.activeElement?.getAttribute("aria-label"),
+        controls: document.activeElement?.getAttribute("aria-controls"),
+        rows: document.querySelectorAll("#journal .events > li").length,
+      }), entryReads)
+      check(`[real owner] citation to ${index === 0 ? "start" : "finish"} opens and focuses only that exact phase`,
+        landed.entry === entry && landed.active?.startsWith(phaseLabel) === true && landed.controls === "en-" + entry && landed.rows > 0,
+        JSON.stringify(landed))
+      await page.click("#return")
+      await page.waitForFunction(() => [...document.querySelectorAll("#journal .events > li")].some(row =>
+        row.textContent?.includes("Citation to both tool phases.") && row.querySelectorAll(".detail a").length === 2))
+      const returnedToCitation = await page.evaluate((linkIndex: number) => {
+        const row = [...document.querySelectorAll("#journal .events > li")].find(item => item.textContent?.includes("Citation to both tool phases."))
+        return !!row && document.activeElement === row.querySelectorAll(".detail a")[linkIndex]
+      }, index)
+      check(`[real owner] returning from ${index === 0 ? "start" : "finish"} preserves its exact invoking citation link`, returnedToCitation)
+    }
     for (const double of [false, true]) {
       const narrow = await context.newPage()
       await narrow.setViewportSize({ width: 320, height: 800 })
@@ -858,8 +902,9 @@ async function realOwnerPairCase() {
       await controls.nth(1).focus()
       await narrow.keyboard.press("Enter")
       await narrow.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .requested-subagent").length === 2)
-      const narrowView = await narrow.evaluate(() => ({
-        width: document.documentElement.scrollWidth, viewport: innerWidth,
+      const narrowView = await narrow.evaluate(() => {
+        const roleRow = [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Requested subagent: investigator"))
+        return { width: document.documentElement.scrollWidth, viewport: innerWidth,
         overflow: [...document.querySelectorAll("body *")].filter(node => {
           const rect = node.getBoundingClientRect()
           return rect.width > 0 && (rect.right > innerWidth + 1 || rect.left < -1 || node.scrollWidth > node.clientWidth + 1)
@@ -868,12 +913,13 @@ async function realOwnerPairCase() {
           text: node.textContent?.slice(0, 80) })),
         names: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
         callers: [...document.querySelectorAll("#journal .phase-detail .phase-caller")].map(node => node.textContent),
-        buttons: [...document.querySelectorAll("#journal .phase-details button")].map(button => {
+        buttons: [...(roleRow?.querySelectorAll(".phase-details button") ?? [])].map(button => {
           const rect = button.getBoundingClientRect()
           return { label: button.textContent, width: rect.width, height: rect.height }
         }),
         outcome: [...document.querySelectorAll("#journal .phase-result")].find(node => node.closest("li")?.textContent?.includes("Requested subagent: investigator"))?.textContent,
-      }))
+        }
+      })
       check("[real owner] 320px" + (double ? " doubled-text" : "") + " retains caller, requested role, outcome and both phase controls without overflow",
         narrowView.width === narrowView.viewport && narrowView.names.length === 2 &&
         narrowView.names.every(name => name === "Requested subagent: investigator") &&
@@ -922,6 +968,8 @@ try {
     await paired.page.waitForFunction(() => document.querySelectorAll("#journal .phase-result").length === 1)
     const pairView = await paired.page.evaluate(() => ({
       skill: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelector(".kind")?.textContent,
+      skillTransform: getComputedStyle([...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))
+        ?.querySelector(".kind") as Element).textTransform,
       calls: document.querySelectorAll("#journal .phase-result").length,
       finishes: [...document.querySelectorAll("#journal .kind")].filter(n => n.textContent === "Tool finished").length,
       noteRemains: !!document.querySelector("#journal .note"),
@@ -934,23 +982,23 @@ try {
     check(tag + "paired phases make one skill headline at the start position, retain finish chronology and its own entry control",
       pairView.skill === "Skill requested: review-skill" && pairView.calls === 1 && pairView.finishes === 0 && pairView.noteRemains &&
       /Host outcome: completed/.test(pairView.chronology ?? "") && /Relative order unknown/.test(pairView.chronology ?? "") &&
-      JSON.stringify(pairView.phaseTimes) === JSON.stringify(["Started", "Finished"]) && !!pairView.finishDate &&
+      pairView.skillTransform === "none" && JSON.stringify(pairView.phaseTimes) === JSON.stringify(["Started", "Finished"]) && !!pairView.finishDate &&
       pairView.detailButtons === 2 && pairView.phaseOnlyButtons === 0, JSON.stringify(pairView))
     await paired.context.close()
     if (width >= 700) {
       const labelMismatch = load("timeline/valid/retained-paired-skill.json")
       labelMismatch.occurrences[0].recorded_skill = "other-recorded-name"
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelMismatch, X, "Fix cache expiry")
-      const missingLabel = await openPage(width, double, height)
-      await openSelf(missingLabel.page)
-      const honest = await missingLabel.page.evaluate(() => ({
-        pairs: document.querySelectorAll("#journal .phase-result").length,
-        headline: [...document.querySelectorAll("#journal .events > li")].find(li => li.querySelector(".phase-result"))?.querySelector(".kind")?.textContent,
-        finishes: [...document.querySelectorAll("#journal .kind")].filter(node => node.textContent === "Tool finished").length,
+      const changedLabels = await openPage(width, double, height)
+      await changedLabels.page.click("#sessions a:first-of-type .name")
+      await changedLabels.page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
+      const inconsistentLabels = await changedLabels.page.evaluate(() => ({
+        changed: document.querySelector("#view-changed h1")?.textContent,
+        rows: document.querySelectorAll("#view-session #journal .events > li").length,
       }))
-      check(tag + "mismatched optional skill labels do not undo a valid phase pair or invent a skill name",
-        honest.pairs === 1 && honest.headline === "Tool: skill · Skill name unavailable" && honest.finishes === 0, JSON.stringify(honest))
-      await missingLabel.context.close()
+      check(tag + "unequal skill labels make the owner page changed rather than displaying a contradictory pair",
+        inconsistentLabels.changed === "This view changed" && inconsistentLabels.rows === 0, JSON.stringify(inconsistentLabels))
+      await changedLabels.context.close()
 
       const ordinary = load("timeline/valid/retained-tracking-first-page.json")
       const missing = load("timeline/invalid/retained-subagent-missing-requested-name.json")
@@ -964,21 +1012,44 @@ try {
       start.requested_subagent = "investigator"
       finish.requested_subagent = null
       finish.paired_entry = start.fact.entry
-      for (const [caseName, malformed] of [["missing required field", missing], ["misplaced field", misplaced],
-        ["invalid requested name", invalidName], ["pair-inconsistent requested name", inconsistentPair]] as const) {
+      const skillPair = load("timeline/valid/retained-paired-skill.json")
+      const unequalSkills = JSON.parse(JSON.stringify(skillPair))
+      unequalSkills.occurrences[0].recorded_skill = "other-skill"
+      const skillLabelWrongTool = JSON.parse(JSON.stringify(skillPair))
+      skillLabelWrongTool.occurrences[0].fact.tool = "shell"
+      skillLabelWrongTool.occurrences[2].fact.tool = "shell"
+      const skillLabelOnError = JSON.parse(JSON.stringify(skillPair))
+      skillLabelOnError.occurrences[0].fact.status = "error"
+      const dispatchMismatch = JSON.parse(JSON.stringify(ordinary))
+      const dispatchStart = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-started" && item.fact.tool === "subagent")
+      const dispatchFinish = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
+      dispatchFinish.paired_entry = dispatchStart.fact.entry
+      dispatchFinish.fact.status = "error"
+      dispatchStart.fact.dispatch.outcome = "completed"
+      const malformedCases = [
+        ["missing required field", missing, false],
+        ["misplaced field", misplaced, false],
+        ["invalid requested name", invalidName, false],
+        ["pair-inconsistent requested name", inconsistentPair, true],
+        ["unequal paired skill labels", unequalSkills, true],
+        ["skill label on another tool", skillLabelWrongTool, true],
+        ["skill label on an error finish", skillLabelOnError, true],
+        ["dispatch outcome inconsistent with finish", dispatchMismatch, true],
+      ] as const
+      for (const [caseName, malformed, changed] of malformedCases) {
         state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
         const rejected = await openPage(width, double, height)
         await rejected.page.click("#sessions a:first-of-type .name")
-        await rejected.page.waitForFunction((changed: boolean) => changed
+        await rejected.page.waitForFunction((changedView: boolean) => changedView
           ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
-        caseName === "pair-inconsistent requested name")
+        changed)
         const rejection = await rejected.page.evaluate(() => ({
           heading: document.querySelector("#view-changed h1")?.textContent,
           message: document.getElementById("down-text")?.textContent || document.getElementById("changed-text")?.textContent,
           visibleRows: [...document.querySelectorAll("#view-session #journal .events > li")].filter(row => row.getBoundingClientRect().height > 0).length,
         }))
         check(tag + "the closed decoder rejects " + caseName + " without displaying timeline rows",
-          (caseName === "pair-inconsistent requested name" ? rejection.heading === "This view changed" :
+          (changed ? rejection.heading === "This view changed" :
             /unexpected answer/.test(rejection.message ?? "")) && rejection.visibleRows === 0, JSON.stringify(rejection))
         await rejected.context.close()
       }

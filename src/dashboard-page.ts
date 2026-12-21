@@ -92,6 +92,7 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .by{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;font-size:14px;margin:3px 0 4px}
 .actor{font-weight:700}
 .kind{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
+.kind.call-kind{font:650 12px/1.4 ui-monospace,monospace;letter-spacing:normal;text-transform:none}
 .warn .kind{color:#973b17}
 .qual{display:block;color:#53656b;font-size:13px}
 .qual.inline{display:inline}
@@ -1377,7 +1378,7 @@ function grow(chain, page) {
       if (child && chain.noted.has(child.handle)) return false
     }
   }
-  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences])) return false
+  if (chain.scope === "retained" && !validToolPairs([...chain.occurrences, ...page.occurrences], page.continuation === null)) return false
   for (const occurrence of page.occurrences) {
     chain.occurrences.push(occurrence)
     if (occurrence.type === "note") chain.noted.add(occurrence.child.handle)
@@ -1394,13 +1395,14 @@ function grow(chain, page) {
 }
 // Validate the owner’s backward references against raw merged occurrence order, including
 // previously consumed pages. Never repair or infer a pair in the browser.
-function validToolPairs(occurrences) {
+function validToolPairs(occurrences, complete) {
   const byEntry = new Map()
   for (let index = 0; index < occurrences.length; index++) {
     const occurrence = occurrences[index]
     if (occurrence.type === "fact" && occurrence.fact.entry !== undefined) byEntry.set(occurrence.fact.entry, { occurrence, index })
   }
   const used = new Set()
+  const labelledSkills = new Set()
   for (let index = 0; index < occurrences.length; index++) {
     const current = occurrences[index]
     if (current.type !== "fact" || current.pairedEntry === undefined) continue
@@ -1412,9 +1414,22 @@ function validToolPairs(occurrences) {
         (bf.kind !== "tool-started" && bf.kind !== "tool-finished") || af.kind === bf.kind ||
         af.tool !== bf.tool || af.agent !== bf.agent ||
         af.tool === "subagent" && a.requestedSubagent !== current.requestedSubagent) return false
+    const start = af.kind === "tool-started" ? af : bf
+    const finish = af.kind === "tool-finished" ? af : bf
+    const startOccurrence = af.kind === "tool-started" ? a : current
+    const finishOccurrence = af.kind === "tool-finished" ? a : current
+    if (start.dispatch && start.dispatch.outcome !== null && start.dispatch.outcome !== finish.status) return false
+    if (startOccurrence.recordedSkill !== finishOccurrence.recordedSkill) return false
+    if (startOccurrence.recordedSkill !== null) {
+      if (start.tool !== "skill" || finish.status !== "completed") return false
+      labelledSkills.add(start.entry)
+      labelledSkills.add(finish.entry)
+    }
     used.add(current.pairedEntry)
     used.add(current.fact.entry)
   }
+  if (complete && occurrences.some(occurrence => occurrence.type === "fact" && occurrence.recordedSkill !== undefined &&
+      occurrence.recordedSkill !== null && !labelledSkills.has(occurrence.fact.entry))) return false
   return true
 }
 // The facts of an occurrence list, keyed by their entry handle: what an opened entry is read for.
@@ -1632,12 +1647,13 @@ function renderSequence(from) {
     const item = document.createElement("li")
     item.setAttribute("tabindex", "-1")
     const body = make("div", fact && (raises(fact) || partner && raises(partner.fact)) ? "entry warn" : "entry")
+    const callKind = !note && (recordedSkill || fact.tool === "skill" || partner && fact.kind === "tool-started")
     const kindText = note ? (occurrence.dated ? "Child Session created" : "Child Session · placement unknown")
       : recordedSkill ? "Skill requested: " + recordedSkill
         : fact.tool === "skill" ? "Tool: skill · Skill name unavailable"
-          : partner && fact.kind === "tool-started" ? fact.tool === "subagent" ? "Tool call · Dispatch" : "Tool call · execute"
+          : partner && fact.kind === "tool-started" ? fact.tool === "subagent" ? "Tool call · Dispatch" : "Tool call · " + fact.tool
             : rowName(fact)
-    const kind = make("span", "kind", kindText)
+    const kind = make("span", callKind ? "kind call-kind" : "kind", kindText)
     kind.setAttribute("id", "ek-" + index)
     const by = make("p", "by")
     if (!note) {
@@ -1699,7 +1715,7 @@ function renderSequence(from) {
         const phaseHandle = phase.fact.entry
         const button = make("button", "disclose", phase.label)
         button.type = "button"
-        button.id = "eb-" + index + (phaseIndex === 0 ? "" : "-finish")
+        button.setAttribute("id", "eb-" + index + (phaseIndex === 0 ? "" : "-finish"))
         if (toolPhase) {
           const time = phase.occurrence.dated ? clock.format(new Date(phase.occurrence.at)) : "Time unknown"
           const date = phase.occurrence.dated && occurrence.dated &&
@@ -1710,7 +1726,7 @@ function renderSequence(from) {
         button.setAttribute("aria-expanded", "false")
         button.setAttribute("aria-controls", "en-" + phaseHandle)
         const region = make("div", "detail")
-        region.id = "en-" + phaseHandle
+        region.setAttribute("id", "en-" + phaseHandle)
         region.hidden = true
         button.addEventListener("click", () => toggleEntry(phaseHandle))
         controls.appendChild(button)
@@ -1755,7 +1771,8 @@ function renderSequence(from) {
     list.appendChild(item)
     reading.items[index] = item
     if (partner) reading.items[indexByEntry.get(partner.fact.entry)] = item
-    if (index === from || (partner && indexByEntry.get(partner.fact.entry) === from)) focus = item
+    // A finish grouped into a start from an earlier page is not a newly appended row; choose the first new visible row instead.
+    if (from >= 0 && index >= from && focus === null) focus = item
   })
   for (const handle of reading.opened.keys()) paintEntry(handle)
   el.empty.hidden = reading.occurrences.length > 0
@@ -2589,12 +2606,16 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
   // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
   const place = extra.arrive && !invoker && reading && extra.pane === "timeline" ? reading.occurrences.findIndex(occurrence => occurrence.type === "fact" && occurrence.fact.entry === extra.arrive) : -1
+  const arrivedOccurrence = place >= 0 && reading ? reading.occurrences[place] : null
+  const exactPhaseControl = arrivedOccurrence?.type === "fact" &&
+    (arrivedOccurrence.fact.kind === "tool-started" || arrivedOccurrence.fact.kind === "tool-finished")
+    ? reading.nodes.get(extra.arrive)?.button : undefined
   const arrived = place >= 0 && !kept ? place : -1
   if (touched) keepSight()
   else if (extra.lost) lostReturn(extra.lost, !!page.unavailable)
   else if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }); else reveal(invoker) }
-  else if (arrived >= 0) reading.items[arrived].focus()
-  else if (place >= 0) focusInView(reading.items[place])
+  else if (arrived >= 0) (exactPhaseControl || reading.items[arrived]).focus()
+  else if (place >= 0) focusInView(exactPhaseControl || reading.items[place])
   // An ordinary Back or Forward (a restored place, no invoking link) with the heading scrolled out of view: focus goes to a control the
   // reader can see and the restored place does not move. Focus on an off-screen heading would be invisible.
   else if (kept && !inView(extra.pane === "plan" ? el.planHeading : el.sessionHeading) && extra.heading !== "timeline") {

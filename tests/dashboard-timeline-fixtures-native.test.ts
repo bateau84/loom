@@ -119,7 +119,7 @@ test("Refresh Sessions reads the first page again and replaces the rail pages an
 
 // --- Validation ---
 
-const OPEN = ["retained-tracking-first-page", "retained-tracking-page-1", "retained-tracking-page-2", "retained-family-unavailable-first-page", "retained-family-unavailable-last-page",
+const OPEN = ["retained-tracking-first-page", "retained-tracking-page-1", "retained-tracking-page-2", "retained-paired-skill", "retained-family-unavailable-first-page", "retained-family-unavailable-last-page",
   "o3-first-page", "o3-later-page", "o3-first-page-without-tracking", "o3-later-page-without-tracking"]
 for (const name of files("timeline/valid").map(file => file.replace(/\.json$/, ""))) {
   test(`timeline fixture valid/${name} is accepted as a first page`, async () => {
@@ -549,10 +549,15 @@ test("an unavailable later page clears the chain and says history is not availab
 })
 
 test("a page that does not continue the chain is the changed notice, never a splice", async () => {
+  const earlier = load("timeline/valid/retained-tracking-page-1.json").occurrences[0]
+  const earlierBash = { ...earlier, paired_entry: null, recorded_skill: null,
+    fact: { ...earlier.fact, entry: "e7_" + "A".repeat(37), recorded_at: "2026-12-18T09:00:00.000Z", dispatch: null, tool: "bash" } }
+  delete earlierBash.requested_subagent
+  const staleTime = { ...load("timeline/valid/retained-tracking-page-2.json"), occurrences: [earlierBash] }
   for (const [name, answer] of [
     ["another family mode", forHandle(load("timeline/valid/retained-family-unavailable-last-page.json"), X, SELF)],
     ["a repeated entry", forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF)],
-    ["a page before what is shown", forHandle({ ...load("timeline/valid/retained-tracking-page-2.json"), occurrences: [{ ...load("timeline/valid/retained-tracking-page-1.json").occurrences[0], fact: { ...load("timeline/valid/retained-tracking-page-1.json").occurrences[0].fact, entry: "e7_" + "A".repeat(37), recorded_at: "2026-12-18T09:00:00.000Z", dispatch: null, tool: "bash" } }] }, X, SELF)],
+    ["a page before what is shown", forHandle(staleTime, X, SELF)],
   ] as const) {
     await inPage(chain(() => answer), async tab => {
       await openSelf(tab)

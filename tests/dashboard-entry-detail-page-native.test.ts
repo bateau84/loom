@@ -71,9 +71,14 @@ test("every valid body is accepted and shows its attribution in the Timeline's w
       expect(asked, name).toEqual([{ handle: X, entry: ENTRY_HANDLE }]) // Exactly the closed request, once.
       const seen = [text.includes(BEST), text.includes(PROVISIONAL)]
       expect(seen, name).toEqual([expected[name] === "best-effort", expected[name] === "provisional"])
-      // The attribution is part of the entry's own detail, after the fixed line, and nothing in the page shows a handle.
-      expect(text.startsWith("Loom's record of this step (some stored fields are not shown)"), name).toBe(true)
-      expect(tab.dom.all().join("\n"), name).not.toMatch(/e[0-9]_A{10}|[0-9a-f]{64}/)
+      // The attribution is part of the entry's own detail, after the fixed line. Sealed handles stay out of user-visible text;
+      // local ARIA control relationships and browser history use them only to restore the exact detail view.
+      const kind = entryFixture(`valid/${name}`).entry.kind
+      const startsWithOwnRecord = kind === "tool-started" || kind === "tool-finished"
+        ? /^(Start|Finish) phase · recorded /.test(text)
+        : text.startsWith("Loom's record of this step (some stored fields are not shown)")
+      expect(startsWithOwnRecord, name).toBe(true)
+      expect(tab.dom.root.textContent, name).not.toMatch(/e[0-9]_A{10}|[0-9a-f]{64}/)
       expect(tab.dom.views()[0], name).toBe("session")
     })
   }

@@ -252,7 +252,8 @@ test("public plugin serves the loopback page, and without a bound placement sour
     expect(page.status).toBe(200)
     const html = await page.text()
     expect(html).toContain("Skip to Sessions")
-    expect(html.toLowerCase()).not.toContain("pair")
+    expect(html).not.toContain("/pair/challenge")
+    expect(html).not.toContain("Pair this tab")
     expect((await post("/pair/challenge", {})).status).toBe(404)
     // The ordinary entrypoint reaches the real core owner with the PRODUCTION placement source (ADR-011). This process is no qualified
     // `serve --stdio` host, so the source never binds and the catalog is unavailable, not empty, and nothing is released.

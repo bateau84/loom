@@ -26,6 +26,8 @@
           }
         }
       },
+      "paired_entry": null,
+      "recorded_skill": null,
       "requested_subagent": null
     }
   ],

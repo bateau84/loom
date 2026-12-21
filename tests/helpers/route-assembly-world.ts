@@ -121,6 +121,23 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; /*
     }
     throw new Error("ledger not found")
   }
+  const observationRows = (sessionID: string): Array<{ id: string; data: string }> => {
+    const stack = [join(directory, "state")]
+    while (stack.length) {
+      const dir = stack.pop()!
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) stack.push(join(dir, entry.name))
+        else if (entry.name === "ledger.sqlite") {
+          const db = new Database(join(dir, entry.name), { readonly: true })
+          try {
+            return db.query("SELECT id,data FROM ledger WHERE session_id=? AND kind='observation' ORDER BY seq")
+              .all(sessionID) as Array<{ id: string; data: string }>
+          } finally { db.close() }
+        }
+      }
+    }
+    throw new Error("ledger not found")
+  }
   const requestedSubagentRows = () => {
     const stack = [join(directory, "state")]
     while (stack.length) {
@@ -141,6 +158,6 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; /*
     }
     throw new Error("ledger not found")
   }
-  return { f, routes, post, page, session, natives, reader, claim, call, ledgerTables, requestedSubagentRows, origin, close: async () => { await listener?.close(); await f.close() } }
+  return { f, routes, post, page, session, natives, reader, claim, call, ledgerTables, observationRows, requestedSubagentRows, origin, close: async () => { await listener?.close(); await f.close() } }
 }
 export type RouteAssembly = Awaited<ReturnType<typeof openRouteAssembly>>
