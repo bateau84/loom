@@ -2,7 +2,8 @@
 
 For compact Timeline calls, see [ARS-025 §3.1: retained phase identity,
 skill evidence and continuation](ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment)
-(proposed; no new capture).
+(grouping adds no capture). [Section 3.2](ars-025-family-dashboard-projection-and-wire.md#32-requested-subagent-name)
+separately proposes capture and display of the requested name on new dispatches.
 
 - [Native execution and review evidence contracts](ars-001-learning-native-evidence-spec.md)
 - [Learning host provenance and human authorization contract](ars-002-learning-host-trust-contract.md)

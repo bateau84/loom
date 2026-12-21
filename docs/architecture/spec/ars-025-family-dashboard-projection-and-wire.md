@@ -8,10 +8,10 @@ timestamp: 2026-12-21T00:00:00Z
 
 # ARS-025 — Family dashboard projection and wire
 
-**Status:** Proposed. Section 3.1 is a proposed retained-only amendment,
-not part of any prior approval or implementation claim below. It replaces
-only the tool occurrence envelope and its presentation and strengthens
-continuation checks. No recipient links, tracking or capture are enabled.
+**Status:** Proposed contract. Section 3.1's approved grouping is unchanged by
+the proposed requested-name extension in 3.2. Neither relies on the
+earlier implementation claims below. Only 3.2 extends capture, under
+`05bdcade`; neither enables recipient links or tracking.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
@@ -216,8 +216,8 @@ reads the chain again from the first page and refocuses link 2.
 
 - [BR-010, compact tool calls and call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
   at `e55f879b`: section 3.1 covers retained pairs and existing eligible
-  skill receipts only. Requested subagent identifiers without an authorized
-  source remain unsupported; no new retention decision is assumed.
+  skill receipts only. Section 3.2 specifies the separate `05bdcade`
+  request-name direction under [OC-003's narrow exception](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception).
 - [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
   bounded traversal, identity, access and return checks in 3.1 contribute
   to, but do not replace, its full planned/unplanned investigation.
@@ -630,8 +630,8 @@ Apply section 4.1 and the synchronous release guard of 12.9 unchanged.
 
 **Closed wire.** On retained `tool-started` and `tool-finished` occurrences
 only, append these two required keys in order **after** `fact`, not inside
-it. All other shapes, including entry detail and the restricted O3 fallback,
-are unchanged.
+it. Section 3.2 appends one further key only for `subagent`. All other
+shapes, including entry detail and the restricted O3 fallback, are unchanged.
 
 | Key | Value |
 | --- | --- |
@@ -709,6 +709,93 @@ malformed backward links, inert markup, zero private fields, unchanged
 O3 and no writes. For QS-006's large planned and unplanned fixtures record
 calls, UTF-8 bytes, latency and whether exhaustive enumeration was needed;
 compare equivalent authorized reads without inferring production speed.
+
+### 3.2 Requested subagent name
+
+For a new dispatch by General with requested name Reviewer, show
+“General requested Reviewer” even if the tool failed. That says nothing
+about who received it. An old call to the same child remains generic.
+
+**Source and validation.** At the existing authorized automatic
+`execute.before` capture of an exact case-sensitive `subagent` tool,
+take only the current invocation's `event.input.agent`. This is not
+`event.agent` (caller). The input must be a non-null, non-array plain
+record with one unambiguous own data property `agent` of primitive string
+type. Use the existing Session agent identifier alphabet and limit
+(`src/record-labels.ts:4–7` at `2d3aa77`): 1–64 ASCII characters,
+first alphanumeric, remainder alphanumeric, period, underscore or hyphen.
+Match the entire original value including the final character; no trimming,
+case conversion, coercion, truncation, normalization or fallback string.
+Do not restrict the ID to the current roster.
+
+Use the same before event and input snapshot as the start digest
+(`src/plugin.ts:2593–2610`, `src/context.ts:366–373` at `2d3aa77`).
+No additional host read or await. The hook fixture at
+`tests/dashboard-routes-assembly-native.test.ts:193` illustrates this
+shape, not universal host support. When the host cannot establish this
+meaning uniquely, evidence conflicts, the value is invalid or reading
+it is unsafe, omit the name without rejecting an otherwise eligible
+start. This includes detected duplicate request fields or contradictory
+role selectors. The caller differing from the request is not a conflict.
+Do not invoke accessors or parse strings. Never try `subagent_type`,
+`name`, `to_agent`, wrapper contents, prompts, results, the after hook,
+configuration, Session titles or family evidence as alternative sources.
+No capture when skipped, disabled or outside current ownership.
+
+**Persistence.** Apply [ADR-019](../decisions/adr-019-requested-subagent-name-storage.md)
+in `Store.startObservation` only. Do not change ordinary observation JSON
+or digest inputs, copy the name onto the finish, collect new skill data
+or retain other arguments. Generic record writes cannot provide this metadata. Names
+inherit the start's lifecycle and are never independent evidence handles.
+
+**Retained projection.** In the same final snapshot as 3.1, look up
+at most one name per eligible `subagent` start by both ledger keys,
+within the bounded journal read. Preserve starts without matches. Admit
+only a valid stored name under that exact start's current disclosure;
+never use lookalike JSON keys or another attempt. A missing legacy table
+or name gives no label. Invalid or conflicting optional evidence gives
+no label; a failed required snapshot follows 4.1, not a fabricated absence.
+Apply lifetime, source and final release checks unchanged on each read.
+
+- Append required `requested_subagent` immediately after `recorded_skill`
+  on retained `subagent` tool occurrences only. Its value is the validated
+  string or `null`, with no reason. `recorded_skill` stays `null` there.
+  A start uses its own name, even without a finish. A finish uses only
+  the name of its independently eligible exact 3.1 start, including on
+  error or when that start is off page. An unmatched finish gets `null`.
+  Missing means unestablished, not “nobody requested”.
+- The consumer rejects a misplaced, absent, invalid or pair-inconsistent
+  field under 3.1's closed decoder. Render inert text once per group or
+  on the lone selected phase. Only `fact.agent` supplies the caller;
+  keep generic `Agent` generic. Preserve attribution qualifiers. Never
+  synthesize the other phase, imply delivery, identify a recipient, turn
+  the name into a link or affect family notes, statistics or pairing.
+- Include each phase's released name or null in **both** private evidence
+  comparisons of 3.1, including split ties in sequence evidence. The name
+  is outside the ledger digest: a same-length replacement, withdrawal or
+  loss of the off-page supporting start must invalidate an affected prefix.
+  Use 4.1 precedence and 3.1 redisplay rules. Do not persist the text in
+  tokens, logs, URLs, browser state or return keys.
+- No new deep link or entry payload. Existing phase links use the same
+  Session and sealed entry. Returning or reopening must derive any shown
+  name from a fresh authorized Timeline, never the prior card or entry
+  details. No additional disclosure through O3, other history, learning,
+  exports or agent readers. Retained Timeline owner and page must move
+  together; old records require no conversion.
+
+**Confirmation.** Through registered hooks, the Store, retained wire and
+browser, compare distinct names on repeated calls, a failed dispatch,
+start only, finish only, an ambiguous pair and a pre-change call after
+restart. Check 1, 64 and 65 characters, case, final newline, invalid
+first character, non-string, inherited, conflicting and missing values,
+wrong tool, skipped capture and protected sources. Plant unrelated
+argument and result sentinels. Compare raw persistence and disclosure
+against the existing digest-only baseline and ADR-019's recovery checks.
+Repeat across a page split, same-length change, revoked access, delayed
+response, deep return and deletion. Prove no stale name, new link,
+reader, skill capture or lookup, and unchanged eligible activity when
+the name is omitted. Verify host field semantics on supported builds
+before claiming installed coverage.
 
 ## 4. Timeline: outcomes and their precedence
 

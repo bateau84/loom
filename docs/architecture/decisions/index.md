@@ -1,5 +1,7 @@
 # Architectural decisions
 
+- [Keep the requested subagent name private to its start (ADR-019)](adr-019-requested-subagent-name-storage.md) — Proposed; no backfill or recipient evidence.
+
 - [Cross-session question delivery authorization](adr-001-cross-session-delivery-authorization.md)
 - [Compose qualified engineering relationships (ADR-002)](adr-002-compose-qualified-engineering-relationships.md) — A01 decision candidate for review.
 - [Separate Session discovery from history disclosure (ADR-003)](adr-003-session-catalog-and-content-authority.md) — Inventory versus content authority; neutral discovery first.

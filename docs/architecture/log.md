@@ -8,6 +8,11 @@ timestamp: 2026-12-21T00:00:00Z
 
 ## 2026-12-21
 
+- Proposed [ADR-019](decisions/adr-019-requested-subagent-name-storage.md)
+  and [ARS-025 §3.2](spec/ars-025-family-dashboard-projection-and-wire.md#32-requested-subagent-name)
+  under `05bdcade`. The requested name belongs to one new start and
+  stays outside general ledger readers. Updated the [decisions](decisions/index.md)
+  and [specifications](spec/index.md) indexes.
 - Proposed [ARS-025 §3.1](spec/ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment)
   and updated the [specification index](spec/index.md). Page retained
   occurrences unchanged, fold exact pairs only in view, and bind existing
