@@ -824,9 +824,11 @@ async function realOwnerPairCase() {
     await page.waitForFunction(() => [...document.querySelectorAll("#journal .phase-details button")].some(button =>
       button.textContent === "Finish details" && button.getAttribute("aria-expanded") === "true" &&
       button.closest("li")?.textContent?.includes("Requested subagent: investigator")))
-    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .requested-subagent").length === 2)
+    await page.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .phase-caller").length === 2)
     const namedEvidence = await page.evaluate((reads: Array<{ handle: string; entry: string }>) => ({
-      names: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
+      names: [...document.querySelectorAll("#journal .events > li")].filter(row => row.textContent?.includes("Requested subagent: investigator"))
+        .map(row => row.querySelector(".requested-subagent")?.textContent),
+      phaseNames: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
       callers: [...document.querySelectorAll("#journal .phase-detail .phase-caller")].map(node => node.textContent),
       start: [...document.querySelectorAll("#journal .phase-details button")].find(button => button.textContent === "Start details" &&
         button.closest("li")?.textContent?.includes("Requested subagent: investigator"))?.getAttribute("aria-expanded"),
@@ -836,9 +838,9 @@ async function realOwnerPairCase() {
       navigationState: JSON.stringify(history.state),
       href: location.href,
     }), entryReads)
-    check("[real owner] new/error phases keep caller and requested role distinct in each accessible phase detail",
+    check("[real owner] the grouped card names the requested role once while phase details retain caller and exact entry",
       namedNames.length === 2 && namedNames.every(entry => entry.name?.includes("Tool: subagent · Recorded") && entry.name?.includes(entry.text ?? "")) &&
-      namedEvidence.names.length === 2 && namedEvidence.names.every(name => name === "Requested subagent: investigator") &&
+      namedEvidence.names.length === 1 && namedEvidence.names[0] === "Requested subagent: investigator" && namedEvidence.phaseNames.length === 0 &&
       namedEvidence.callers.length === 2 && namedEvidence.callers.every(caller => caller === "Caller: reviewer") &&
       namedEvidence.start === "true" && namedEvidence.finish === "true" &&
       namedEvidence.entries.includes(namedSubagentStart.fact.entry) && namedEvidence.entries.includes(namedSubagentFinish.fact.entry) &&
@@ -898,10 +900,13 @@ async function realOwnerPairCase() {
       const controls = roleRow.locator(".phase-details button")
       await controls.nth(0).focus()
       await narrow.keyboard.press("Enter")
-      await narrow.waitForFunction(() => [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].length >= 1)
       await controls.nth(1).focus()
       await narrow.keyboard.press("Enter")
-      await narrow.waitForFunction(() => document.querySelectorAll("#journal .phase-detail .requested-subagent").length === 2)
+      await narrow.waitForFunction(() => {
+        const row = [...document.querySelectorAll("#journal .events > li")].find(item => item.textContent?.includes("Requested subagent: investigator"))
+        return !!row && row.querySelectorAll(".phase-detail .phase-caller").length === 2 &&
+          [...row.querySelectorAll(".phase-details button")].every(button => button.getAttribute("aria-expanded") === "true")
+      })
       const narrowView = await narrow.evaluate(() => {
         const roleRow = [...document.querySelectorAll("#journal .events > li")].find(row => row.textContent?.includes("Requested subagent: investigator"))
         return { width: document.documentElement.scrollWidth, viewport: innerWidth,
@@ -911,7 +916,9 @@ async function realOwnerPairCase() {
         }).slice(0, 12).map(node => ({ tag: node.tagName, id: (node as HTMLElement).id, className: (node as HTMLElement).className,
           right: Math.round(node.getBoundingClientRect().right), scroll: node.scrollWidth, client: node.clientWidth,
           text: node.textContent?.slice(0, 80) })),
-        names: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
+        names: [...document.querySelectorAll("#journal .events > li")].filter(row => row.textContent?.includes("Requested subagent: investigator"))
+          .map(row => row.querySelector(".requested-subagent")?.textContent),
+        phaseNames: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
         callers: [...document.querySelectorAll("#journal .phase-detail .phase-caller")].map(node => node.textContent),
         buttons: [...(roleRow?.querySelectorAll(".phase-details button") ?? [])].map(button => {
           const rect = button.getBoundingClientRect()
@@ -921,8 +928,8 @@ async function realOwnerPairCase() {
         }
       })
       check("[real owner] 320px" + (double ? " doubled-text" : "") + " retains caller, requested role, outcome and both phase controls without overflow",
-        narrowView.width === narrowView.viewport && narrowView.names.length === 2 &&
-        narrowView.names.every(name => name === "Requested subagent: investigator") &&
+        narrowView.width === narrowView.viewport && narrowView.names.length === 1 &&
+        narrowView.names[0] === "Requested subagent: investigator" && narrowView.phaseNames.length === 0 &&
         narrowView.callers.length === 2 && narrowView.callers.every(caller => caller === "Caller: reviewer") &&
         /Host outcome: error/.test(narrowView.outcome ?? "") &&
         narrowView.buttons.some(button => button.label === "Start details" && button.width >= 24 && button.height >= 24) &&
@@ -937,12 +944,13 @@ async function realOwnerPairCase() {
       [...document.querySelectorAll("#journal .phase-detail h3")].filter(node => /^(Start|Finish) phase/.test(node.textContent ?? "")).length === 4)
     const returnedPair = await page.evaluate(() => ({
       labels: [...document.querySelectorAll("#journal .phase-detail h3")].map(node => node.textContent),
-      requested: [...document.querySelectorAll("#journal .phase-detail .requested-subagent")].map(node => node.textContent),
+      requested: [...document.querySelectorAll("#journal .events > li")].filter(row => row.textContent?.includes("Requested subagent: investigator"))
+        .map(row => row.querySelector(".requested-subagent")?.textContent),
       phaseCount: document.querySelectorAll("#journal .phase-result").length,
     }))
     check("[real owner] Back and Forward restore the same two-phase disclosure on its start row",
-      returnedPair.labels.length === 4 && returnedPair.requested.length === 2 &&
-      returnedPair.requested.every(name => name === "Requested subagent: investigator") && returnedPair.phaseCount >= 50, JSON.stringify(returnedPair))
+      returnedPair.labels.length === 4 && returnedPair.requested.length === 1 &&
+      returnedPair.requested[0] === "Requested subagent: investigator" && returnedPair.phaseCount >= 50, JSON.stringify(returnedPair))
   } finally {
     await context.close()
     await owner.close()
@@ -1020,6 +1028,22 @@ try {
       skillLabelWrongTool.occurrences[2].fact.tool = "shell"
       const skillLabelOnError = JSON.parse(JSON.stringify(skillPair))
       skillLabelOnError.occurrences[0].fact.status = "error"
+      const readFinishWithSkill = JSON.parse(JSON.stringify(ordinary))
+      readFinishWithSkill.continuation = "a".repeat(64)
+      const malformedReadFinish = readFinishWithSkill.occurrences.find((item: any) =>
+        item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
+      malformedReadFinish.fact.tool = "read"
+      delete malformedReadFinish.requested_subagent
+      malformedReadFinish.recorded_skill = "review-skill"
+      const skillErrorOnLaterPage = load("timeline/valid/retained-tracking-page-2.json")
+      skillErrorOnLaterPage.continuation = "b".repeat(64)
+      const malformedSkillError = skillErrorOnLaterPage.occurrences.find((item: any) => item.fact?.kind === "tool-finished")
+      malformedSkillError.fact.tool = "skill"
+      malformedSkillError.fact.status = "error"
+      malformedSkillError.recorded_skill = "review-skill"
+      const labelledSkillOnNonterminalPage = load("timeline/valid/retained-paired-skill.json")
+      labelledSkillOnNonterminalPage.continuation = "c".repeat(64)
+      labelledSkillOnNonterminalPage.occurrences = [labelledSkillOnNonterminalPage.occurrences[0]]
       const dispatchMismatch = JSON.parse(JSON.stringify(ordinary))
       const dispatchStart = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-started" && item.fact.tool === "subagent")
       const dispatchFinish = dispatchMismatch.occurrences.find((item: any) => item.fact?.kind === "tool-finished" && item.fact.tool === "subagent")
@@ -1032,17 +1056,23 @@ try {
         ["invalid requested name", invalidName, false],
         ["pair-inconsistent requested name", inconsistentPair, true],
         ["unequal paired skill labels", unequalSkills, true],
-        ["skill label on another tool", skillLabelWrongTool, true],
-        ["skill label on an error finish", skillLabelOnError, true],
+        ["skill label on another tool", skillLabelWrongTool, false],
+        ["skill label on an error finish", skillLabelOnError, false],
+        ["recorded skill on a lone read finish on a nonterminal first page", malformedReadFinish, false],
+        ["recorded skill on a lone skill error finish on a later nonterminal page", skillErrorOnLaterPage, false],
         ["dispatch outcome inconsistent with finish", dispatchMismatch, true],
       ] as const
       for (const [caseName, malformed, changed] of malformedCases) {
         state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
         const rejected = await openPage(width, double, height)
         await rejected.page.click("#sessions a:first-of-type .name")
-        await rejected.page.waitForFunction((changedView: boolean) => changedView
-          ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
-        changed)
+        try {
+          await rejected.page.waitForFunction((changedView: boolean) => changedView
+            ? !document.getElementById("view-changed")!.hidden : !document.getElementById("view-unavailable")!.hidden,
+          changed)
+        } catch (error) {
+          throw new Error("did not reach the expected rejection for " + caseName + ": " + String(error))
+        }
         const rejection = await rejected.page.evaluate(() => ({
           heading: document.querySelector("#view-changed h1")?.textContent,
           message: document.getElementById("down-text")?.textContent || document.getElementById("changed-text")?.textContent,
@@ -1053,6 +1083,17 @@ try {
             /unexpected answer/.test(rejection.message ?? "")) && rejection.visibleRows === 0, JSON.stringify(rejection))
         await rejected.context.close()
       }
+      state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelledSkillOnNonterminalPage, X, "Fix cache expiry")
+      const acceptedPartialLabel = await openPage(width, double, height)
+      await acceptedPartialLabel.page.click("#sessions a:first-of-type .name")
+      await acceptedPartialLabel.page.waitForFunction(() => !document.getElementById("view-session")!.hidden)
+      const partialLabel = await acceptedPartialLabel.page.evaluate(() => ({
+        changed: !document.getElementById("view-changed")!.hidden,
+        requested: [...document.querySelectorAll("#journal .kind")].map(node => node.textContent),
+      }))
+      check(tag + "a lone completed labelled skill remains valid on a nonterminal page",
+        !partialLabel.changed && partialLabel.requested.includes("Skill requested: review-skill"), JSON.stringify(partialLabel))
+      await acceptedPartialLabel.context.close()
     }
     state.timeline = wholeTimeline
 
