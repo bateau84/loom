@@ -1,14 +1,19 @@
 ---
 type: Architectural Specification
 title: "ARS-025 — Family dashboard projection and wire"
-description: "Exact response shapes for the family dashboard: the roots-only rail, the Timeline's merged fact and family-note sequence (dated, tied and unknown placement, usable titles, dispatch per ARS-023 B10, family mode), continuation and error outcomes, the inclusive Recorded activity answer (tools, skill loads, Team) with attribution partitions kept separate from coverage scope, owner handles and the page's return key, and the fixed limits. Maps each field to the components at f2743208 (native-family-inventory, occurrence-sequence, dispatch-recipient, dispatch-release, consolidated-statistics) and names the one component change: attribution partitions in consolidated statistics. Section 11 gives the Actions and Plan answers under an issued reference (O2): per-tie attribution, the Plan's association label, unchanged progress withholding, and Plan task links released only as fresh reporter controls. Section 12 fixes how every route shares one registry, one bridge and one EngineeringHistory per plugin lifetime. Lets page and owner work proceed in parallel; no new route, gate or scope."
+description: "Family dashboard wire for roots, Timeline, Recorded activity, Actions and Plans. Covers owner handles, return, attribution, limits and shared route lifetime. Section 3.1 proposes compact retained calls with phase-specific evidence, receipt-backed skill names and stale-read checks."
 tags: [loom, dashboard, family, timeline, statistics, wire, specification]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
 
 # ARS-025 — Family dashboard projection and wire
 
-**Status:** Proposed contract for parallel page and owner work, revised
+**Status:** Proposed. Section 3.1 is a proposed retained-only amendment,
+not part of any prior approval or implementation claim below. It replaces
+only the tool occurrence envelope and its presentation and strengthens
+continuation checks. No recipient links, tracking or capture are enabled.
+
+Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
 by sections 11 and 12 for the route composition handoff, then corrected
 for critic QA `a4779e9c` findings 4 and 5 and its follow-up `303718c0`,
@@ -209,6 +214,13 @@ reads the chain again from the first page and refocuses link 2.
 
 ## Satisfies
 
+- [BR-010, compact tool calls and call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
+  at `e55f879b`: section 3.1 covers retained pairs and existing eligible
+  skill receipts only. Requested subagent identifiers without an authorized
+  source remain unsupported; no new retention decision is assumed.
+- [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
+  bounded traversal, identity, access and return checks in 3.1 contribute
+  to, but do not replace, its full planned/unplanned investigation.
 - **BR-010** (at `ed95113b`): immediate-family navigation through notes and
   reported recipients, the Family A boundary without a threshold signal,
   continuation that never splices (sections 3–5).
@@ -440,7 +452,7 @@ type FactOccurrence = {
   dated: boolean                               // false: the final "Time unknown" group
   tied: boolean                                // shares (time class, time) with another occurrence
   attribution: "best-effort" | "provisional" | null
-  fact: RetainedFact                           // today's released fact, unchanged
+  fact: RetainedFact                           // unchanged; section 3.1 adds siblings on tool occurrences only
 }
 
 type NoteOccurrence = {
@@ -523,8 +535,8 @@ its `PlacedOccurrence` fields, unchanged.
   - undated occurrences under **Time unknown**. An undated note reads
     **Child Session · placement unknown**;
   - a dated note as **Child Session created**, "Family relationship only".
-- The page never moves an occurrence between groups, and never interleaves
-  pages.
+- The raw chain never moves an occurrence between groups or interleaves
+  pages. Section 3.1 permits one presentation exception for paired phases.
 
 **Family mode.**
 - `family` is decided on the first page and repeated unchanged on every
@@ -555,6 +567,148 @@ its `PlacedOccurrence` fields, unchanged.
      identity.
 5. The `DispatchPosition` goes into the owner's continuation table
    (`JOURNAL_CONTINUATION_BOUND` 64). The page gets an opaque string.
+
+### 3.1 Compact retained calls (proposed amendment)
+
+Page **occurrences**, not cards. For example, page one ends with starts
+A and B. Page two brings B's finish, a family note and A's error. Show
+two calls at A and B, then the note. The note still falls between the
+two finishes in recorded time. Each finish retains its own time, status,
+agent, attribution, evidence and return target. Selecting only A's finish
+shows that finish at its own position.
+
+Pairing inside a page misses competitors and split pairs. Paging synthetic
+calls instead would change tie boundaries and hide the position needed
+for a phase-only selection. Use the existing final owner read and one
+presentation pass over the validated chain; no new route or stored index.
+
+**Owner decision.** At each request's boundary b, use the complete J(b)
+of [ARS-023](ars-023-persisted-subagent-reported-recipient-lookup.md),
+not the response slice, provisional lookup set, visible labels or statistics.
+This is X's eligible retained facts after lifetime exclusions in the final
+snapshot. Use the same per-source release restrictions on the relation
+and label as on their contributors. No denied fact may affect a pairing
+or label, even through counts, errors or continuation. Family A's separate
+raw limit still applies. A failed required read is not an empty set.
+Apply section 4.1 and the synchronous release guard of 12.9 unchanged.
+
+1. Reuse the all-tool `pairedFinishes` decision in `src/dispatch-recipient.ts`
+   at `2d3aa77`: [ADR-007](../decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+   conditions 1–7 over J(b), in both directions. Require the exact
+   captured-at-start reference, increasing ledger sequence, same recorded
+   actor, tool, message, call, epoch, correlation key and input digest,
+   no start gap, unique start for the key and unique attributed finish
+   for the start. Missing required evidence or contradiction gives no
+   pair. Both completed and error finishes qualify. An unpaired extra
+   finish stays separate; it cannot take the paired finish's place.
+   Do not apply recipient eligibility or promote either attribution.
+2. Independently index eligible `skill` phases and `skill-load-result`
+   receipts by exact nonempty stored `(message_id, call_id)` within X.
+   Count carriers **before** testing pairing, success, agent or recorded
+   work. Require exactly one such start, one finish and one receipt,
+   the exact pair above, `completed`, and receipt sequence strictly after
+   finish. A second finish even without a visible start, or two identical
+   receipts, defeats the label. Require receipt and finish to agree on
+   stored agent, Action and node (including absence), and recorded
+   `work_scope` (structural equality, no conflict or substitution from
+   current work). Missing optional work on both is not a match key.
+   Require no contradictory lifetime evidence. Use only the independently
+   releasable receipt's exact `skill_id` within the native writer's
+   1–200 UTF-16 code units. Otherwise release no label. Receipt ambiguity
+   alone does not undo a proven phase pair.
+
+   This is an association within eligible recorded evidence, not proof
+   against missing history. `src/plugin.ts:2644–2662` at `2d3aa77` writes
+   that receipt after an asynchronous registry read, without a finish ID.
+   Neither adjacency, a matching name, a companion load nor registry
+   contents identify the call. Extend the private `timelineRows` projection
+   only with the stored comparison fields and version evidence needed here.
+   Use bounded maps and streamed row comparisons within the existing
+   journal ceiling (100,000 facts); no per-call rescans, entry requests,
+   raw input/result reads, new host lookup or capture. Keep only fixed-size
+   comparison evidence per large value, not whole records in the maps.
+
+**Closed wire.** On retained `tool-started` and `tool-finished` occurrences
+only, append these two required keys in order **after** `fact`, not inside
+it. All other shapes, including entry detail and the restricted O3 fallback,
+are unchanged.
+
+| Key | Value |
+| --- | --- |
+| `paired_entry` | On the later member in **raw merged order**, the earlier member's exact sealed `fact.entry` string, otherwise `null`. This works even when a finish sorts first. Never send a future handle. |
+| `recorded_skill` | The receipt's `skill_id` string (not the receipt record ID) as plain text on both eligible phases, even when only one is loaded; otherwise `null`. It names the requested skill, not application or delivery. |
+
+For a mate on a prior page, reproduce its handle from its verified
+row version using the same owner entry codec in the final snapshot.
+Do not load another page of bodies, trust a client-supplied map or
+advance on a sealing failure (same failure as sealing `fact.entry`).
+
+Resolve the backward reference only against earlier raw facts of this
+exact Session handle and retained chain, including this page. Reject the
+whole malformed page before appending: unknown or missing keys, bad types
+or bounds, absent target, reuse of either phase, same phase, unequal tool
+or agent, unequal labels, label on another tool or error, or a paired
+dispatch outcome inconsistent with its finish. These checks do not
+establish authority; only the owner decides the relation. Each phase
+keeps its own `entry`. Send neither internal keys nor a group handle.
+Replace owner, closed decoder and fixtures together. Section 10's tool
+examples describe the earlier envelope; missing amendment keys are not
+an alternate encoding. Mixed builds follow existing unexpected-answer
+recovery, never local matching.
+
+**Continuation.** Keep the 50-occurrence limit, tie cuts, 64-position
+table, opaque handle binding, family modes and B8 precedence. Recompute
+at each new b. Include in each tool fact's private sequence evidence its
+entry version, exact mate identity and version or null, and label or null
+with supporting receipt identity, version and attribution if present.
+Identity and version here are ledger sequence, record ID and exact row
+digest; include each contributing phase's attribution. Include receipt
+row version in its own evidence too. This covers the entire split tie
+as well as consumed rows. Also bind the ordered tool and receipt evidence
+through the stored full boundary key into the existing fact-only `C_out`
+comparison alongside, not instead of, its dispatch outcomes (same
+computability, ledger sequence order, unambiguous separate tuple).
+No note or target enters that comparison. Store only the resulting keyed
+digests, never label text, in the continuation.
+
+Thus a known change to a consumed association, even from an off-page
+competitor, same-length edit or newly recorded mate, gives `changed`
+even if family reads failed, subject to higher-priority loss. Merely
+loading a previously established mate does not. Never guess an unavailable
+component. Preserve `interrupted` and same-token retry for transient
+failure as in 4.1; never splice on loss, scope change or stale response.
+Discard superseded content and derived state together. No added logs,
+URLs, browser history payloads or persistent labels.
+
+**Presentation and return.** Derive groups after validation and selection.
+Only when both members are present, render once at the start and suppress
+only the finish's standalone rendering. Preserve time-unknown and tie
+qualifications on each phase and its original peers, including across
+pages. A grouped finish does not establish order against following rows.
+Keep A1's independent outcome on a lone dispatch start. Keep every receipt
+and family-only creation note in place, with unknown placement separate;
+no call supplies a child link or suppresses a note in this slice.
+Keep section 7 independent: two entries for the acting agent, one finished
+call, loads from receipts only, no entries from notes or labels.
+
+Key details, focus, reading anchor and return by Session handle and
+individual `entry`, never by card, ordinal, tool or label. Preserve open
+details and focus through regrouping; restore only against a fresh validated
+chain and fresh entry checks. If absent, use existing changed-view recovery,
+not the other phase. Do not change section 6 child return keys.
+
+**Conformance.** Compare real owner bytes with the closed browser reader
+and keyboard return for the example above, reversed display order, a
+51-member tie, unknown placement, single-phase selection and a page
+containing only finishes of earlier calls. Verify raw traversal and counts
+against ungrouped sources. Repeat after restart with new handles, delayed
+and duplicate receipts, competing off-page phases, missing work evidence,
+denied contributors, replacement, late replies and family outage together
+with a changed label. Check unchanged retry versus changed recovery,
+malformed backward links, inert markup, zero private fields, unchanged
+O3 and no writes. For QS-006's large planned and unplanned fixtures record
+calls, UTF-8 bytes, latency and whether exhaustive enumeration was needed;
+compare equivalent authorized reads without inferring production speed.
 
 ## 4. Timeline: outcomes and their precedence
 

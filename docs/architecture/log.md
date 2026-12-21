@@ -3,8 +3,15 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-20T00:00:00Z
+timestamp: 2026-12-21T00:00:00Z
 ---
+
+## 2026-12-21
+
+- Proposed [ARS-025 §3.1](spec/ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment)
+  and updated the [specification index](spec/index.md). Page retained
+  occurrences unchanged, fold exact pairs only in view, and bind existing
+  skill evidence to continuation checks without adding capture.
 
 ## 2026-12-20
 

@@ -1,5 +1,9 @@
 # Architectural specifications
 
+For compact Timeline calls, see [ARS-025 §3.1: retained phase identity,
+skill evidence and continuation](ars-025-family-dashboard-projection-and-wire.md#31-compact-retained-calls-proposed-amendment)
+(proposed; no new capture).
+
 - [Native execution and review evidence contracts](ars-001-learning-native-evidence-spec.md)
 - [Learning host provenance and human authorization contract](ars-002-learning-host-trust-contract.md)
 - [Native original-source history and authorized release](ars-003-learning-native-source-handoff.md)
