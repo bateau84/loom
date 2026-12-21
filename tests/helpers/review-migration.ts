@@ -6,6 +6,7 @@ import { snapshot, type Snapshot } from "../fixtures/baseline-c9ffcfa/oracle.js"
 // SQL declaration and stored row must still match the untouched v1 snapshot.
 const columns: Record<string, string[]> = {
   ledger_semantic_classification: ["seq", "id", "action_id", "session_id"],
+  timeline_subagent_request: ["start_seq", "start_id", "requested_subagent"],
   review_store_identity: ["singleton", "store_id"],
   review_requests: ["request_id", "requester_session", "data", "membership_data", "created_at"],
   review_relationships: ["sequence", "id", "request_id", "data"],
@@ -18,6 +19,7 @@ const indexes: Array<{ name: string; table: string; columns: string[]; unique: n
   { name: "ledger_semantic_classification_action", table: "ledger_semantic_classification", columns: ["action_id", "seq"], unique: 0 },
   { name: "ledger_semantic_classification_session", table: "ledger_semantic_classification", columns: ["session_id", "seq"], unique: 0 },
   { name: "sqlite_autoindex_ledger_semantic_classification_1", table: "ledger_semantic_classification", columns: ["id"], unique: 1 },
+  { name: "sqlite_autoindex_timeline_subagent_request_1", table: "timeline_subagent_request", columns: ["start_id"], unique: 1 },
   { name: "review_requests_requester", table: "review_requests", columns: ["requester_session", "request_id"], unique: 0 },
   { name: "review_relationships_request", table: "review_relationships", columns: ["request_id", "sequence"], unique: 0 },
   { name: "review_issue_request", table: "review_issue_intents", columns: ["request_id", "sequence"], unique: 0 },
@@ -47,6 +49,7 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
     ...Object.keys(columns).map(name => ({ type: "table", name, tbl_name: name })),
     ...indexes.map(index => ({ type: "index", name: index.name, tbl_name: index.table })),
     ...["insert","update","delete"].map(op=>({type:"trigger",name:"ledger_semantic_classification_"+op,tbl_name:"ledger"})),
+    ...["insert","update","delete"].map(op=>({type:"trigger",name:"timeline_subagent_request_"+op,tbl_name:"ledger"})),
     { type: "index", name: "ledger_question_inbox", tbl_name: "ledger" },
   ].sort((a, b) => identity(a).localeCompare(identity(b)))
   assert.deepEqual(extra, allowed, "Migration added unexpected schema objects")
@@ -67,6 +70,10 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
   const expectedDefinitions:Record<string,string> = {
   "ledger_session_skill_load": "CREATE INDEX ledger_session_skill_load ON ledger(session_id, seq) WHERE kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'",
   "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
+  "timeline_subagent_request": "CREATE TABLE timeline_subagent_request(start_seq INTEGER PRIMARY KEY CHECK (typeof(start_seq)='integer' AND start_seq BETWEEN 1 AND 9007199254740991), start_id TEXT NOT NULL UNIQUE CHECK (typeof(start_id)='text' AND length(start_id)>0), requested_subagent TEXT NOT NULL CHECK (typeof(requested_subagent)='text' AND length(requested_subagent) BETWEEN 1 AND 64 AND length(CAST(requested_subagent AS BLOB)) BETWEEN 1 AND 64 AND substr(requested_subagent,1,1) GLOB '[A-Za-z0-9]' AND requested_subagent NOT GLOB '*[^A-Za-z0-9._-]*'))",
+  "timeline_subagent_request_insert": "CREATE TRIGGER timeline_subagent_request_insert AFTER INSERT ON ledger BEGIN DELETE FROM timeline_subagent_request WHERE start_seq=NEW.seq OR start_id=NEW.id; END",
+  "timeline_subagent_request_update": "CREATE TRIGGER timeline_subagent_request_update AFTER UPDATE ON ledger BEGIN DELETE FROM timeline_subagent_request WHERE start_seq=OLD.seq OR start_id=OLD.id OR start_seq=NEW.seq OR start_id=NEW.id; END",
+  "timeline_subagent_request_delete": "CREATE TRIGGER timeline_subagent_request_delete AFTER DELETE ON ledger BEGIN DELETE FROM timeline_subagent_request WHERE start_seq=OLD.seq OR start_id=OLD.id; END",
   "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",
   "ledger_semantic_classification_session": "CREATE INDEX ledger_semantic_classification_session ON ledger_semantic_classification(session_id,seq)",
   "ledger_semantic_classification_insert": "CREATE TRIGGER ledger_semantic_classification_insert AFTER INSERT ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",

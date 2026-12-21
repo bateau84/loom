@@ -144,6 +144,7 @@ export class Store {
   /** Mark capture needs a retirable adapter; on any other the caller's marks are ignored and the Store writes as it did before. */
   private readonly captureAvailable: boolean
   private readonly marksInstall: SessionMarkInstall
+  private readonly timelineRequestCaptureAvailable: boolean
   constructor(private db: SQL, _projectScope = "", private refuseAffected = false, options: StoreOptions = {}) {
     this.captureAvailable = markCaptureAvailable(db)
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -177,7 +178,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
       initializeClassification(db, refuseAffected)
-      if (installTimelineRequestSchema(db) !== "intact") throw new Error("Timeline request schema is incompatible; Store was not modified")
+      this.timelineRequestCaptureAvailable = installTimelineRequestSchema(db) === "intact"
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
@@ -554,7 +555,7 @@ export class Store {
         }
       }
       const started = this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
-      if (data.phase === "started" && data.tool === "subagent" && validRequestedSubagent(requestedSubagent)) {
+      if (this.timelineRequestCaptureAvailable && data.phase === "started" && data.tool === "subagent" && validRequestedSubagent(requestedSubagent)) {
         const row = this.db.prepare("SELECT seq FROM ledger WHERE id=? AND session_id=? AND kind='observation'").get(started.id, actor.session_id) as { seq?: unknown } | undefined
         if (!row || typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1)
           throw new Error("Inserted observation start is unavailable")

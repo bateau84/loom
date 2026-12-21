@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { type Focus, type PlanNode, digest, subject, uid, canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import { Store } from "./store.js"
+import { requestedSubagentInput } from "./timeline-subagent-request.js"
 
 /** Only an absent node in a successfully read snapshot gets a recovery notice. */
 type CollaborationContext = ReturnType<Store["collaboration"]["context"]>
@@ -365,11 +366,12 @@ export class Observer {
   /** `marks` is ADR-014 F3a capture: the caller's own, computed immediately before this synchronous call. Omitted, the start is written as before. */
   before(e: CaptureEvent, marks?: Parameters<Store["startObservation"]>[2]) {
     try {
+      const requestedSubagent = e.tool === "subagent" ? requestedSubagentInput(e.input) : undefined
       return this.store.startObservation({ session_id: e.sessionID, agent: e.agent }, {
         phase: "started", tool: e.tool, message_id: e.messageID, call_id: e.id,
         correlation_key: this.key(e), observer_epoch: this.epoch, input_digest: digest(e.input),
         capture_gap: this.continuity.pairingDegraded || this.continuity.startsAfterGap,
-      }, marks)
+      }, marks, requestedSubagent)
     } catch (error) { this.captureGap(); throw error }
   }
   /** `marks` as for `before`: a finish capture, which may carry a reported child (ADR-014 section 7). Omitted, the finish is written as before. */

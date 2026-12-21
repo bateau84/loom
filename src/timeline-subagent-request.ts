@@ -1,4 +1,5 @@
 import type { SQL } from "./store.js"
+import { releasableAgentIdentifier } from "./record-labels.js"
 
 export const TIMELINE_SUBAGENT_REQUEST_TABLE = "timeline_subagent_request"
 
@@ -30,10 +31,10 @@ export type TimelineRequestSchema = "intact" | "absent" | "defective"
 export function inspectTimelineRequestSchema(db: SQL): TimelineRequestSchema {
   const names = definitions.map(item => item.name)
   const rows = db.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_schema
-    WHERE name IN (?,?,?,?) OR tbl_name=? OR name GLOB 'timeline_subagent_request_*'`)
+    WHERE lower(name) IN (?,?,?,?) OR lower(tbl_name)=? OR lower(name) GLOB 'timeline_subagent_request_*'`)
     .all(...names, TIMELINE_SUBAGENT_REQUEST_TABLE) as SchemaRow[]
   if (!rows.length) return "absent"
-  const expected = new Set(names)
+  const expected = new Set<string>(names)
   const stray = rows.some(row => !expected.has(row.name)
     && !(row.type === "index" && row.sql === null && row.name.startsWith("sqlite_autoindex_") && row.tbl_name === TIMELINE_SUBAGENT_REQUEST_TABLE))
   if (stray) return "defective"
@@ -67,7 +68,7 @@ export function installTimelineRequestSchema(db: SQL): Exclude<TimelineRequestSc
 }
 
 export function validRequestedSubagent(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)
+  return releasableAgentIdentifier(value)
 }
 
 export function requestedSubagentInput(input: unknown): string | undefined {
@@ -75,9 +76,18 @@ export function requestedSubagentInput(input: unknown): string | undefined {
   try {
     const prototype = Object.getPrototypeOf(input)
     if (prototype !== Object.prototype && prototype !== null) return undefined
+    const keys = Reflect.ownKeys(input)
+    for (const key of ["agent", "subagent_type", "name", "to_agent"])
+      if (keys.filter(candidate => candidate === key).length > 1) return undefined
     const descriptor = Object.getOwnPropertyDescriptor(input, "agent")
     if (!descriptor || !("value" in descriptor)) return undefined
-    return validRequestedSubagent(descriptor.value) ? descriptor.value : undefined
+    const agent = descriptor.value
+    if (!validRequestedSubagent(agent)) return undefined
+    for (const key of ["subagent_type", "name", "to_agent"]) {
+      const veto = Object.getOwnPropertyDescriptor(input, key)
+      if (veto && (!("value" in veto) || typeof veto.value !== "string" || veto.value !== agent)) return undefined
+    }
+    return agent
   } catch { return undefined }
 }
 

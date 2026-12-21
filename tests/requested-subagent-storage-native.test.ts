@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { Store } from "../src/store.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { RetainedJournal } from "../src/retained-journal.js"
-import { requestedSubagentInput } from "../src/timeline-subagent-request.js"
+import { inspectTimelineRequestSchema, requestedSubagentInput } from "../src/timeline-subagent-request.js"
 import { canonical } from "../src/model.js"
 
 const actor = { session_id: "session-a", agent: "General" }
@@ -22,7 +22,8 @@ test("requested subagent names are private start metadata and do not change ledg
     const start = f.store.startObservation(actor, startData, undefined, requestedSubagentInput({ agent: "Reviewer" }))
     const ledger = f.db.query("SELECT data FROM ledger WHERE id=?").get(start.id) as { data: string }
     expect(ledger.data).toBe(canonical(start))
-    const privateRows = f.db.query("SELECT start_seq,start_id,requested_subagent FROM timeline_subagent_request").all()
+    const privateRows = f.db.query("SELECT start_seq,start_id,requested_subagent FROM timeline_subagent_request").all() as
+      Array<{ start_seq: number; start_id: string; requested_subagent: string }>
     expect(privateRows).toHaveLength(1)
     expect(privateRows[0]).toMatchObject({ start_id: start.id, requested_subagent: "Reviewer" })
     expect(typeof privateRows[0]?.start_seq).toBe("number")
@@ -64,6 +65,28 @@ test("request extraction never invokes an accessor", () => {
   const input = Object.defineProperty({}, "agent", { enumerable: true, get: () => { read = true; return "Reviewer" } })
   expect(requestedSubagentInput(input)).toBeUndefined()
   expect(read).toBe(false)
+  const alias = Object.defineProperty({ agent: "Reviewer" }, "to_agent", { enumerable: true, get: () => { read = true; return "Reviewer" } })
+  expect(requestedSubagentInput(alias)).toBeUndefined()
+  expect(read).toBe(false)
+})
+
+test("the three top-level selector vetoes require own exact primitive string agreement", () => {
+  expect(requestedSubagentInput({ agent: "Reviewer" })).toBe("Reviewer")
+  expect(requestedSubagentInput({ agent: "Reviewer", name: "Reviewer", subagent_type: "Reviewer", to_agent: "Reviewer" })).toBe("Reviewer")
+  expect(requestedSubagentInput({ agent: "Reviewer", name: "reviewer" })).toBeUndefined()
+  expect(requestedSubagentInput({ agent: "Reviewer", to_agent: null })).toBeUndefined()
+  expect(requestedSubagentInput({ agent: "Reviewer", subagent_type: undefined })).toBeUndefined()
+  expect(requestedSubagentInput({ name: "Reviewer" })).toBeUndefined()
+})
+
+test("a detected duplicate selector key vetoes capture without reading values", () => {
+  let descriptors = 0
+  const input = new Proxy({ agent: "Reviewer" }, {
+    ownKeys: () => ["agent", "agent"],
+    getOwnPropertyDescriptor: () => { descriptors++; return { configurable: true, enumerable: true, value: "Reviewer" } },
+  })
+  expect(requestedSubagentInput(input)).toBeUndefined()
+  expect(descriptors).toBe(0)
 })
 
 test("the owner read seam returns a name only for the exact visible started subagent row", () => {
@@ -91,6 +114,20 @@ test("a private insert failure rolls back its ledger start in the same Store tra
     expect(f.db.query("SELECT count(*) AS n FROM ledger").get()).toEqual({ n: 0 })
     expect(f.db.query("SELECT count(*) AS n FROM timeline_subagent_request").get()).toEqual({ n: 0 })
   } finally { f.close() }
+})
+
+test("a conflicting optional schema stays untouched and does not disable ordinary Store writes", () => {
+  const db = new Database(":memory:")
+  try {
+    db.exec("CREATE TABLE TIMELINE_SUBAGENT_REQUEST(untrusted TEXT)")
+    const connection = sqliteConnection(db)
+    const store = new Store(connection)
+    expect(inspectTimelineRequestSchema(connection)).toBe("defective")
+    const start = store.startObservation(actor, startData, undefined, "Reviewer")
+    expect(db.query("SELECT count(*) AS n FROM ledger WHERE id=?").get(start.id)).toEqual({ n: 1 })
+    expect(db.query("SELECT name FROM sqlite_schema WHERE lower(name)='timeline_subagent_request'").get()).toEqual({ name: "TIMELINE_SUBAGENT_REQUEST" })
+    expect(db.query("PRAGMA table_info(timeline_subagent_request)").all()).toHaveLength(1)
+  } finally { db.close(true) }
 })
 
 test("a requested name cannot attach to a non-subagent start", () => {

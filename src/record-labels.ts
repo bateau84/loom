@@ -4,7 +4,9 @@
 /** Shown when the stored agent string is not a plain configured-ID shape. No trimming, case folding or normalization. */
 export const FALLBACK_AGENT_LABEL = "Agent"
 const RELEASABLE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-export const agentLabel = (stored: unknown): string => typeof stored === "string" && RELEASABLE_AGENT.test(stored) ? stored : FALLBACK_AGENT_LABEL
+export const releasableAgentIdentifier = (value: unknown): value is string =>
+  typeof value === "string" && RELEASABLE_AGENT.test(value)
+export const agentLabel = (stored: unknown): string => releasableAgentIdentifier(stored) ? stored : FALLBACK_AGENT_LABEL
 
 /** The one ISO-8601 form the Store writes (UTC, milliseconds), so recorded times compare as strings. */
 export const canonicalTime = (value: unknown): value is string =>

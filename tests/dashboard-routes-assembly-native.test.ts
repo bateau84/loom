@@ -200,6 +200,12 @@ describe("both production capabilities are disabled", () => {
     const calls = timeline.occurrences.filter((o: any) => o.occurrence === "fact" && o.fact.dispatch !== undefined && o.fact.dispatch !== null)
     expect(calls.map((o: any) => o.fact.dispatch)).toEqual([{ outcome: "completed", reported_recipient: null }])
     expect(timeline.occurrences.filter((o: any) => o.occurrence === "note").map((o: any) => o.child.title)).toEqual(["Beta child"])
+    const privateData = w.requestedSubagentRows()
+    expect(privateData.requests).toHaveLength(1)
+    expect(privateData.requests[0]).toMatchObject({ requested_subagent: "investigator" })
+    expect(JSON.stringify(privateData.observations)).not.toContain("investigator")
+    expect(JSON.stringify(timeline)).not.toContain("investigator")
+    expect(JSON.stringify(timeline)).not.toContain("requested_subagent")
     expect(timeline.tracking).toBe(false)
     for (const o of timeline.occurrences) expect(o.attribution).toBeNull()
 
@@ -211,6 +217,44 @@ describe("both production capabilities are disabled", () => {
     expect(w.reader.reads.length).toBeGreaterThan(0)
     const tables = w.ledgerTables()
     expect(tables.filter(name => /session_lifetime_mark|session_fingerprint_key/.test(name))).toEqual([])
+  })
+
+  test("registered before capture stores only agent names whose top-level veto selectors agree", async () => {
+    const w = await open()
+    family(w, { id: "ses_a", created: 1000, title: "Alpha" })
+    const inputs = [
+      { agent: "Reviewer" },
+      { agent: "Reviewer", name: "Reviewer" },
+      { agent: "Reviewer", subagent_type: "reviewer" },
+      { agent: "Reviewer", to_agent: null },
+      { agent: " bad" },
+    ]
+    for (const [index, input] of inputs.entries())
+      await w.f.hooks.get("execute.before")({
+        sessionID: "ses_a", agent: "author", messageID: `message-${index}`, id: `dispatch-${index}`,
+        tool: "subagent", input,
+      })
+    await w.f.hooks.get("execute.after")({
+      sessionID: "ses_a", agent: "author", messageID: "message-0", id: "dispatch-0", tool: "subagent",
+      input: inputs[0], status: "error", error: { message: "synthetic dispatch failure" },
+    })
+    let accessorRead = false
+    const accessorInput = Object.defineProperty({ agent: "Reviewer" }, "name", {
+      get: () => { accessorRead = true; return "Reviewer" },
+    })
+    await w.f.hooks.get("execute.before")({
+      sessionID: "ses_a", agent: "author", messageID: "message-accessor", id: "dispatch-accessor",
+      // Keep the pre-existing input digest serializable; the private selector
+      // reader still sees this own property and vetoes it without invoking it.
+      tool: "subagent", input: accessorInput,
+    })
+    const retained = w.requestedSubagentRows()
+    expect(retained.requests.map((row: any) => row.requested_subagent)).toEqual(["Reviewer", "Reviewer"])
+    expect(accessorRead).toBe(false)
+    expect(retained.observations).toHaveLength(inputs.length + 1)
+    expect(retained.observations.every((row: any) => !row.data.includes("Reviewer"))).toBe(true)
+    expect(retained.finishes).toHaveLength(1)
+    expect(JSON.stringify(retained.finishes)).not.toContain("Reviewer")
   })
 })
 
