@@ -3,7 +3,8 @@
 For Session names, late title changes and returning to the right link, see
 [Session titles and lookalikes (DS-004)](ds-004-loom-ltd-journal.md#session-titles-and-lookalikes).
 This design replaces the numbered names in the historical slices below.
-See also [directory disclosures across projects](ds-004-loom-ltd-journal.md#directory-disclosures),
+See [which histories can be read here in the first milestone](ds-004-loom-ltd-journal.md#first-milestone-finding-a-session-versus-reading-its-history),
+[directory disclosures across projects](ds-004-loom-ltd-journal.md#directory-disclosures),
 [page-local group order and refresh](ds-004-loom-ltd-journal.md#root-order-and-refresh)
 and [moves, replacements and witness eligibility by tracking mode](ds-004-loom-ltd-journal.md#when-a-session-moves-or-is-replaced).
 See [compact calls, requested names and phase return](ds-004-loom-ltd-journal.md#compact-retained-calls),
