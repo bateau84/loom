@@ -8,6 +8,9 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md): the ARD-022 section 2 amendment is no longer labelled "not implemented" (it is implemented on local, unreleased branches), and section 12.6 now states the entry route's read order as built: step 2 takes only the boundary, a second `ownerRead` for `answerQuestionSession` follows an admitted X (3b), and an X eligible but not readable here is issued as a scoped read and decided as `unavailable`, `changed` or `history-unavailable` (`decideAway`) in the final synchronous block. No behavior changed; the text now matches `src/entry-route-owner.ts`.
+- [ARD-022](design/ard-022-cross-project-session-discovery.md): the "Evidence gate" note no longer says the reader evidence is unrequalified. The test-only pin `c1789ea5` (reader `cf66e41a…`) is merged, and the note carries its owner's sealed evidence (Bun 1.4.4, SQLite 3.53.4; primary suites 283 pass / 0 skip, affected suites 1276 pass / 0 skip) only for the identical reader, consumer and test bytes. It was not re-run on this branch, and no installed-host or full-gate claim is made.
+- [ARD-022](design/ard-022-cross-project-session-discovery.md) browser slice: the page's scope line is now DS-004's first-milestone text ("Which Sessions you can find does not depend on which project started first. Which histories you can read here may differ."), replacing the earlier "other open instances aren't included" line, which no longer matched what the rail lists.
 - [ARD-022](design/ard-022-cross-project-session-discovery.md): "Implementation status" now also records the browser slice on
   `impl/roots-wire-browser-rail-5c31aa49` (rail wire `{handle, title, group}` from the roots route owner, the page's strict decoder and directory
   disclosures, and the page's closed "History unavailable here" body), merged with the server composition below. Neither slice is released or

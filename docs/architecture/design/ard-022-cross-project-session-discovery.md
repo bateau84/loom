@@ -47,11 +47,16 @@ specification (`b52c0bc6`). The browser side is a separate slice on the local br
 | Decision 5: reading routes (`local`, `history-unavailable`) | Done: the Timeline and statistics send `{"status":"history-unavailable","reason":"not-verified-here"}` whole (`src/dashboard-routes.ts`); Actions and Plan answer it from the registry's `local` before any read; entry cannot name an entry for such a Session and answers unavailable. A replacement answers `changed` first (V48). Native tool paths (`sessionIsLocal`, `src/plugin.ts`) are unchanged. |
 | Rail wire `{handle, title, group}` and the page's directory disclosures | Done on `impl/roots-wire-browser-rail-5c31aa49` (not released): the roots route owner sends each row as exactly `handle`, `title`, `group`; the page decodes it strictly, groups each response page-locally in first-occurrence order with per-visit numbering, and keeps the DS-004 disclosure, return, paging and narrow-width behavior. No token reaches the DOM, history state, requests or storage. |
 | "History unavailable here" body on the page | Done on the same branch: the page accepts exactly `{"status":"history-unavailable","reason":"not-verified-here"}` and shows the DS-004 text in place of history, with no Retry, counts or status read. The server composition above sends it. This is not a claim of history read parity: only that a listed Session whose history is not verified here is never shown as empty. |
-| Not done | Reading beyond milestone 1 (P1, a separate decision); the pinned evidence fixtures are not requalified; installed-host acceptance of the assembled product is not claimed by either slice. |
+| Not done | Reading beyond milestone 1 (P1, a separate decision); the pinned evidence fixtures are re-pinned by `c1789ea5` and carry its owner's sealed evidence only for the identical reader, consumer and tests (see "Evidence gate"); installed-host acceptance of the assembled product is not claimed by either slice. |
 
-**Evidence gate.** `src/placement-reader.ts` changed in the catalog slice, so the evidence-class fixture suites (`PIN.readerSha256` in
-`tests/helpers/placement-wal-fixture.ts`) no longer run as evidence until the qualification owner re-pins the reader after review. They were run here
-only as a rehearsal (`LOOM_ADR011_K_REHEARSAL=1`) on Bun 1.4.5 and SQLite 3.54.1. This slice claims no requalification and no full gate.
+**Evidence gate.** `src/placement-reader.ts` changed in the catalog slice (`f4b8a8c1`), so the evidence-class fixture suites (`PIN.readerSha256` in
+`tests/helpers/placement-wal-fixture.ts`) did not run as evidence until the reader was re-pinned. The test-only pin revision `c1789ea5` (over `2b574a2a`;
+workspace `f5b60207-150b-4a2b-aef8-22761c4ec36c`) moves only `readerSha256`, from `97aa115e…` to `cf66e41a…`. Its owner reports that the unchanged reader
+`cf66e41a…` passed sealed evidence on Bun 1.4.4 and SQLite 3.53.4: the primary suites 283 pass, 0 skip, and the affected suites 1276 pass, 0 skip. That
+evidence covers exactly the reader (`src/placement-reader.ts` `cf66e41a…`), consumer (`src/dashboard-placement.ts` `bcbc2461…`) and test bytes of that
+revision. This branch carries the pin and leaves both source files byte-identical to it, but did not re-run that evidence, and the browser slice's own
+test files were not part of it. No installed-host acceptance and no full-gate claim is made; the earlier rehearsal (`LOOM_ADR011_K_REHEARSAL=1`, Bun
+1.4.5, SQLite 3.54.1) is superseded for the reader's evidence and proves nothing beyond itself.
 
 ## What milestone 1 does
 
