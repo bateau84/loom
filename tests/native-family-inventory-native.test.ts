@@ -304,6 +304,24 @@ describe("a malformed raw row fails either read before any filtering (ADR-013 ru
     expect(roots.rows.map(row => row.id)).toEqual(["r", long])
   })
 
+  test("a family is read under the project of its PARENT's record, and a row of any other project fails the read (ARD-022 decision 4)", async () => {
+    const rows = fanOut("ses_p", 3)
+    const other = (project: string) => ({ transform: (native: Record<string, unknown>) => ({ ...native, projectID: project }) })
+    // The parent's project is asked for, whatever the owner's is, and rows of that project are the family.
+    const named = inventoryOver(rows, other("prj_other"))
+    const read = await named.inventory.family("ses_p", "prj_other")
+    expect(named.requests).toEqual([{ project: "prj_other", parentID: "ses_p", limit: 2001 }])
+    expect(ids(read)).toEqual(eligibleChildren(rows, "ses_p").map(row => row.id))
+    // The owner's project is only the default: the same rows, asked for under it, are another project's and fail the read whole.
+    await expect(inventoryOver(rows, other("prj_other")).inventory.family("ses_p")).rejects.toThrow("Native Session row belongs to another project")
+    // And a host that answers with a row of a different project than was asked for fails it, as before.
+    await expect(inventoryOver(rows, other("prj_third")).inventory.family("ses_p", "prj_other")).rejects.toThrow("Native Session row belongs to another project")
+    // A project that is not text names no family.
+    const none = inventoryOver(rows)
+    for (const bad of ["", 7, null]) await expect(none.inventory.family("ses_p", bad as unknown as string)).rejects.toThrow()
+    expect(none.requests).toHaveLength(0)
+  })
+
   test("the parent argument of a family read must also be a simple ID", async () => {
     const { inventory, requests } = inventoryOver(fanOut("ses_p", 1))
     for (const bad of ["has space", "../x", "x".repeat(121)]) await expect(inventory.family(bad)).rejects.toThrow()

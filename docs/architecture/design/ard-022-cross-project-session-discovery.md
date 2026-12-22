@@ -6,8 +6,10 @@ tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
-**Status:** Proposed, sixth revision. Only the server catalog slice of
-milestone 1 is implemented (see "Implementation status"). It realizes scope A
+**Status:** Proposed, sixth revision. The server side of milestone 1 (catalog,
+history owners and their composition) and the rail wire and page of its browser
+side are implemented on local branches, not released (see "Implementation
+status"). It realizes scope A
 (Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
 extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
 accepted in requirements commit `136370cd` (BR-011) and design commit
@@ -31,23 +33,25 @@ at the end).
 
 ## Implementation status
 
-Implemented on branch `impl/ard022-global-roots-catalog-9cbc2a23` (server
-only, not merged, not released): decisions 1 to 3 for the rail and select, as
-a catalog component.
+Implemented on the local branch `impl/ard022-server-composition-1533d57f` (server only, not merged, not released). It joins the catalog slice
+(`1533d57f`), the history owners (`6767a792`: the registry's `local` flag, the Timeline, entry, statistics and Actions/Plan answers) and the governing
+specification (`b52c0bc6`). The browser side is a separate slice on the local branch `impl/roots-wire-browser-rail-5c31aa49`, which merges both (below).
 
 | Part | State |
 | --- | --- |
-| Global native root list, no project or directory input (decision 2) | Done: `NativeFamilyInventory.roots`. Families (decision 4) still name the owner's project and still fail on another project's row. |
-| Per-row eligibility under the row's own project (decision 1) | Done for the rail and select: `admitSnapshot` with `WHOLE_DATABASE`, passed to the F2 lookup so the in-snapshot and after-close decisions stay one function (R8). Every other consumer keeps the owner's project. The three-way verdict (`readable-here` / `eligible-elsewhere`) is **not** computed yet: the rail does not need it. |
-| Execution-directory column (decision 3, ADR-011 amendment) | Done in the shared reader. It is read only when `session_v2.metadata` is declared `TEXT`; any other schema runs the five-column statement. |
-| Opaque group token and `unknown` (decision 3) | Done as data: `RootsPage.rows[].group`. The route owner does **not** send it yet: the page accepts only `{handle, title}` rows, so the wire change (ARS-025 section 2) and the page's grouping belong with the page slice. |
-| Decision 5 (`local` flag, `history-unavailable`, reading routes) and the family read of decision 4 | Not started. A handle for a Session of another directory opens today's refusal (the uniform unavailable body). |
+| Global native root list, no project or directory input (decision 2) | Done: `NativeFamilyInventory.roots`. |
+| Per-row eligibility under the row's own project (decision 1) | Done for the rail and select (`admitSnapshot` with `WHOLE_DATABASE`, one function for the in-snapshot and after-close decisions, R8) and, through `awayComposition` (`src/foreign-history.ts`), for X of the Timeline, entry and statistics routes: their placement snapshots run under the `database` scope, and a record the path check refused is `eligible-elsewhere` exactly when that snapshot admitted it. Where the path check admits a record its project is the owner's, so those routes answer as before. |
+| Scope per issued row (ARS-024 "Who passes which scope") | Done: the rail and select await the owner's `sessionIsLocal` on each native record before its placement snapshot and pass `issueScopedAnswer` `readable-here` only when it returned true and the snapshot admitted the row; every other admitted row is `eligible-elsewhere`. A path check that throws fails the request. Scope never changes a listed row, its order, group or any byte. |
+| Execution-directory column, opaque group token and `unknown` (decision 3) | Done as data (`RootsPage.rows[].group`), sent by the roots route owner and read by the page on the browser slice below. |
+| Decision 4: families of a readable parent, B1 | Done: `NativeFamilyInventory.family(parentID, project)`. The Timeline and statistics owners pass the project of the parent's own record from the read that admitted it (each descendant's from the family read that admitted it); a row of another project still fails the read. A child that is not readable here has no link. |
+| Decision 5: reading routes (`local`, `history-unavailable`) | Done: the Timeline and statistics send `{"status":"history-unavailable","reason":"not-verified-here"}` whole (`src/dashboard-routes.ts`); Actions and Plan answer it from the registry's `local` before any read; entry cannot name an entry for such a Session and answers unavailable. A replacement answers `changed` first (V48). Native tool paths (`sessionIsLocal`, `src/plugin.ts`) are unchanged. |
+| Rail wire `{handle, title, group}` and the page's directory disclosures | Done on `impl/roots-wire-browser-rail-5c31aa49` (not released): the roots route owner sends each row as exactly `handle`, `title`, `group`; the page decodes it strictly, groups each response page-locally in first-occurrence order with per-visit numbering, and keeps the DS-004 disclosure, return, paging and narrow-width behavior. No token reaches the DOM, history state, requests or storage. |
+| "History unavailable here" body on the page | Done on the same branch: the page accepts exactly `{"status":"history-unavailable","reason":"not-verified-here"}` and shows the DS-004 text in place of history, with no Retry, counts or status read. The server composition above sends it. This is not a claim of history read parity: only that a listed Session whose history is not verified here is never shown as empty. |
+| Not done | Reading beyond milestone 1 (P1, a separate decision); the pinned evidence fixtures are not requalified; installed-host acceptance of the assembled product is not claimed by either slice. |
 
-**Evidence gate.** `src/placement-reader.ts` changed, so the evidence-class
-fixture suites (`PIN.readerSha256` in `tests/helpers/placement-wal-fixture.ts`)
-no longer run as evidence until the qualification owner re-pins the reader
-after review. They were run here only as a rehearsal on Bun 1.4.5 and
-SQLite 3.54.1.
+**Evidence gate.** `src/placement-reader.ts` changed in the catalog slice, so the evidence-class fixture suites (`PIN.readerSha256` in
+`tests/helpers/placement-wal-fixture.ts`) no longer run as evidence until the qualification owner re-pins the reader after review. They were run here
+only as a rehearsal (`LOOM_ADR011_K_REHEARSAL=1`) on Bun 1.4.5 and SQLite 3.54.1. This slice claims no requalification and no full gate.
 
 ## What milestone 1 does
 

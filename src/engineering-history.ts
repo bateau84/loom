@@ -436,10 +436,15 @@ export class EngineeringHistory {
   }
 
   /**
-   * Owner-only, isolated (ARS-025 section 3; ARS-023 B1 base read L0): the provisional candidates of a Session's retained dispatch calls at
-   * `boundary`, by row-local conditions only. NOT ACTIVATED: no route calls it. See `RetainedTimeline.candidates`.
+   * Owner-only, isolated (ARS-025 section 3; ARS-023 B2 amendment, L0′): the provisional candidates of a Session's retained dispatch calls at
+   * `boundary`, by row-local conditions only, for a Session readable here. NOT ACTIVATED: no route calls it. See `RetainedTimeline.candidates`.
    */
-  sessionTimelineCandidates(input: { session: string; boundary: number; tracking: boolean }) { return this.retainedTimeline.candidates(input) }
+  sessionTimelineCandidates(input: Parameters<RetainedTimeline["candidates"]>[0]) { return this.retainedTimeline.candidates(input) }
+  /**
+   * Owner-only, isolated (ARS-023 B2 amendment, L0): the mark-schema state, a schema inspection that reads no Session's rows or marks. NOT ACTIVATED.
+   * See `RetainedTimeline.markSchema`.
+   */
+  sessionTimelineMarkSchema(): ReturnType<RetainedTimeline["markSchema"]> { return this.retainedTimeline.markSchema() }
   /**
    * Owner-only, isolated: the outcome of a Timeline request whose Store snapshot was refused before any read, decided by the release block with no Store
    * statement at all (ARS-025 section 4.1, 5b and step 6). NOT ACTIVATED. See `RetainedTimeline.unread`.

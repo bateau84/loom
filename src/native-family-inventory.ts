@@ -7,8 +7,9 @@ import { NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 //   roots(continuation?)  one page of top-level Sessions of EVERY project of the verified database, `{ parentID: null }` with no project or
 //                         directory filter, continued by cursor and limit only (rule 9; ARD-022 decision 2). Nothing about the serving instance
 //                         is an input, so the list is the same whichever instance serves. Which rows may be shown is placement's to say;
-//   family(parentID)      the whole immediate family of one Session in ONE unpaged read, `{ project, parentID, limit: C + 1 }` (rules 1 and 2),
-//                         of the owner's project only, whose children must also pass the owner's path check (B1).
+//   family(parentID, project?)  the whole immediate family of one Session in ONE unpaged read, `{ project, parentID, limit: C + 1 }` (rules 1 and 2),
+//                         of the PARENT's project (ARD-022 decision 4: the project of the parent's own native record in the read that admitted it; the owner's
+//                         project only when none is given), whose children must also pass the owner's path check (B1). A row of any other project fails the read.
 // Neither call passes a `directory`, so a Session under another spelling of the directory is listed and the later checks decide.
 //
 // It performs no admission beyond the native row checks (and the path check of a family): no placement snapshot (ADR-011), no Loom-side check (B1)
@@ -60,7 +61,12 @@ export type RootPage = Readonly<{ rows: readonly NativeRow[]; next: string | nul
 
 export interface NativeFamilyInventory {
   roots(continuation?: string): Promise<RootPage>
-  family(parentID: string): Promise<FamilyRead>
+  /**
+   * The whole family of `parentID`. `project` is the project of the PARENT's native record, taken from the read that admitted it in this request (ARD-022
+   * decision 4); every route gives it. It defaults to the owner's project only for a caller that has no parent record, and such a caller never reads a family
+   * of another project. A row of any project but `project` fails the read, whatever the host returned.
+   */
+  family(parentID: string, project?: string): Promise<FamilyRead>
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -70,7 +76,7 @@ const isSimpleID = (value: unknown): value is string => {
 }
 
 export function createNativeFamilyInventory(deps: {
-  /** The owner's project. A family row of any other project fails the read, whatever the cursor carried. Roots are of every project. */
+  /** The owner's project: the default family project. A family row of any project but the one asked for fails the read, whatever the cursor carried. Roots are of every project. */
   project: string
   list: NativeSessionList
   /** The owner's path check (`sessionIsLocal`): same project, workspace and real directory. Applied to the children of a family only. */
@@ -108,7 +114,7 @@ export function createNativeFamilyInventory(deps: {
    * for (none for a root), and a `time.created` that is a safe non-negative integer. A fork fails a family read (rule 2); a fork root is an
    * ordinary root.
    */
-  function checked(data: unknown[], parentID: string | null): Array<{ id: string; created: number; record: Record<string, unknown> }> {
+  function checked(data: unknown[], parentID: string | null, familyProject: string): Array<{ id: string; created: number; record: Record<string, unknown> }> {
     const seen = new Set<string>()
     return data.map(raw => {
       if (!isObject(raw)) throw new Error("Native Session row is not an object")
@@ -116,7 +122,7 @@ export function createNativeFamilyInventory(deps: {
       if (!isSimpleID(id)) throw new Error("Native Session row has no valid ID")
       if (seen.has(id)) throw new Error("Native Session read repeats a row")
       seen.add(id)
-      if (parentID !== null && raw.projectID !== project) throw new Error("Native Session row belongs to another project")
+      if (parentID !== null && raw.projectID !== familyProject) throw new Error("Native Session row belongs to another project")
       if ((raw.parentID ?? null) !== parentID || id === parentID) throw new Error("Native Session row is not in the requested family")
       if (parentID !== null && raw.fork !== undefined && raw.fork !== null) throw new Error("Native family read returned a fork")
       const created = isObject(time) ? time.created : undefined
@@ -143,7 +149,7 @@ export function createNativeFamilyInventory(deps: {
       const page = await read(continuation === undefined
         ? { parentID: null, limit: NATIVE_PAGE_LIMIT } : { cursor: continuation, limit: NATIVE_PAGE_LIMIT }, NATIVE_PAGE_LIMIT)
       if (!isObject(page.cursor)) throw new Error("Native Session list did not return a continuation object")
-      const rows = checked(page.data, null)
+      const rows = checked(page.data, null, project)
       const next = page.cursor.next
       // An absent or null cursor ends the chain; a cursor that is present but is not text is a malformed host answer, not an end.
       if (next !== undefined && next !== null && (typeof next !== "string" || next.length === 0)) throw new Error("Native Session list returned a malformed continuation")
@@ -154,11 +160,12 @@ export function createNativeFamilyInventory(deps: {
         empty: page.data.length === 0,
       }
     },
-    async family(parentID) {
+    async family(parentID, parentProject = project) {
       if (!isSimpleID(parentID)) throw new TypeError("A family read needs a native Session ID")
+      if (typeof parentProject !== "string" || parentProject.length === 0) throw new TypeError("A family read needs the parent's project")
       // One more than the limit is read, so that exactly the limit is a family and one more is the witness. The cursor of this read is never followed.
-      const page = await read({ project, parentID, limit: FAMILY_CHILD_LIMIT + 1 }, FAMILY_CHILD_LIMIT + 1)
-      const rows = checked(page.data, parentID)
+      const page = await read({ project: parentProject, parentID, limit: FAMILY_CHILD_LIMIT + 1 }, FAMILY_CHILD_LIMIT + 1)
+      const rows = checked(page.data, parentID, parentProject)
       if (rows.length > FAMILY_CHILD_LIMIT) return { kind: "over-limit", raw: rows.length }
       return { kind: "family", raw: rows.length, children: await local(rows) }
     },

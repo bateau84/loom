@@ -263,6 +263,10 @@ export function createWitnessAccess(deps: WitnessAccessDeps): WitnessAccess {
     const handle = input.handle
     const reference = typeof handle === "string" ? registry.resolve(handle) : undefined
     if (reference === undefined || typeof handle !== "string") return UNAVAILABLE
+    // A handle that was only ever issued for a Session listed from another directory (`local === false`) is never an O3 answer: nothing this instance
+    // witnessed is shown under it (ARD-022 decision 5). The Timeline owner already answers such a handle without the journal rule; this is the same rule on the
+    // access itself, decided from the reference already resolved here, with no read.
+    if (reference.local === false) return UNAVAILABLE
     if (!validRefused(input.refused)) return UNAVAILABLE
     let after: SessionTimelinePosition | undefined
     if (input.entry === "continuation") {

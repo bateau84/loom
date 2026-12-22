@@ -8,6 +8,14 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- [ARD-022](design/ard-022-cross-project-session-discovery.md): "Implementation status" now also records the browser slice on
+  `impl/roots-wire-browser-rail-5c31aa49` (rail wire `{handle, title, group}` from the roots route owner, the page's strict decoder and directory
+  disclosures, and the page's closed "History unavailable here" body), merged with the server composition below. Neither slice is released or
+  accepted as a whole product.
+- [ARD-022](design/ard-022-cross-project-session-discovery.md): "Implementation status" records the server composition on
+  `impl/ard022-server-composition-1533d57f` (catalog `1533d57f`, history owners `6767a792`, governing `b52c0bc6`): per-row proven scope for the rail
+  and select, the `database`-scope placement and verdict for the Timeline, entry and statistics routes, the family read under the parent's project,
+  and the closed history-unavailable bodies on the Timeline and statistics routes. The rail wire `group` and the page are not part of it.
 - UI handoff for [ARD-022](design/ard-022-cross-project-session-discovery.md)
   milestone 1, with DS-004 at `3e86bfbf` merged:
   - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)

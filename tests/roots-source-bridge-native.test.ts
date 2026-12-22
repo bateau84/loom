@@ -18,7 +18,7 @@ import { createRootsSourceBridge, type RootsSourceBridge } from "../src/roots-so
 import { NATIVE_PAGE_LIMIT } from "../src/session-catalog.js"
 import { computeSessionFingerprint } from "../src/session-fingerprint.js"
 import { installSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE, sessionKeyId } from "../src/session-lifetime-marks.js"
-import { createSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
+import { createSessionRegistry, type ScopedSessionRegistry } from "../src/session-registry.js"
 import { createRootsCatalog, type RootsPage, type RootsSnapshot } from "../src/session-roots-catalog.js"
 import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
 import { withOwnerSnapshots } from "../src/semantic-reader.js"
@@ -1066,15 +1066,15 @@ suite(`roots pages and select through the bridge, the real registry and the real
     const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal: abort.signal })
     const reports: string[] = []
     // The decision itself, seen from outside: the catalog must call it inside the Store snapshot (D+ and E+), never outside (D-, E-).
-    const observed: SessionRegistry = {
+    const observed: ScopedSessionRegistry = {
       ...registry,
-      issueAnswer: input => {
+      issueScopedAnswer: input => {
         options.trace?.push(s.db.inTransaction ? "D+" : "D-")
-        try { return registry.issueAnswer(input) } finally { options.trace?.push(s.db.inTransaction ? "E+" : "E-") }
+        try { return registry.issueScopedAnswer(input) } finally { options.trace?.push(s.db.inTransaction ? "E+" : "E-") }
       },
     }
     const get = async (id: string) => { options.onNative?.(s); return hosted.find(row => row.id === id)! }
-    const catalog = createRootsCatalog({ registry: observed, inventory, get, source: bridge.source, report: message => reports.push(message) })
+    const catalog = createRootsCatalog({ registry: observed, inventory, get, isLocal, source: bridge.source, report: message => reports.push(message) })
     const ok = async (continuation?: string): Promise<RootsPage> => {
       const page = await catalog.page(continuation)
       if (page === "unavailable") throw new Error("expected a page")
@@ -1448,7 +1448,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
     for (const leaked of [...DEFAULT_ROWS.map(row => String(row.slug)), ...DEFAULT_ROWS.map(row => String(row.time)), "ses_ok", "ses_new", hex(KEY_ID), hex(expectedFp("ses_ok").fp), hex(expectedFp("ses_ok").keyId), WORK, PROJECT, "slug", "fp", "keyId", "seq", "hw"])
       expect(body).not.toContain(leaked)
     expect(Object.keys(first)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
-    for (const row of first.rows) expect(Object.keys(row)).toEqual(["handle", "title"])
+    for (const row of first.rows) expect(Object.keys(row)).toEqual(["handle", "title", "group"])
   })
 })
 

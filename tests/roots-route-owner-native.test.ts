@@ -15,7 +15,7 @@ import { CONTINUATION_BOUND } from "../src/session-catalog.js"
 import { createRootsRouteOwner, ROOTS_CHANGED_BODY, ROOTS_ROUTE_FAILED_MESSAGE, ROOTS_UNAVAILABLE_BODY } from "../src/roots-route-owner.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { installSessionMarkSchema } from "../src/session-lifetime-marks.js"
-import { createSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
+import { createSessionRegistry, type ScopedSessionRegistry } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store } from "../src/store.js"
 
@@ -41,7 +41,7 @@ class World {
   readonly raw = sqliteConnection(this.db)
   readonly store: Store
   readonly abort = new AbortController()
-  readonly registry: SessionRegistry
+  readonly registry: ScopedSessionRegistry
   readonly bridge
   readonly route
   readonly rows: Row[] = []
@@ -79,8 +79,8 @@ class World {
   }
 
   /** The route is given a tracing view of the SAME registry and source: every call is delegated, none is replaced. */
-  build(base: SessionRegistry) {
-    const registry: SessionRegistry = { ...base,
+  build(base: ScopedSessionRegistry) {
+    const registry: ScopedSessionRegistry = { ...base,
       current: handle => {
         this.events.push("current")
         queueMicrotask(() => this.events.push("tick"))
@@ -105,7 +105,7 @@ class World {
     }
     const isLocal = async () => { this.calls.isLocal++; return true }
     return createRootsRouteOwner({
-      registry, inventory: createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal: base.signal }),
+      registry, isLocal, inventory: createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal: base.signal }),
       get: async id => {
         this.calls.get.push(id)
         const hold = this.hooks.holdGet

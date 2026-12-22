@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import type { TimelineAnswer, TimelinePage, TimelineSource } from "../src/session-timeline-owner.js"
+import type { TimelineHandover, TimelinePage, TimelineSource } from "../src/session-timeline-owner.js"
 import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "../src/dispatch-recipient-lookup.js"
 import { SNAPSHOT_IDS } from "../src/placement-admission.js"
 import { TIMELINE_CONTRACT_MESSAGE, TIMELINE_FAILED_MESSAGE } from "../src/session-timeline-owner.js"
@@ -67,6 +67,12 @@ describe("one normal answer (ARS-025 section 3)", () => {
     for (const note of notes(body)) { expect(Object.keys(note)).toEqual(["occurrence", "dated", "tied", "attribution", "created_at", "child"]); expect(HEX64.test(note.child.handle)).toBe(true) }
     expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_b", "ses_c"])
     expect(w.reported).toEqual([])
+  })
+
+  test("the family read names the project of X's own native record, whatever the owner's default is (ARD-022 decision 4)", async () => {
+    const w = open(), hx = normal(w)
+    await w.ask(hx)
+    expect(w.familyReads).toEqual([[X, "proj_synthetic"]])
   })
 
   test("X and every child are admitted in ONE issuance, and the projection is handed that issuance's own references and evidence (ARS-023 D27 R7)", async () => {
@@ -399,7 +405,7 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
 
 // ---- L0: the boundary and the provisional candidates, frozen together before any await ---------------------------------------------------
 
-describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates are frozen together, synchronously, before any asynchronous read", () => {
+describe("L0 and L0′ (ARS-023 B2 amendment): the boundary and the mark-schema state are frozen before any asynchronous read; the candidates are selected at that boundary in the issuance", () => {
   /** X with an earlier call to child a whose finish has NO reported-child mark: not a candidate at L0. */
   function unmarked(w: World) {
     w.session("ses_a", X, ms(10.5), "Run tests")
@@ -411,15 +417,15 @@ describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates ar
     w.db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'reported-child',NULL,?,?,'direct',NULL,NULL)").run(seq, w.ev(child).fp, KEY_ID)
   }
 
-  test("L0 is the first thing the answer does: before the admission read, the family read, the issuance and every host batch, with no Store transaction open at any await", async () => {
+  test("L0 (the boundary and the schema state) is the first thing the answer does; the candidates (L0′) follow the admission and the family read, inside the issuance, before every host batch; no Store transaction is open at any await", async () => {
     const w = open(), hx = paged(w)
     w.order.length = 0; w.openAtAwait.length = 0
     await w.page(hx)
-    expect(w.order).toEqual(["L0", "get", "list", "batch"])
+    expect(w.order).toEqual(["L0", "get", "list", "L0'", "batch"])
     const first = await w.page(hx)
     w.order.length = 0
     await w.page(hx, first.continuation)
-    expect(w.order).toEqual(["L0", "get", "list", "batch"])
+    expect(w.order).toEqual(["L0", "get", "list", "L0'", "batch"])
     expect(w.openAtAwait.length).toBeGreaterThan(0)
     expect(w.openAtAwait.every(open => open === false)).toBe(true)
     // A chain that never asks for recipients takes no L0, and neither does a request that is not tracked or an O3 continuation.
@@ -435,26 +441,37 @@ describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates ar
     expect(w.order).toEqual(["get"])
   })
 
-  test("a finish that gains its reported-child mark AFTER L0 is no candidate: no host result exists for it, so it is unbound and its child keeps its note; the next answer's L0 selects it", async () => {
-    const w = open(), { finished, hx } = unmarked(w)
-    w.hooks.list = () => { w.hooks.list = undefined; mark(w, finished.id, "ses_a") }
+  test("a call written AFTER the boundary, with its own mark, is no candidate: no host result is asked for it, it is not in the page, and the next answer selects it", async () => {
+    const w = open(), hx = paged(w)
+    w.session("ses_late", X, ms(20.5), "Late child")
+    w.hooks.list = () => { w.hooks.list = undefined; w.call(20, "late", "ses_late") }
     const body = await w.page(hx)
-    expect(w.calls.batches).toEqual([])
-    expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
-    expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_a"])
-    // A late L0 would have asked and bound here; the next answer's own L0 selects the pair and binds it.
-    const next = await w.page(hx)
+    // L0′ selects in the issuance, after the late write, but at L0's boundary: the late call's rows are beyond it.
     expect(w.calls.batches).toEqual([1])
-    expect(idOf(w, dispatchOf(next).reported_recipient!.handle)).toBe("ses_a")
+    expect(starts(body).length).toBe(1)
+    expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_late"]) // the child is in the family, its call is not yet in the journal read
+    const next = await w.page(hx)
+    expect(w.calls.batches).toEqual([1, 2])
+    expect(starts(next).length).toBe(2)
+    expect(notes(next)).toEqual([])
   })
 
-  test("a candidate that becomes protected AFTER L0 is still asked about (the selection is frozen) and then revoked by the final release: unbound, never an error", async () => {
+  test("a finish whose reported-child mark exists at the boundary is selected by L0′ whatever commits between L0 and the issuance (marks of a row are written with the row)", async () => {
+    const w = open(), { finished, hx } = unmarked(w)
+    // The row is at or below b and has no mark: a mark written later for it (hand-injected: no production writer does that) is simply what the selection reads.
+    w.hooks.list = () => { w.hooks.list = undefined; mark(w, finished.id, "ses_a") }
+    const body = await w.page(hx)
+    expect(w.calls.batches).toEqual([1])
+    expect(idOf(w, dispatchOf(body).reported_recipient!.handle)).toBe("ses_a")
+  })
+
+  test("a candidate that becomes protected AFTER the selection is still asked about (the selection is frozen) and then revoked by the final release: unbound, never an error", async () => {
     const w = open()
     w.session("ses_a", X, ms(10.5), "Run tests")
     const { started } = w.call(10, "one", "ses_a")
     w.claim(20, "Other fact")
     const hx = w.issue(X)
-    w.hooks.list = () => { w.hooks.list = undefined; w.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(started.id) }
+    w.hooks.batch = () => { w.hooks.batch = undefined; w.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(started.id) }
     const body = await w.page(hx)
     expect(w.calls.batches).toEqual([1])
     expect(kinds(body)).toContain("note:Run tests")
@@ -661,7 +678,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
   })
 
-  test("a tracked answer runs three exact-name transactions, one after the other: L0 (the scan nested inside it), the issuance, then the final read L_f; an O3 continuation takes only the issuance's", async () => {
+  test("a tracked answer runs three exact-name transactions, one after the other: L0 (the boundary and the schema state), the issuance (the scan nested inside it), then the final read L_f; an O3 continuation takes only the issuance's", async () => {
     const w = open(), hx = paged(w)
     const statements: string[] = []
     const exec = w.raw.exec.bind(w.raw)
@@ -684,13 +701,15 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
       expect(opens[0]).toBe(0)
       expect(ends[0]).toBeLessThan(opens[1]!)
       expect(ends[1]).toBeLessThan(opens[2]!)
-      // L0: the scan's own savepoints (loom_owner_read) nest inside it, balanced and all released before L0's own RELEASE.
-      const inside = statements.slice(opens[0]! + 1, ends[0])
+      // L0 reads the boundary and the schema state: no owner snapshot of the projection nests inside it.
+      expect(statements.slice(opens[0]! + 1, ends[0]), "L0 nests no scan").toEqual([])
+      // L0′: the scan's own savepoints (loom_owner_read) nest inside the ISSUANCE, balanced and all released before its own RELEASE.
+      const inside = statements.slice(opens[1]! + 1, ends[1])
       expect(inside.length).toBeGreaterThan(0)
       expect(inside.every(sql => sql === "SAVEPOINT loom_owner_read" || sql === "RELEASE loom_owner_read")).toBe(true)
       expect(inside.filter(sql => sql.startsWith("SAVEPOINT")).length).toBe(inside.filter(sql => sql.startsWith("RELEASE")).length)
-      // The issuance and L_f contain no other owned transaction.
-      for (const i of [1, 2]) expect(statements.slice(opens[i]! + 1, ends[i]).some(sql => OPEN.test(sql)), `${names[i]} nests no owned read`).toBe(false)
+      // L_f contains no other owned transaction.
+      expect(statements.slice(opens[2]! + 1, ends[2]).some(sql => OPEN.test(sql)), `${names[2]} nests no owned read`).toBe(false)
       // No BEGIN, COMMIT or ROLLBACK anywhere, and the last statement is L_f's own release.
       expect(statements.some(sql => sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.startsWith("ROLLBACK TO"))).toBe(false)
       expect(statements.at(-1)).toBe(`RELEASE ${names[2]}`)
@@ -1048,7 +1067,7 @@ describe("no second eligibility, classification or fallback implementation", () 
     const text = readFileSync(join(root, "src", "session-timeline-owner.ts"), "utf8")
     const imported = [...text.matchAll(/from "\.\/([a-z-]+)\.js"/g)].map(m => m[1]).sort()
     // The private reported-recipient lookup is not among them: the reader alone imports it (ARS-023 D18). The owner names the shared reader's TYPES only and takes the batch limit from the pure `SNAPSHOT_IDS`.
-    expect(imported).toEqual(["dispatch-recipient", "engineering-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
+    expect(imported).toEqual(["dispatch-recipient", "engineering-history", "foreign-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
       "session-catalog", "session-journal", "session-registry", "session-roots-catalog"])
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
     expect(code.match(/^import .* from "\.\/placement-reader\.js"$/gm)).toEqual(['import type { RecipientsResult, SharedReader } from "./placement-reader.js"']) // type-only: no binder, no reader value
@@ -1083,7 +1102,7 @@ describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refus
       await w.ask("0".repeat(64)), await w.ask(hx, "not-a-continuation"),
     ]
   }
-  const REFUSED: TimelineAnswer[] = [rule(), { status: "interrupted" }, rule(), { status: "unavailable" }, { status: "unavailable" }]
+  const REFUSED: TimelineHandover[] = [rule(), { status: "interrupted" }, rule(), { status: "unavailable" }, { status: "unavailable" }]
 
   const conditions: Array<[string, (f: ReturnType<typeof hooked>) => void, undo?: (f: ReturnType<typeof hooked>) => void]> = [
     ["BEGIN IMMEDIATE with an uncommitted INSERT", f => { f.h.real.exec("BEGIN IMMEDIATE"); f.h.real.prepare("INSERT INTO actions(id,data) VALUES(?,?)").run("uncommitted", "{}") }, f => f.h.real.exec("ROLLBACK")],
@@ -1314,7 +1333,7 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
     const w = open(), hx = paged(w)
     const log: string[] = []
     const fired = armAtGuard(w, handle => handle === hx, () => { log.push("guard"); supersedeNext(w, X, log) })
-    let currentAtWrite: boolean | undefined, sent: TimelineAnswer | undefined
+    let currentAtWrite: boolean | undefined, sent: TimelineHandover | undefined
     await w.owner.page({ handle: hx }, answer => { log.push(`send:${answer.status}`); currentAtWrite = w.registry.current(hx); sent = answer })
     expect(fired()).toBe(true)
     expect(log, "the guard, then the write, and only then the other route's answer").toEqual(["guard", "send:page", `superseded:${X}`])
@@ -1358,7 +1377,7 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
     const supersededBeforeGuard = async (continuation?: string | null) => {
       const log: string[] = []
       w.hooks.batch = () => { w.hooks.batch = undefined; supersedeNext(w, "ses_a", log) }
-      const sent: TimelineAnswer[] = []
+      const sent: TimelineHandover[] = []
       await w.owner.page({ handle: hx, ...(continuation == null ? {} : { continuation }) }, answer => { sent.push(answer) })
       expect(log).toEqual(["superseded:ses_a"])
       return sent
@@ -1416,7 +1435,7 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
   test("`send` is called exactly once for every outcome, including a dependency that throws and an owner that ended; a `send` that throws is reported once and never retried", async () => {
     const w = open(), hx = paged(w)
     const calls: string[] = []
-    const record = (answer: TimelineAnswer) => { calls.push(answer.status) }
+    const record = (answer: TimelineHandover) => { calls.push(answer.status) }
     await w.owner.page({ handle: hx }, record)
     await w.owner.page({ handle: "nope" }, record)
     w.projectionError = new RangeError("SECRET /home/secret ses_leak")
@@ -1431,7 +1450,7 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
     expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE])
     // The owner ended before the block: the one unavailable answer, handed over once.
     w.abort.abort()
-    const ended: TimelineAnswer[] = []
+    const ended: TimelineHandover[] = []
     await w.owner.page({ handle: hx }, answer => { ended.push(answer) })
     expect(ended).toEqual([{ status: "unavailable" }])
   })

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { CONTINUATION_BOUND, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, type CatalogCoverage, type PlacementVerdict, type SessionIdentity } from "./session-catalog.js"
-import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, SessionRegistry } from "./session-registry.js"
+import type { Evidence, LookupState, MarksSince, Observation, ReadScope, ScopedRead, ScopedSessionRegistry } from "./session-registry.js"
 
 /**
  * The owner side of the Session rail and of Session select (ARS-025 sections 1 and 2, over ARS-024 sections 2-6 and 13).
@@ -12,6 +12,11 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
  * input, so the Sessions listed and their groups are the same whichever instance serves. Each row is judged by placement under the `database` scope: its own
  * project and exact Location directory must match the database row (no workspace, no contradiction), whatever the owner's project is. This module decides
  * ONLY whether a root is shown; whether its history can be read is the reading routes' (they keep today's path check, which this module no longer applies).
+ * Each shown row is issued with its own PROVEN scope (ARS-024 amendment, "Who passes which scope"): `readable-here` only when the owner's path check (`isLocal`, the
+ * one `sessionIsLocal` of the native tool paths) returned true for the very record the row came from, awaited BEFORE the placement snapshot, and that snapshot admitted
+ * the row; any other admitted row is `eligible-elsewhere`. The scope decides only what the registry records about the generation (`local`); it never changes which
+ * rows are listed, their order, their group or any byte of the answer. A path check that throws fails the whole request: no scope is guessed, and none defaults
+ * to `readable-here`.
  * Each shown row also carries an opaque `group`: the keyed digest of its project and exact Location directory under a secret made with this owner and
  * never kept elsewhere, or `unknown` when the database says OpenCode may run the Session in another execution directory or cannot say. Grouping never
  * refuses a row or a page and holds no table.
@@ -137,11 +142,16 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const UNKNOWN_GROUP: RootGroup = Object.freeze({ kind: "unknown" as const })
 
 export function createRootsCatalog(deps: Readonly<{
-  /** The owner's one registry, and so the owner lifetime (I3). */
-  registry: SessionRegistry
+  /** The owner's one registry, and so the owner lifetime (I3). Scoped: this owner issues `eligible-elsewhere` reads. */
+  registry: ScopedSessionRegistry
   inventory: NativeFamilyInventory
   /** The admission read of one Session: the record the host returns for exactly this Session. */
   get(sessionID: string): Promise<Record<string, unknown>>
+  /**
+   * The owner's path check (`sessionIsLocal`): the one every other route is given. It is asked of each native record before that record's placement snapshot, and
+   * is the only thing that makes a row `readable-here`. Its answer is a boolean; a throw fails the request.
+   */
+  isLocal(session: Record<string, unknown>): Promise<boolean>
   source: RootsSource
   /** Receives a fixed message only; never native text, identifiers or paths. */
   report(message: string): void
@@ -183,9 +193,22 @@ export function createRootsCatalog(deps: Readonly<{
     const token = createHmac("sha256", groupSecret).update(prefixed(Buffer.from(project, "utf8"))).update(prefixed(Buffer.from(directory, "utf8"))).digest("hex")
     return Object.freeze({ kind: "directory" as const, token })
   }
-  const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
+  const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<ScopedRead, "cur" | "lookup"> => {
     const known = snapshot.lookups.get(id)
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
+  }
+  /**
+   * The path check of every record of one native read, in native order, each awaited before the snapshot of that read (ARS-024 "Who passes which scope"). A
+   * foreign throw is the owner's failure, not a scope; the owner's own abort stays the owner's.
+   */
+  const checkedScopes = async (records: readonly Readonly<{ id: string; record: Readonly<Record<string, unknown>> }>[]): Promise<Map<string, ReadScope>> => {
+    const scopes = new Map<string, ReadScope>()
+    for (const row of records) {
+      const local = await deps.isLocal(row.record as Record<string, unknown>)
+      signal.throwIfAborted()
+      scopes.set(row.id, local === true ? "readable-here" : "eligible-elsewhere")
+    }
+    return scopes
   }
 
   const heldPage: RootsCatalog["heldPage"] = async continuation => {
@@ -195,7 +218,7 @@ export function createRootsCatalog(deps: Readonly<{
       cursor = typeof continuation === "string" ? continuations.get(continuation) : undefined
       if (cursor === undefined) return "unavailable"
     }
-    const reads: AdmittedRead[] = []
+    const reads: ScopedRead[] = []
     const shown: Array<{ id: string; title: string | null; group: RootGroup }> = []
     const seen = new Set<string>()
     let firstReadEmpty = false
@@ -208,6 +231,8 @@ export function createRootsCatalog(deps: Readonly<{
         const native = await inventory.roots(cursor)
         signal.throwIfAborted()
         if (scanned === 1) firstReadEmpty = native.empty
+        // The path check of every row of this native page, before its snapshot: it is what the scope of each admitted row rests on.
+        const scopes = await checkedScopes(native.rows)
         // One snapshot per native page, acquired after every native read of it. An unavailable source makes the WHOLE request unavailable,
         // even for a page with no admitted row: otherwise unavailability would tell whether the page had rows. A refused row is only omitted.
         const snapshot = source.snapshot(native.rows.map(row => row.record), "database")
@@ -216,7 +241,7 @@ export function createRootsCatalog(deps: Readonly<{
           if (!snapshot.placement.admitted.has(row.id)) continue
           // Every admitted read counts for the registry, including a repeat of an ID on a later page (I3b): a root that changed between
           // pages is a conflict, not two Sessions. It is shown once, named by the first record that admitted it in this request.
-          reads.push({ id: row.id, created: row.created, ...lookupOf(snapshot, row.id), observation })
+          reads.push({ id: row.id, created: row.created, ...lookupOf(snapshot, row.id), observation, scope: scopes.get(row.id)! })
           if (!seen.has(row.id)) {
             seen.add(row.id)
             shown.push({ id: row.id, title: releasedTitle(row.record as Record<string, unknown>), group: groupOf(row.record as Record<string, unknown>, snapshot.knownDirectory?.has(row.id) === true) })
@@ -232,7 +257,7 @@ export function createRootsCatalog(deps: Readonly<{
       // closed inside this synchronous call. A failed read or source issues nothing, and nothing below is released unless it closed cleanly.
       signal.throwIfAborted()
       const answer = reads.length === 0 ? undefined
-        : source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
+        : source.decide(({ hPost, marksSince }) => registry.issueScopedAnswer({ reads, hPost, marksSince }))
       if (answer?.kind === "aborted") return "unavailable"
       if (answer?.kind === "unavailable") return failed()
       const rows: RootRow[] = []
@@ -297,10 +322,14 @@ export function createRootsCatalog(deps: Readonly<{
         const time = session.time
         const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
         if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) throw new Error("Native Session record has no valid creation time")
+        // The path check of this very record, before its snapshot (ARS-024 "Who passes which scope"): the scope rests on it alone.
+        const local = await deps.isLocal(session)
+        signal.throwIfAborted()
         const snapshot = source.snapshot([session], "database")
         if (!snapshot.placement.available || !snapshot.placement.admitted.has(id)) return "unavailable"
         signal.throwIfAborted()
-        const answer = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads: [{ id, created, ...lookupOf(snapshot, id), observation }], hPost, marksSince }))
+        const scope: ReadScope = local === true ? "readable-here" : "eligible-elsewhere"
+        const answer = source.decide(({ hPost, marksSince }) => registry.issueScopedAnswer({ reads: [{ id, created, ...lookupOf(snapshot, id), observation, scope }], hPost, marksSince }))
         const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
         if (issued === undefined || issued.kind !== "issued" || !live()) return "unavailable"
         // The Session is admitted now. Only an unchanged lifetime is served; a superseded handle, or one this read superseded (T4), is changed.
