@@ -188,12 +188,22 @@ export class RetainedTimeline {
   constructor(private journal: RetainedJournal, private db: SQL, private store: Pick<Store, "ownerRead">, private limits: { page: number }) {}
 
   /**
-   * The base read L0 (ARS-023 B2 step 1): the provisional candidates the host lookup is to be asked about, from the Store's facts at `boundary`
-   * by row-local conditions only. No class is computed and nothing about X's admission is assumed, so the set is a superset of what can bind.
+   * L0's mark-schema observation (ARS-023 B2 amendment, step 1): the schema inspection and nothing else. It reads no row and no mark of any Session, so
+   * it may run for a Session this owner may not read. L0′ (`candidates`) later requires the same state.
+   */
+  markSchema(): ReturnType<typeof inspectSessionMarkSchema> { return inspectSessionMarkSchema(this.db) }
+
+  /**
+   * The provisional candidates the host lookup is to be asked about (ARS-023 B2 amendment, L0′), from the Store's facts at `boundary` by row-local
+   * conditions only. No class is computed and nothing about X's admission is assumed, so the set is a superset of what can bind. It reads X's real
+   * journal rows and marks, so the owner calls it only for a Session that is readable here, inside the issuance's Store snapshot, at the `boundary` L0 read.
+   * Rows and marks at or below that boundary cannot change after it commits, so this selects the set a selection at L0 would have; the one thing that can
+   * differ is the mark schema, so `schema` (the state L0 observed) must equal the state read here, otherwise the selection is unavailable.
    * Without tracking no mark is read and no candidate exists: nothing could bind, so no host statement is worth issuing.
    */
-  candidates(input: { session: string; boundary: number; tracking: boolean }): { status: "available"; candidates: CandidateIdentity[] } | { status: "unavailable" } {
+  candidates(input: { session: string; boundary: number; tracking: boolean; schema?: ReturnType<typeof inspectSessionMarkSchema> }): { status: "available"; candidates: CandidateIdentity[] } | { status: "unavailable" } {
     if (!input.tracking) return { status: "available", candidates: [] }
+    if (input.schema !== undefined && contained(() => inspectSessionMarkSchema(this.db)) !== input.schema) return { status: "unavailable" }
     const read = contained(() => withOwnerSnapshots([this.db], () => {
       const rows = this.journal.timelineRows(input.session, input.boundary)
       if (rows.status !== "available") return undefined
