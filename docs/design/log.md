@@ -8,6 +8,12 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Clarified [DS-004’s first milestone](design-spec/ds-004-loom-ltd-journal.md#first-milestone-finding-a-session-versus-reading-its-history),
+  [SC-008](scenarios/sc-008-find-unplanned-session.md) and their indexes
+  against ARD-022 decisions 1–5 and ARS-025 §2 at `7ff3ca32`. Discovery
+  widens, reading does not. Preserve selection and the exact return when
+  history is unavailable here, without a retry or a claim of no activity.
+
 - Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md#directory-disclosures),
   [US-008](user-stories/us-008-find-session.md), [SC-008](scenarios/sc-008-find-unplanned-session.md)
   and their indexes for BR-010 and extended BR-011 D-1 at `136370cd`.

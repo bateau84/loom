@@ -11,8 +11,10 @@ history owners of milestone 1 are implemented (see "Implementation status"). It 
 (Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
 extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
 accepted in requirements commit `136370cd` (BR-011) and design commit
-`4983ab26` (DS-004 rail), both merged into this branch, so the linked BR-011
-and DS-004 are that authority. The fifth and sixth revisions answer critic session
+`4983ab26` (DS-004 rail), with DS-004's first-milestone text at `3e86bfbf`,
+all merged into this branch, so the linked BR-011 and DS-004 are that
+authority. The exact rail wire, decoder and page grouping are in ARS-025
+section 2. The fifth and sixth revisions answer critic session
 `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32` and `9cbc2a23` (see "Revision history").
 OpenCode facts are cited at `v2.6.6`, the tested reference; no version is
 compared at runtime.
@@ -82,7 +84,7 @@ instance). Atlas wins the port.
 
 | Obligation | Disposition |
 | --- | --- |
-| [BR-010, installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment): roots across every project of the verified database, including inactive ones; no separate databases, profiles or placed Sessions; membership alone grants nothing | Decisions 1 and 2. |
+| [BR-010, installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md): roots across every project of the verified database, including inactive ones; no separate databases, profiles or placed Sessions; membership alone grants nothing | Decisions 1 and 2. |
 | BR-010: grouping by each root's own established working directory, neutral labels, **Unknown working directory**, page-local first-appearance order, groups may recur | Decision 3, with DS-004 `4983ab26` rules 3 and 4 and "Directory disclosures". |
 | BR-010: children only through the immediate parent; the B1 rule (relationship established, both journals independently eligible) | Decision 4; B1 unchanged. |
 | BR-010: opening a root selects it for Timeline and statistics | Decision 5: Sessions readable today, and every existing local reference, are unchanged; a new selection from elsewhere gets `changed` or the closed `history-unavailable` answer. |
@@ -229,7 +231,7 @@ selection (L0′) is deferred to the issuance transaction and runs only for a
 `readable-here` X, at the same b, before `issueAnswer`. Rows and marks at
 or below b cannot change after commit, so L0′ selects the same candidates
 (governing amendment:
-[ARS-023 B2](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification)).
+[ARS-023 B2](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md)).
 The remaining reads (`b`, `hPre`, `hPost`, `marksSince`) are registry
 inputs and read none of X's records.
 
@@ -478,19 +480,19 @@ does not depend on the answer.
 
 ## Changes to authoritative documents
 
-- [D-1 extension (ADR-018)](../decisions/adr-018-opencode-host-data-contract-compatibility.md#d-1-decided-option-a-the-user-2026-12-19):
+- [D-1 extension (ADR-018)](../decisions/adr-018-opencode-host-data-contract-compatibility.md):
   note; guards unchanged.
 - [Placement admission (ADR-011)](../decisions/adr-011-database-workspace-admission.md):
   per-row project for discovery, the three-way answer, the execution-directory column.
-- [Retained journal rows (ADR-007)](../decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows):
+- [Retained journal rows (ADR-007)](../decisions/adr-007-retained-session-journal-and-entry-evidence.md):
   Store authority unchanged; the closed body for eligible-elsewhere Sessions.
-- [Session reference registry (ARS-024 section 2)](../spec/ars-024-session-reference-registry.md#2-state):
+- [Session reference registry (ARS-024 section 2)](../spec/ars-024-session-reference-registry.md):
   the set-once `local` flag per generation, I6, vectors V44–V49 and its read point.
-- [Answer procedure (ARS-023 B2)](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification):
+- [Answer procedure (ARS-023 B2)](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md):
   L₀ reads `b` only; X's candidate selection (L₀′) runs in the issuance transaction for a `readable-here` X.
-- [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions):
+- [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md):
   global roots read, group token, `history-unavailable`, family query.
-- [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status):
+- [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md):
   W23–W26.
 - [Single-owner catalog (ADR-004)](../decisions/adr-004-local-host-session-catalog-without-pairing.md):
   "several projects" trigger taken up for discovery.

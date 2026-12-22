@@ -28,9 +28,27 @@ the second. A2 and B1 have identical titles but distinct spoken and visible
 row cues. Close the first group; Tab skips its links and B1 keeps its cue.
 Open each root in turn and check its own journal and recorded figures
 where available, never those of the other lookalike. On a planned root,
-switch to Plan and back without losing the group choices. On a listed root
-without verified history Store association, no dependent records appear;
-the reader can return without being told that no activity occurred.
+switch to Plan and back without losing the group choices.
+
+**First milestone: same list, different reading access.** In the run served
+by A, open a readable A root with retained entries and a Plan. Then use
+the keyboard to select its identically titled B lookalike whose history
+cannot be verified here. Check the exact selected link, focused Session
+heading and “History unavailable here” notice. No A details remain, no
+empty journal or zero figures appear and there is no Retry. Shift+Tab
+reaches Back to Sessions; neither focus nor waiting retries the read.
+Back returns to A; Forward revisits B. **Back to Sessions** reveals B's
+exact link on its originating page. Repeat from the list at 320 CSS px
+with doubled text and a missing title: the notice wraps, **Title
+unavailable** remains distinct from the history notice, and browser Back
+reopens Browse Sessions and the right group with visible link focus.
+Move to A before B finishes in another run; B's late notice never replaces A.
+
+In the separate run served by B, compare the same inventory, not identical
+histories. Check a B root readable there against its own retained entries.
+Selecting A does not make A serve this page. Contrast the unavailable
+notice with a genuinely empty readable range and a transient read failure
+with Retry. Exercise the family journey below with a readable parent.
 
 **Return through the family.** After restart, continue past a sparse page
 to A3 in a repeated directory group. Open this unplanned top-level Session

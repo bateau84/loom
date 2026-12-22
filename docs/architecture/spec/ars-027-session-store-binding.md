@@ -18,7 +18,7 @@ session `ses_d6247ec07ffe4ChpH5nE9C3CP6`. The proposed text is at commit
   made every row for that Session in the Store readable remotely, including
   rows written before the binding. No committed Store row records the host
   database or profile it was written against
-  ([ARD-022 decision 6](../design/ard-022-cross-project-session-discovery.md#6-reading-beyond-milestone-1-what-provenance-exists-and-the-options)),
+  ([ARD-022 decision 6](../design/ard-022-cross-project-session-discovery.md)),
   so those rows were never verified.
 - **It retired existing history.** Reading every Session only through a
   binding made Sessions that the dashboard reads today unavailable until
