@@ -1,0 +1,45 @@
+name: Resource reservation experiments
+on:
+  pull_request:
+    paths:
+      - 'tests/resource_*.py'
+      - 'tests/resource-*/server.ts'
+      - '.github/workflows/resource-feasibility.yml'
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [wait, launch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @opencode/cli@2.5.1
+      - name: Observe native host with local scripted provider
+        run: OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 "tests/resource_${{ matrix.probe }}.py"
+  placement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check transient nested scopes when a user manager is present
+        run: |
+          if systemctl --user show -p Version >/dev/null 2>&1; then
+            python3 tests/resource_systemd.py
+          else
+            echo '::notice::UNAVAILABLE — run python3 tests/resource_systemd.py on a Linux user session'
+          fi
