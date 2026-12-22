@@ -208,6 +208,37 @@ type DashboardCompatibility = {
   status.
 - Keys are emitted in the order of the type above.
 
+**Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md); not implemented).**
+The status gains a last key, after `host`:
+
+```ts
+  scope: { extent: "all-projects" | "serving-directory"; reason: "placement-unrecorded" | null }
+```
+
+- It is decided once, at E3, from the reported version label, and is the
+  same in every state. `extent` is `all-projects` only when the sanitized
+  `host.version` is a key of the placement-evidence registry (ARD-022
+  decision 1); then `reason` is `null`. Otherwise `extent` is
+  `serving-directory` and `reason` is `placement-unrecorded`, including
+  when no version was reported.
+- `scope` never changes `state`: a lifetime can be `available` with
+  `serving-directory`. `loom_agents` carries it with the rest of the
+  object. The warning line is unchanged.
+- **Exception to "No element compares `ctx.app.version` with anything"
+  (section 2, Rules).** The registry lookup is an exact string match that
+  can only widen the scope beyond the D-1 scope. It never refuses,
+  degrades or latches anything that the serving-directory scope serves.
+- Watch additions (section 6): **W23** blob of
+  `packages/core/src/session/cwd-store.ts` (the execution-directory key
+  ARD-022 decision 4 checks), **W24** blob of
+  `packages/core/src/plugin/host.ts` (the plugin's `session.list` and
+  `session.get` wiring), **W25** blob of
+  `packages/protocol/src/groups/session.ts` (no Location middleware on
+  `session.list` and `session.get`) and **W26** blob of
+  `packages/core/src/session/store.ts` (optional list filters). A change
+  in W10, W11, W14, W15, W23 or S1 also blocks a new registry entry
+  without a new evidence record.
+
 ### 3.1 The status route
 
 `POST /dashboard/status`, request body `{}`. Same listener, loopback

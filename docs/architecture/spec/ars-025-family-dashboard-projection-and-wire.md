@@ -413,6 +413,41 @@ empty. The page shows "No top-level Sessions to show" only for
 - Refresh drops the chain and posts `{}`.
 - Rows are roots only. No child rows, counts or nesting appear.
 
+**Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md); not implemented).**
+Rail rows name their working-directory group, and the answer says which
+scope it covers:
+
+```ts
+type RootsPage = {
+  status: "ok"
+  rows: Array<{
+    handle: string
+    title: string | null
+    group: { kind: "directory"; ordinal: number } | { kind: "unknown" }
+  }>
+  continuation: string | null
+  coverage: "end-reached" | "more-available" | "scan-incomplete"
+  empty: boolean
+  scope: "all-projects" | "serving-directory"
+}
+```
+
+- Keys in exactly this order, in the page and in each row and group.
+  `ordinal` is a safe integer from 1 to 4,096. Any other key or value is an
+  unexpected answer, as today.
+- `group` comes from ARD-022 decision 4. One ordinal names one directory for
+  the owner's lifetime, so a group that recurs on a later page has the same
+  ordinal. An answer dropped by a guard assigns none.
+- `scope` is the lifetime's placement scope (ARD-022 decision 1). With
+  `serving-directory` the page shows the scope notice above the list, posts
+  `/dashboard/status` once per chain for the version label, and never words
+  `end-reached` as the end of all Sessions.
+- The page groups each response's rows by `group`, sections in order of first
+  appearance in that response, rows in wire order within a section. It never
+  sorts across responses or implies completeness from one page (BR-010).
+- Admission and the native read follow ARD-022 decisions 2 and 3; every bound
+  above is unchanged.
+
 ### 2.1 Select (`/catalog/session`)
 
 Select is a handle-only fresh read (ARS-024 section 6). Its bodies:

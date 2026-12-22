@@ -32,6 +32,13 @@ Session's exact current OpenCode title, or **Title unavailable**, under the
 contract in [ARS-022](../spec/ars-022-session-title-identity.md). The rules
 below say where. The installed pass above covers the neutral labels only.
 
+**Several projects (proposed, not implemented).** The operator's scope
+choice A (2026-12-22) takes up this decision's "several projects at once"
+reconsider trigger. [ARD-022](../design/ard-022-cross-project-session-discovery.md)
+lists roots from every project of the verified database when the serving
+release has a recorded placement check, groups them by working directory,
+and otherwise keeps this single-owner scope with an explanation.
+
 **Correction after installed review.** The independent installed run of
 `8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to
 the list left the opened Session's link hidden and focus on the page body; and

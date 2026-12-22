@@ -3,8 +3,28 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
+
+## 2026-12-22
+
+- Proposed [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  for the operator's scope choice A (BR-010 and BR-011 at `b3d1a371`).
+  Roots from other directories and projects need a recorded placement
+  check of the serving release; D-1 is not extended. Without one, the
+  rail keeps the serving directory and says why. Roots are grouped by a
+  neutral working-directory ordinal, or Unknown when OpenCode may hold a
+  separate execution directory. Each Session's Loom Store is the one that
+  holds records for its Session ID. Pointer amendments in
+  [ADR-004](decisions/adr-004-local-host-session-catalog-without-pairing.md),
+  [ADR-007 "Whose rows"](decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows),
+  [ADR-011](decisions/adr-011-database-workspace-admission.md),
+  [ARS-025 section 2](spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions)
+  (rail `group` and `scope`) and
+  [ARS-026 section 3](spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status)
+  (status `scope`, the registry exception, W23–W26). Updated the
+  [designs index](design/index.md). Nothing is implemented; no placement
+  evidence record exists for any release.
 
 ## 2026-12-21
 

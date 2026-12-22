@@ -29,3 +29,5 @@
 - [Managed scratch and work (ARD-020)](ard-020-managed-workspaces.md) — Explicit directory lifetimes, ownership, native permission and recoverable cleanup.
 
 - [Discover Sessions on the local host (ARD-021)](ard-021-paired-local-session-discovery.md) — Listener, owner decisions and release limits; pairing withdrawn, neutral catalog slice implemented under ADR-004.
+
+- [Find and open Sessions from every project in the serving database (ARD-022)](ard-022-cross-project-session-discovery.md) — Proposed. Cross-project roots only with a recorded placement check of the serving release; working-directory groups; each Session's Loom Store found by its Session ID.
