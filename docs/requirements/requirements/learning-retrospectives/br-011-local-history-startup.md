@@ -40,10 +40,11 @@ with an unrelated occupant. On the Loom site verify authorized reads, reject
 remote access and unauthorized cross-site reads, exercise hostile evidence
 text and compare work and selection state before and after navigation.
 Start in directories A then B, B then A, and concurrently. Include a
-third project with retained Sessions but no running instance. With
-placement established independently of D-1, compare the complete eligible
-root sets across pages and open roots from all three projects on the one
-site. Check that separate profiles and placed Sessions add no entries.
+third project with retained Sessions but no running instance. Compare
+complete eligible root sets across pages and open roots from all three
+projects on the one site. Check that separate profiles and placed Sessions
+add no entries. Run these checks both with recorded placement evidence
+and on an unchecked release satisfying D-1.
 
 ## OpenCode compatibility
 
@@ -103,7 +104,7 @@ a different upgrade history, stays compatible.
 safely, Loom shall:
 
 - not show any Session, title or Loom record whose access depends on the
-  failed condition;
+  failed condition, or present the remaining inventory as complete;
 - keep the site read-only, and change no OpenCode record, Session, work,
   selection or permission;
 - leave OpenCode itself, and Loom features that do not depend on the
@@ -160,12 +161,14 @@ Placement meaning is established for a release in one of three ways:
 
 ### Decision D-1: presumed workspace placement on an unchecked release
 
-**Scope limit (2026-12-22).** D-1 applies only within its original
-serving-instance project and directory. Whether the user accepts the
-same risk for additional directories or projects remains open. For those
-Sessions require placement established without D-1. If it cannot be
-established, apply the safe, explained refusal above to dependent reads;
-do not present the remaining inventory as complete.
+**Scope extended by the user on 2026-12-22.** Apply D-1 to otherwise
+eligible Sessions in every project and working directory in the same
+verified OpenCode database, including inactive projects. The presumption
+concerns only the meaning of absent workspace placement. It never admits
+a Session recorded as placed in an isolated workspace, combines separate
+databases or profiles, or grants path disclosure. It does not establish
+which Loom history Store belongs to a Session. Do not guess that association
+or disclose dependent history without verifying it.
 
 **Decided by the user on 2026-12-19 (option A).** On an OpenCode release
 for which no placement evidence has been recorded yet, the site may treat
@@ -197,8 +200,10 @@ architecture choice.
 keeps the placement element with the expected form, keeps the workspace
 records and adds no other placement element, but stops writing placement
 into that element. A Session that a second OpenCode instance with a
-workspace provider placed in a workspace, in the same project and
-directory as this instance, then looks unplaced. It can be shown on this
+workspace provider placed in a workspace then looks unplaced. This risk
+now extends beyond the serving instance's project and directory to any
+project and directory in the same verified database. An otherwise excluded
+Session can therefore be shown on this
 instance's loopback site (its title and Loom's records about it) until
 Loom ships a refusal of that release. This needs two OpenCode instances on
 the same database, one with workspaces. It had not been observed by
@@ -214,16 +219,13 @@ checked.
 - **Support minimum.** For any proposed minimum or increase, identify the
   required functionality older releases cannot provide. A newer release
   or a change in the versions tested is not sufficient justification.
-- **Version independence.** Within the original D-1 scope, with the same
-  compatible host data, vary only
+- **Version independence.** With the same compatible host data, vary only
   the version the host reports: absent, empty, a known label (2.5.1,
   2.6.1, 2.6.4) and a label no Loom build has seen (for example 9.9.9).
   Require the same result for every label, including labels with no
   recorded placement evidence. Confirm that no executable hash or version
   comparison decides access, other than a refusal of a release that
-  recorded evidence shows to be breaking. For additional directories and
-  projects, compare labels with equally established placement; an unknown
-  label alone cannot substitute for placement evidence.
+  recorded evidence shows to be breaking.
 - **Real releases.** On each of 2.5.1, 2.6.1 and the user's 2.6.4, with a
   free port, confirm that an eligible Session is readable, not merely that
   the site starts.
@@ -242,11 +244,11 @@ checked.
   diagnostics report the same reason.
 - **Placement.** Contrast a Session in another workspace and a Session
   whose data disagrees with what OpenCode returns: neither permits new
-  admission. On a release with no recorded evidence, an unplaced Session
-  in the original scope is admitted while the D-1 conditions hold.
-  Contrast an otherwise eligible root in another directory or project:
-  the guards alone must not admit it. With confirming placement evidence,
-  repeat the launch-order check above.
+  admission. On an unchecked release satisfying D-1, admit otherwise
+  eligible unplaced roots in the serving directory, another directory of
+  that project and another project. Repeat the exclusion checks in each.
+  Where the history Store association is unverified, confirm that no
+  dependent history appears even when placement qualifies.
 - **D-1 guards.** Remove the workspace records from the host data, and
   separately add another Session data element that could record
   placement. Each refuses, fails closed, and the page and diagnostics
@@ -267,9 +269,12 @@ entry is not part of that question: [Loom omits managed model routing](../../../
 
 ## Derived from
 
+- User's 2026-12-22 reply “D-1, as recommended” selected **Extend D-1**
+  over retaining its original scope, including the wider residual risk
+  above (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7` on question
+  `ffd7ce05-f539-4c68-a599-eb48307cd003`).
 - Operator's 2026-12-22 launch-order clarification and scope A, reported
-  in Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`. This does not
-  extend the 2026-12-19 placement presumption.
+  in Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`.
 
 - User's 2026-12-20 support decision: “So loom will operate with a Minimum version requirement instead, and no maximum or absolute version number. We can increase that number later when functionality in loom requires a newer version when that scenario presents it self.”
 - User's 2026-12-19 requirement after upgrading to OpenCode 2.6.4, on
