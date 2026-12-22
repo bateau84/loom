@@ -3128,7 +3128,9 @@ async function rereadSession(target, state, mine, noJournal, rk) {
   // A first page is never "interrupted". A superseded lifetime on a return is shown as such; anywhere else it is the changed view.
   if (!first || first.interrupted || (!first.unavailable && !first.superseded && !journalFor(target.handle)(first))) return { changed: true }
   if (first.superseded) { if (!rk) return { changed: true } }
-  else if (first.unavailable && !noJournal && !rk) return { changed: true, access: first.access }
+  // A Session whose history is not verified here (the closed history-unavailable body) answers the same way for as long as it is the same lifetime, so a Back or Forward to
+  // it is not a change; a replacement is "changed" or superseded, never this. Any other unavailable journal on a restore is still the changed view.
+  else if (first.unavailable && !first.notHere && !noJournal && !rk) return { changed: true, access: first.access }
   let page = first, interrupted = false, fresh = false, fallback = false
   if (!first.unavailable && !first.superseded) {
     if (rk && (rk.control === "witness") !== (first.scope === "this-instance")) {
@@ -3687,6 +3689,14 @@ window.addEventListener("keydown", event => {
   else if (event.key !== "Shift" && event.key !== "Control" && event.key !== "Alt" && event.key !== "Meta") travelling = false
 }, { capture: true, passive: true })
 for (const type of ["wheel", "touchstart", "pointerdown"]) window.addEventListener(type, () => { travelling = false }, { capture: true, passive: true })
+// DS-004 "First milestone": from the heading of a Session whose history is not verified here and which was opened from the rail (no named return above it),
+// Shift+Tab reaches Back to Sessions, which sits after the hidden history in reading order. Every other heading keeps the browser's own order.
+el.sessionHeading.addEventListener("keydown", event => {
+  if (event.key === "Tab" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && el.ret.hidden && !el.noHistory.hidden && el.noHistoryHeading.textContent === NOT_HERE) {
+    event.preventDefault()
+    el.back.focus()
+  }
+})
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
 window.addEventListener("popstate", event => { savePosition(); void restore(event.state) })

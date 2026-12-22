@@ -13,6 +13,7 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 import { openRouteAssembly } from "../helpers/route-assembly-world.js"
+import { clickRail } from "../helpers/rail-browser.js"
 
 if (!process.env.LOOM_RAIL_BROWSER_DEPS) throw new Error("Set LOOM_RAIL_BROWSER_DEPS to a directory with node_modules/playwright-core")
 const require = createRequire(process.env.LOOM_RAIL_BROWSER_DEPS.replace(/\/?$/, "/") + "package.json")
@@ -170,6 +171,11 @@ try {
       await page.click("#sessions li:nth-child(1) a")
       await page.waitForFunction(() => !!document.querySelector("#journal-view") && !document.getElementById("journal-view")!.hidden)
       check(tag + "a Session served here shows its Timeline", await shown(page, "#journal-view") && !(await shown(page, "#journal-unavailable")))
+      // A Session served here keeps the browser's own order: Shift+Tab from its heading does not jump to Back to Sessions, which follows the history.
+      await page.focus("#h-session")
+      await page.keyboard.press("Shift+Tab")
+      const localShift = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.id ?? "")
+      check(tag + "a Session served here: Shift+Tab from its heading keeps the browser's order (not Back to Sessions)", localShift !== "back" && localShift !== "h-session", JSON.stringify(localShift))
       if (width === 320) await page.click("#browse")
       await page.click("#sessions h2:nth-of-type(2) button")
       const mark = asked.length
@@ -181,10 +187,19 @@ try {
       check(tag + "a Session listed from another directory shows exactly 'History unavailable here' and the DS-004 text, with no Retry", unavailable.heading === "History unavailable here" && unavailable.text === NOT_HERE_TEXT && !unavailable.retry, JSON.stringify(unavailable))
       check(tag + "its heading has focus, the one polite announcement says it, and no Timeline, counts, team, family, Plan or Actions show", unavailable.focus === "h-session" && unavailable.live === "Session. History unavailable here." && unavailable.hiddenAll, JSON.stringify(unavailable))
       check(tag + "only the Timeline and Actions were asked for it: no recorded activity and no status read", JSON.stringify([...new Set(asked.slice(mark))].sort()) === JSON.stringify(["/catalog/session/actions", "/catalog/session/timeline"]), asked.slice(mark).join())
-      // The finding is also reported honestly where DS-004 says Shift+Tab from the heading reaches Back to Sessions: recorded, not assumed.
+      // DS-004 "First milestone": from this heading, Shift+Tab reaches Back to Sessions (the heading has focus here).
       await page.keyboard.press("Shift+Tab")
       const shiftTab = await page.evaluate(() => { const a = document.activeElement as HTMLElement; return a ? (a.id || a.textContent?.trim().slice(0, 40)) : null })
-      console.log(`INFO ${tag}Shift+Tab from the heading of a root opened from the rail reaches: ${shiftTab}`)
+      check(tag + "Shift+Tab from the heading of a Session whose history is unavailable here reaches Back to Sessions", shiftTab === "back", JSON.stringify(shiftTab))
+      // The browser's Back retraces the actual previous destination (the Session served here, opened first), and Forward asks again and shows the same legitimate finding: it is
+      // still the same Session, not "This view changed". The list is hidden again only once the read has been answered, so waiting for that waits for the answer.
+      await page.goBack()
+      await page.waitForFunction(() => document.getElementById("h-session")!.textContent!.includes("ses_a1") && !document.getElementById("view-session")!.hidden)
+      await page.goForward()
+      await page.waitForFunction(() => document.getElementById("view-list")!.hidden && (!document.getElementById("view-changed")!.hidden || (!document.getElementById("view-session")!.hidden && document.getElementById("h-session")!.textContent!.includes("ses_b1"))))
+      const forwarded = await page.evaluate(() => ({ session: !document.getElementById("view-session")!.hidden, changedView: !document.getElementById("view-changed")!.hidden, changedBox: !document.getElementById("journal-changed")!.hidden,
+        heading: document.getElementById("journal-unavailable-heading")!.textContent, shown: !document.getElementById("journal-unavailable")!.hidden, retry: !document.getElementById("journal-unavailable-retry")!.hidden, title: document.getElementById("h-session")!.textContent }))
+      check(tag + "the browser's Forward shows 'History unavailable here' again for the unchanged Session, not 'This view changed'", forwarded.session && forwarded.shown && forwarded.heading === "History unavailable here" && !forwarded.changedView && !forwarded.changedBox && !forwarded.retry && /Title ses_b1/.test(forwarded.title ?? ""), JSON.stringify(forwarded))
       await page.click("#back")
       await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
       const returned = await focused(page)
@@ -195,6 +210,32 @@ try {
       await context.close()
     }
   } finally { await w.close() }
+  // ---- Part C: a Session listed from another directory that is REPLACED while the reader is away: Forward is the changed view, never the unchanged finding ----
+  const c = await openRouteAssembly()
+  try {
+    const at = (id: string, created: number, extra: Record<string, unknown> = {}) => ({ id, created, title: `Title ${id}`, executionDirectory: 0 as const, ...extra })
+    c.session(at("ses_a1", 1000)); c.session(at("ses_b1", 2000, { directory: "/work/another-clone" }))
+    for (const width of [1280, 320]) {
+      const tag = `[C ${width}px] `
+      const context = await browser.newContext({ viewport: { width, height: 800 } })
+      const page = await context.newPage()
+      await page.goto(c.origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 2)
+      await clickRail(page, "#sessions h2:nth-of-type(2) + ul li a")
+      await page.waitForFunction(() => !document.getElementById("journal-unavailable")!.hidden)
+      await page.goBack()
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      const backed = await focused(page)
+      check(tag + "the browser's Back from a Session whose history is unavailable here focuses this root's own link in its open group", backed?.inList === true && /Title ses_b1/.test(backed.text) && (await expanded(page))[1] === "true", JSON.stringify(backed))
+      c.session(at("ses_b1", 2000 + width, { directory: "/work/another-clone" }))   // the host re-creates the Session: the listed handle names an earlier lifetime
+      await page.goForward()
+      await page.waitForFunction(() => document.getElementById("view-list")!.hidden)
+      await page.waitForFunction(() => !document.getElementById("view-changed")!.hidden || !document.getElementById("journal-changed")!.hidden || !document.getElementById("journal-unavailable")!.hidden)
+      const after = await page.evaluate(() => ({ changedView: !document.getElementById("view-changed")!.hidden, changedBox: !document.getElementById("journal-changed")!.hidden, unavailable: !document.getElementById("view-session")!.hidden && !document.getElementById("journal-unavailable")!.hidden }))   // the panel inside a hidden view says nothing
+      check(tag + "after the Session was replaced, Forward is 'This view changed' and never 'History unavailable here'", (after.changedView || after.changedBox) && !after.unavailable, JSON.stringify(after))
+      await context.close()
+    }
+  } finally { await c.close() }
 } finally {
   await browser.close()
   await listener.close()

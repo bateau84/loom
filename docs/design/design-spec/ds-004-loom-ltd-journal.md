@@ -1253,8 +1253,10 @@ passage, Plan switching, reading position, focus, history) is as described there
 The one state it adds, whether **Coverage and limitations** is open, follows the
 rule given under "Coverage" below, not a blanket rule.
 
-- **Layout.** Under the Session heading and its visible scope line ("Sessions from
-  the OpenCode instance serving this page; other open instances aren't included.")
+- **Layout.** Under the Session heading and its visible scope line (the same
+  words as the rail's, "First milestone: finding a Session versus reading its
+  history" above: "Which Sessions you can find does not depend on which project
+  started first. Which histories you can read here may differ.")
   the reading column holds the journal and a 254 px supporting column sits at its
   right from about 1100 px. Below that width the supporting column becomes a compact
   row above the journal, first in reading order, as the "Reflow" checks require.

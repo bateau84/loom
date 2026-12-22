@@ -83,3 +83,50 @@ test("a Session replaced since it was listed is 'This view changed', never 'Hist
   expect(tab.dom.visible("journal-unavailable")).toBe(false)
   expect(tab.dom.text("announce")).toContain("This view changed")
 })
+
+// Back and Forward are destinations read again. A Session listed from another directory answers the closed history-unavailable body for as long as it is the same lifetime, so
+// Forward to it shows the same finding; only a replacement is "This view changed".
+test("the browser's Back and Forward keep 'History unavailable here' for an unchanged Session listed from another directory", async () => {
+  const { tab } = await open([here("ses_a1", 1000), away("ses_b1", 2000)])
+  tab.open("Title ses_b1")
+  await until("unavailable here", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
+  tab.history.back()
+  await until("list", () => tab.dom.views()[0] === "list" && tab.active() === "Title ses_b1")
+  const reads = tab.count("/catalog/session/timeline")
+  tab.history.forward()
+  await until("forward", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
+  expect(tab.count("/catalog/session/timeline")).toBe(reads + 1)   // it was asked again, not shown from memory
+  expect(tab.dom.text("journal-unavailable-heading")).toBe("History unavailable here")
+  expect(tab.dom.visible("journal-unavailable-retry")).toBe(false)
+  expect(tab.dom.visible("journal-changed")).toBe(false)
+  expect(tab.dom.text("announce")).not.toContain("This view changed")
+})
+
+test("Forward to a listed-from-elsewhere Session that was replaced meanwhile is 'This view changed', never the unchanged finding", async () => {
+  const { w, tab } = await open([away("ses_b1", 2000)])
+  tab.open("Title ses_b1")
+  await until("unavailable here", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
+  tab.history.back()
+  await until("list", () => tab.dom.views()[0] === "list")
+  w.session(away("ses_b1", 2500))
+  tab.history.forward()
+  await until("changed", () => tab.dom.views()[0] === "changed")
+  expect(tab.dom.visible("journal-unavailable")).toBe(false)
+})
+
+// DS-004 "First milestone": from the heading of a Session whose history is unavailable here, opened from the rail, Shift+Tab reaches Back to Sessions. Every other heading keeps the browser's order.
+test("Shift+Tab from the heading of a foreign Session reaches Back to Sessions, and from a Session served here it does not", async () => {
+  const { w, tab } = await open([here("ses_a1", 1000), away("ses_b1", 2000)])
+  const shiftTab = () => { let prevented = false; tab.dom.get("h-session").dispatch("keydown", { key: "Tab", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { prevented = true } }); return prevented }
+  await w.claim("ses_a1", "HERE-CLAIM")
+  tab.open("Title ses_a1")
+  await until("history", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-view"))
+  expect(shiftTab()).toBe(false)
+  expect(tab.dom.active).not.toBe(tab.dom.get("back"))
+  tab.click("back")
+  await until("list", () => tab.dom.views()[0] === "list")
+  tab.open("Title ses_b1")
+  await until("unavailable here", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
+  expect(shiftTab()).toBe(true)
+  expect(tab.dom.active).toBe(tab.dom.get("back"))
+})

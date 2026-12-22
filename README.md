@@ -370,13 +370,23 @@ every route answers unavailable and the page says "Catalog unavailable" with
 **Retry**, never an empty list.
 
 The **Sessions** list is **roots only**. It says "Top-level only. Find child
-Sessions in the parent's Timeline." and lists the top-level Sessions of the
-OpenCode instance that started the site, on every page including **Browse
-Sessions**: archived, inactive, unplanned and recordless roots are included,
-and a child Session is never a row. A Session whose parent is merely unknown is
-not treated as a root. Other open OpenCode instances are not listed. Loom
-cannot tell where each Session ran, so the list is one group, **Unknown working
-directory**, not grouped by directory, and it keeps the order the host gives.
+Sessions in the parent's Timeline." and lists the eligible top-level Sessions of
+every project in the verified OpenCode database that the serving OpenCode
+process holds, including projects with no running instance, on every page
+including **Browse Sessions**: archived, inactive, unplanned and recordless
+roots are included, and a child Session is never a row. A Session whose parent
+is merely unknown is not treated as a root. Which Sessions you can find does not
+depend on which project started first; which histories you can read here may
+differ, and the page says so under the list's heading. Rows are in **neutral,
+expandable groups**, one **Working directory N** button per group (numbered in the
+order each group first appears on the page; the numbers name no path), every group
+closed when the page opens. A Session whose working directory Loom cannot
+establish is in **Unknown working directory**. No path or directory name is shown,
+and each page keeps the order the host gives. **Opening a Session you can find but
+this OpenCode instance cannot verify** shows "History unavailable here" in place
+of its history, with no Retry: its title and the way back remain, and no other
+instance is claimed to show the same history. Timeline, statistics, family links,
+Actions and Plans open only for a Session this instance can read, as before.
 The list "may be incomplete": **Refresh Sessions** reads it again from
 the first page, and **Previous Sessions** and **More Sessions** page through
 it. Each Session is

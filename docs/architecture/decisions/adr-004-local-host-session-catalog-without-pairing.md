@@ -205,7 +205,7 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
   `/` and carries no handle. On reload, or when a stale handle is used, start
   a fresh read at the root ("This view changed"). Show the scope note "Sessions
   from the OpenCode instance serving this page; other open instances aren't
-  included." Show titles as inert, isolated text and keep them out of the
+  included." (ARD-022 milestone 1 supersedes these words: the page's scope line is now DS-004's "First milestone" text.) Show titles as inert, isolated text and keep them out of the
   address, `history.state` and `document.title` (ARS-022 section 6).
 
 ## Options considered

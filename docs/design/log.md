@@ -8,6 +8,7 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- [DS-004](design-spec/ds-004-loom-ltd-journal.md) "Layout" now quotes the same scope line as the rail (the "First milestone" text) instead of the earlier "other open instances aren't included" line. No new design decision.
 - Clarified [DS-004’s first milestone](design-spec/ds-004-loom-ltd-journal.md#first-milestone-finding-a-session-versus-reading-its-history),
   [SC-008](scenarios/sc-008-find-unplanned-session.md) and their indexes
   against ARD-022 decisions 1–5 and ARS-025 §2 at `7ff3ca32`. Discovery
