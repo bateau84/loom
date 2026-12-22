@@ -21,9 +21,8 @@ CASES = [
      "core", "change-time-only edit rejects configuration"),
     ("raw-sdk-error-control", "src/plugin.ts", '''            const observed = event.status === "error"
               ? { ...event, error: { format: "loom-tool-error/v1", message: event.error.message } }
-              : event
-            const record = observer.after(observed, captureEnabled)''',
-     "            const record = observer.after(event, captureEnabled)", "native", "SDK Tool.Error records a failed finish"),
+              : event''',
+     "            const observed = event", "native", "SDK Tool.Error records a failed finish"),
     ("eager-selection-control", "src/plugin.ts", "            let result: unknown\n",
      "            store.selected(actor.session_id) // isolated reverse-fix control\n            let result: unknown\n",
      "native", "unreadable selection does not block discovery"),
