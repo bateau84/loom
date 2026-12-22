@@ -3707,7 +3707,8 @@ void loadList(current, "", false)
 
 const mark = `<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stroke="#a8d6bc" stroke-width="5" d="M4 4v21q0 10 10 10h21M13 4v19q0 3 4 3h18M22 4v13h13"/><path fill="none" stroke="#edaf77" stroke-width="5" d="M4 9h21q7 0 7 8v19M22 23v13M13 29v7"/></svg>`
 
-const scope = "Sessions from the OpenCode instance serving this page; other open instances aren't included."
+// DS-004 "First milestone: finding a Session versus reading its history": the rail's scope line, word for word. Finding a Session is not the same as reading its history here.
+const scope = "Which Sessions you can find does not depend on which project started first. Which histories you can read here may differ."
 // ADR-007 section 5: the one fixed coverage note, identical for every Session. Its last four sentences are DS-004 "Isolated Part A"'s fixed
 // passage: no dispatch prompt, no subagent return, no link from a call to a child Session, and what a host status does not say.
 const coverage = coverageFor(false)

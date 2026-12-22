@@ -87,7 +87,7 @@ test("opening the site goes straight to the Session list, each Session named by 
     expect(tab.dom.visible("list-status")).toBe(false)
     expect(tab.dom.text("coverage")).toContain("Showing 2 Sessions")
     expect(tab.dom.text("announce")).toBe(tab.dom.text("coverage"))
-    expect(tab.dom.text("main")).toContain("other open instances aren't included")
+    expect(tab.dom.text("main")).toContain("Which Sessions you can find does not depend on which project started first. Which histories you can read here may differ.")
     // Opening the site does not steal focus from the skip link, and no native identifier, other Session's text or created element is present.
     expect(tab.dom.active).toBeUndefined()
     const text = tab.dom.all().join("\n")
@@ -113,7 +113,7 @@ test("selecting a Session opens its journal in one request, with an honest empty
     expect(tab.active()).toBe("h-session")
     expect(tab.dom.text("view-session")).toContain("Loom has no records it can show for this Session")
     expect(tab.dom.text("view-session")).toContain(COVERAGE_NOTE)
-    expect(tab.dom.text("view-session")).toContain("other open instances aren't included")
+    expect(tab.dom.text("view-session")).toContain("Which Sessions you can find does not depend on which project started first. Which histories you can read here may differ.")
     // Opening reads the journal, the Actions and the skill-load records, each by the one opaque handle; the catalog's select is not their authority.
     expect(tab.sent.slice(1).map(request => request.path).sort()).toEqual(["/catalog/session/actions", "/catalog/session/statistics", "/catalog/session/timeline"])
     expect(tab.count("/catalog/session")).toBe(0)
@@ -643,9 +643,9 @@ test("the coverage note is one closed disclosure directly after a concise visibl
     expect(tab.dom.visible("coverage-limits")).toBe(true)
     expect([lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))).toEqual([...[lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))].sort((a, b) => a - b))
     expect(order.indexOf(disclosure) - order.indexOf(lead)).toBeLessThan(3)
-    // The warning that only this instance's Sessions are listed is outside the disclosure and always visible.
+    // The scope line (finding a Session versus reading its history here) is outside the disclosure and always visible.
     const warning = within(tab.dom.get("view-session"), "p", "note")!
-    expect(warning.textContent).toBe("Sessions from the OpenCode instance serving this page; other open instances aren't included.")
+    expect(warning.textContent).toBe("Which Sessions you can find does not depend on which project started first. Which histories you can read here may differ.")
     expect(disclosure.contains(warning)).toBe(false)
     // Opening it is the native summary's own toggle, with no history entry.
     const before = tab.history.index
