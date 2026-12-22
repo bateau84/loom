@@ -8,6 +8,21 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Fourth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  after critic session `ses_d6247ec07ffe4ChpH5nE9C3CP6`, against BR-011 at
+  `136370cd` and DS-004 at `4983ab26`:
+  - Milestone 1 lists eligible roots from every project under extended
+    D-1 and groups them with opaque tokens that the page numbers.
+  - Today's history reading is kept unchanged. Other listed Sessions answer
+    `history-unavailable` and never read as empty. Read parity across
+    launch orders is not claimed.
+  - The family query uses the freshly admitted parent's project; B1 is
+    unchanged.
+  - Committed Store rows carry no host-database provenance. Per-row
+    provenance (option P1) is the recommended next reading increment; one
+    question on partly stamped Sessions is open.
+  - Withdrew [ARS-027](spec/ars-027-session-store-binding.md). Amendment
+    notes in ADR-018, ADR-011, ADR-007, ADR-004 and ARS-025 now match.
 - Third revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
   after the user extended D-1 to every directory and project in the
   verified database (Loom answer `6b6d333d`):

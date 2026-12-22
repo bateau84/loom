@@ -30,4 +30,4 @@
 
 - [Discover Sessions on the local host (ARD-021)](ard-021-paired-local-session-discovery.md) — Listener, owner decisions and release limits; pairing withdrawn, neutral catalog slice implemented under ADR-004.
 
-- [Find and open Sessions from every project in the serving database (ARD-022)](ard-022-cross-project-session-discovery.md) — Proposed, third revision. With D-1 extended by the user, one owner lists eligible roots from every project of the verified database, whichever instance serves, grouped by each Session's project and Location directory or Unknown. Records are read only through a Session Store binding (ARS-027); older Sessions show records as not linked.
+- [Find Sessions from every project in the serving database (ARD-022)](ard-022-cross-project-session-discovery.md) — Proposed, fourth revision. Milestone 1: eligible roots from every project of the verified database under extended D-1, whichever instance serves, grouped by project and Location directory or Unknown; today's history reading kept, other listed Sessions answer `history-unavailable`. Reading beyond it needs per-row host-database provenance; one question on older records is open.

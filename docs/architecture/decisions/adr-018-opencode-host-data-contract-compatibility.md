@@ -264,10 +264,12 @@ change backed by recorded release evidence lifts a guard refusal.
 proposed realization, not implemented).** The user extended D-1 beyond the
 serving instance's project and directory to every directory and project in
 the same verified database ("D-1, as recommended", Loom answer
-`6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`). The presumption, G1, G2, E2 and the
-per-row agreement are unchanged; no version allowlist is added, and placed
-Sessions stay excluded. [ARD-022](../design/ard-022-cross-project-session-discovery.md)
-decision 1 realizes it for the dashboard routes. The accepted residual below
+`6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`; BR-011 at `136370cd`). The
+presumption, G1, G2, E2 and the per-row agreement are unchanged; no version
+allowlist is added, and placed Sessions stay excluded. The presumption does
+not establish which Loom Store holds a Session's history.
+[ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 1
+realizes it for listing Sessions. The accepted residual below
 now covers a Session in any project and directory of that database, not
 only this instance's.
 

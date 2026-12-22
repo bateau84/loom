@@ -103,16 +103,22 @@ and the reported status are in
 
 **Amendment (ARD-022; proposed, not implemented).**
 The user extended D-1 to every directory and project in the verified
-database (Loom answer `6b6d333d`). For dashboard routes:
+database (Loom answer `6b6d333d`; BR-011 at `136370cd`). For dashboard
+routes:
 
 - Section 6 item 2 compares each row's `project_id` with **its own** native
   record's project, not the owner's. Directory equality (exact string),
   `typeof(workspace_id) = 'null'`, the update-time check, the binding
   contradiction and the unplaced owner are unchanged. No `realpath` is
   taken. The F2 and after-close decisions still share one function (R8).
-- Section 7's route rows use this per-row rule in place of
-  `sessionIsLocal`. Native tool paths (questions, delivery, reminders,
-  recording) keep `sessionIsLocal`.
+- The predicate answers `readable-here` (eligible, and `sessionIsLocal` held
+  before the snapshot: exactly today's admission), `eligible-elsewhere`
+  (eligible, not `sessionIsLocal`) or `refused`. The rail and select list
+  both admitted kinds. Section 7's reading routes keep today's admission:
+  only `readable-here` reads a Store; `eligible-elsewhere` gets ARS-025's
+  `history-unavailable` body.
+- Native tool paths (questions, delivery, reminders, recording) keep
+  `sessionIsLocal`.
 - Section 4 step 6 and section 8 gain one column on the row statement,
   computed inside SQLite:
   `CASE WHEN metadata IS NULL THEN 0 WHEN typeof(metadata)='text' AND json_valid(metadata) THEN json_type(metadata,'$."$opencode_experimental_cwd"') IS NOT NULL ELSE NULL END`.

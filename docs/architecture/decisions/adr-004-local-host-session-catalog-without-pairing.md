@@ -35,12 +35,13 @@ below say where. The installed pass above covers the neutral labels only.
 **Several projects (proposed, not implemented).** The operator's scope
 choice A (2026-12-22) takes up this decision's "several projects at once"
 reconsider trigger. [ARD-022](../design/ard-022-cross-project-session-discovery.md)
-keeps one listener and one owner, but that owner lists eligible roots from
-every project of the verified database, groups them by working directory,
-and reads each Session's records only from the Store a Session Store
-binding names (ARS-027). The user extended D-1 for this (Loom answer
-`6b6d333d`). Which instance won the port no longer decides what is
-visible.
+keeps one listener and one owner. That owner lists eligible roots from
+every project of the verified database and groups them by working
+directory; the user extended D-1 for this (Loom answer `6b6d333d`). Which
+instance won the port no longer decides which Sessions are listed. It still
+decides whose history can be read: only Sessions this owner reads today
+open with history, and every other listed Session says its history is
+unavailable here.
 
 **Correction after installed review.** The independent installed run of
 `8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to

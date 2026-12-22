@@ -413,9 +413,9 @@ empty. The page shows "No top-level Sessions to show" only for
 - Refresh drops the chain and posts `{}`.
 - Rows are roots only. No child rows, counts or nesting appear.
 
-**Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md); not implemented).**
-The rail covers every project of the verified database, and its rows name
-their working-directory group.
+**Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md) milestone 1; not implemented).**
+The rail lists eligible roots from every project of the verified database,
+and its rows carry an opaque working-directory group token.
 
 ```ts
 type RootsPage = {
@@ -423,7 +423,7 @@ type RootsPage = {
   rows: Array<{
     handle: string
     title: string | null
-    group: { kind: "directory"; ordinal: number } | { kind: "unknown" }
+    group: { kind: "directory"; token: string } | { kind: "unknown" }
   }>
   continuation: string | null
   coverage: "end-reached" | "more-available" | "scan-incomplete"
@@ -432,37 +432,44 @@ type RootsPage = {
 ```
 
 - Keys in exactly this order, in the page, each row and each group.
-  `ordinal` is a safe integer from 1 to 4,096. Any other key or value is an
+  `token` is 64 lowercase hex characters. Any other key or value is an
   unexpected answer, as today.
-- Native read: `{ parentID: null, limit: 50 }` with no project filter
-  (ARD-022 decision 2). Admission is ARD-022 decision 1 in place of
-  `isLocal`. Every bound above is unchanged.
-- `group` comes from ARD-022 decision 3: the key is the admitted record's
-  project and exact Location directory; `unknown` when the execution
-  directory may differ or cannot be checked. One ordinal names one key for
-  the owner's lifetime, so a group that recurs on a later page has the same
-  ordinal. An answer dropped by a guard assigns none.
+- Native read: the first page `{ parentID: null, limit: 50 }` with no
+  project filter, continuations `{ cursor, limit: 50 }` as today. A row of
+  another project no longer fails the read. Rows are admitted by ARD-022
+  decision 1 (`readable-here` or `eligible-elsewhere`). Every bound above
+  is unchanged.
+- `group` comes from ARD-022 decision 3: one random token per key (the
+  admitted record's project and exact Location directory) for the owner's
+  lifetime, so a group that recurs on a later page carries the same token;
+  `unknown` when the execution directory may differ or cannot be checked.
+  The token is never displayed; the page numbers groups itself in
+  first-seen order per visit (DS-004 `4983ab26`).
 - The page groups each response's rows by `group`: sections in order of
   first appearance in that response, rows in wire order within a section.
   It never sorts across responses or implies completeness from one page
   (BR-010).
+- Select (section 2.1) answers today's body for both admitted kinds.
 
-**Session records without a binding (ARD-022 decision 5).** The Timeline,
-entry, Session statistics and Actions routes add one body, served only for
-a Session that this read has judged eligible, after the handle checks and
-after `{"status":"changed"}` would apply, and before any record is read:
+**History unavailable here (ARD-022 decision 5).** For a Session judged
+`eligible-elsewhere` on this read, the Timeline, entry, Session statistics,
+Actions and Plan routes answer, after the handle checks and after
+`{"status":"changed"}` would apply, and before any Store read:
 
 ```json
-{"status":"records-unavailable","reason":"not-linked"}
+{"status":"history-unavailable","reason":"not-verified-here"}
 ```
 
-`reason` is exactly one of `not-linked`, `ambiguous` or `unreadable`
-([ARS-027 section 5](ars-027-session-store-binding.md#5-outcomes)). No other
-key. The page shows Retry only for `unreadable` and never words
-`not-linked` as "no records" (DS-004 owns the wording). In the statistics
-answer, a consolidated family figure whose walk includes a Session that is
-not bound to the selected Session's Store is the existing unavailable
-consolidated figure, not this body.
+No other key or value. The page offers no Retry, keeps the title and the way
+back, and never words it as an empty journal, "no records" or zero activity
+(DS-004 owns the wording). `readable-here` Sessions keep every existing body.
+
+**Family read (ARD-022 decision 4).** Families are read only for a Session P
+whose history is readable here, with `{ project: P.projectID, parentID: P.id,
+limit: 2001 }`, where `P.projectID` is from P's native record in the same
+read. A row of another project still fails the family read. A child is linked
+only when it is `readable-here` and its journal is eligible in the same
+snapshot (B1).
 
 ### 2.1 Select (`/catalog/session`)
 

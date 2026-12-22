@@ -1,392 +1,370 @@
 ---
 type: Architectural Design
-title: ARD-022 — Find and open Sessions from every project in the serving database
-description: "Operator scope A with D-1 extended by the user: one read-only listener lists eligible top-level Sessions from every project and directory in the verified OpenCode database, whichever instance serves, grouped page-locally by each Session's own project and Location directory or under Unknown working directory. A Session's Loom records are read only from the Store that a prospective Session Store binding names; the binding is written by the Loom instance that writes the Session's records, keyed by the verified database. Sessions without a binding, including older ones, show a closed records-unavailable outcome. No Store is searched."
+title: ARD-022 — Find Sessions from every project in the serving database
+description: "First milestone of scope A with D-1 extended: one read-only listener lists eligible top-level Sessions from every project and directory in the verified OpenCode database, whichever instance serves, grouped page-locally by each Session's own project and Location directory or under Unknown working directory. History reading is unchanged: Sessions the serving instance has always read keep today's path through its own Store; any other eligible Session answers a closed history-unavailable body that never reads as empty. Read parity across launch orders is not claimed. Reading beyond the milestone needs provenance that no committed Store row carries; the design assesses per-row host-database provenance and asks one question about Sessions with older records."
 tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
-**Status:** Proposed, third revision. Not implemented. It realizes the
-operator's scope choice A (Loom answer
-`17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's decision to extend
-D-1 to every directory and project in the same verified database (Loom
-answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`, "D-1, as recommended"). The
-requirements text in BR-011 that still limits D-1 to the serving directory
-is being updated by the specifier in parallel; this design follows the
-recorded decision, not that older text. Written on `553660ba`, over
-requirements commit `b3d1a371` and code `8d8743b9`. OpenCode source facts are
-cited at `v2.6.6`, the tested reference. No version is compared at runtime.
+**Status:** Proposed, fourth revision. Not implemented. It realizes scope A
+(Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
+extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
+accepted in requirements commit `136370cd` (BR-011) and design commit
+`4983ab26` (DS-004 rail). Neither commit is on this branch yet; where this
+branch's copies of BR-011 or DS-004 differ, those commits are the
+authority. This revision answers critic session
+`ses_d6247ec07ffe4ChpH5nE9C3CP6` on `1f9aec31` (see "Revision history").
+OpenCode facts are cited at `v2.6.6`, the tested reference; no version is
+compared at runtime.
 
-**Readiness.** Ready for implementation as one first usable slice: eligible
-roots from every project, working-directory groups, and Session records
-read only through a verified Session Store binding (contract
-[Session Store binding (ARS-027)](../spec/ars-027-session-store-binding.md)). Nothing is blocked. See
-"Proof obligations" for what an implementation must show.
+**Readiness.** Milestone 1 (decisions 1–5) is ready for implementation.
+Reading other Sessions' history beyond it is assessed, not settled
+(decision 6), and depends on one answer about older records (the question
+at the end).
 
-# Find and open Sessions from every project in the serving database
+# Find Sessions from every project in the serving database
 
-## What the system will do
+## What milestone 1 does
 
 The local site lists the top-level Sessions of every project in the
-database that the serving OpenCode process holds and Loom has verified,
-including projects with no running instance. A person sees the same
-Sessions and the same groups whichever compatible OpenCode instance won
-the port. Opening a Session shows its Timeline, entries, recorded
-statistics and Plans from the one Loom Store that is recorded as holding
-that Session's records. If no such record exists, for example because the
-Session was last recorded before this release, the page says that its
-Loom records are not linked instead of showing an empty or partial history.
+verified database that the serving OpenCode process holds, including
+projects with no running instance. The list and its groups are the same
+whichever compatible instance won the port.
+
+History reading does not widen. A Session that the serving instance can
+read today (`sessionIsLocal`: its own project, workspace and real
+directory) opens exactly as today, from that instance's own Loom Store. Any
+other listed Session opens to a closed **history unavailable** answer: Loom
+can't show its records from this instance. That answer never reads as an
+empty journal or zero activity, and the site never claims that every
+instance would show the same history.
 
 **Example.** The database holds projects Atlas (an instance runs in
 `~/src/atlas`), Beacon (an instance runs in `~/src/beacon`) and Cairn (no
-instance; its Sessions were recorded last week by an older Loom). Atlas wins
-the port.
+instance). Atlas wins the port.
 
-- The rail's first page receives A1, B1, A2, C1 in OpenCode's recent-update
-  order. It shows three sections in order of first appearance: "Working
-  directory 1" (A1, A2), "Working directory 2" (B1), "Working directory 3"
-  (C1). If Beacon had won, the same Sessions would be in the same sections;
-  only handles and ordinal numbers would differ.
-- Opening B1 reads Beacon's Store, because Beacon's Loom recorded a binding
-  for B1 when it wrote B1's first record after this release. The Timeline
-  equals what Beacon's own dashboard would show.
-- Opening C1 shows "Loom records aren't linked for this Session". Cairn's
-  Store may well hold C1's rows, but nothing positively says so, and Loom
-  does not go looking. When Cairn next runs this Loom and records anything
-  for C1, C1 becomes readable.
-
-**Important limits.**
-
-- Labels never show paths; aliases of one directory form separate groups.
-- History recorded only before this release is not linked, **including
-  older Sessions of the serving directory that today's dashboard shows**.
-  This is the cost of launch-order independence (decision 4).
-- A Session whose records sit in two Stores is not merged; it is
-  unavailable.
-- Placed Sessions stay excluded under D-1 and its guards; D-1's accepted
-  residual now applies to every project and directory in the database.
+- The rail's first page is supplied as A1, B1, A2, C1. It shows three
+  closed groups in first-seen order, "Working directory 1" (A1, A2),
+  "Working directory 2" (B1) and "Working directory 3" (C1). If Beacon had
+  won, the same Sessions would appear in the same groups.
+- A1 opens to its Timeline and recorded statistics, from Atlas's Store, as
+  today.
+- B1 and C1 open to "history unavailable from this instance". Their title
+  and the way back remain. If Beacon had won, B1 would open and A1 would
+  not; milestone 1 does not hide that difference.
 
 ## Satisfies
 
 | Obligation | Disposition |
 | --- | --- |
 | [BR-010, installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment): roots across every project of the verified database, including inactive ones; no separate databases, profiles or placed Sessions; membership alone grants nothing | Decisions 1 and 2. |
-| BR-010: group by each Session's own established working directory; neutral labels; **Unknown working directory**; no path disclosure; page-local order of first appearance, relative order kept, groups may recur | Decision 3. DS-004 rules 3 and 4 (distinct owners never merged) are followed. Visible wording is DS-004's. |
-| BR-010: opening a root selects it for Timeline and recorded statistics; grouping changes no family, count or access | Decisions 4 and 5. |
-| BR-010: archived roots and forks listed; missing parent not root evidence; children only through the immediate parent | ADR-013 and ARS-025 section 2 unchanged; decision 2 only drops the project filter. |
-| [BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md): with the same database, evidence, permissions and established placement, launch order does not change which Sessions can be found and read; listener ownership grants no evidence | No input to eligibility, grouping or Store choice depends on the serving instance (decisions 1–4). The serving instance's own Store gets no special path. |
-| BR-011, D-1 as extended (Loom answer `6b6d333d`): the safeguarded presumption, no version allowlist, isolated workspace Sessions excluded | Decision 1: ADR-018's D-1 presumption with guards G1 and G2, per row, every project and directory. |
-| BR-011, version and installation independence | Nothing compares a version or executable. |
-| [BR-012, Session statistics by scope](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md): independent counts; missing figures unavailable, not zero | Decision 5: figures only from a bound Store; consolidated only within one Store and only when every Session in the walk is bound to it. |
-| [OC-003, protected source and derived-report access](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) | The browser receives a group token and closed reason codes. Paths stay in Loom's private state (the binding registry) and in memory. |
-| [QS-006, progressive history navigation](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) | Rail bounds unchanged (50 per native page, 6 native pages, stop at 20, at most 69). The added registry lookup and second connection are measured on synthetic fixtures under QS-006's latency measure. |
+| BR-010: grouping by each root's own established working directory, neutral labels, **Unknown working directory**, page-local first-appearance order, groups may recur | Decision 3, with DS-004 `4983ab26` rules 3 and 4 and "Directory disclosures". |
+| BR-010: children only through the immediate parent; the B1 rule (relationship established, both journals independently eligible) | Decision 4; B1 unchanged. |
+| BR-010: opening a root selects it for Timeline and statistics | Decision 5: for Sessions readable today, unchanged; otherwise the closed `history-unavailable` answer. |
+| [BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md) at `136370cd`: launch order must not change which Sessions can be **found** | Decisions 1–3: no input depends on the serving instance. |
+| BR-011: … or **read**; "do not guess that association or disclose dependent history without verifying it" | **Not met by milestone 1, and not claimed.** History is read only where today's authority holds (the serving instance's own Store, ADR-007), so readability still depends on which instance serves. Decision 6 and the question at the end cover the rest. |
+| BR-011: extended D-1, no version gate, isolated-workspace Sessions excluded; a failed condition never presents the remaining inventory as complete | Decision 1; ADR-018 D-1 guards unchanged. |
+| [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md): missing figures unavailable, not zero | Decision 5: no figure for a Session whose history is unavailable. |
+| [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) | The browser receives only an opaque group token and closed codes. |
+| [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) | Rail bounds unchanged (50 per native page, 6 pages, stop at 20, at most 69). |
 
 ## Constraints
 
-- **One database, one profile.** Only the database the serving process holds
-  and ADR-011 section 3 has proven is read. A binding recorded against any
-  other database file is ignored.
-- **No placed Session.** Every admitted row has `workspace_id` SQL `NULL` in
-  a snapshot where G1 and G2 hold and the owner is unplaced (E2).
-- **No version allowlist, no release pin.**
-- **No search for records.** Loom never lists its state root or opens a Store
-  to find out whether it holds a Session. A Store is opened only when a
-  binding names it.
-- **No write disconnected from the deliverable.** The binding is written
-  only on the path that writes the Session's records, and ships in the same
-  slice as the reader that uses it.
-- **Read-only browsing.** No route writes the OpenCode database, a Store or
-  the binding registry.
+- **Existing history access is preserved.** Every Session readable today
+  stays readable with the same content. No prospective retirement.
+- **No Store is searched, and no new record claims old rows.** Milestone 1
+  writes nothing new and opens no Store but the owner's own.
+- **No version gate, one database, one profile, no path disclosure,
+  read-only browsing** (BR-011).
 - **Native tool paths are not widened.** Questions, delivery, reminders and
-  recording keep `sessionIsLocal` (`src/plugin.ts:518–522`). Eligibility in
-  this design is visibility on the local site only.
+  recording keep `sessionIsLocal` (`src/plugin.ts:518–522`).
 
 ## Decisions
 
-### 1. Eligibility: the extended D-1 presumption, judged per row
+### 1. Discovery eligibility: the extended D-1 presumption, per row
 
-A Session S is **eligible** on a read when:
+A Session S is **eligible** on a read when its native record N passes
+ADR-013's row checks and has a string `location.directory`, and the ADR-011
+snapshot of that read has S's row with `project_id` = `N.projectID` (its
+**own** project, not the owner's), `directory` = `N.location.directory`
+(exact string), `typeof(workspace_id) = 'null'`, the update-time check and
+no binding contradiction, with E2, G1, G2 and the other ARS-026 elements
+holding. No `realpath` is taken, so a Session whose directory no longer
+exists stays eligible.
 
-1. its native record N (from `session.list` or `session.get`) passes
-   ADR-013's row checks, has a string `location.directory`, and has no own
-   key naming a workspace or placement that holds a value; and
-2. the ADR-011 placement snapshot of that read has S's row with
-   `project_id` = `N.projectID`, `directory` = `N.location.directory`
-   (exact string), `typeof(workspace_id) = 'null'`, the update-time check
-   and no binding contradiction; and
-3. the snapshot's contract held: owner unplaced (E2), G1 and G2, and every
-   other ARS-026 element.
+The predicate answers three ways in the same snapshot, through the one
+function that F2 and the after-close decision share (rule R8):
 
-This is ADR-011 section 6 with one change: item 2 compares a row with **its
-own** native record's project instead of the owner's. No `realpath` is
-taken, so Sessions whose directory no longer exists remain eligible. The
-in-snapshot (F2) and after-close decisions keep one shared function
-(rule R8).
-
-Every dashboard route (rail, select, Timeline, entry, statistics, Actions,
-Plan reporter links, family links, question links) uses this predicate
-in place of `sessionIsLocal`. It admits everything `sessionIsLocal` plus the
-snapshot admits today, because both already require a matching unplaced
-row; the difference is the owner-project and real-directory tests, which
-made results depend on the serving instance.
-
-**Rejected:** keeping `sessionIsLocal` for the serving directory and the
-predicate elsewhere (two rules give launch-order-dependent edge cases for
-alias spellings); comparing real paths for every row (stats other
-projects' paths, fails for deleted directories).
-
-### 2. Native catalog: OpenCode's global list
-
-At `v2.6.6` the plugin's `ctx.session.list` is `Session.list` with every
-filter optional (`packages/core/src/plugin/host.ts`; `SessionStore.list`
-adds a project condition only when given; `ListAllInput` also exists at
-`v2.5.1`, `v2.6.1` and `v2.6.4`). `session.get` is global too. Neither runs
-the per-Session Location middleware (`packages/protocol/src/groups/session.ts`),
-so reading another project's Session starts nothing for that project.
-
-- Roots: `{ parentID: null, limit: 50 }`. Families: `{ parentID, limit: 2001 }`.
-- ADR-013's checks stay (simple ID, no repeat, requested parent, no fork in
-  a family, valid creation time). "Belongs to another project" no longer
-  fails a read; each row's project is checked in the snapshot.
-- Each child is judged by decision 1 on its own row. A child is never
-  reached from a more distant ancestor.
-
-### 3. Grouping: each Session's own project and Location directory
-
-**Key.** The pair (`N.projectID`, exact `N.location.directory` string) of
-the native record that decision 1 admitted, which the same snapshot's row
-has just matched. Including the project keeps DS-004's rule that lookalikes
-from different owners are never merged.
-
-**Unknown working directory** when the snapshot shows that OpenCode may
-run the Session in a separate execution directory, or when that cannot be
-checked. At `v2.6.6` the experimental `machines` feature stores one in
-`session_v2.metadata` under `$opencode_experimental_cwd` and strips it from
-the public record (`packages/core/src/session/cwd-store.ts`).
-
-- **Check.** The row statement gains one column computed inside SQLite:
-  `CASE WHEN metadata IS NULL THEN 0 WHEN typeof(metadata)='text' AND json_valid(metadata) THEN json_type(metadata,'$."$opencode_experimental_cwd"') IS NOT NULL ELSE NULL END`.
-  `0` groups by the key; `1` or `NULL` is Unknown. If
-  `pragma_table_info('session_v2')` does not declare `metadata` as `TEXT`,
-  the statement without the column runs and every row is Unknown. Grouping
-  never refuses admission.
-- **Labels.** A private per-lifetime map from key to an ordinal in order of
-  first release (1, 2, 3, …), bounded at 4,096 keys; an answer that would
-  exceed it is unavailable with a fixed report. An answer dropped by a guard
-  assigns none. The wire carries only `{"kind":"directory","ordinal":n}` or
-  `{"kind":"unknown"}`.
-- **Page order** (BR-010 specification choice): one section per group in
-  order of first appearance among the roots of that response; roots keep
-  their wire order inside a section; a group may recur on another page
-  under the same ordinal. Nothing is sorted across responses.
-- **Rejected:** real-path keys (foreign file-system reads, deleted
-  directories); grouping by the stored execution directory (private,
-  path-bearing, no runtime witness); a key without the project (merges
-  owners).
-
-### 4. Where a Session's records are: a prospective Session Store binding
-
-A Loom Store is per project clone:
-`<state>/loom/actions-v1/<digest(project id, project canonical path)>/ledger.sqlite`
-(`src/plugin.ts:426–431`). Nothing recorded today says which Store holds a
-given Session's records for a given database.
-
-**Rule.** Every Loom instance whose placement source has bound a reader
-records, in a Loom-owned binding registry, "Store *scope* (identity
-*store_id*) holds records for Session S, written while the host database
-was file R with device and inode (*dev*, *ino*)". It records this at the
-Store's single ledger insert point, before the first ledger row for S in
-that lifetime. A reader resolves an eligible S by looking up bindings for
-its own proven R and S:
-
-| Bindings found | Outcome |
-| --- | --- |
-| exactly one, and the named Store opens, passes its checks and reports the recorded `store_id` | read S's records from that Store |
-| none, or the named Store reports another `store_id` | `not-linked` |
-| two or more | `ambiguous`; never merged |
-| the registry or the named Store cannot be read, or its format is unsupported | `unreadable` (transient; Retry) |
-
-The serving instance's own Sessions follow exactly this rule. When the
-bound scope is the owner's own, the owner's existing connection is used;
-that is an optimization, not a different authority.
-
-The exact registry schema, writer and reader protocol are contract
-[Session Store binding (ARS-027)](../spec/ars-027-session-store-binding.md).
-
-**Why per Session, not per directory.** The second revision proposed a
-directory association recorded at setup. It gives silent wrong answers:
-
-- a Session moved between projects or clones has rows in two Stores, but a
-  directory lookup finds only the current one and shows a partial history;
-- an instance in a subdirectory or under another spelling of a directory
-  records a key that the Session's Location string does not match;
-- a project whose canonical path changed has two Stores for one directory,
-  which makes every Session there ambiguous.
-
-A per-Session binding written where the rows are written makes a move
-visible as `ambiguous`, and is exact for subdirectories and spellings. It
-costs one registry write per Session per lifetime.
-
-**Rejected:**
-
-| Option | Why |
-| --- | --- |
-| Search Stores for rows with S's ID | A search, not a binding; opens Stores that nothing names; first revision. |
-| Backfill bindings from each instance's own Store at setup | The rows' database is unknown: a Store can hold rows written against another profile's database. Also a bulk write disconnected from any read. |
-| Fall back to the serving instance's own Store for unbound Sessions | Restores today's legacy history only when that instance serves, which BR-011 forbids. |
-| Bind from the read path when an owner sees rows in its own Store | Browsing would write, and launch order would decide which Sessions get bound. |
-| Hash OpenCode's `project.worktree` | Another OpenCode table; `worktree` keeps the first canonical path, so a moved project finds an old Store. |
-
-**Consequence (stated, not a choice left open).** On the first run of this
-release, every Session's history is `not-linked` until a Loom instance
-writes a record for it. Older Sessions that are never touched again stay
-`not-linked`, including those of the serving directory that today's
-dashboard shows from its own Store. A Session with no Loom records at all
-is also `not-linked`, because Loom cannot tell "never recorded" from
-"recorded before binding". The page must word it that way, never as "no
-records" (DS-004).
-
-### 5. Route semantics
-
-Every Session route first checks its handle as today, then judges S with
-decision 1 on a fresh native read and snapshot, then resolves S's binding
-with decision 4. Eligibility decides whether anything about S is shown; the
-binding only decides where its records are read.
-
-| Route | Outcomes |
-| --- | --- |
-| Rail, select | Unchanged bodies, plus `group` on rail rows (ARS-025 section 2). |
-| Timeline, entry | Existing answer from the bound Store (ADR-007 rules unchanged; read boundary M from that Store); `changed` (T4) before anything else, as today; the uniform `unavailable` when S is not eligible or the read failed; for an eligible S without a usable binding, `{"status":"records-unavailable","reason":"not-linked"\|"ambiguous"\|"unreadable"}`. |
-| Session statistics | Figures from the bound Store, or `records-unavailable`. The consolidated family figure only when every Session in the walk is bound to the same Store; otherwise only that figure is unavailable. Never added up across Stores; an unbound Session is never zero. |
-| Actions and Plan | From the bound Store, or `records-unavailable`. Reporter links need each reporter's own eligibility. O2 unchanged. |
-| Family links | Native family read and decision 1 per child; no Store needed. |
-| Links in retained records | Shown only if the target is eligible on a fresh read now; a record never admits. |
-| Generation evidence | The intervening-mark probe reads marks only when S is bound to the owner's own Store; otherwise it answers `unknown`, which can only make a handle unverified (ARS-024 L2). |
-| Witness fallback (ADR-005 §B) | Unchanged: facts this lifetime witnessed. |
-
-`records-unavailable` is served only after S is judged eligible on this
-read, so it discloses nothing the rail does not. Only `unreadable` offers
-Retry. Exact bodies: ARS-025 amendment.
-
-## Implementation boundaries
-
-| Boundary | File | Change |
+| Answer | Condition | Used by |
 | --- | --- | --- |
-| Eligibility predicate | `src/placement-admission.ts` | Expected project from each row's native record, not the owner; no `realpath`. One function for F2 and after-close. |
-| Placement reader | `src/placement-reader.ts` | `readLookup(request, projectID)` no longer takes the owner project for dashboard reads; the row statement adds the execution-directory column (ADR-011 section 8). Exposes the proven database identity (canonical path, `dev`, `ino`) of a bound, unlatched reader to the binding writer and resolver. |
-| Native inventory | `src/native-family-inventory.ts` | No project filter; another project's row no longer fails the read; the `isLocal` pre-check becomes the shape check of decision 1 item 1. |
-| Owner composition | `src/dashboard-routes.ts` (`composeDashboardOwners`, lines 160–180) | `isLocal` replaced by the eligibility predicate; `store`/`db` replaced by a Session Store resolver that each owner calls per request. |
-| Roots catalog and bridge | `src/session-roots-catalog.ts`, `src/roots-source-bridge.ts` | Group key from the admitted row; ordinal map; `group` on rows. |
-| Binding writer | `src/store.ts` (`insertLedger`, lines 675–681) and a new `src/session-store-binding.ts` | Before the INSERT, `binder.ensure(session_id)` per ARS-027 W2. A binding failure never reaches the ledger write. |
-| Binding resolver and foreign Store reader | `src/session-store-binding.ts` | ARS-027 R1–R7. |
-| Composition | `src/plugin.ts` | Builds the writer in every instance over the placement source's identity, `projectScope` and the Store's `store_id`; native tool paths keep `sessionIsLocal`. |
-| Page | `src/dashboard-page.ts`, DS-004 | Sections, `records-unavailable` views. |
+| `readable-here` | eligible, and `sessionIsLocal(N)` held before the snapshot | every route, as today |
+| `eligible-elsewhere` | eligible, `sessionIsLocal(N)` false | rail and select list it; reading routes answer `history-unavailable` |
+| `refused` | anything else | omitted, or the uniform `unavailable`, as today |
 
-## Invariants and guarantees
+`readable-here` is exactly today's admission, so nothing readable today is
+lost. **Rejected:** one rule with real-path comparison for all rows (reads
+other projects' paths, fails for deleted directories); listing only
+`readable-here` roots (fails BR-010 and BR-011 discovery).
+
+### 2. Root catalog: OpenCode's global list
+
+At `v2.6.6`, `ctx.session.list` is `Session.list` with every filter
+optional (`packages/core/src/plugin/host.ts`; `SessionStore.list` adds the
+project condition only when given; `ListAllInput` also exists at `v2.5.1`,
+`v2.6.1`, `v2.6.4`). `session.get` is global. Neither runs the per-Session
+Location middleware (`packages/protocol/src/groups/session.ts`), so reading
+another project's Session starts nothing for that project.
+
+- First roots page `{ parentID: null, limit: 50 }`; continuations
+  `{ cursor, limit: 50 }` as today (`src/native-family-inventory.ts:137`).
+- The roots read no longer fails on a row of another project
+  (`native-family-inventory.ts:112`); each row's project is judged in the
+  snapshot. All other ADR-013 row checks stay.
+
+### 3. Groups: each root's own project and Location directory
+
+- **Key:** (`N.projectID`, exact `N.location.directory`) of the admitted
+  record; the same snapshot's row has just matched both. With the project
+  in the key, lookalikes from different owners never merge (DS-004 rule 3).
+  Aliases of one directory form separate groups.
+- **Unknown working directory** when OpenCode may run the Session in a
+  separate execution directory, or when that cannot be checked. At
+  `v2.6.6` the experimental `machines` feature stores one in
+  `session_v2.metadata` under `$opencode_experimental_cwd` and strips it from
+  the public record (`packages/core/src/session/cwd-store.ts`). The row
+  statement gains one column computed in SQLite,
+  `CASE WHEN metadata IS NULL THEN 0 WHEN typeof(metadata)='text' AND json_valid(metadata) THEN json_type(metadata,'$."$opencode_experimental_cwd"') IS NOT NULL ELSE NULL END`;
+  `1` or `NULL` is Unknown. If `metadata` is not declared `TEXT`, the
+  statement without the column runs and every root is Unknown. Grouping
+  never refuses.
+- **Wire token, not a number.** DS-004 `4983ab26` numbers groups on the page
+  in first-seen order per visit and never matches groups by label or
+  ordinal. So the owner sends an opaque token: a random 64-hex value per key,
+  kept in a private per-lifetime map bounded at 4,096 keys (an answer that
+  would exceed it is unavailable with a fixed report; a guard-dropped
+  answer assigns none). The page numbers tokens itself. A new owner lifetime
+  gives new tokens, so the page treats group continuity as not established.
+- **Order:** one section per token in order of first appearance in each
+  response; wire order inside a section (A1, B1, A2 gives A [A1, A2],
+  B [B1]).
+
+### 4. Families: the freshly admitted parent's project, B1 unchanged
+
+A family is read only from a Session P whose history is readable here
+(decision 5), with `{ project: P.projectID, parentID: P.id, limit: 2001 }`,
+where `P.projectID` comes from P's native record in **this** read. A row of
+any other project still fails the family read, as today. Each child must be
+`readable-here` and its own journal eligible in the same snapshot (B1,
+ADR-007 "Family links (B1)"). A child that is eligible elsewhere gets no
+link and no placeholder. Children are never reached from a more distant
+ancestor.
+
+Because only readable parents are walked, `P.projectID` equals the owner's
+project in milestone 1. The query names the parent's project anyway, so
+that a later reading increment cannot inherit the owner's project by
+accident.
+
+### 5. Reading routes
+
+| Route | `readable-here` | `eligible-elsewhere` |
+| --- | --- | --- |
+| Select | today's body | today's body (title and handle) |
+| Timeline, entry, Session statistics, Actions and Plan | today's bodies and rules, unchanged | `{"status":"history-unavailable","reason":"not-verified-here"}` |
+| Family links, question links, Plan reporter links | target must be `readable-here` (B1) | no link |
+| Generation evidence | unchanged | not read |
+
+- `history-unavailable` follows the handle checks and `changed`, and is
+  served only to an `eligible-elsewhere` S on this read. It discloses
+  nothing the rail does not.
+- It offers no Retry: retrying here cannot change it. The page keeps the
+  title and the way back and says that history from other directories is
+  not available from this instance. It must not say "no records", show
+  zero, or suggest another instance would show the same thing (DS-004
+  wording).
+- The reading routes keep their present composition: the owners still
+  receive `isLocal`, the owner's `store` and `db` (`src/dashboard-routes.ts:160–180`).
+  They gain only the three-way answer.
+
+### 6. Reading beyond milestone 1: what provenance exists, and the options
+
+**What committed Store data proves today** (read at `553660ba`):
+
+| Fact | Where | What it can prove |
+| --- | --- | --- |
+| Store location | `actions-v1/<digest(project id, canonical path)>/ledger.sqlite` (`src/plugin.ts:429–431`) | One-way: a reader that knows both inputs can recompute it. Another instance knows the project ID, not the clone's canonical path. |
+| Row owner | `ledger.session_id` only (`src/store.ts:170`) | Which Session a row is about, not which host database or profile it was written against. |
+| Store identity | `review_store_identity.store_id`, a random UUID made at first open (`src/review-requests.ts:214–223`) | Which Store file this is; a copy or restore keeps the same value. |
+| Host database, writer release | not recorded | — |
+
+So no existing row can be tied to the verified host database, and no Store
+other than the owner's can be found without searching. Reading another
+instance's existing records would need a new presumption. That is not an
+architecture decision.
+
+**Options for a reading increment:**
+
+| Option | What it reads remotely | Why it wins or loses |
+| --- | --- | --- |
+| P1. Per-row host-database provenance (recommended next increment) | Only rows stamped with the reader's own proven database | See below. Never claims old rows; atomic with each row. |
+| P2. A Session-to-Store registry only (`1f9aec31`, ARS-027) | Every row for S in the named Store | Withdrawn: a binding written today would claim rows written before it. |
+| P3. A directory association at setup (`553660ba`) | Every row in that directory's Store | Withdrawn: silent partial history after a move, mismatched subdirectories and spellings. |
+| P4. Search Stores for S's rows | Every match | Excluded: an ID-only scan. |
+| P5. Stamp legacy rows during a migration | Old rows | Excluded: their database is unknown, so the stamp would be invented. |
+| P6. Stop at milestone 1 | Nothing | BR-011's read clause stays unmet. |
+
+**P1 in outline** (not yet a boundary; settled only after the question
+below):
+
+- **Verified new rows.** While its placement reader is bound and unlatched,
+  each Loom instance writes, **in the same transaction** as each ledger row,
+  a row in a new additive Store table
+  `ledger_host_database(seq INTEGER PRIMARY KEY, database_key TEXT NOT NULL)`,
+  where `database_key` names the proven database (canonical path, device,
+  inode). A row without a stamp is unverified, permanently. The table is
+  created like the Store's other additive tables; nothing existing is
+  rewritten.
+- **Locating the Store.** The same instance publishes "Session S has
+  stamped rows in Store *scope*, `store_id`, for `database_key`" in a
+  Loom-owned registry. Publication only locates. The rows are verified by
+  their stamps inside the Store.
+- **Lifecycle and rollback.** A rolled-back ledger write rolls back its
+  stamp. A publication that fails or is lost only leaves S not located (an
+  explicit unavailable answer). It is retried at S's next write, and can be
+  repaired at setup by republishing from the Store's own stamped rows,
+  which is provenance-backed and bounded per startup, not an ID-only scan.
+  A published Session whose stamped rows were rolled back shows no stamped
+  history, which is true.
+- **Copied and restored Stores.** Stamps travel with their rows and remain
+  true statements about how each row was written. A copy at another scope is
+  found only if a writer publishes it; two published Stores for S are
+  ambiguous and never merged. A copy placed over the original keeps its
+  `store_id`, so it cannot be told apart, and it shows the stamped rows it
+  holds. A restore that loses rows shows fewer rows. A replaced host
+  database file (new inode) changes `database_key`, so rows stamped before
+  the replacement stop being verified.
+- **What a remote reader would show.** A Session whose rows in that Store
+  are all stamped for this database reads the same from any instance. Older
+  Sessions, and Sessions recorded partly before the stamping release, have
+  unstamped rows. Remotely they get the question's answer. Locally, decision
+  5 still shows them in full.
+
+## Invariants and guarantees (milestone 1)
 
 | Guarantee | Owner | Enforcement | Falsified by |
 | --- | --- | --- | --- |
-| Launch order does not change eligible roots, groups or record outcomes | Predicate, inventory, resolver | No input depends on the serving instance | Instances in A and B, served in either order and concurrently: equal root sets across pages, equal group membership, equal outcome and content per root |
-| No placed Session is shown | Predicate | `typeof(workspace_id)='null'` per row; G1, G2, E2 | A fixture root of another project with `workspace_id` set is refused on every route |
-| Records come only from a Store a binding names for this database | Resolver | Lookup by proven R and S; `store_id` check; no listing of the state root | A Store with S's rows and no binding is never opened; a binding for another database identity is ignored |
-| A Session's records are never merged across Stores | Resolver | Two bindings give `ambiguous` | A moved fixture Session with rows in two Stores is unavailable |
-| Missing figures stay unavailable | Statistics owner | Consolidation only within one bound Store, all Sessions bound | A family with one unbound child shows no consolidated figure |
-| Grouping discloses no path and bypasses no eligibility | Roots catalog | Ordinal or `unknown`; groups from admitted rows | Canary paths absent from every body |
-| Browsing is read-only | Reader, resolver | `query_only`, read-only opens, no write statement | Database, registry and Store contents unchanged across browsing |
-| Recording never depends on the binding | Binding writer | Failures absorbed; retried on next write | Registry made unwritable: ledger writes still succeed |
+| Launch order does not change the listed roots or their grouping | Predicate, inventory, roots catalog | No serving-instance input in eligibility, the global list or group keys | Instances in A and B, served A then B, B then A and concurrently: equal root sets across pages and equal group membership |
+| Everything readable today stays readable, unchanged | Reading routes | `readable-here` equals today's admission; owners unchanged | Every existing route test passes with identical bodies |
+| No history is shown without today's authority | Reading routes | `eligible-elsewhere` answers `history-unavailable` before any Store read | A foreign root with matching rows in a fixture Store shows nothing from it |
+| Unavailable is never empty or zero | Routes, page | Closed body; DS-004 wording | No "no records", zero figure or empty Timeline for an `eligible-elsewhere` Session |
+| No placed Session is listed | Predicate | `workspace_id` NULL per row; G1, G2, E2 | A placed root of another project never appears |
+| Grouping discloses no path or count | Roots catalog | Random tokens; page-side numbering | Canary paths absent; tokens unrelated to key count |
+| B1 holds | Family reads | Parent's project; child `readable-here` and journal eligible | A child in another directory gets no link |
 
-## Proof obligations
+## Proof obligations (milestone 1)
 
 All on fixtures or disposable installed instances; none reads the
 operator's live data or state.
 
-1. **Eligibility.** Roots in three projects (one with no instance, one
-   with a deleted directory), a placed root, an archived root, a fork,
-   alias spellings, a child in another project than its parent. Every route
-   admits and refuses the same Sessions. G1, G2 and E2 refusals unchanged.
-   A Session admitted today stays admitted.
-2. **Grouping.** A page given as A1, B1, A2: section A with A1 then A2,
-   section B with B1; a continuation with A3 keeps A's ordinal; two projects
-   with the same directory string form two groups; the execution-directory
-   key gives Unknown; `metadata` not declared `TEXT` makes all Unknown and
-   refuses none; the ordinal bound.
-3. **Binding writer.** Written before the first ledger INSERT for S in a
-   lifetime and once per lifetime; not written while the reader is unbound
-   or latched; an unwritable or locked registry leaves ledger writes intact
-   and is retried; two processes writing at once; every Store write that
-   carries a Session's records passes through `insertLedger` (a test that
-   enumerates the Store's session-keyed writes; `[unverified]` today).
-4. **Resolver.** Each outcome of decision 4: one binding; none; another
-   database identity only; a replaced database file (new inode); a replaced
-   Store (other `store_id`); two Stores; a non-hex or symlinked Store path;
-   a Store owned by another user or group-writable; an unsupported Store
-   version; a missing registry; an unreadable registry. The resolver opens
-   no Store other than the one named (asserted by an open spy).
-5. **Launch order (BR-011).** Installed `v2.6.6`, two instances in different
-   projects plus a third project with bound records and no instance: A then
-   B, B then A, and concurrently; complete root sets, groups and each
-   root's Timeline and figures compared. Separate profiles add nothing.
-   Placed-root exclusion is proven on fixture databases only: stock
-   OpenCode offers no way to place a root (research session
+1. **Eligibility.** Roots in three projects (one inactive, one with a
+   deleted directory), a placed root, an archived root, a fork, alias
+   spellings: each is `readable-here`, `eligible-elsewhere` or `refused` as
+   decision 1 says. G1, G2 and E2 refusals unchanged.
+2. **Unchanged reading.** All existing Timeline, entry, statistics, Actions,
+   Plan, family and witness tests pass byte-for-byte for `readable-here`
+   Sessions.
+3. **Closed unavailable.** For an `eligible-elsewhere` Session on every
+   reading route: `history-unavailable` with no Retry; no Store read (open
+   spy); no figure.
+4. **Groups.** A1, B1, A2 gives A [A1, A2], B [B1]; a continuation with A3
+   carries A's token; two projects with one directory string give two
+   tokens; the execution-directory key gives Unknown; `metadata` not `TEXT`
+   gives all Unknown and refuses none; the token bound.
+5. **Families.** Family query carries the parent's freshly read project; a
+   row of another project fails the family read; an eligible-elsewhere child
+   gets no link.
+6. **Launch order, discovery only.** Installed `v2.6.6`, two instances in
+   different projects plus an inactive third: A then B, B then A,
+   concurrently. Root sets across pages and group membership are equal.
+   History outcomes are recorded and **expected to differ** by serving
+   instance. Placed-root exclusion is proven on fixture databases only:
+   stock OpenCode cannot place a root (research session
    `ses_d62ee9111ffe9JwJzr6VwGUZvq`).
-6. **Legacy truthfulness.** A Store with S's rows and no binding gives
-   `not-linked`, not empty, on Timeline, entry, statistics and Plans.
 7. **Native paths unchanged.** Questions, delivery, reminders and recording
-   still refuse a Session outside `sessionIsLocal`.
-8. **Latency.** The registry lookup and second connection, measured on
-   stated synthetic sizes under QS-006.
+   still refuse Sessions outside `sessionIsLocal`.
+
+## Question for the requirements owner and the user
+
+**Older records and remote reading.** No committed Store row records which
+host database it was written against, so Loom can verify only rows written
+after a stamping release (P1). Under P1, what should another instance show
+for a Session whose records are only partly stamped, such as any Session
+recorded before that release?
+
+- **Option A (recommended): history only when complete.** Another instance
+  shows the history only when every row for S in the located Store is
+  stamped for this database; otherwise `history-unavailable`, "earlier
+  records are only available from this Session's own instance". The
+  Session's own instance shows everything, as today. Nothing remotely is
+  ever partial. A Session with any unstamped row stays readable only from
+  its own instance, permanently, because its early rows can never be
+  stamped.
+- **Option B: verified part, marked partial.** Another instance shows the
+  stamped rows with a visible "earlier records not shown" range, and no
+  statistics for S. More is readable, but every Timeline must carry a
+  partial-coverage contract, and the two views of one Session differ.
+
+Either way, BR-011's read-parity clause can only hold for Sessions recorded
+entirely after the stamping release. Retiring today's local reading would
+restore parity by hiding history, which the user has excluded. Milestone 1
+does not depend on the answer.
 
 ## Residuals and reconsider triggers
 
-- **D-1 residual, now database-wide.** A future release that stops writing
-  placement into `workspace_id` while keeping the guards' structure would
-  let a placed Session from any project appear, until Loom ships a refusal.
-  The user accepted this by extending D-1.
-- **Binding trusts the writer's host inputs.** Store scope comes from
-  `ctx.location.project`, as the Store itself does. Same-account software is
-  trusted (ADR-004).
-- **Exposure.** One loopback listener now shows every project's eligible
-  history. ADR-004's shared-host trigger weighs more.
-- **Reconsider if** the plugin API exposes a Session's workspace (replace
-  the presumption with runtime agreement); OpenCode exposes the execution
-  directory publicly; operators report many `not-linked` older Sessions
-  they need (a trusted legacy source would need its own decision); a
-  family's consolidated figure is often unavailable because of unbound
-  children; the deployment becomes multi-user.
+- **D-1 residual, database-wide**, as the user accepted (BR-011 at
+  `136370cd`).
+- **Exposure.** One loopback listener now lists every project's eligible
+  titles. ADR-004's shared-host trigger weighs more.
+- **Reconsider if** the plugin API exposes a Session's workspace or
+  execution directory; OpenCode publishes per-Session placement with its
+  writer; the answer above chooses B; or the deployment becomes multi-user.
 
 ## Revision history
 
-- **Third revision** (this). The user extended D-1 (`6b6d333d`). Removed
-  the scope field, the limited-coverage notice and the withheld-scope
-  states. Replaced the per-directory association with a per-Session binding
-  written on the record-writing path, specified in ARS-027. Folded
-  discovery and retained reading into one first usable slice, because the
-  binding writer may not ship before its reader.
-- **Second revision** (`553660ba`), after critic session
-  `ses_d62ee9121ffeNuVee1yRH4OBCn`: withdrew the release-label registry, the
-  invented reviewer acceptance, the Store search and cross-Store family
-  figures; recorded that stock OpenCode has no per-row placement evidence.
+- **Fourth revision** (this), after critic session
+  `ses_d6247ec07ffe4ChpH5nE9C3CP6` on `1f9aec31`:
+  - Restored existing history access. Withdrew the blanket switch to
+    binding-only reading, which retired history readable today.
+  - Withdrew ARS-027, whose binding claimed rows written before it.
+  - Corrected the family query to the freshly admitted parent's project,
+    and kept B1.
+  - Replaced server ordinals with opaque tokens, per DS-004 `4983ab26`.
+  - Stopped claiming launch-order read parity.
+  - Assessed the committed provenance and the reading options (decision
+    6), leaving one question.
+- **Third revision** (`1f9aec31`): D-1 extension; per-Session registry
+  binding.
+- **Second revision** (`553660ba`): withdrew the release registry, the
+  reviewer step, the Store search and cross-Store figures.
 - **First revision** (`9a2fe87d`).
 
 ## Changes to authoritative documents
 
-- [D-1 (ADR-018)](../decisions/adr-018-opencode-host-data-contract-compatibility.md#d-1-decided-option-a-the-user-2026-12-19):
-  extension note; guards unchanged.
+- [D-1 extension (ADR-018)](../decisions/adr-018-opencode-host-data-contract-compatibility.md#d-1-decided-option-a-the-user-2026-12-19):
+  note; guards unchanged.
 - [Placement admission (ADR-011)](../decisions/adr-011-database-workspace-admission.md):
-  section 6 item 2 per row; section 8 execution-directory column; section 7
-  routes use the predicate.
-- [Retained journal rows (ADR-007 "Whose rows")](../decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows):
-  the Store is the bound Store.
-- [Rail and Session route wire (ARS-025)](../spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions):
-  `group` on rail rows; `records-unavailable` body; global native read.
-- [Compatibility status and watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status):
-  no status change; watch facts W23–W26.
+  per-row project for discovery, the three-way answer, the execution-directory column.
+- [Retained journal rows (ADR-007)](../decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows):
+  Store authority unchanged; the closed body for eligible-elsewhere Sessions.
+- [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions):
+  global roots read, group token, `history-unavailable`, family query.
+- [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status):
+  W23–W26.
 - [Single-owner catalog (ADR-004)](../decisions/adr-004-local-host-session-catalog-without-pairing.md):
-  "several projects" trigger taken up.
-- [Session Store binding (ARS-027)](../spec/ars-027-session-store-binding.md): new.
-- [Journal design specification (DS-004)](../../design/design-spec/ds-004-loom-ltd-journal.md):
-  section names, Unknown and the three `records-unavailable` views; the
-  design owner's.
+  "several projects" trigger taken up for discovery.
+- [Session Store binding (ARS-027)](../spec/ars-027-session-store-binding.md):
+  withdrawn.
+- [Journal design (DS-004)](../../design/design-spec/ds-004-loom-ltd-journal.md):
+  the `history-unavailable` view wording; the design owner's.
 
 ## Depends on
 
@@ -397,4 +375,3 @@ operator's live data or state.
 - [ADR-013 — Whole-family reads](../decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
 - [ARS-024 — Session reference registry](../spec/ars-024-session-reference-registry.md)
 - [ARS-025 — Family dashboard projection and wire](../spec/ars-025-family-dashboard-projection-and-wire.md)
-- [ARS-027 — Session Store binding](../spec/ars-027-session-store-binding.md)
