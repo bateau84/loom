@@ -48,7 +48,7 @@ Use one local coordinator per user with a durable queue independent of any proje
 
 ### What exists
 
-At [Loom cc174ac](https://github.com/bateau84/loom/tree/cc174ac8cda231de2e2617e520b11563f39ae9d6), the [tool inventory](../../../README.md) has no standalone resource or generic subscribe tool. Two existing paths are relevant.
+At [Loom cc174ac](https://github.com/bateau84/loom/tree/cc174ac8cda231de2e2617e520b11563f39ae9d6), the [tool inventory](https://github.com/bateau84/loom/blob/cc174ac8cda231de2e2617e520b11563f39ae9d6/README.md) has no standalone resource or generic subscribe tool. Two existing paths are relevant.
 
 1. [Question handling in the plugin](../../../src/plugin.ts) delegates direct typed questions to native foreground or background subagents. Resource availability has no respondent. Spawning a child to wait would be unnecessary.
 2. [Answer resumption](../../../src/answer-resume.ts) checks the exact target, uses synthetic steer input with resume enabled, bounds the attempt and records its outcome after the answer commits. Reuse that delivery pattern and locality checks. Keep question eligibility, permissions and records separate. Current delivery is best effort and does not establish consumption or recovery.
@@ -71,7 +71,7 @@ The agent issues ordinary Bash calls while its grant is active. Cover every nati
 
 ### Host integration to prove first
 
-[Loom's package](../../../package.json) pins plugin SDK 2.4.2. The [repository compatibility notes](../../../README.md) identify CLI 2.5.1 as a CI target. Current upstream documentation is a discovery aid, not qualification of that pair or the user's installed version.
+[Loom's package](../../../package.json) pins plugin SDK 2.4.2. The [repository compatibility notes](https://github.com/bateau84/loom/blob/cc174ac8cda231de2e2617e520b11563f39ae9d6/README.md) identify CLI 2.5.1 as a CI target. Current upstream documentation is a discovery aid, not qualification of that pair or the user's installed version.
 
 | Candidate | Assessment |
 | --- | --- |
