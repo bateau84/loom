@@ -69,19 +69,41 @@ No model polling, synthetic user consent or new agent role is required. An idle 
 
 The agent issues ordinary Bash calls while its grant is active. Cover every native Bash launch in that session during the grant, including parallel calls. Do not guess which shell strings are expensive. Calls outside a booking remain ordinary OpenCode work. The operator ceiling covers managed work only. Browser servers, external container daemons, remote jobs and tools that spawn independently need their own integration. A booking is not a sandbox.
 
-### Host integration to prove first
+### Host integration
 
 [Loom's package](../../../package.json) pins plugin SDK 2.4.2. The [repository compatibility notes](https://github.com/bateau84/loom/blob/cc174ac8cda231de2e2617e520b11563f39ae9d6/README.md) identify CLI 2.5.1 as a CI target. Current upstream documentation is a discovery aid, not qualification of that pair or the user's installed version.
 
 | Candidate | Assessment |
 | --- | --- |
 | [Tool execute hooks](https://opencode.ai/docs/build/plugins/server/) | Use for invocation context and result observation where supported. Rewriting Bash input can change what native permissions inspect. Completion of the hook cannot prove descendants exited. |
-| Shell `create.before` | The documented fields are command, cwd, timeout, shell and environment. There is no documented session or call identity there. A shell launcher is viable only if the host preserves exact call context through to spawn and the hook runs after native approval. |
+| Shell `create.before` | The documented fields are command, cwd, timeout, shell and environment. There is no documented session or call identity there. A shell launcher is viable only if the host preserves exact call context through to spawn and native approval precedes actual launcher execution. Preparation must have no workload side effects. |
 | Native launch adapter | Preferred boundary if the hooks cannot prove attribution and ordering. Ask the host to pass verified session and invocation identity plus the approved executable, argv, cwd, environment, streams and cancellation signal to a managed launcher immediately before spawn. |
 
-First trace an installed, approved Bash call and a denied call through both hooks to process creation. Test invocation-local context propagation with two simultaneous, identical commands in the same directory under different sessions. Include an unrelated unmanaged call. Never correlate by command text, cwd, timing, process-global current session or an agent-supplied environment variable. Check permission prompts and remembered rules against unmodified native execution. Do not broaden permission for a generic launcher.
+For each supported host, repeat the simultaneous-call and denial controls below. Add an unrelated unmanaged call. Never correlate by command text, cwd, timing, process-global current session or an agent-supplied environment variable. Check permission prompts and remembered rules against unmodified native execution. Do not broaden permission for a generic launcher.
 
 If a supported hook cannot bind the approved invocation, prevent an unmanaged start on failure, or preserve native semantics, mark transparent mode unavailable before accepting a booking. A dedicated managed tool would be a separate, explicitly non-transparent option. Do not silently substitute it or claim the feature shipped.
+
+### Feasibility observations, 22 December 2026
+
+[Installed experiments at 8e19dae](https://github.com/bateau84/loom/actions/runs/51065150860) used OpenCode 2.5.1, the repository SDK and a local scripted provider on Linux. These isolated fixtures do not implement the booking manager.
+
+| Probe | Observation | Consequence |
+| --- | --- | --- |
+| [Pending tool](../../../tests/resource_wait.py) | In a 10-second hold the waiter made zero additional model requests, a peer session completed, and one subsequent request contained the random grant receipt. | Prefer the pending result for connected short waits. Long holds, cancellation and restart recovery need separate qualification. |
+| [Native launch](../../../tests/resource_launch.py) | Three sessions submitted identical commands. Invocation-local context reached all three shell preparation hooks. Two overlapping commands returned their own tokens. Native policy blocked the third. With a launcher substituted via the shell field, only two launchers started and both workloads observed the expected per-call scopes. | Prepare only in the hook. Hook entry is neither approval nor proof of execution. Check the current booking at actual launch. |
+| [Shared limits](../../../tests/resource_systemd.py) | Two simultaneous scopes shared a nested slice. The probe read back CPU and memory limits for both pool and booking, checked literal dollar handling, cwd and exit code 23, then stopped the transient slices. | Nested limits are feasible independently. The installed shell probe used individual scopes. Their integration under a shared booking remains open. |
+
+The token is a correlation marker in a disposable fixture. It conveys no authority. The probe does not establish general async context isolation, equivalent approval prompts, resistance to shell overrides, sustained resource behaviour or support across OpenCode versions.
+
+To repeat from a clean checkout with Bun, Python 3.11+, OpenCode on PATH and a Linux systemd user session, run the following. The OpenCode probes use isolated configuration and no paid inference. The Linux probes create transient units under the current user.
+
+```sh
+bun install --frozen-lockfile
+python3 tests/resource_wait.py --seconds 10
+python3 tests/resource_launch.py
+python3 tests/resource_launch.py --managed
+python3 tests/resource_systemd.py
+```
 
 ### Enforcement contract
 
