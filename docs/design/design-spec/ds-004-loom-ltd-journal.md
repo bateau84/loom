@@ -180,6 +180,48 @@ previous view.
    leave it unknown; a current objective is not the original request.
    Browsing never changes the active work in OpenCode.
 
+### First milestone: finding a Session versus reading its history
+
+For ARD-022 decisions 1–5 and ARS-025 §2 at `7ff3ca32`, the list spans
+eligible projects; history reading does not widen. Under the rail's scope
+line say “Which Sessions you can find does not depend on which project
+started first. Which histories you can read here may differ.” One OpenCode
+instance serves this site. Expanding a directory or choosing a Session
+does not switch instances. Never predict availability from a directory
+label or mark an entire group unreadable.
+
+Opening a root is still a Session destination. Keep **Back to Sessions**
+and the selected Session heading with its exact title slot. Focus that
+heading on entry. For a Session readable here, keep the existing Timeline,
+statistics, family, evidence, Actions, Plan and return behavior. Otherwise,
+only on the specific finding that history cannot be verified here, show
+this text immediately below the heading in place of history:
+
+> **History unavailable here**
+>
+> The OpenCode instance serving this site can list this Session, but it
+> can’t verify which Loom records belong to it. Choose another Session.
+
+Announce “History unavailable here” once, politely, without repeating a
+title or moving focus again. From the heading, Shift+Tab reaches **Back
+to Sessions** for a root opened from the rail. Keep the root selected and the usual current
+cue when browsing. This outcome supplies no title change. Do not display
+an empty Timeline, counts, team, child links, Plan or stale details from
+another read. Offer neither Retry nor automatic retries, restart advice
+or a link to another instance. **Refresh Sessions** still refreshes only
+the list. The operator can choose another root or return to the exact list
+link as below. Browser Back retraces the actual previous destination;
+Forward rechecks the selection. A late answer cannot replace a different
+selection or recapture focus.
+
+This exception to the ordinary reading and retry states below applies to
+the same finding on any dependent history read. If the focused control
+disappears, focus the surviving Session heading. Keep the applicable named
+return when arriving from another entry or Plan. Do not infer this state
+from a failed request, lost access, a changed destination or an empty
+result. This milestone covers equal discovery, not BR-011's full reading
+goal; it makes no decision about combining older and newer records.
+
 ### Directory disclosures
 
 On a fresh visit, reload or new tab, start every group closed, even a
@@ -195,7 +237,8 @@ Expose the visible name and expanded state; the chevron adds no spoken
 label. Tab enters the first revealed link or skips a closed list entirely;
 Shift+Tab reverses the order. Move focus out to the controlling button
 before hiding a focused descendant. No selection on focus. Enter on a
-root opens its own Timeline and recorded statistics, not a group summary.
+root opens its own Timeline and recorded statistics when readable here,
+otherwise the first-milestone state above, never a group summary.
 Plan availability, family navigation and named returns do not change.
 
 Only a visible selected root link carries **Current**. Closing its group
