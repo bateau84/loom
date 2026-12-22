@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -56,13 +56,30 @@ satisfy a bounded subset only when the remaining owner dependencies are named.
 ## Installed Session timeline increment
 
 On the read-only localhost [website](br-011-local-history-startup.md), let the
-operator choose a participating local OpenCode project and find current or
-past Sessions without record IDs. The project’s Session list shows only
+operator find current and past Sessions without record IDs across every
+project in the serving OpenCode process's verified database, even when
+the project no longer has a running Loom instance. Do not combine separate
+databases or profiles, or admit Sessions placed in isolated OpenCode
+workspaces. Database membership alone grants no access. Offer all and only
 independently admitted Sessions established as top-level, including archived
 and unplanned Sessions that meet that rule. A fork is not a child of the
 Session it was forked from; list it independently if it qualifies as
 top-level. A missing or unreadable parent is not evidence that a Session is
 top-level.
+
+Group these roots in expandable sections in the left menu by each Session's
+own established working directory, not the listener's launch directory,
+project location or parent Session. Use distinguishable neutral labels;
+grouping grants no new path disclosure. Use **Unknown working directory**
+when an admitted root lacks usable directory evidence, never to bypass
+admission. Opening a root selects that Session for the Timeline and
+[recorded statistics](br-012-session-statistics-by-scope.md). Grouping
+does not change family membership, counts or evidence access.
+
+**Specification choice:** On each bounded page, show one section per group
+in order of first appearance among the supplied roots. Preserve their
+relative order within each group. A group can recur on another page;
+do not imply global sorting or completeness from one page.
 
 An eligible native child is discoverable through its immediate parent’s
 Timeline, never a header list, project-list row or shortcut from a more distant
@@ -246,7 +263,7 @@ not a fallback or a restriction on the [current title rule](#session-titles).
 **Increment verification:** An independent reviewer uses the ordinary installed
 plugin in a desktop browser. Demonstrate genuine planned and unplanned work,
 including work without an Action. With visible keyboard focus, navigate from
-project to Session, follow a native assignment into child evidence, inspect
+working-directory group to Session, follow a native assignment into child evidence, inspect
 an original and return. In one genuine Session with multiple Actions and
 multiple visible Plans, choose each Plan by Action and switch back to the
 same complete authorized Timeline without changing Session. Compare the
@@ -297,14 +314,20 @@ return to the exact invoking entry. With more than 50 eligible children,
 check every page for menu or header links and silent cutoff. A qualified
 bounded view cannot prove full discovery or an exact call binding.
 
+Check a page supplied as A1, B1, A2: expanding A reveals A1 then A2, and
+B reveals B1. Check a continuation containing A3, two similarly named
+directories, an unknown directory and identically titled roots. Open each
+root and compare its Timeline and family figures with its own eligible
+evidence. Missing figures remain unavailable, not zero.
+
 Verify family browsing separately from exact assignment evidence. From the
-project list, open an eligible top-level Session, follow two immediate-child
+Session list, open an eligible top-level Session, follow two immediate-child
 links in succession, then return through the named controls and with browser
 Back. Each return restores the invoking context and visible keyboard focus;
 if a fresh read no longer offers the link, focus a visible surviving control
 in that context rather than redisplaying the link. Check that an eligible
 archived root and an eligible fork are independently reachable, and that a
-child does not appear in the project list. In controlled cases, make one child
+child does not appear in the Session list. In controlled cases, make one child
 empty but eligible, another browsable but uncounted, and another ineligible
 under the journal ceiling with a descendant of its own. The first two remain
 browsable; the last branch is not bridged or promoted. Check the same
@@ -392,6 +415,10 @@ by the site.
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator's 2026-12-22 dashboard scope choice A, reported in Loom answer
+  `17515586-f513-4155-b7f9-fc8cbeb8cff3`: all projects in one verified
+  database, grouped by Session working directory, regardless of launch order.
 
 - Operator's subsequent “yes” on 2026-12-21 to saving just the requested
   subagent name on new dispatches for “General requested Reviewer”

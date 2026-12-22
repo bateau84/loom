@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-011 — Start one local history website on the configured port
 description: Installed startup, OpenCode compatibility independent of release and installation with safe, explained refusal, local read-only access and occupied-port behavior. User decision D-1 presumes workspace placement on unchecked releases behind fail-closed guards.
 tags: [history, dashboard, requirements, compatibility, opencode]
-timestamp: 2026-12-20T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
 
 # BR-011 — Start one local history website on the configured port
@@ -23,6 +23,10 @@ on the configured port without a separate launch when that port is available.
   exactly one serves the site. If already occupied, skip startup of the site
   without taking over, starting on another port or impairing OpenCode use.
   Occupancy alone does not identify Loom or establish website readiness.
+- With the same verified database, evidence, permissions and established
+  placement, changing which compatible standalone instance starts first
+  or serves the port must not change which [Sessions](br-010-layered-engineering-history.md#installed-session-timeline-increment)
+  can be found and read. Listener ownership grants no evidence access.
 - Bind the listener only to loopback, with no wildcard, non-loopback or
   externally bindable option. Keep access local and read-only. Neither local reachability nor a request
   from an unrelated web page grants evidence access. Browsing must not change
@@ -35,6 +39,11 @@ continued operation of each instance and the existing listener, repeating
 with an unrelated occupant. On the Loom site verify authorized reads, reject
 remote access and unauthorized cross-site reads, exercise hostile evidence
 text and compare work and selection state before and after navigation.
+Start in directories A then B, B then A, and concurrently. Include a
+third project with retained Sessions but no running instance. With
+placement established independently of D-1, compare the complete eligible
+root sets across pages and open roots from all three projects on the one
+site. Check that separate profiles and placed Sessions add no entries.
 
 ## OpenCode compatibility
 
@@ -54,7 +63,7 @@ introduces no version check. Meeting a minimum does not establish that
 the host data is compatible.
 
 The site rules below apply to the existing standalone configuration: one
-OpenCode instance outside a workspace, started in standalone mode, using
+serving OpenCode instance outside a workspace, started in standalone mode, using
 OpenCode's default database location. It does not extend database path
 support or add launch modes.
 
@@ -151,6 +160,13 @@ Placement meaning is established for a release in one of three ways:
 
 ### Decision D-1: presumed workspace placement on an unchecked release
 
+**Scope limit (2026-12-22).** D-1 applies only within its original
+serving-instance project and directory. Whether the user accepts the
+same risk for additional directories or projects remains open. For those
+Sessions require placement established without D-1. If it cannot be
+established, apply the safe, explained refusal above to dependent reads;
+do not present the remaining inventory as complete.
+
 **Decided by the user on 2026-12-19 (option A).** On an OpenCode release
 for which no placement evidence has been recorded yet, the site may treat
 "this Session has no workspace" as meaning the Session is outside every
@@ -198,13 +214,16 @@ checked.
 - **Support minimum.** For any proposed minimum or increase, identify the
   required functionality older releases cannot provide. A newer release
   or a change in the versions tested is not sufficient justification.
-- **Version independence.** With the same compatible host data, vary only
+- **Version independence.** Within the original D-1 scope, with the same
+  compatible host data, vary only
   the version the host reports: absent, empty, a known label (2.5.1,
   2.6.1, 2.6.4) and a label no Loom build has seen (for example 9.9.9).
   Require the same result for every label, including labels with no
   recorded placement evidence. Confirm that no executable hash or version
   comparison decides access, other than a refusal of a release that
-  recorded evidence shows to be breaking.
+  recorded evidence shows to be breaking. For additional directories and
+  projects, compare labels with equally established placement; an unknown
+  label alone cannot substitute for placement evidence.
 - **Real releases.** On each of 2.5.1, 2.6.1 and the user's 2.6.4, with a
   free port, confirm that an eligible Session is readable, not merely that
   the site starts.
@@ -224,7 +243,10 @@ checked.
 - **Placement.** Contrast a Session in another workspace and a Session
   whose data disagrees with what OpenCode returns: neither permits new
   admission. On a release with no recorded evidence, an unplaced Session
-  is admitted while the D-1 conditions hold.
+  in the original scope is admitted while the D-1 conditions hold.
+  Contrast an otherwise eligible root in another directory or project:
+  the guards alone must not admit it. With confirming placement evidence,
+  repeat the launch-order check above.
 - **D-1 guards.** Remove the workspace records from the host data, and
   separately add another Session data element that could record
   placement. Each refuses, fails closed, and the page and diagnostics
@@ -244,6 +266,10 @@ question for the user, not decided here. The experimental `request-local-routing
 entry is not part of that question: [Loom omits managed model routing](../../../architecture/design/ard-001-implementation-boundaries.md) (see “Product and ownership”).
 
 ## Derived from
+
+- Operator's 2026-12-22 launch-order clarification and scope A, reported
+  in Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`. This does not
+  extend the 2026-12-19 placement presumption.
 
 - User's 2026-12-20 support decision: “So loom will operate with a Minimum version requirement instead, and no maximum or absolute version number. We can increase that number later when functionality in loom requires a newer version when that scenario presents it self.”
 - User's 2026-12-19 requirement after upgrading to OpenCode 2.6.4, on

@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
+
+## 2026-12-22
+
+**Update**: [Dashboard launch order, cross-project Session discovery and placement limits](learning-retrospectives/log.md#2026-12-22).
 
 ## 2026-12-21
 

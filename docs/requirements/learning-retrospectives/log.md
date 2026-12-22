@@ -3,9 +3,17 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
 # Change log
+
+## 2026-12-22
+
+**Update**: Scope A replaces participating-project discovery with
+[working-directory groups across one verified database](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+[BR-011](../requirements/learning-retrospectives/br-011-local-history-startup.md)
+separates listener ownership from visibility without extending D-1.
+Updated the [overview](index.md) and [requirement index](../requirements/learning-retrospectives/index.md).
 
 ## 2026-12-21
 
