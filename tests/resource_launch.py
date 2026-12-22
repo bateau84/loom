@@ -43,6 +43,10 @@ def run(s, root):
     jobs = {}
     for session, effect in zip(sessions, ("allow", "allow", "deny")):
         permissions = [{"action": "*", "resource": "*", "effect": effect}]
+        if effect == "deny":
+            # Keep the tool visible while denying the command under test.
+            permissions.extend({"action": action, "resource": "echo harmless", "effect": "allow"}
+                               for action in ("shell", "bash"))
         request(s.host, "PATCH", f"/api/session/{session}", {"permissions": permissions})
         jobs[session] = secrets.token_hex(8)
     (root / "jobs.json").write_text(json.dumps({job: {"compatibilityShell": True} for job in jobs.values()}))
@@ -60,6 +64,12 @@ def run(s, root):
     idle(s.host, sessions)
     rows = [json.loads(line) for line in (root / "launch.jsonl").read_text().splitlines()]
     after = [e["data"] for e in events(root) if e["type"] == "tool-after" and e["data"]["tool"] == "shell"]
+    trace = events(root)
+    print(json.dumps({"denied_session_shell_visible": any(
+        e["type"] == "provider-request" and e["data"].get("headers", {}).get("x-opencode-session-id") == sessions[2]
+        and any(t["name"] == "shell" for t in e["data"].get("tools", [])) for e in trace),
+        "permission_checks": [e["data"].get("action") for e in trace if e["type"] == "permission-evaluate"],
+        "denied_before": any(r.get("session") == sessions[2] for r in rows)}), flush=True)
     print(json.dumps(assess(sessions, rows, after, started.read_text().splitlines() if started.exists() else [], overlap)))
 
 
@@ -74,6 +84,8 @@ def assess(sessions, rows, after, starts, overlap):
     print(json.dumps({"starts": len(starts), "overlap": overlap, "shell_hooks": len(hooks),
                       "hook_fields": hooks[0]["keys"] if hooks else [], "denied": denied,
                       "native_status": [terminal.get(s, {}).get("status") for s in sessions],
+                      "allowed_results_match": [bool(tokens.get(s)) and "COMPAT_SHELL_FINISHED:" + tokens[s] in
+                                                json.dumps(terminal.get(s, {}).get("result")) for s in sessions[:2]],
                       "context_present": [bool(h["token"]) for h in hooks]}), flush=True)
     require(denied and len(after) == 3 and len(starts) == 2, "UNPROVEN: check native denial and start count")
     require(overlap and len(calls) == 2 and len(set(tokens.values())) == 2, "UNPROVEN: simultaneous shell calls required")
