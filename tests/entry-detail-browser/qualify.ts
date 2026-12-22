@@ -13,6 +13,7 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 import { ENTRY_ROUTE, entryFiles, entryFixture, entryText, rowEntry, rowHandle, timelineRows, timelineWith } from "../helpers/entry-detail-fixtures.js"
+import { clickRail } from "../helpers/rail-browser.js"
 import { familyFixture, familyText, railOf } from "../helpers/recorded-activity-fixtures.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
@@ -95,7 +96,7 @@ async function openPage(width: number, options: { double?: boolean; height?: num
   return { context, page, problems }
 }
 const openSelf = async (page: any) => {
-  await page.click("#sessions a:first-of-type .name")
+  await clickRail(page, "#sessions a:first-of-type .name")
   await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0)
 }
 const focused = (page: any) => page.evaluate(() => document.activeElement?.id ?? document.activeElement?.tagName)
@@ -238,7 +239,7 @@ try {
       state.fixture = "valid/claim-best-effort.json"; state.family = true; state.asked = []
       state.entry = () => ({ status: 200, body: familyText("timeline/valid/status-changed.json") })
       const { context, page } = await openPage(width, { double, height: 480 })
-      await page.click("#sessions a:first-of-type .name")
+      await clickRail(page, "#sessions a:first-of-type .name")
       await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && /Reported recipient/.test(document.getElementById("journal")!.textContent ?? ""))
       await page.evaluate(() => { const control = [...document.querySelectorAll("#journal a")].find(a => /Open child Session/.test(a.textContent ?? "")) as HTMLElement; control.focus() })
       await page.keyboard.press("Enter")
@@ -296,7 +297,7 @@ try {
       state.fixture = "valid/claim-best-effort.json"; state.family = true; state.plans = false; state.asked = []
       state.entry = entryFor
       const { context, page, problems } = await openPage(width, { double, height: 480 })
-      await page.click("#sessions a:first-of-type .name")
+      await clickRail(page, "#sessions a:first-of-type .name")
       await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && /Reported recipient/.test(document.getElementById("journal")!.textContent ?? ""))
       await page.evaluate(() => { const control = [...document.querySelectorAll("#journal a")].find(a => /Open child Session/.test(a.textContent ?? "")) as HTMLElement; control.focus() })
       await page.keyboard.press("Enter")
@@ -343,7 +344,7 @@ try {
       state.fixture = "valid/claim-best-effort.json"; state.family = true; state.plans = false; state.asked = []
       state.entry = entryFor
       const { context, page } = await openPage(width, { double, height: 480 })
-      await page.click("#sessions a:first-of-type .name")
+      await clickRail(page, "#sessions a:first-of-type .name")
       await page.waitForFunction(() => /Reported recipient/.test(document.getElementById("journal")!.textContent ?? ""))
       await page.evaluate(() => { const control = [...document.querySelectorAll("#journal a")].find(a => /Open child Session/.test(a.textContent ?? "")) as HTMLElement; control.focus() })
       await page.keyboard.press("Enter")
@@ -409,7 +410,7 @@ try {
       await page.keyboard.press("Enter")
       await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
       // Opened again from the list it is the same changed view, still from no request about it.
-      await page.click("#sessions a:first-of-type .name")
+      await clickRail(page, "#sessions a:first-of-type .name")
       await page.waitForFunction(() => !document.getElementById("journal-changed")!.hidden)
       await page.waitForTimeout(300)
       check(tag + "opening the superseded Session again from the list is the changed view with Back to Sessions, from no request about it", asking(X, mark).length === 0 && (await shown(page, "back")) && !(await shown(page, "restart")) && !(await shown(page, "go-plan")), JSON.stringify(state.trace.slice(mark)))

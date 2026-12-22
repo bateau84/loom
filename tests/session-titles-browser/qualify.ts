@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
+import { withRailGroups } from "../helpers/fake-browser.js"
+import { clickRail, openRailGroups } from "../helpers/rail-browser.js"
 
 if (!process.env.LOOM_TITLES_BROWSER_DEPS) throw new Error("Set LOOM_TITLES_BROWSER_DEPS to a directory with node_modules/playwright-core")
 const require = createRequire(process.env.LOOM_TITLES_BROWSER_DEPS.replace(/\/?$/, "/") + "package.json")
@@ -64,7 +66,8 @@ class Owner {
   answer(path: string, request: any): unknown {
     if (path === "/catalog/sessions") {
       const page = family("rail/valid/later-page.json")
-      return { ...page, rows: this.top.map(name => this.identity(name)) }
+      // Each rail row now carries its `group` (ARS-025 section 2): the historic fixture files stay as they are and exactly their earlier {handle, title} rows are restated with the unknown group.
+      return withRailGroups({ ...page, rows: this.top.map(name => this.identity(name)) })
     }
     if (path === "/catalog/session/timeline") return this.timeline(request.handle, request.continuation)
     if (path === "/catalog/session/statistics") { const session = this.byHandle(request.handle); return session ? { ...activity(this.stats), session: this.identity(session.name) } : { status: "unavailable" } }
@@ -142,7 +145,8 @@ try {
       await narrow.close()
     }
     // Keyboard only: Tab to the first Session link, Enter opens it, focus lands on the heading.
-    for (let i = 0; i < 12; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(() => document.activeElement?.closest("#sessions"))) break }
+    await openRailGroups(page)   // the rail's groups start closed; a link is reached by keyboard only once its group is open
+    for (let i = 0; i < 12; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(() => document.activeElement?.closest("#sessions li"))) break }
     const focusedBefore = await page.evaluate(() => document.activeElement?.textContent)
     check(tag + "keyboard reaches a rail link whose accessible text has the title and its row cue", /OpenCode title: Fix cache expiry regression/.test(focusedBefore ?? "") && /Sessions · row 1 on this page/.test(focusedBefore ?? ""), String(focusedBefore).slice(0, 100))
     await page.keyboard.press("Enter")
@@ -188,7 +192,7 @@ try {
     // The hostile Sessions open as inert text too.
     await page.goto(origin + "/")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 5)
-    await page.click("#sessions li:nth-child(3) a")
+    await clickRail(page, "#sessions li:nth-child(3) a")
     await page.waitForFunction(() => document.getElementById("h-session")?.textContent?.includes("quoted"))
     check(tag + "a markup title is only text in the heading", (await page.$eval("#h-session", (el: Element) => el.textContent)) === "OpenCode title: " + MARKUP && (await page.$$eval("#h-session img, #h-session b", (els: Element[]) => els.length)) === 0)
     await context.close()
@@ -217,7 +221,7 @@ try {
       })
       check(tag + "rendered title keeps its spaces (pre-wrap, innerText exact)", measured.white.every(w => w === "pre-wrap") && measured.text[1] === spaced && measured.text[2] === "Fix cache" && measured.text[3] === "Fix  cache", JSON.stringify(measured.text))
       check(tag + "a double inner space is wider than a single one", measured.widths[3]! > measured.widths[2]! + 1, JSON.stringify(measured.widths))
-      await page.click("#sessions li:nth-child(2) a")
+      await clickRail(page, "#sessions li:nth-child(2) a")
       await page.waitForFunction(() => document.getElementById("h-session")?.textContent?.includes("Fix"))
       check(tag + "the heading renders the same exact spacing", (await page.$eval("#h-session bdi", (el: any) => el.innerText)) === spaced)
       await page.waitForSelector(childControls)
@@ -257,7 +261,7 @@ try {
         await serve(page, owner2, [{ path: route, gate, first: kind === "deep" }])
         await page.goto(origin + "/")
         await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 4)
-        await page.click("#sessions li:nth-child(1) a")
+        await clickRail(page, "#sessions li:nth-child(1) a")
         await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 50)
         await page.waitForFunction(() => document.getElementById("h-session")?.textContent === "OpenCode title: Short")
         await focusIt(page)
@@ -332,7 +336,7 @@ try {
       await serve(page, inv, [{ path: "/catalog/session/statistics", gate }])
       await page.goto(origin + "/")
       await page.waitForFunction((n: number) => document.querySelectorAll("#sessions a").length === n, setup.rows.length)
-      await page.click(`#sessions li:nth-child(${setup.select + 1}) a`)
+      await clickRail(page, `#sessions li:nth-child(${setup.select + 1}) a`)
       await page.waitForFunction(() => document.getElementById("view-session")!.hidden === false && document.querySelectorAll("#journal .events > li").length > 0)
       // Enlarged text and adjusted spacing, as a reader's own settings would (WCAG 1.4.4 and 1.4.12): every font size doubled, line height 1.5, letter spacing .12em, word
       // spacing .16em, set through the CSSOM (the page's policy refuses an injected style element) and kept up for elements the page adds later. The masthead then wraps and grows.

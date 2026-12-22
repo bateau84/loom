@@ -13,6 +13,7 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 import { A1, A2, ACTIONS_ROUTE, BEST, PLAN_ROUTE, PROVISIONAL, R, wireFiles, wireText, X } from "../helpers/actions-plan-fixtures.js"
+import { clickRail } from "../helpers/rail-browser.js"
 import { ENTRY_ROUTE, entryFixture, rowEntry, rowHandle, timelineRows, timelineWith } from "../helpers/entry-detail-fixtures.js"
 import { railOf } from "../helpers/recorded-activity-fixtures.js"
 
@@ -87,7 +88,7 @@ async function openPage(width: number, options: { double?: boolean; height?: num
   return { context, page, problems }
 }
 const openSelf = async (page: any) => {
-  await page.click("#sessions a:first-of-type .name")
+  await clickRail(page, "#sessions a:first-of-type .name")
   await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && document.getElementById("related-summary") !== null)
 }
 const focused = (page: any) => page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute("aria-controls") || document.activeElement?.tagName)
@@ -230,7 +231,7 @@ try {
     for (const file of wireFiles("actions/invalid")) {
       state.actions = file; state.plans = {}
       const { context, page, problems } = await openPage(width, { double })
-      await page.click("#sessions a:first-of-type .name")
+      await clickRail(page, "#sessions a:first-of-type .name")
       await page.waitForFunction(() => !document.getElementById("view-unavailable")!.hidden)
       check(tag + `${file} is one plain unexpected answer, with nothing of the Actions shown`, (await text(page, "down-text")) === UNEXPECTED && !(await page.evaluate(() => document.body.textContent!)).includes("Fix cache expiry") && !problems.length)
       await context.close()

@@ -12,6 +12,8 @@ import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { readdirSync, readFileSync } from "node:fs"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
+import { withRailGroups } from "../helpers/fake-browser.js"
+import { clickRail } from "../helpers/rail-browser.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
 const require = createRequire(process.env.LOOM_TIMELINE_BROWSER_DEPS.replace(/\/?$/, "/") + "package.json")
@@ -77,7 +79,7 @@ async function openPage(width: number, options: { double?: boolean; height?: num
       return route.fulfill({ status: answer.status, contentType: "application/json", body: answer.body })
     }
     const rail = family("rail/valid/first-page.json")
-    const body = url.pathname === "/catalog/sessions" ? { ...rail, rows: [{ handle: state.handle, title: state.title }, ...rail.rows.slice(1)] }
+    const body = url.pathname === "/catalog/sessions" ? withRailGroups({ ...rail, rows: [{ handle: state.handle, title: state.title }, ...rail.rows.slice(1)] })   // each rail row carries its `group`; the fixture files stay as they are
       : url.pathname === "/catalog/session/timeline" ? { ...family("timeline/valid/retained-family-unavailable-last-page.json"), session: { handle: request.handle, title: state.title } }
       : { status: "unavailable" }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
@@ -87,7 +89,7 @@ async function openPage(width: number, options: { double?: boolean; height?: num
   return { context, page, problems }
 }
 const openSelf = async (page: any) => {
-  await page.click("#sessions a:first-of-type .name")
+  await clickRail(page, "#sessions a:first-of-type .name")
   await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0)
 }
 const read = (page: any) => page.waitForFunction(() => !/^Reading recorded activity/.test(document.getElementById("activity-state")!.textContent ?? "") && document.getElementById("stats-live")!.textContent !== "Reading recorded activity…")

@@ -14,6 +14,8 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { inflateSync } from "node:zlib"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
+import { withRailGroups } from "../helpers/fake-browser.js"
+import { clickRail } from "../helpers/rail-browser.js"
 import { openRouteAssembly } from "../helpers/route-assembly-world.js"
 
 if (!process.env.LOOM_TIMELINE_BROWSER_DEPS) throw new Error("Set LOOM_TIMELINE_BROWSER_DEPS to a directory with node_modules/playwright-core")
@@ -76,7 +78,7 @@ async function openPage(width: number, double: boolean, height: number) {
     const url = new URL(route.request().url())
     const request = route.request().postDataJSON() ?? {}
     let body: any
-    if (url.pathname === "/catalog/sessions") { state.railReads++; const rail = state.rail(); body = typeof rail === "string" ? load(rail) : rail }
+    if (url.pathname === "/catalog/sessions") { state.railReads++; const rail = state.rail(); body = withRailGroups(typeof rail === "string" ? load(rail) : rail) }   // Each rail row now carries its `group` (ARS-025 section 2): the historic fixture files stay as they are and exactly their earlier {handle, title} rows are restated with the unknown group.
     else if (url.pathname === "/catalog/session/timeline") {
       state.requests.push(request)
       const wait = state.hold?.(request)
@@ -90,7 +92,7 @@ async function openPage(width: number, double: boolean, height: number) {
   return { context, page, problems }
 }
 const openSelf = async (page: any) => {
-  await page.click("#sessions a:first-of-type .name")
+  await clickRail(page, "#sessions a:first-of-type .name")
   try { await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 || !document.getElementById("family")!.hidden || !document.getElementById("timeline-notice")!.hidden) }
   catch { throw new Error("session did not open; requests=" + JSON.stringify(state.requests) + "; page=" + (await page.locator("body").innerText()).slice(0, 1200)) }
   const notice = await page.evaluate(() => document.getElementById("timeline-notice-text")?.textContent)
@@ -118,6 +120,8 @@ const focusOf = (page: any) => page.evaluate(() => {
   return { id: a?.id ?? "", child: [...document.querySelectorAll("#journal .child a")].indexOf(a as Element), family: [...document.querySelectorAll("#family-list a")].indexOf(a as Element),
     entry: !!a?.closest?.("#journal .events > li"), body: a === document.body,
     onScreen: [...document.querySelectorAll("#view-session a[href], #view-session button, #view-session summary, #journal .events > li, #h-session")].filter(n => { const b = n.getBoundingClientRect(); return b.width > 0 && b.bottom > 0 && b.top < innerHeight }).length, tag: a?.tagName ?? "", top: r ? Math.round(r.top) : null,
+    // The recorded-activity Retry, when shown and in the window: an independent read's control that can appear after the page has chosen where focus goes, so it is not one of the controls that choice could have named.
+    lateRetry: [...document.querySelectorAll("#activity-retry")].filter(n => { const b = n.getBoundingClientRect(); return b.width > 0 && b.bottom > 0 && b.top < innerHeight }).length,
     visible: !!r && r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight, announce: document.getElementById("announce")!.textContent ?? "" }
 })
 const scrollOf = (page: any) => page.evaluate(() => Math.round(window.scrollY))
@@ -716,7 +720,7 @@ async function realOwnerPairCase() {
 
     await page.goto(owner.origin + "/")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
-    await page.click("#sessions a:first-of-type .name")
+    await clickRail(page, "#sessions a:first-of-type .name")
     try { await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden || !document.getElementById("timeline-notice")!.hidden) }
     catch { throw new Error("real-owner first page not shown: " + (await page.locator("body").innerText()).slice(0, 1200)) }
     const before = await page.evaluate((names: string[]) => {
@@ -887,7 +891,7 @@ async function realOwnerPairCase() {
       })
       await narrow.goto(owner.origin + "/")
       await narrow.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
-      await narrow.click("#sessions a:first-of-type .name")
+      await clickRail(narrow, "#sessions a:first-of-type .name")
       await narrow.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden)
       while (await narrow.locator("#more").isVisible()) {
         await narrow.locator("#more").focus()
@@ -998,7 +1002,7 @@ try {
       labelMismatch.occurrences[0].recorded_skill = "other-recorded-name"
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelMismatch, X, "Fix cache expiry")
       const changedLabels = await openPage(width, double, height)
-      await changedLabels.page.click("#sessions a:first-of-type .name")
+      await clickRail(changedLabels.page, "#sessions a:first-of-type .name")
       await changedLabels.page.waitForFunction(() => !document.getElementById("view-changed")!.hidden)
       const inconsistentLabels = await changedLabels.page.evaluate(() => ({
         changed: document.querySelector("#view-changed h1")?.textContent,
@@ -1065,7 +1069,7 @@ try {
       for (const [caseName, malformed, changed] of malformedCases) {
         state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformed, X, "Fix cache expiry")
         const rejected = await openPage(width, double, height)
-        await rejected.page.click("#sessions a:first-of-type .name")
+        await clickRail(rejected.page, "#sessions a:first-of-type .name")
         await rejected.page.waitForFunction(() => !document.getElementById("view-changed")!.hidden ||
           !document.getElementById("view-unavailable")!.hidden)
         const rejection = await rejected.page.evaluate(() => ({
@@ -1083,7 +1087,7 @@ try {
       state.requests.length = 0
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(malformedReadFirstPage, X, "Fix cache expiry")
       const rejectedReadFirstPage = await openPage(width, double, height)
-      await rejectedReadFirstPage.page.click("#sessions a:first-of-type .name")
+      await clickRail(rejectedReadFirstPage.page, "#sessions a:first-of-type .name")
       await rejectedReadFirstPage.page.waitForFunction(() => !document.getElementById("view-unavailable")!.hidden ||
         !document.getElementById("view-session")!.hidden)
       const firstPageRejection = await rejectedReadFirstPage.page.evaluate(() => ({
@@ -1106,7 +1110,7 @@ try {
             ? withHandle(malformedLaterPage, X, "Fix cache expiry")
             : own(request.handle)
       const rejectedSkillErrorLater = await openPage(width, double, height)
-      await rejectedSkillErrorLater.page.click("#sessions a:first-of-type .name")
+      await clickRail(rejectedSkillErrorLater.page, "#sessions a:first-of-type .name")
       await rejectedSkillErrorLater.page.waitForFunction(() => !document.getElementById("view-session")!.hidden &&
         !document.getElementById("more")!.hidden)
       const firstRows = await rejectedSkillErrorLater.page.locator("#view-session #journal .events > li").count()
@@ -1129,7 +1133,7 @@ try {
 
       state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(labelledSkillOnNonterminalPage, X, "Fix cache expiry")
       const acceptedPartialLabel = await openPage(width, double, height)
-      await acceptedPartialLabel.page.click("#sessions a:first-of-type .name")
+      await clickRail(acceptedPartialLabel.page, "#sessions a:first-of-type .name")
       await acceptedPartialLabel.page.waitForFunction(() => !document.getElementById("view-session")!.hidden)
       const partialLabel = await acceptedPartialLabel.page.evaluate(() => ({
         changed: !document.getElementById("view-changed")!.hidden,
@@ -1240,7 +1244,7 @@ try {
       check(tag + `${input} during a held return: focus is not pulled to the invoking control`, after.child !== 1 && later.focus.child !== 1, JSON.stringify({ during: during.id, before: before.id || before.tag, after }))
       check(tag + `${input} during a held return: visible focus is kept (the control the reader chose, else an entry or heading in view)`,
         after.visible && (after.id === before.id && before.id !== "" || after.entry || after.id === "h-session" || after.tag === "A" || after.tag === "BUTTON" || after.tag === "SUMMARY" ||
-          (after.id === "main" && after.onScreen === 0)), // the main region only when no entry, heading or control is on screen (the reader has scrolled past all of them)
+          (after.id === "main" && after.onScreen - after.lateRetry === 0)), // the main region only when no entry, heading or control is on screen (the reader has scrolled past all of them; a Retry that appeared after the choice does not count)
         JSON.stringify({ before, after }))
       check(tag + `${input} during a held return: the place is not scrolled back to the restored position, and does not move after the response`,
         later.y === scrollAfter && (restored === 0 || nothingToRestore || scrollAfter !== restored), JSON.stringify({ scrollBefore, scrollAfter, later: later.y, restored, saved, nothingToRestore }))
@@ -1373,7 +1377,7 @@ try {
     state.timeline = request => request.handle === X ? o3(X, Y, kids, []) : o3(request.handle, X, [])
     await fifth.page.click("#back")
     await fifth.page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
-    await fifth.page.click("#sessions a:first-of-type .name")
+    await clickRail(fifth.page, "#sessions a:first-of-type .name")
     await fifth.page.waitForFunction(() => !document.getElementById("journal-empty")!.hidden && !document.getElementById("family")!.hidden)
     const empty = await fifth.page.evaluate(() => ({ events: document.querySelectorAll("#journal .events > li").length, links: document.querySelectorAll("#family-list a").length, empty: !document.getElementById("journal-empty")!.hidden }))
     check(tag + "with no displayed events the Family links are still reachable", empty.events === 0 && empty.links === 3 && empty.empty, JSON.stringify(empty))
