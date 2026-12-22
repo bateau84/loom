@@ -14,7 +14,7 @@ D01 proposed design journeys, not system Quality Scenarios or executed qualifica
 
 These journeys describe intended outcomes, not executed acceptance tests.
 
-- [SC-008 — Return to an unplanned Session](sc-008-find-unplanned-session.md)
+- [SC-008 — Return to an unplanned Session](sc-008-find-unplanned-session.md) — launch order, directory groups, paging, refresh and resizing.
 - [SC-009 — Inspect overlapping assignments and a correction](sc-009-inspect-parallel-assignments.md)
 - [SC-010 — Compare two Plans in one Session](sc-010-switch-action-plans.md)
 - [SC-011 — Recover access without exposing history](sc-011-recover-journal-access.md)

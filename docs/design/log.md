@@ -3,8 +3,18 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
+
+## 2026-12-22
+
+- Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md#directory-disclosures),
+  [US-008](user-stories/us-008-find-session.md), [SC-008](scenarios/sc-008-find-unplanned-session.md)
+  and their indexes for BR-010 and extended BR-011 D-1 at `136370cd`.
+  One local list across eligible projects replaces project-first selection.
+  First occurrence orders each page's directory groups; supplied order
+  remains within groups, not across interleaved roots. Distinct neutral
+  labels grant no path access. Added exact focus recovery and resize cases.
 
 ## 2026-12-21
 

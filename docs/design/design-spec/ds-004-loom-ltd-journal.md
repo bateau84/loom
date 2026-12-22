@@ -1,14 +1,15 @@
 ---
 type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
-description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
+description: "Browse Sessions by working directory across eligible projects on one local site, read the Timeline, inspect evidence and compare Action Plans."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-22T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
 
-An engineer returns to a cache problem. They choose the project and Session,
+An engineer returns to a cache problem. They expand a directory group on
+the local site even though another project started first, open the Session,
 see that Reviewer identified a missed boundary case while Debugger reproduced
 the failure, and follow Coder's correction to three passing checks. They open
 **Plan** and see the integration task still open. Back in **Timeline**, they
@@ -134,14 +135,21 @@ bound to another lifetime. Omit unsupported links without explaining why.
 Use a browser reading experience with document-like Back and Forward. The
 local root is the entry. Keep destinations in the tab's history state; do
 not put working paths, evidence, raw identifiers, opaque handles or titles
-in addresses. Changing project, Session, view or opening a separate original
+in addresses. Changing Session, list page or view, or opening a separate original
 creates a retraceable destination. Inline disclosures and team selection do
 not. Reload or a new tab starts at the Session list, not a replay of the
 previous view.
 
-1. Choose **Project** with an explicit selection, never focus alone. Replace
-   the Session list and clear the old reading pane and team. Prompt “Choose
-   a Session.” Do not open the first Session by default.
+1. Start with one list, not a **Current project** gate or a project picker.
+   Say “Eligible Sessions across projects in this OpenCode database.”
+   Include inactive projects. Neither launch order nor the directory serving
+   the page selects the inventory. Prompt “Choose a Session.” Select none.
+   Apply BR-011's extended D-1 guards to placement across this scope. Do not
+   combine databases or profiles or offer known isolated-workspace Sessions.
+   A listing is not proof of access to retained history. Without a verified
+   association to the Session's Loom history Store, show no dependent
+   history. Keep independently permitted information and the way back;
+   unavailable history is not an empty journal or zero activity.
 2. Label the rail **Sessions** with “Top-level only. Find child Sessions
    in the parent’s Timeline.” On every page, including **Browse Sessions**,
    list only independently admitted, established roots. Include archived,
@@ -150,43 +158,90 @@ previous view.
    menu or family counts. Use the Session title or **Title unavailable**.
    Archive and parent badges in the study are illustrative, not assumed
    catalog metadata.
-3. Group by the Session's own authorized working directory, using distinguishable
-   neutral group names unless path display is separately allowed. Disambiguate
-   repeated basenames only with allowed context. **Unknown working directory**
-   is for an admitted Session without usable directory information. Project
-   location or ancestry is not a working directory.
-4. Directory headings expand in place. Provide Previous and Next for bounded
-   lists, repeat group headings and label a continuation when known. A sparse
-   page with more results is not an empty project. Preserve every distinct
-   admitted root; never merge lookalikes from different owners. Indicate
-   partial coverage rather than promising an exhaustive snapshot of live work.
+3. Group by each admitted root's own established working directory. Neither
+   the listener, project location nor ancestry supplies a missing directory.
+   **Unknown working directory** collects admitted roots without usable
+   directory evidence; it implies no common location. Never insert excluded
+   Sessions, placeholder groups or counts of hidden work. Preserve every
+   distinct admitted root, even when titles and group labels look alike.
+4. Use distinguishable neutral headings such as **Working directory 1** and
+   **Working directory 2**. Assign neutral numbers in first-seen order
+   among admitted groups in this visit, reusing a number only for the
+   same established group. These are browsing cues, not persistent names.
+   Two directories ending in `main` remain distinct in sight and speech.
+   Use path context only if independently permitted; grouping releases no
+   basename, path or tooltip, including to assistive technology. Never match
+   a group by label, ordinal or similar spelling.
 5. Opening a root marks its link current and focuses the main heading.
    In a child, no rail row is current. Keep the named return above the
    heading, not a duplicate parent link or a list of children.
-   Keep project, Session identity, available date, scope limitations and
+   Keep independently available project context, Session identity, date, scope limitations and
    separately supported intent above both views. Without an eligible intent,
    leave it unknown; a current objective is not the original request.
    Browsing never changes the active work in OpenCode.
 
+### Directory disclosures
+
+On a fresh visit, reload or new tab, start every group closed, even a
+single group. Keep **Refresh Sessions**, coverage and paging outside the
+groups. In the quiet left rail use one full-width heading button per group,
+a right/down chevron and a slightly indented list of links beneath it.
+Keep the journal's existing type and rules; no nested filesystem tree.
+Independent disclosures let the reader compare two groups without exposing
+every title or losing the first group when opening the second.
+
+Click, tap, Enter or Space toggles just that group. Keep focus on its button.
+Expose the visible name and expanded state; the chevron adds no spoken
+label. Tab enters the first revealed link or skips a closed list entirely;
+Shift+Tab reverses the order. Move focus out to the controlling button
+before hiding a focused descendant. No selection on focus. Enter on a
+root opens its own Timeline and recorded statistics, not a group summary.
+Plan availability, family navigation and named returns do not change.
+
+Only a visible selected root link carries **Current**. Closing its group
+leaves the reader in the same Session, view and position. While closed,
+include **Contains current Session** in that button's visible and spoken
+description, not as another current link. Remove that cue on expansion,
+when the root is absent from this page or when reading a child. Never
+substitute the parent for the child. Keep manual choices through view
+changes, paging and refresh within this visit where group continuity is
+established. Otherwise start closed. Do not store disclosure choices in
+addresses or navigation history. An exact list return below takes priority.
+
 ### Root order and refresh
 
-Keep the current supplied recent-update order throughout. Creation order
-would reduce movement, but switching orders at a bound could reveal hidden
-membership. Do not switch, retain a frozen list or sort pages locally.
+Use the supplied recent-update sequence to compose each bounded page.
+Show one section per group in first-occurrence order, keeping supplied order
+within each: A1, B1, A2 becomes A [A1, A2], B [B1]. Number the secondary
+row cues in that page's grouped reading order, including rows in closed
+groups, so toggling never renumbers them. Do not merge pages, sort by
+label, switch order at a bound or imply a global ranking.
+
+Keep **Previous Sessions** and **More Sessions** when available. Repeat a
+heading on another page; add “continued” only for a known continuation.
+A page turn navigates to the list, not to a root. Focus the first directory
+button, or the Sessions heading if there are none. Say “No top-level
+Sessions on this page” for a sparse result and retain available navigation
+and partial coverage. Do not imply the directory or catalog is exhausted.
 Renames can move a root past the reader (W5, `955b4a80`). Keep the rail
 copy “This list may be incomplete. Refresh to check for changes.” No
 threshold signal or promise that the last page found every root. Reserve the empty
 message for a confirmed empty source read, not filtered or sparse results.
 
-**Refresh Sessions** starts at the first page of this project, not a
+**Refresh Sessions** starts at the first page across eligible projects, not a
 browser reload. Keep focus on the button; announce reading then completion
 or failure politely without titles. Replace the rail pages together,
 never splice reads or silently reorder while reading. On failure offer
-Retry in the rail. Preserve the independently eligible reading pane,
-position and return context. Mark current only if that root is visible.
-On return reopen the rail and restore the originating page and control if
-still available. Otherwise announce “This view changed” and focus **Refresh
-Sessions**, not another row. A rename alone is not a lost destination.
+retry with **Refresh Sessions** and retain the prior page only while still
+permitted. Prevent duplicate requests while reading. Preserve the
+independently eligible reading pane, position and return context.
+Mark current only if that root is visible.
+On **Back to Sessions** or browser traversal back to that list, recheck
+the originating page. Reopen the rail, expand the group containing the
+exact invoking root and bring its focused link into view. If that link
+is gone, announce “This view changed” and focus **Refresh Sessions**, not
+another row. A rename alone is not a lost destination. A subsequent
+deliberate focus move, scroll or navigation cancels delayed restoration.
 
 ### Session titles and lookalikes
 
@@ -215,7 +270,8 @@ chat, dispatch, path or identifier text readable by other local programs;
 this grants no separate access to those fields, and overrides no independent
 restriction. It is not proof of intent, authorship or assignment.
 
-**Choosing between links.** Keep the supplied order. In each Session list,
+**Choosing between links.** Keep the grouped page order above in the rail
+and the supplied order elsewhere. In each Session list,
 give every link a secondary visible cue outside the title, also part of its
 accessible name: for example “Sessions · row 2 on this page”. In the Timeline
 use “Open child Session · link 2” with the title slot. Number only displayed
@@ -773,7 +829,7 @@ than limiting it to the selected Action.
 | Condition | Response and way back |
 | --- | --- |
 | Loading or switching scope | Acknowledge the request immediately, announce the pending destination, prevent duplicates and allow leaving. Do not show the old team's data under a new heading. Abandoned requests cannot change the view, focus or return state. Apply title observations independently as in “Session titles and lookalikes”. |
-| Confirmed empty | “No top-level Sessions to show” or “No recorded entries in this range.” Offer another project, Session or available range. Use only when coverage supports absence. |
+| Confirmed empty | “No top-level Sessions to show” or “No recorded entries in this range.” Offer Refresh Sessions, another Session or an available range as applicable. Use only when coverage supports absence. |
 | Partial / uncertain | Name the visible range and permitted gaps next to the relevant material. Offer continuation where available. Keep unknown distinct from failed, withheld and not yet expanded. |
 | Read fails or target disappears | “Couldn’t open this entry.” Offer Retry and Back to the last permitted context. A missing original leaves an independently eligible excerpt labelled as such. Never imply an unavailable result failed. |
 | Access changes | Withhold the affected view and safely return to eligible context. “History unavailable” is sufficient if no reason may be disclosed. Do not reveal hidden contributors, even indirectly. |
@@ -808,9 +864,16 @@ Target **WCAG 2.2 AA**. Check the rendered product, not just the study:
 - **Reflow (1.4.4, 1.4.10, 1.4.12):** At roughly 1100 px move the team into
   a compact disclosure above the journal with matching reading order. At roughly
   760 px put the Session rail behind **Browse Sessions**, above the title.
+  Open it on list entry; close it when opening a Session. Closing it
+  after browsing without selection restores the prior reading anchor and
+  focus when still available. Preserve inner choices across resizing. If
+  focus is inside the rail when narrowing, keep it open; when widening
+  removes a focused **Browse Sessions**, focus **Refresh Sessions**.
   At 320 CSS px, 200% text size and adjusted spacing, retain full names,
   working links and usable evidence. Wrap paths and reduce axis labels before
-  sacrificing text; no page-wide horizontal scrolling. Test long returns.
+  sacrificing text. Stack directory cues, row cues and pager buttons,
+  reduce indentation and grow rows vertically before clipping any text.
+  No page-wide horizontal scrolling. Test long returns.
 
 ## Design decisions and evidence limits
 
