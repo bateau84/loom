@@ -8,6 +8,12 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- [ARD-022](design/ard-022-cross-project-session-discovery.md): added
+  "Implementation status". The server catalog slice of milestone 1 (global
+  root list, per-row eligibility under each row's own project, the
+  execution-directory column and the opaque group token as data) is
+  implemented on a local branch. The wire, the page, decision 5 and the
+  family read are not.
 - Fifth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
   after critic session `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32`:
   - ARS-024's registry inputs and the Timeline's L0 read run for every

@@ -6,7 +6,8 @@ tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
-**Status:** Proposed, fifth revision. Not implemented. It realizes scope A
+**Status:** Proposed, fifth revision. Only the server catalog slice of
+milestone 1 is implemented (see "Implementation status"). It realizes scope A
 (Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
 extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
 accepted in requirements commit `136370cd` (BR-011) and design commit
@@ -25,6 +26,26 @@ Reading other Sessions' history beyond it is assessed, not settled
 at the end).
 
 # Find Sessions from every project in the serving database
+
+## Implementation status
+
+Implemented on branch `impl/ard022-global-roots-catalog-9cbc2a23` (server
+only, not merged, not released): decisions 1 to 3 for the rail and select, as
+a catalog component.
+
+| Part | State |
+| --- | --- |
+| Global native root list, no project or directory input (decision 2) | Done: `NativeFamilyInventory.roots`. Families (decision 4) still name the owner's project and still fail on another project's row. |
+| Per-row eligibility under the row's own project (decision 1) | Done for the rail and select: `admitSnapshot` with `WHOLE_DATABASE`, passed to the F2 lookup so the in-snapshot and after-close decisions stay one function (R8). Every other consumer keeps the owner's project. The three-way verdict (`readable-here` / `eligible-elsewhere`) is **not** computed yet: the rail does not need it. |
+| Execution-directory column (decision 3, ADR-011 amendment) | Done in the shared reader. It is read only when `session_v2.metadata` is declared `TEXT`; any other schema runs the five-column statement. |
+| Opaque group token and `unknown` (decision 3) | Done as data: `RootsPage.rows[].group`. The route owner does **not** send it yet: the page accepts only `{handle, title}` rows, so the wire change (ARS-025 section 2) and the page's grouping belong with the page slice. |
+| Decision 5 (`local` flag, `history-unavailable`, reading routes) and the family read of decision 4 | Not started. A handle for a Session of another directory opens today's refusal (the uniform unavailable body). |
+
+**Evidence gate.** `src/placement-reader.ts` changed, so the evidence-class
+fixture suites (`PIN.readerSha256` in `tests/helpers/placement-wal-fixture.ts`)
+no longer run as evidence until the qualification owner re-pins the reader
+after review. They were run here only as a rehearsal on Bun 1.4.5 and
+SQLite 3.54.1.
 
 ## What milestone 1 does
 
