@@ -152,10 +152,13 @@ Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
 ### Whose rows
 
 **Which Store (proposed amendment, [ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 5; not implemented).**
-"The project Store" becomes the one Loom Store that holds records for S's
-Session ID among the owner's own Store and Loom's other Stores in the same
-state root. If two hold records for S, nothing is merged and the answer is
-unavailable. The rules below are unchanged, and M is read from that Store.
+Nothing changes for Sessions in the D-1 scope: they read the owner's own
+Store. Only if discovery outside that scope is ever delivered would such a
+Session's Store be the one a recorded Store association names for its
+database, project and directory (ARD-022 contract C2). No Store is searched
+for a Session ID. A Session with no association, or with two, gets a closed
+`records-unavailable` outcome and is never merged. The rules below are
+unchanged, and M is read from the bound Store.
 
 A row belongs in Session S's retained journal when **all** of these hold, in
 one read snapshot of the project Store, and its `seq` is at most the read

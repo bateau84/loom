@@ -102,19 +102,18 @@ and the reported status are in
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 
 **Amendment (ARD-022; proposed, not implemented).**
-[ARD-022](../design/ard-022-cross-project-session-discovery.md) widens the
-listed scope to every project of the verified database when the serving
-release has a recorded placement check. Section 6 item 2 then compares each
-row's `project_id` with **its own** native record's project, and with the
-owner's project only in the serving-directory scope; every other item is
-unchanged. Section 4 step 6 and section 8 gain one column on the row
+Admission is unchanged: `sessionIsLocal` and section 6 as written. Per-row
+placement evidence for Sessions outside the D-1 scope does not exist in
+stock OpenCode (ARD-022 decision 2), so nothing here widens the scope.
+For grouping only, section 4 step 6 and section 8 gain one column on the row
 statement, computed inside SQLite from `session_v2.metadata`: `0` for SQL
 `NULL`, else whether valid JSON text has the key
 `$opencode_experimental_cwd` (`1` or `0`), else `NULL`. It is used only for
 grouping and never refuses a row. When `pragma_table_info('session_v2')`
 does not declare `metadata` as `TEXT`, the existing statement runs instead.
-Section 7's route rows use the same per-row rule in place of
-`sessionIsLocal`.
+If discovery outside the D-1 scope is ever delivered (ARD-022 part E),
+section 6 item 2 would compare each row with its own native record's
+project. That change waits for ARD-022 contract C1 or a D-1 extension.
 
 **Amendment (ADR-015; proposed, not implemented).**
 [ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)

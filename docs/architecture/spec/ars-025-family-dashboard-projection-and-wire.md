@@ -428,25 +428,25 @@ type RootsPage = {
   continuation: string | null
   coverage: "end-reached" | "more-available" | "scan-incomplete"
   empty: boolean
-  scope: "all-projects" | "serving-directory"
+  scope: "serving-directory"
 }
 ```
 
 - Keys in exactly this order, in the page and in each row and group.
   `ordinal` is a safe integer from 1 to 4,096. Any other key or value is an
   unexpected answer, as today.
-- `group` comes from ARD-022 decision 4. One ordinal names one directory for
-  the owner's lifetime, so a group that recurs on a later page has the same
-  ordinal. An answer dropped by a guard assigns none.
-- `scope` is the lifetime's placement scope (ARD-022 decision 1). With
-  `serving-directory` the page shows the scope notice above the list, posts
-  `/dashboard/status` once per chain for the version label, and never words
-  `end-reached` as the end of all Sessions.
+- `group` comes from ARD-022 decision 4. In today's scope it is the
+  resolved serving directory (one ordinal) or `unknown`. One ordinal names
+  one directory for the owner's lifetime, so a group that recurs on a later
+  page has the same ordinal. An answer dropped by a guard assigns none.
+- `scope` has one value. It tells the page to show the limited-coverage
+  notice above the list (ARD-022 decision 1) and never to word
+  `end-reached` as the end of all Sessions. A wider scope needs a later
+  amendment, which ARD-022 parts E and F block.
 - The page groups each response's rows by `group`, sections in order of first
   appearance in that response, rows in wire order within a section. It never
   sorts across responses or implies completeness from one page (BR-010).
-- Admission and the native read follow ARD-022 decisions 2 and 3; every bound
-  above is unchanged.
+- Admission, the native read and every bound above are unchanged.
 
 ### 2.1 Select (`/catalog/session`)
 

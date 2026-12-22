@@ -35,9 +35,10 @@ below say where. The installed pass above covers the neutral labels only.
 **Several projects (proposed, not implemented).** The operator's scope
 choice A (2026-12-22) takes up this decision's "several projects at once"
 reconsider trigger. [ARD-022](../design/ard-022-cross-project-session-discovery.md)
-lists roots from every project of the verified database when the serving
-release has a recorded placement check, groups them by working directory,
-and otherwise keeps this single-owner scope with an explanation.
+keeps this single-owner scope and explains it on the page, and groups roots
+by working directory. Listing other projects is blocked: it needs per-row
+placement evidence that stock OpenCode does not offer, or a user decision to
+extend D-1.
 
 **Correction after installed review.** The independent installed run of
 `8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to

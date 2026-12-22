@@ -212,32 +212,20 @@ type DashboardCompatibility = {
 The status gains a last key, after `host`:
 
 ```ts
-  scope: { extent: "all-projects" | "serving-directory"; reason: "placement-unrecorded" | null }
+  scope: { extent: "serving-directory"; reason: "placement-unestablished" }
 ```
 
-- It is decided once, at E3, from the reported version label, and is the
-  same in every state. `extent` is `all-projects` only when the sanitized
-  `host.version` is a key of the placement-evidence registry (ARD-022
-  decision 1); then `reason` is `null`. Otherwise `extent` is
-  `serving-directory` and `reason` is `placement-unrecorded`, including
-  when no version was reported.
+- It is constant in every state and compares nothing, including no version
+  label. The rule "No element compares `ctx.app.version` with anything"
+  (section 2) stands without exception.
 - `scope` never changes `state`: a lifetime can be `available` with
   `serving-directory`. `loom_agents` carries it with the rest of the
   object. The warning line is unchanged.
-- **Exception to "No element compares `ctx.app.version` with anything"
-  (section 2, Rules).** The registry lookup is an exact string match that
-  can only widen the scope beyond the D-1 scope. It never refuses,
-  degrades or latches anything that the serving-directory scope serves.
-- Watch additions (section 6): **W23** blob of
-  `packages/core/src/session/cwd-store.ts` (the execution-directory key
-  ARD-022 decision 4 checks), **W24** blob of
-  `packages/core/src/plugin/host.ts` (the plugin's `session.list` and
-  `session.get` wiring), **W25** blob of
-  `packages/protocol/src/groups/session.ts` (no Location middleware on
-  `session.list` and `session.get`) and **W26** blob of
-  `packages/core/src/session/store.ts` (optional list filters). A change
-  in W10, W11, W14, W15, W23 or S1 also blocks a new registry entry
-  without a new evidence record.
+- Watch addition (section 6): **W23**, the blob of
+  `packages/core/src/session/cwd-store.ts`. It holds the execution-directory
+  key that ARD-022 decision 4 checks for grouping. Watch facts for a global
+  native list (`plugin/host.ts`, `protocol/src/groups/session.ts`,
+  `session/store.ts`) are added only with ARD-022 part E.
 
 ### 3.1 The status route
 

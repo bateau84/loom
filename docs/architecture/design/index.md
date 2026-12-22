@@ -30,4 +30,4 @@
 
 - [Discover Sessions on the local host (ARD-021)](ard-021-paired-local-session-discovery.md) — Listener, owner decisions and release limits; pairing withdrawn, neutral catalog slice implemented under ADR-004.
 
-- [Find and open Sessions from every project in the serving database (ARD-022)](ard-022-cross-project-session-discovery.md) — Proposed. Cross-project roots only with a recorded placement check of the serving release; working-directory groups; each Session's Loom Store found by its Session ID.
+- [Find and open Sessions from every project in the serving database (ARD-022)](ard-022-cross-project-session-discovery.md) — Proposed. Today's serving-directory scope with working-directory groups and a limited-coverage notice. Other projects are blocked: there is no stock per-row placement evidence, and D-1 has not been extended. Includes a conditional Store association contract.

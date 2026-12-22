@@ -8,6 +8,21 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Revised [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  after critic session `ses_d62ee9121ffeNuVee1yRH4OBCn` and the placement
+  research. These replace the first proposal, listed below:
+  - Withdrawn: admission by tested release label, the reviewer-acceptance
+    step, the Store search by Session ID and cross-project family figures.
+  - Research on stock OpenCode `v2.6.4` and `v2.6.6` found no per-row
+    placement evidence. Observed events are not treated as evidence, so
+    listing other projects is blocked unless the user extends D-1.
+  - Ready now: the serving-directory scope, unchanged; grouping by the
+    resolved serving directory or Unknown; and a limited-coverage notice.
+  - Specified but conditional: a prospective Store association keyed by
+    the verified database.
+  - The amendment notes in ADR-004, ADR-007, ADR-011, ARS-025 section 2
+    and ARS-026 section 3 now match. The version-comparison exception and
+    watch facts W24–W26 are withdrawn.
 - Proposed [ARD-022](design/ard-022-cross-project-session-discovery.md)
   for the operator's scope choice A (BR-010 and BR-011 at `b3d1a371`).
   Roots from other directories and projects need a recorded placement
