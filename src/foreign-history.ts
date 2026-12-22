@@ -1,5 +1,5 @@
 import type { IssueOutcome, SessionRegistry } from "./session-registry.js"
-import type { RootsSnapshot } from "./session-roots-catalog.js"
+import type { RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
 
 /**
  * What the routes that read a Session's history share about a Session listed from another directory (ARD-022 decision 5; ARS-024 amendment, "local
@@ -44,4 +44,23 @@ export function decideAway(registry: Pick<SessionRegistry, "resolve">, handle: s
   const request = registry.resolve(handle)
   if (request === undefined || request.local) return "unavailable"
   return request.state === "superseded" ? "changed" : "history-unavailable"
+}
+
+/**
+ * The composition's one answer to ARD-022 decision 1 for the routes that take a `ForeignAdmission` (Timeline, entry, statistics): the placement source those
+ * routes are given, and the verdict that reads exactly what that source's snapshots say. The two are made together so that one cannot be given without the other.
+ *
+ * `source` asks every placement snapshot under the `database` scope: each record is compared with its OWN project, which is the whole of the difference
+ * between the extended D-1 presumption and the owner's. Where the path check admits a record (`readable-here`) its project IS the owner's, so that
+ * snapshot answers exactly as the owner-project snapshot did and no reading route changes. `verdict` runs only for a record the path check refused, after
+ * a snapshot whose placement is available, and is `eligible-elsewhere` exactly when that snapshot admitted the record (the verdict `readable-here` is never given
+ * here). It reads nothing of X and keeps nothing.
+ */
+export function awayComposition<S extends Pick<RootsSource, "snapshot">>(source: S): Readonly<{ source: S; foreign: ForeignAdmission }> {
+  return Object.freeze({
+    source: { ...source, snapshot: (records: readonly Record<string, unknown>[]) => source.snapshot(records, "database") },
+    foreign: Object.freeze<ForeignAdmission>({
+      verdict: ({ record, snapshot }) => snapshot.placement.available && typeof record.id === "string" && snapshot.placement.admitted.has(record.id) ? "eligible-elsewhere" : "refused",
+    }),
+  })
 }

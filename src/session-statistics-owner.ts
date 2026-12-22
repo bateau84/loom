@@ -240,9 +240,16 @@ export function createSessionStatisticsOwner(deps: Registered & Readonly<{
     const state: Request = { pending: undefined, reads: [], reached: [], lifetimes: new Map(), changed: false }
 
     /** One native family read, with its own observation taken before it (I3a). A failure is the walk's failed read; this module reports nothing for it. */
+    // Each walked Session is read under the project of its OWN native record: X's from this request's admission read, a descendant's from the family read that
+    // admitted it (ARD-022 decision 4). A parent with no such project is not walked.
+    const projects = new Map<string, string>()
+    if (typeof x.record.projectID === "string") projects.set(id, x.record.projectID)
     const family = async (parent: string) => {
       const taken = registry.observe()
-      const read = await inventory.family(parent)
+      const project = projects.get(parent)
+      if (project === undefined) throw new TypeError("a family was asked for a Session whose project is unknown")
+      const read = await inventory.family(parent, project)
+      if (read.kind === "family") for (const child of read.children) if (typeof child.record.projectID === "string") projects.set(child.id, child.record.projectID)
       state.reached.push(parent)
       const created = new Map<string, number>()
       if (read.kind === "family") for (const child of read.children) created.set(child.id, child.created)

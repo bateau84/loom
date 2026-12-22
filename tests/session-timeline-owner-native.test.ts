@@ -69,6 +69,12 @@ describe("one normal answer (ARS-025 section 3)", () => {
     expect(w.reported).toEqual([])
   })
 
+  test("the family read names the project of X's own native record, whatever the owner's default is (ARD-022 decision 4)", async () => {
+    const w = open(), hx = normal(w)
+    await w.ask(hx)
+    expect(w.familyReads).toEqual([[X, "proj_synthetic"]])
+  })
+
   test("X and every child are admitted in ONE issuance, and the projection is handed that issuance's own references and evidence (ARS-023 D27 R7)", async () => {
     const w = open(), hx = normal(w)
     w.calls.issued.length = 0

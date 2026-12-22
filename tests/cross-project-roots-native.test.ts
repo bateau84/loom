@@ -107,7 +107,7 @@ async function world(specs: readonly Spec[] = WITHOUT_STALE, table: SessionTable
     return { data: slice, cursor: { next: slice.length ? `cursor-${offset + slice.length}` : null } }
   }
   const get = async (id: string) => natives.find(native => native.id === id)!
-  /** One serving instance: its own owner project and directory, its own registry, bridge, Store connection and catalog. Its path check is counted and unused by the rail. */
+  /** One serving instance: its own owner project and directory, its own registry, bridge, Store connection and catalog. Its path check is counted; it scopes each issued handle and nothing else. */
   const instance = (owner: { project: string; directory: string }, options: { key?: boolean } = {}) => {
     const s = openStore()
     const bridge = createRootsSourceBridge({ reader: () => reader, projectID: owner.project, key: () => (options.key ? KEY : null), store: s.connection, contain: () => s.store.containUnclosedTransaction() })
@@ -120,7 +120,7 @@ async function world(specs: readonly Spec[] = WITHOUT_STALE, table: SessionTable
     }
     const reports: string[] = []
     const inventory = createNativeFamilyInventory({ project: owner.project, list, isLocal, signal: abort.signal })
-    const catalog = createRootsCatalog({ registry, inventory, get, source: bridge.source, report: message => reports.push(message) })
+    const catalog = createRootsCatalog({ registry, inventory, get, isLocal, source: bridge.source, report: message => reports.push(message) })
     const ok = async (continuation?: string): Promise<RootsPage> => {
       const page = await catalog.page(continuation)
       if (page === "unavailable") throw new Error("expected a page")
@@ -153,7 +153,7 @@ const tokens = (pages: readonly RootsPage[]) => pages.flatMap(page => page.rows)
 suite(`roots of every project of the database, each judged under its own project, grouped by an opaque token${TAG}`, () => {
   beforeEach(() => useHostVersion("2.5.1"))
 
-  test("eligibility is per row: every project and directory is listed, a placed, moved or contradicted row is not, and no path check runs", async () => {
+  test("eligibility is per row: every project and directory is listed, a placed, moved or contradicted row is not, and each row's handle is scoped by this instance's own path check", async () => {
     const w = await world()
     const atlas = w.instance({ project: ATLAS.project, directory: ATLAS.directory })
     const pages = await atlas.walk()
@@ -161,12 +161,21 @@ suite(`roots of every project of the database, each judged under its own project
     // The first read names no project, parent filter beyond roots, or directory: nothing about the serving instance is an input.
     expect(w.requests[0]).toEqual({ parentID: null, limit: 50 })
     for (const request of w.requests.slice(1)) expect(request).toEqual({ cursor: expect.any(String), limit: 50 })
-    expect(atlas.pathChecks.count).toBe(0)
+    // The path check is asked once of every native row (the refused ones included, which it cannot know yet), and only a row it admitted is readable here.
+    expect(atlas.pathChecks.count).toBe(WITHOUT_STALE.length)
     expect(atlas.reports).toEqual([])
-    // Select judges the same way, for a Session of another project.
+    const localOf = (instance: typeof atlas) => (page: readonly RootsPage[]) => page.flatMap(each => each.rows).filter(row => instance.registry.resolve(row.handle)?.local === true).map(row => row.title)
+    expect(localOf(atlas)(pages)).toEqual(["Title ses_a1", "Title ses_a2"]) // the alias spelling, another project's same string and every other row are listed, not readable here
+    // Select judges the same way, for a Session of another project: shown, and not readable here.
     const beacon = pages[0]!.rows.find(row => row.title === "Title ses_b1")!
     expect(await atlas.catalog.select(beacon.handle)).toEqual({ title: "Title ses_b1" })
-    expect(atlas.pathChecks.count).toBe(0)
+    expect(atlas.pathChecks.count).toBe(WITHOUT_STALE.length + 1)
+    expect(atlas.registry.resolve(beacon.handle)?.local).toBe(false)
+    // The same database served from Beacon lists the same roots and scopes the other rows: what is readable here is the instance's, the list is not.
+    const served = w.instance({ project: BEACON.project, directory: BEACON.directory })
+    const beaconPages = await served.walk()
+    expect(shape(beaconPages)).toEqual(expected())
+    expect(localOf(served)(beaconPages)).toEqual(["Title ses_b1", "Title ses_same", "Title ses_exec", "Title ses_null_key", "Title ses_bad_json", "Title ses_blob"])
   })
 
   test("the same roots, groups and order whichever instance serves: Atlas then Beacon, Beacon then Atlas, an instance for a project with no row, and both at once", async () => {

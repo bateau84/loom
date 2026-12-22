@@ -107,6 +107,8 @@ export class World {
   readonly lookupAs = new Map<string, "absent" | "mismatch">()
   /** What the persisted subagent part reports for a call (by `call_id`): a child ID, or nothing. */
   readonly reports = new Map<string, string | null>()
+  /** Every family read the owner made, as `[parent, project]`: what the OWNER passed (ARD-022 decision 4), `undefined` when it passed no project. */
+  readonly familyReads: Array<[string, string | undefined]> = []
   readonly calls: Calls = { get: [], list: [], snapshots: [], placementReads: [], batches: [], issued: [], scoped: [], releases: 0 }
   readonly hooks: Hooks = {}
   /** Every report the owner attempted, in order. A reporter that throws has still been asked. */
@@ -174,7 +176,10 @@ export class World {
     } } } : { registry }
     this.owner = createRetainedTimelineOwner({
       ...foreign,
-      inventory: createNativeFamilyInventory({ project: PROJECT, list: query => this.list(query), isLocal: async record => !this.hidden.has(record.id as string), signal: this.abort.signal }),
+      inventory: (() => {
+        const inventory = createNativeFamilyInventory({ project: PROJECT, list: query => this.list(query), isLocal: async record => !this.hidden.has(record.id as string), signal: this.abort.signal })
+        return { ...inventory, family: (parent: string, project?: string) => { this.familyReads.push([parent, project]); return inventory.family(parent, project) } }
+      })(),
       get: async id => this.get(id),
       isLocal: async record => !this.hidden.has(record.id as string),
       source: {

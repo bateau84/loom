@@ -201,8 +201,11 @@ function world(options: Options) {
       if (away.verdictThrows) throw new Error(CANARY)
       return options.foreign!.has(read.record.id as string) ? "eligible-elsewhere" as const : "refused" as const } },
   }
+  /** Every family read the owner made, as `[parent, project]`: the project is what the OWNER passed (ARD-022 decision 4), `undefined` when it passed none. */
+  const familyReads: Array<[string, string | undefined]> = []
+  const inventory: typeof host.inventory = { ...host.inventory, family: (parent, project) => { familyReads.push([parent, project]); return host.inventory.family(parent, project) } }
   const stats = createSessionStatisticsOwner({
-    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, source, journal: spied, db: seam, store,
+    registry, inventory, get, isLocal: async session => session.local === true, source, journal: spied, db: seam, store,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
     fingerprints: options.fingerprints ?? (() => (tracking ? { status: "on", keyId: options.keyId ?? KEY_ID } : { status: "off" })),
     report: message => {
@@ -228,7 +231,7 @@ function world(options: Options) {
   const ledgerIds: string[] = []
 
   const w = {
-    db, owner, store, writer, journal, host, reports, reporter, spy, fault, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
+    familyReads, db, owner, store, writer, journal, host, reports, reporter, spy, fault, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
     /** The fingerprint a tracked Session has now: what the placement reader's slug and the native creation time give. */
     now: (id: string): Mark => evidenceOf(KEY, id, `slug-${id}`, created(options.rows.find(row => row.id === id)!)),
     old: (id: string): Mark => evidenceOf(KEY, id, `old-${id}`, created(options.rows.find(row => row.id === id)!)),
@@ -1326,5 +1329,17 @@ describe("the statistics of a Session listed from another directory (ARS-025 sec
     expect(w.spy.snapshots).toEqual([])
     expect(w.away.scoped).toEqual([])
     expect(w.spy.rows).toEqual([])
+  })
+})
+
+describe("the family read names the project of the parent's own native record (ARD-022 decision 4)", () => {
+  test("X's read and every descendant's name the project of the record that admitted that Session, never the owner's by default", async () => {
+    const w = world({ rows: familyRows() })
+    const answer = await w.read(w.handleOf(FAMILY.root))
+    expect(answer.status).toBe("ok")
+    // Every Session of the walk is a parent in turn; each was read under the project of its own admitted record (here the one project of the fixture).
+    expect(w.familyReads.length).toBeGreaterThan(1)
+    expect(w.familyReads[0]).toEqual([FAMILY.root, PROJECT])
+    for (const [, project] of w.familyReads) expect(project).toBe(PROJECT)
   })
 })

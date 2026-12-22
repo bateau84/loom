@@ -1,12 +1,13 @@
 import { createEntryMarks, createEntryQuestionLinks } from "./entry-question-link.js"
 import { createEntryRouteOwner, type EntryRouteOwner } from "./entry-route-owner.js"
+import { awayComposition, HISTORY_UNAVAILABLE_BODY } from "./foreign-history.js"
 import { createNativeFamilyInventory, type NativeSessionList } from "./native-family-inventory.js"
 import type { SharedReader } from "./placement-reader.js"
 import { createRootsRouteOwner, type RootsRouteOwner } from "./roots-route-owner.js"
 import { createEntryHandles } from "./session-catalog.js"
 import { UNAVAILABLE_BODY } from "./session-journal.js"
 import { createSessionReferenceActions, type SessionReferenceActions } from "./session-reference-actions.js"
-import type { SessionRegistry } from "./session-registry.js"
+import type { ScopedSessionRegistry } from "./session-registry.js"
 import type { RootsSource } from "./session-roots-catalog.js"
 import { createSessionStatisticsOwner, type SessionStatisticsOwner } from "./session-statistics-owner.js"
 import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineHandover } from "./session-timeline-owner.js"
@@ -57,12 +58,19 @@ export interface DashboardRoutes {
 
 const statusBody = (status: string): string => JSON.stringify({ status })
 
-/** The Timeline's answers other than the journal rule, which the O3 owner answers. */
+/**
+ * The Timeline's answers other than the journal rule, which the O3 owner answers. `history-unavailable` is the one closed body with a second key
+ * (ARS-025 section 2): it is sent whole, never as a status alone.
+ */
 const timelineBody = (answer: TimelineHandover): string =>
-  answer.status === "page" ? JSON.stringify(answer.body) : statusBody(answer.status)
+  answer.status === "page" ? JSON.stringify(answer.body) : answer.status === "history-unavailable" ? HISTORY_UNAVAILABLE_BODY : statusBody(answer.status)
 
 const witnessBody = (answer: WitnessAnswer): string =>
   answer.status === "page" ? JSON.stringify(answer.body) : statusBody(answer.status)
+
+/** Recorded activity: an `ok` body, the closed history-unavailable body whole, or a bare status. */
+const statisticsBody = (answer: Parameters<Parameters<SessionStatisticsOwner["read"]>[1]>[0]): string =>
+  answer.status === "ok" ? JSON.stringify(answer.body) : answer.status === "history-unavailable" ? HISTORY_UNAVAILABLE_BODY : statusBody(answer.status)
 
 /** The owners of one lifetime, built together over the lifetime's one registry, bridge, inventory, entry codec and history (section 12.1). */
 export type DashboardOwners = Readonly<{
@@ -119,7 +127,7 @@ export function createDashboardRoutes(deps: Readonly<{
     },
     statistics(handle, send) {
       const owners = deps.owners()
-      return owners ? owners.statistics.read({ handle }, answer => send(answer.status === "ok" ? JSON.stringify(answer.body) : statusBody(answer.status))) : unavailable(send)
+      return owners ? owners.statistics.read({ handle }, answer => send(statisticsBody(answer))) : unavailable(send)
     },
     actions(handle, continuation) {
       return deps.owners()?.actions.list(handle, continuation) ?? UNAVAILABLE_BODY
@@ -144,7 +152,8 @@ export function createDashboardRoutes(deps: Readonly<{
 export function composeDashboardOwners(deps: Readonly<{
   project: string
   signal: AbortSignal
-  registry: SessionRegistry
+  /** The lifetime's one registry, with the scoped issuance: the rail, select, Timeline, entry and statistics issue `eligible-elsewhere` reads through it. */
+  registry: ScopedSessionRegistry
   source: RootsSource
   store: Pick<Store, "ownerRead" | "engineeringHistory">
   db: SQL
@@ -162,21 +171,24 @@ export function composeDashboardOwners(deps: Readonly<{
 }>): DashboardOwners {
   const { registry, source, store, db, witness, tracking, get, isLocal, report } = deps
   const history = store.engineeringHistory
+  // The routes that read a Session's history are told, once, which Sessions may be listed from elsewhere (ARD-022 decisions 1 and 5): they place every X under each
+  // record's own project and classify a record the path check refused. The rail and select hold the scope themselves; Actions and Plan read `local` from the registry.
+  const away = awayComposition(source)
   const inventory = createNativeFamilyInventory({ project: deps.project, list: deps.list, isLocal, signal: deps.signal })
   const entries = createEntryHandles(deps.signal)
   const fingerprints = () => { const lent = deps.lend(); return lent ? { status: "on" as const, keyId: lent.keyId } : { status: "off" as const } }
   const links = createEntryQuestionLinks({ registry, history, entries, source, marks: createEntryMarks(db), tracking })
   return {
-    roots: createRootsRouteOwner({ registry, inventory, get, source, report }),
-    timeline: createRetainedTimelineOwner({ registry, inventory, get, isLocal, history, entries, fingerprints, report,
+    roots: createRootsRouteOwner({ registry, inventory, get, isLocal, source, report }),
+    timeline: createRetainedTimelineOwner({ registry, foreign: away.foreign, inventory, get, isLocal, history, entries, fingerprints, report,
       recipientCapability: () => false,
-      source: { snapshot: source.snapshot, decide: source.decide, recipients: (session, candidates) => {
+      source: { snapshot: away.source.snapshot, decide: away.source.decide, recipients: (session, candidates) => {
         const reader = deps.reader()
         return reader && reader.state() !== "disposed" ? reader.readRecipients(session, candidates) : { available: false, reason: "disposed", latched: false, evidence: {} }
       } } }),
     witness: createWitnessAccess({ db, store, registry, witness, tracking: () => tracking, get, isLocal, source }),
-    entry: createEntryRouteOwner({ registry, entries, history, store, get, isLocal, source, links, report }),
-    statistics: createSessionStatisticsOwner({ registry, inventory, get, isLocal, source, journal: history.journal, db, store, fingerprints, report }),
+    entry: createEntryRouteOwner({ registry, foreign: away.foreign, entries, history, store, get, isLocal, source: away.source, links, report }),
+    statistics: createSessionStatisticsOwner({ registry, foreign: away.foreign, inventory, get, isLocal, source: away.source, journal: history.journal, db, store, fingerprints, report }),
     actions: createSessionReferenceActions({ registry, source, db, store, history, entries, get, isLocal, tracking, report }),
   }
 }

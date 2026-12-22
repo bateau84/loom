@@ -89,10 +89,13 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     /** Dependencies that throw `thrown` itself, whatever it is: `list`, `get`, `snapshot`, `highWater`, `boundary`, `marks`. */
     throwIn: new Set<string>(),
     thrown: undefined as unknown,
+    /** The IDs whose path check answers true: the instance can read them. Every other answers false, as a Session of another directory or project does. */
+    local: new Set<string>(),
   }
   const maybeThrow = (where: string) => { if (state.throwIn.has(where)) throw state.thrown }
   let listCalls = 0
-  let isLocalCalls = 0 // the rail and select never run the path check: it is a family's (B1)
+  let isLocalCalls = 0
+  const checked: string[] = [] // every ID the path check was asked about, in order
   let snapshots = 0
   const scopes: Array<string | undefined> = []
 
@@ -134,7 +137,11 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   }
   const isLocal = async (session: Record<string, unknown>) => {
     isLocalCalls++
-    return false
+    const id = String(session.id)
+    checked.push(id)
+    events.push("isLocal")
+    maybeThrow("isLocal")
+    return state.local.has(id)
   }
   const get = async (id: string) => {
     events.push("get")
@@ -194,7 +201,7 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   }
   const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); maybeThrow("boundary"); return hw } })
   const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal })
-  const catalog = createRootsCatalog({ registry, inventory, get, source, report: message => reports.push(message) })
+  const catalog = createRootsCatalog({ registry, inventory, get, isLocal, source, report: message => reports.push(message) })
 
   const ok = async (continuation?: string): Promise<RootsPage> => {
     const page = await catalog.page(continuation)
@@ -211,6 +218,9 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     abort, signal, rows, hw: (value: number) => { hw = value }, events, requests, gets, reports, probes, state, registry, catalog, ok, toNative, noNativeValue,
     listCalls: () => listCalls,
     isLocalCalls: () => isLocalCalls,
+    checked,
+    /** Whether the registry holds this handle's generation as issued by a readable-here read (`local`). */
+    localOf: (handle: string) => registry.resolve(handle)?.local,
     scopes,
     idOf: (page: RootsPage) => page.rows.map(row => row.handle),
     handleOf: (page: RootsPage, index: number) => page.rows[index]!.handle,
@@ -252,7 +262,9 @@ describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
     // One native read: no project, no parent, no directory, archive or order filter (ADR-013 rule 9, ARD-022 decision 2). Every row is judged under the database scope.
     expect(w.requests[0]).toEqual({ parentID: null, limit: NATIVE_PAGE_LIMIT })
     expect(new Set(w.scopes)).toEqual(new Set(["database"])) // the list ends only at an empty page, so more than one snapshot ran
-    expect(w.isLocalCalls()).toBe(0)
+    // The path check was asked of every row of every native page, none of them was found local, and no answer byte tells.
+    expect(w.isLocalCalls()).toBe(12)
+    expect(page.rows.every(row => w.localOf(row.handle) === false)).toBe(true)
     expect(w.reports).toEqual([])
   })
 
@@ -721,7 +733,7 @@ describe("select (ARS-024 section 6, handle-only fresh read)", () => {
     expect(w.gets).toEqual(["ses_root_1"])
     expect(w.requests).toHaveLength(requests)
     // Order: observe, then the read, then the snapshot, then hPost.
-    expect(w.events.filter(event => event !== "marks").slice(-4)).toEqual(["boundary", "get", "snapshot", "hPost"])
+    expect(w.events.filter(event => event !== "marks").slice(-5)).toEqual(["boundary", "get", "isLocal", "snapshot", "hPost"])
     w.state.getTitles.set("ses_root_1", null)
     expect(await w.catalog.select(w.handleOf(page, 1))).toEqual({ title: null })
     w.state.getTitles.set("ses_root_1", "x".repeat(TITLE_MAX_UNITS + 1))
@@ -870,7 +882,7 @@ describe("owner lifetime (I3)", () => {
 // ARD-022 milestone 1: the database's roots, each row judged by placement under its own project, grouped by an opaque token (decisions 1 to 3).
 
 describe("the database's roots (ARD-022 decisions 1 and 2)", () => {
-  test("every project and directory of the database is listed in native order, whichever the owner is, and no path check runs", async () => {
+  test("every project and directory of the database is listed in native order, whichever the owner is, and the path check only scopes the handle", async () => {
     const w = world([
       root(0, { projectID: "prj_atlas", directory: "/src/atlas" }),
       root(1, { projectID: "prj_beacon", directory: "/src/beacon" }),
@@ -880,11 +892,11 @@ describe("the database's roots (ARD-022 decisions 1 and 2)", () => {
     ])
     const page = await w.ok()
     expect(page.rows.map(row => row.title)).toEqual(["Root title 0", "Root title 1", "Root title 2", "Root title 4"])
-    expect(w.isLocalCalls()).toBe(0)
-    // Select is judged the same way: any admitted root of the database, no instance-relative check.
+    expect(w.isLocalCalls()).toBe(5) // asked of every raw row, the refused one included: it is asked before placement can say
+    // Select is judged the same way: any admitted root of the database; the path check scopes its handle and does not decide whether it is shown.
     expect(await w.catalog.select(page.rows[1]!.handle)).toEqual({ title: "Root title 1" })
     expect(await w.catalog.select(page.rows[2]!.handle)).toEqual({ title: "Root title 2" })
-    expect(w.isLocalCalls()).toBe(0)
+    expect(w.isLocalCalls()).toBe(7)
     expect(new Set(w.scopes)).toEqual(new Set(["database"]))
   })
 
@@ -1012,5 +1024,60 @@ describe("working-directory groups (ARD-022 decision 3)", () => {
     w.abort.abort()
     expect(await w.catalog.page()).toBe("unavailable")
     expect(first.rows[0]!.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ARS-024 "Who passes which scope": each issued row carries its own PROVEN scope.
+
+describe("the scope of an issued row (ARS-024 amendment; ARD-022 decision 5)", () => {
+  test("the path check of every native row is awaited before that page's snapshot, and a row is readable-here only when it returned true", async () => {
+    const w = world([root(0), root(1, { projectID: "prj_beacon" }), root(2, { eligible: false }), root(3)])
+    w.state.local = new Set(["ses_root_0", "ses_root_2"]) // 2 is local to this instance but placement refuses it: never shown, never scoped
+    w.events.length = 0
+    const page = await w.ok()
+    // Every row is asked in native order, then the snapshot; the list ends at an empty page, which asks nothing.
+    expect(w.events.filter(event => ["list", "isLocal", "snapshot"].includes(event))).toEqual(["list", "isLocal", "isLocal", "isLocal", "isLocal", "snapshot", "list", "snapshot"])
+    expect(w.checked).toEqual(["ses_root_0", "ses_root_1", "ses_root_2", "ses_root_3"])
+    expect(page.rows.map(row => row.title)).toEqual(["Root title 0", "Root title 1", "Root title 3"])
+    expect(page.rows.map(row => w.localOf(row.handle))).toEqual([true, false, false])
+    // The scope changes no byte the browser sees: same keys, same order, handles of the registry's own kind.
+    for (const row of page.rows) expect(Object.keys(row)).toEqual(["handle", "title", "group"])
+  })
+
+  test("select scopes its handle by the path check of the record it read, awaited before its snapshot, and never changes the answer", async () => {
+    const w = world([root(0), root(1, { projectID: "prj_beacon" })])
+    w.state.local = new Set(["ses_root_0"])
+    const page = await w.ok()
+    expect(await w.catalog.select(page.rows[0]!.handle)).toEqual({ title: "Root title 0" })
+    expect(await w.catalog.select(page.rows[1]!.handle)).toEqual({ title: "Root title 1" })
+    expect(w.localOf(page.rows[0]!.handle)).toBe(true)
+    expect(w.localOf(page.rows[1]!.handle)).toBe(false)
+  })
+
+  test("a Session this instance can read stays local when a later read lists it from elsewhere, and a never-local one becomes local when a read proves it readable", async () => {
+    const w = world([root(0), root(1)])
+    w.state.local = new Set(["ses_root_0"])
+    const first = await w.ok()
+    // The path check changes for both (a directory appeared, or went): `local` is monotone and is only ever raised by a readable-here read.
+    w.state.local = new Set(["ses_root_1"])
+    const second = await w.ok()
+    expect(second.rows.map(row => row.handle)).toEqual(first.rows.map(row => row.handle)) // same lifetimes, same handles (T2/T3)
+    expect(w.localOf(second.rows[0]!.handle)).toBe(true) // an away read never lowers it
+    expect(w.localOf(second.rows[1]!.handle)).toBe(true) // raised by a readable-here read of the same generation
+  })
+
+  test("a path check that throws fails the whole request with one fixed report: no scope is guessed", async () => {
+    for (const where of ["rail", "select"] as const) {
+      const w = world([root(0), root(1)])
+      const page = await w.ok()
+      w.reports.length = 0
+      w.state.thrown = new Error(`path check exploded ${SECRET_PATH}`)
+      w.state.throwIn.add("isLocal")
+      if (where === "rail") expect(await w.catalog.page()).toBe("unavailable")
+      else expect(await w.catalog.select(page.rows[0]!.handle)).toBe("unavailable")
+      expect(w.reports).toHaveLength(1)
+      expect(w.reports[0]).not.toContain(SECRET_PATH)
+    }
   })
 })

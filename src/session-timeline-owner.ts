@@ -294,12 +294,17 @@ export function createRetainedTimelineOwner(deps: Registered & Readonly<{
     } catch { signal.throwIfAborted(); diagnose(); return { kind: "failed" } }
   }
 
-  /** N_F: ONE native read, then the children in snapshots of at most `SNAPSHOT_IDS`. Any failure fails the whole family. */
-  async function readFamily(id: string): Promise<Family> {
+  /**
+   * N_F: ONE native read, then the children in snapshots of at most `SNAPSHOT_IDS`. Any failure fails the whole family. The read names the project of X's own
+   * native record, the one this request's admission read returned (ARD-022 decision 4), never the owner's by default; a record without one reads no family.
+   */
+  async function readFamily(id: string, parentRecord: Readonly<Record<string, unknown>>): Promise<Family> {
+    const project = parentRecord.projectID
+    if (typeof project !== "string") { diagnose(); return { status: "failed" } }
     let observation: Observation
     try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
     let read: Awaited<ReturnType<NativeFamilyInventory["family"]>>
-    try { read = await inventory.family(id) } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
+    try { read = await inventory.family(id, project) } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
     signal.throwIfAborted()
     if (read.kind === "over-limit") return { status: "over-limit" }
     const children: Child[] = []
@@ -419,7 +424,7 @@ export function createRetainedTimelineOwner(deps: Registered & Readonly<{
 
     // A chain without family links asks no family read; a chain without recipients asks no host read (ARS-023 B8, "a later page reads only what the stored modes need").
     const needsFamily = scope !== "instance" && (after === undefined || after.modes.family === "family-links")
-    const family: Family = needsFamily ? await readFamily(id) : { status: "failed" }
+    const family: Family = needsFamily ? await readFamily(id, x.record) : { status: "failed" }
     signal.throwIfAborted()
 
     // ONE issuance for X and every admitted child (ARS-024 sections 3 and 9; D27 R7), after every native read and every placement snapshot of the answer.
