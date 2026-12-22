@@ -9,6 +9,12 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+**Update**: The user's subsequent “D-1, as recommended” extends
+[BR-011's guarded placement presumption](../requirements/learning-retrospectives/br-011-local-history-startup.md#decision-d-1-presumed-workspace-placement-on-an-unchecked-release)
+and accepted residual risk across the verified database, without changing
+history Store authority. Updated the [overview](index.md) and
+[requirement index](../requirements/learning-retrospectives/index.md).
+
 **Update**: Scope A replaces participating-project discovery with
 [working-directory groups across one verified database](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
 [BR-011](../requirements/learning-retrospectives/br-011-local-history-startup.md)

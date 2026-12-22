@@ -8,6 +8,8 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+**Update**: [User extends D-1 to all projects and directories in the same verified database](learning-retrospectives/log.md#2026-12-22).
+
 **Update**: [Dashboard launch order, cross-project Session discovery and placement limits](learning-retrospectives/log.md#2026-12-22).
 
 ## 2026-12-21
