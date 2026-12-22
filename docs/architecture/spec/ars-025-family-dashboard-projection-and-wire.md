@@ -414,8 +414,8 @@ empty. The page shows "No top-level Sessions to show" only for
 - Rows are roots only. No child rows, counts or nesting appear.
 
 **Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md); not implemented).**
-Rail rows name their working-directory group, and the answer says which
-scope it covers:
+The rail covers every project of the verified database, and its rows name
+their working-directory group.
 
 ```ts
 type RootsPage = {
@@ -428,25 +428,41 @@ type RootsPage = {
   continuation: string | null
   coverage: "end-reached" | "more-available" | "scan-incomplete"
   empty: boolean
-  scope: "serving-directory"
 }
 ```
 
-- Keys in exactly this order, in the page and in each row and group.
+- Keys in exactly this order, in the page, each row and each group.
   `ordinal` is a safe integer from 1 to 4,096. Any other key or value is an
   unexpected answer, as today.
-- `group` comes from ARD-022 decision 4. In today's scope it is the
-  resolved serving directory (one ordinal) or `unknown`. One ordinal names
-  one directory for the owner's lifetime, so a group that recurs on a later
-  page has the same ordinal. An answer dropped by a guard assigns none.
-- `scope` has one value. It tells the page to show the limited-coverage
-  notice above the list (ARD-022 decision 1) and never to word
-  `end-reached` as the end of all Sessions. A wider scope needs a later
-  amendment, which ARD-022 parts E and F block.
-- The page groups each response's rows by `group`, sections in order of first
-  appearance in that response, rows in wire order within a section. It never
-  sorts across responses or implies completeness from one page (BR-010).
-- Admission, the native read and every bound above are unchanged.
+- Native read: `{ parentID: null, limit: 50 }` with no project filter
+  (ARD-022 decision 2). Admission is ARD-022 decision 1 in place of
+  `isLocal`. Every bound above is unchanged.
+- `group` comes from ARD-022 decision 3: the key is the admitted record's
+  project and exact Location directory; `unknown` when the execution
+  directory may differ or cannot be checked. One ordinal names one key for
+  the owner's lifetime, so a group that recurs on a later page has the same
+  ordinal. An answer dropped by a guard assigns none.
+- The page groups each response's rows by `group`: sections in order of
+  first appearance in that response, rows in wire order within a section.
+  It never sorts across responses or implies completeness from one page
+  (BR-010).
+
+**Session records without a binding (ARD-022 decision 5).** The Timeline,
+entry, Session statistics and Actions routes add one body, served only for
+a Session that this read has judged eligible, after the handle checks and
+after `{"status":"changed"}` would apply, and before any record is read:
+
+```json
+{"status":"records-unavailable","reason":"not-linked"}
+```
+
+`reason` is exactly one of `not-linked`, `ambiguous` or `unreadable`
+([ARS-027 section 5](ars-027-session-store-binding.md#5-outcomes)). No other
+key. The page shows Retry only for `unreadable` and never words
+`not-linked` as "no records" (DS-004 owns the wording). In the statistics
+answer, a consolidated family figure whose walk includes a Session that is
+not bound to the selected Session's Store is the existing unavailable
+consolidated figure, not this body.
 
 ### 2.1 Select (`/catalog/session`)
 

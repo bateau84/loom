@@ -209,23 +209,23 @@ type DashboardCompatibility = {
 - Keys are emitted in the order of the type above.
 
 **Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md); not implemented).**
-The status gains a last key, after `host`:
+The status object is unchanged. Section 2's rule "No element compares
+`ctx.app.version` with anything" stands without exception. D-1's guards G1
+and G2 now protect every project and directory in the verified database
+(user decision `6b6d333d`), with the same codes and messages.
 
-```ts
-  scope: { extent: "serving-directory"; reason: "placement-unestablished" }
-```
+Watch additions (section 6):
 
-- It is constant in every state and compares nothing, including no version
-  label. The rule "No element compares `ctx.app.version` with anything"
-  (section 2) stands without exception.
-- `scope` never changes `state`: a lifetime can be `available` with
-  `serving-directory`. `loom_agents` carries it with the rest of the
-  object. The warning line is unchanged.
-- Watch addition (section 6): **W23**, the blob of
-  `packages/core/src/session/cwd-store.ts`. It holds the execution-directory
-  key that ARD-022 decision 4 checks for grouping. Watch facts for a global
-  native list (`plugin/host.ts`, `protocol/src/groups/session.ts`,
-  `session/store.ts`) are added only with ARD-022 part E.
+- **W23** blob of `packages/core/src/session/cwd-store.ts`: the
+  execution-directory key that ARD-022 decision 3 checks for grouping.
+- **W24** blob of `packages/core/src/plugin/host.ts`: the plugin's
+  `session.list` and `session.get` wiring to global reads.
+- **W25** blob of `packages/protocol/src/groups/session.ts`: no Location
+  middleware on `session.list` and `session.get`.
+- **W26** blob of `packages/core/src/session/store.ts`: optional list
+  filters (`ListAllInput`).
+
+Like every watch fact, they open an issue and never gate support.
 
 ### 3.1 The status route
 

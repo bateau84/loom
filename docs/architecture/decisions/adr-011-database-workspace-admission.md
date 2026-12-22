@@ -102,18 +102,23 @@ and the reported status are in
 [ARS-026](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md).
 
 **Amendment (ARD-022; proposed, not implemented).**
-Admission is unchanged: `sessionIsLocal` and section 6 as written. Per-row
-placement evidence for Sessions outside the D-1 scope does not exist in
-stock OpenCode (ARD-022 decision 2), so nothing here widens the scope.
-For grouping only, section 4 step 6 and section 8 gain one column on the row
-statement, computed inside SQLite from `session_v2.metadata`: `0` for SQL
-`NULL`, else whether valid JSON text has the key
-`$opencode_experimental_cwd` (`1` or `0`), else `NULL`. It is used only for
-grouping and never refuses a row. When `pragma_table_info('session_v2')`
-does not declare `metadata` as `TEXT`, the existing statement runs instead.
-If discovery outside the D-1 scope is ever delivered (ARD-022 part E),
-section 6 item 2 would compare each row with its own native record's
-project. That change waits for ARD-022 contract C1 or a D-1 extension.
+The user extended D-1 to every directory and project in the verified
+database (Loom answer `6b6d333d`). For dashboard routes:
+
+- Section 6 item 2 compares each row's `project_id` with **its own** native
+  record's project, not the owner's. Directory equality (exact string),
+  `typeof(workspace_id) = 'null'`, the update-time check, the binding
+  contradiction and the unplaced owner are unchanged. No `realpath` is
+  taken. The F2 and after-close decisions still share one function (R8).
+- Section 7's route rows use this per-row rule in place of
+  `sessionIsLocal`. Native tool paths (questions, delivery, reminders,
+  recording) keep `sessionIsLocal`.
+- Section 4 step 6 and section 8 gain one column on the row statement,
+  computed inside SQLite:
+  `CASE WHEN metadata IS NULL THEN 0 WHEN typeof(metadata)='text' AND json_valid(metadata) THEN json_type(metadata,'$."$opencode_experimental_cwd"') IS NOT NULL ELSE NULL END`.
+  It is used only for grouping and never refuses a row. When
+  `pragma_table_info('session_v2')` does not declare `metadata` as `TEXT`,
+  the existing statement runs instead.
 
 **Amendment (ADR-015; proposed, not implemented).**
 [ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)

@@ -151,13 +151,13 @@ Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
 
 ### Whose rows
 
-**Which Store (proposed amendment, [ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 5; not implemented).**
-Nothing changes for Sessions in the D-1 scope: they read the owner's own
-Store. Only if discovery outside that scope is ever delivered would such a
-Session's Store be the one a recorded Store association names for its
-database, project and directory (ARD-022 contract C2). No Store is searched
-for a Session ID. A Session with no association, or with two, gets a closed
-`records-unavailable` outcome and is never merged. The rules below are
+**Which Store (proposed amendment, [ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 4; not implemented).**
+"The project Store" becomes the one Store that a Session Store binding
+names for S and the verified host database
+([ARS-027](../spec/ars-027-session-store-binding.md)), for every Session,
+including the serving instance's own. No Store is searched for a Session
+ID. A Session with no binding or with two gets the closed
+`records-unavailable` body and is never merged. The rules below are
 unchanged, and M is read from the bound Store.
 
 A row belongs in Session S's retained journal when **all** of these hold, in

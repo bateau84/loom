@@ -8,6 +8,21 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Third revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  after the user extended D-1 to every directory and project in the
+  verified database (Loom answer `6b6d333d`):
+  - One per-row eligibility rule on every dashboard route, judged against
+    each row's own project; OpenCode's global native list; groups keyed by
+    each Session's project and Location directory, or Unknown.
+  - New [ARS-027](spec/ars-027-session-store-binding.md): a prospective
+    Session Store binding, written at the Store's ledger insert point and
+    keyed by the proven host database. Records are read only through it;
+    older Sessions show `records-unavailable` with reason `not-linked`.
+  - Amendment notes in [ADR-018](decisions/adr-018-opencode-host-data-contract-compatibility.md)
+    (D-1 extension), ADR-011, ADR-007, ADR-004, ARS-025 (rail `group`,
+    `records-unavailable`) and ARS-026 (no status change; W23–W26). The
+    second revision's scope field, notice and directory association are
+    withdrawn. Updated the designs and specifications indexes.
 - Revised [ARD-022](design/ard-022-cross-project-session-discovery.md)
   after critic session `ses_d62ee9121ffeNuVee1yRH4OBCn` and the placement
   research. These replace the first proposal, listed below:
