@@ -264,6 +264,11 @@ export function createRetainedTimelineOwner(deps: Registered & Readonly<{
   async function admitX(id: string): Promise<
     | Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>
     | Readonly<{ kind: "elsewhere"; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup">; evidence: RefusedRecord | null }>
+    /**
+     * The path check refused X and the placement source could not say whether X is `eligible-elsewhere`. The path check alone is today's completed refusal, which no
+     * placement read took part in, so what this means is decided where the request's generation is read (see `answer`), never here.
+     */
+    | Readonly<{ kind: "unplaced"; evidence: RefusedRecord | null }>
     | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
     let record: Record<string, unknown>
     // ARS-025 section 4.3, ARS-026 section 2: only a positive absence of X (either NotFound tag with X's `sessionID`, on any OpenCode version) is a completed
@@ -283,7 +288,7 @@ export function createRetainedTimelineOwner(deps: Registered & Readonly<{
         // Today: not admitted, no placement snapshot. With the composition's `foreign` seam an X with a valid creation time is placed once and classified.
         if (foreign === undefined || !validCreated) return { kind: "refused", evidence }
         const placed = source.snapshot([record])
-        if (!placed.placement.available) return { kind: "failed" }
+        if (!placed.placement.available) return { kind: "unplaced", evidence }
         return foreign.verdict({ record, snapshot: placed }) === "eligible-elsewhere"
           ? { kind: "elsewhere", created, lookup: lookupOf(placed, id), evidence } : { kind: "refused", evidence }
       }
@@ -420,6 +425,14 @@ export function createRetainedTimelineOwner(deps: Registered & Readonly<{
     const x = await admitX(id)
     if (x.kind === "refused" || x.kind === "elsewhere") refused = x.evidence
     if (x.kind === "elsewhere") return elsewhere(x, observation)
+    if (x.kind === "unplaced") {
+      // The extra placement read that classifies an away X is this composition's, not the path check's: its being unavailable must not turn a completed refusal into
+      // an interruption. The request's generation is read here, in the same synchronous turn that follows X's admission read and with nothing issued or awaited since:
+      // a generation some readable-here read or capture issued (`local`) keeps today's completed refusal (5a), its evidence kept for the journal rule, whether or not
+      // the handle is superseded (V48); any other handle (never local, or unknown) keeps the transient failure it always had (5b).
+      if (registry.resolve(handle)?.local === true) { refused = x.evidence; return stopped({ status: "lost" }) }
+      return stopped({ status: "failed" })
+    }
     if (x.kind !== "admitted") return stopped({ status: x.kind === "refused" ? "lost" : "failed" })
 
     // A chain without family links asks no family read; a chain without recipients asks no host read (ARS-023 B8, "a later page reads only what the stored modes need").

@@ -98,6 +98,8 @@ type Admission =
   | Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Lookup }>
   /** Eligible but not readable here (`ForeignAdmission`): its admission read alone is kept. */
   | Readonly<{ kind: "elsewhere"; created: number; lookup: Lookup }>
+  /** The path check refused X and the placement source could not classify it: what that means depends on the request's generation (see `answer`). */
+  | Readonly<{ kind: "unplaced" }>
   | Readonly<{ kind: "refused" | "failed" }>
 
 export interface SessionStatisticsOwner {
@@ -188,7 +190,7 @@ export function createSessionStatisticsOwner(deps: Registered & Readonly<{
         // Today: not admitted, no placement snapshot. With the composition's `foreign` seam an X with a valid creation time is placed once and classified.
         if (foreign === undefined || !validCreated) return { kind: "refused" }
         const placed = source.snapshot([record])
-        if (!placed.placement.available) return { kind: "failed" }
+        if (!placed.placement.available) return { kind: "unplaced" }
         return foreign.verdict({ record, snapshot: placed }) === "eligible-elsewhere" ? { kind: "elsewhere", created, lookup: lookupOf(placed, id) } : { kind: "refused" }
       }
       if (!validCreated) return { kind: "failed" }
@@ -235,6 +237,9 @@ export function createSessionStatisticsOwner(deps: Registered & Readonly<{
     const x = await admitX(id)
     // An X readable elsewhere is issued and decided in this one synchronous step, and nothing of it is read (see the header).
     if (x.kind === "elsewhere") return away(handle, { id, created: x.created, ...x.lookup, observation }, deliver)
+    // The extra placement read of the foreign seam is not the path check's: its being unavailable keeps today's completed refusal for a generation some readable-here
+    // read issued (`local`), read in this turn with nothing issued or awaited since, and the transient failure for any other handle.
+    if (x.kind === "unplaced") return deliver(registry.resolve(handle)?.local === true ? UNAVAILABLE : failed())
     if (x.kind !== "admitted") return deliver(UNAVAILABLE)
 
     const state: Request = { pending: undefined, reads: [], reached: [], lifetimes: new Map(), changed: false }

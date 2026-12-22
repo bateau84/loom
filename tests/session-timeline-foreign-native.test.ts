@@ -309,6 +309,37 @@ describe("an existing local reference keeps today's answers (V44-V47; ARD-022 pr
     expect(seam.calls.scoped.length).toBeGreaterThan(0)
   })
 
+  test("X moves away, nothing replaced it and the placement source cannot be read for the extra classification: every outcome still equals the refused one without the seam, never an interruption", async () => {
+    const refused = open(), seam = open({ foreign: true })
+    const a = await answers(refused, () => refused.hidden.add(X))
+    const b = await answers(seam, () => { away(seam); seam.placementDown = true })
+    expect(b.answers).toEqual(a.answers)
+    const created = seam.rows.get(X)!.created
+    expect(b.answers).toEqual({ first: rule(created), retained: rule(created), o3: rule(created), unknown: { status: "unavailable" } })
+    // A completed refusal is not a failure: nothing was reported, nothing was classified or issued, and the local generation is untouched.
+    expect(seam.reported).toEqual([])
+    expect(seam.calls.scoped).toEqual([])
+    expect(seam.verdicts).toEqual([])
+    expect(seam.registry.resolve(b.hx)).toMatchObject({ local: true, state: "current", g: 0 })
+  })
+
+  test("the same unavailable placement for a handle superseded before the request is the same completed refusal, and a handle that was never local keeps its transient failure", async () => {
+    const w = open({ foreign: true }); history(w)
+    const hx = w.issue(X)
+    replaceRow(w, X) // a new lifetime under the same ID, then it moves away
+    w.hidden.add(X); w.elsewhere.add(X); w.placementDown = true
+    const created = w.rows.get(X)!.created
+    expect(await w.ask(hx)).toEqual(rule(created))
+    expect(w.reported).toEqual([])
+    expect(w.calls.scoped).toEqual([])
+    // Never local: the extra read is the only thing that can say, so its absence is the transient failure of today's seam (no evidence travels).
+    const never = open({ foreign: true }); history(never); away(never)
+    const hn = never.issueElsewhere(X)
+    never.placementDown = true
+    expect(await never.ask(hn)).toEqual(rule())
+    expect(never.registry.resolve(hn)).toMatchObject({ local: false, state: "current", g: 0 })
+  })
+
   test("the away read never lowers `local` and never changes the handle (V44-V46)", async () => {
     const w = open({ foreign: true }); history(w)
     const hx = w.issue(X)
