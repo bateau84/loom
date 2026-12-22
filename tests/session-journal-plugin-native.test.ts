@@ -319,7 +319,8 @@ test("after the Session moves, only the facts this instance itself recorded stay
     // The child moves to another Location and is renamed; the parent is deleted.
     o.w.session(o.local("ses_child", { parentID: "ses_parent", created: 2000, title: "renamed", moved: true }))
     o.f.sessions.set("ses_parent", new Error("Session not found"))
-    expect(await o.text("/catalog/session", { handle: childHandle })).toBe('{"status":"unavailable"}')
+    // Select no longer judges the Location (ARD-022): the moved child is still an eligible root of the database. The reading routes below are unchanged by that slice.
+    expect(await o.text("/catalog/session", { handle: childHandle })).toBe('{"status":"ok","title":"renamed"}')
     expect(await o.text("/catalog/session", { handle: rows.get("ses_parent")!.handle })).toBe('{"status":"unavailable"}')
     const child = await o.timeline(childHandle)
     const parent = await o.timeline(rows.get("ses_parent")!.handle)

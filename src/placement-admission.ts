@@ -10,7 +10,15 @@
 /** The reader's own bound on one snapshot (ADR-011 section 4 step 6). A longer list is read in several snapshots, each acquired after the native reads. */
 export const SNAPSHOT_IDS = 50
 
-/** The five placement columns one snapshot returns for a Session. `PlacementRow` of the reader has exactly this shape. */
+/**
+ * Whose project a row is compared with (ARD-022 decision 1). A project ID is the owner's: the row and its native record must both belong to it, as every
+ * route has always required. `WHOLE_DATABASE` is the dashboard's discovery scope: each row is compared with its OWN native record's project, so a Session
+ * of any project of the verified database can be admitted. Every other comparison is the same in both scopes.
+ */
+export const WHOLE_DATABASE: unique symbol = Symbol("whole-database")
+export type AdmissionScope = string | typeof WHOLE_DATABASE
+
+/** The placement columns one snapshot returns for a Session. `PlacementRow` of the reader has exactly this shape. */
 export type AdmissionRow = Readonly<{
   id: string
   projectID: string | null
@@ -18,13 +26,19 @@ export type AdmissionRow = Readonly<{
   workspaceType: string
   directory: string | null
   timeUpdated: number
+  /**
+   * Whether OpenCode may run the Session in a separate execution directory (ADR-011 amendment, ARD-022 decision 3): `0` when `session_v2.metadata` is SQL `NULL` or
+   * valid JSON text without the experimental working-directory key, `1` when it has the key, and `null` when that cannot be checked. Absent when the row statement
+   * without that column ran. It is used for grouping only and never admits or refuses a row.
+   */
+  executionDirectory?: 0 | 1 | null
 }>
 
 /** A native record as the placement check takes it: `id`, `projectID`, `location.directory` and `time.updated` (the lookup also reads `time.created`). */
 export type NativeRecord = Readonly<Record<string, unknown>>
 
 /** The three facts section 6 compares, from the native record that admitted the Session; any missing or malformed one means it cannot be shown. */
-export type NativeFacts = Readonly<{ projectID: string; directory: string; updated: number }>
+export type NativeFacts = Readonly<{ projectID: string; directory: string; updated: number; /** The native record names a workspace: such a Session is never admitted (ARD-022 scope: no workspace inclusion). */ workspaced?: true }>
 
 const object = (value: unknown): Record<string, unknown> | undefined => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined)
 
@@ -32,7 +46,8 @@ function nativeFacts(record: NativeRecord): NativeFacts | undefined {
   const directory = object(record.location)?.directory, updated = object(record.time)?.updated
   if (typeof record.id !== "string" || record.id === "" || typeof record.projectID !== "string" || typeof directory !== "string"
     || typeof updated !== "number" || !Number.isSafeInteger(updated)) return undefined
-  return { projectID: record.projectID, directory, updated }
+  const workspaceID = object(record.location)?.workspaceID
+  return workspaceID === undefined || workspaceID === null ? { projectID: record.projectID, directory, updated } : { projectID: record.projectID, directory, updated, workspaced: true }
 }
 
 export type NativeFactsRefusal = "native-record-incomplete" | "native-records-conflict"
@@ -62,10 +77,10 @@ export type SnapshotAdmission = Readonly<{ ok: true; admitted: Set<string> }> | 
 /**
  * ADR-011 section 6 over ONE snapshot's rows. A row that contradicts its native record voids the whole snapshot before any row of it is admitted: a row for a Session the native
  * side did not name, or a `time_updated` older than the native record's (it cannot come from the database the host read; a NEWER row is the same Session updated since the native
- * read). Otherwise a row is admitted when it has no workspace, belongs to the owner's project (the native record's too) and sits in the directory the native record named.
+ * read). Otherwise a row is admitted when it has no workspace, belongs to the scope's project (the native record's too) and sits in the directory the native record named.
  * A Session absent from `rows`, or whose row disagrees, is simply not admitted; nothing here tells the two apart.
  */
-export function admitSnapshot(rows: readonly AdmissionRow[], facts: ReadonlyMap<string, NativeFacts>, projectID: string): SnapshotAdmission {
+export function admitSnapshot(rows: readonly AdmissionRow[], facts: ReadonlyMap<string, NativeFacts>, scope: AdmissionScope): SnapshotAdmission {
   for (const row of rows) {
     const native = facts.get(row.id)
     if (!native) return { ok: false, code: "unexpected-row" }
@@ -74,8 +89,10 @@ export function admitSnapshot(rows: readonly AdmissionRow[], facts: ReadonlyMap<
   const admitted = new Set<string>()
   for (const row of rows) {
     const native = facts.get(row.id)!
-    // Section 6 item 2: no workspace, the owner's project (the native record's too), and the directory the native record named.
-    if (row.workspaceType === "null" && row.projectID === projectID && native.projectID === projectID && row.directory === native.directory) admitted.add(row.id)
+    // Section 6 item 2: no workspace, the scope's project (the native record's too), and the directory the native record named. Under `WHOLE_DATABASE` the scope's
+    // project is the native record's own, so the row must still agree with it.
+    const project = scope === WHOLE_DATABASE ? native.projectID : scope
+    if (row.workspaceType === "null" && native.workspaced !== true && row.projectID === project && native.projectID === project && row.directory === native.directory) admitted.add(row.id)
   }
   return { ok: true, admitted }
 }

@@ -7,6 +7,7 @@ import { createdAt, eligibleChildren, fanOut, FAMILY, FAMILY_CREATED, familyRows
 // The native enumeration of ADR-013 (rules 1, 2 and 9) over the existing fixtures. Only the host is faked: `list` has the pinned host's
 // semantics (a filter on the first read, a cursor that carries it on the next, `limit` honoured, a next cursor on every non-empty page) and
 // `isLocal` stands in for the plugin's real-path check, as in the other owner tests. The adapter under test is real.
+// The roots read is the database's own (ARD-022 decision 2): no project is asked for, rows of any project are released, and the path check never runs for them.
 
 const PROJECT = "prj_owner"
 
@@ -207,7 +208,8 @@ describe("family read (ADR-013 rules 1 and 2)", () => {
         createNativeFamilyInventory({ project: PROJECT, list: async () => { throw thrown }, isLocal: async () => true, signal: new AbortController().signal }),
         createNativeFamilyInventory({ project: PROJECT, list: host(rows).list, isLocal: async () => { throw thrown }, signal: new AbortController().signal }),
       ]
-      for (const inventory of inventories) for (const read of [() => inventory.family("ses_p"), () => inventory.roots()]) {
+      // The roots read has no path check, so only the host's own failure reaches it; a family read fails on either.
+      for (const [index, inventory] of inventories.entries()) for (const read of index === 0 ? [() => inventory.family("ses_p"), () => inventory.roots()] : [() => inventory.family("ses_p")]) {
         const failure = await read().then(() => undefined, error => error as Error)
         expect(failure).toBeInstanceOf(Error)
         expect(failure).not.toBe(thrown)
@@ -372,7 +374,7 @@ describe("root page (ADR-013 rule 9)", () => {
     expect(collected).toEqual(rows.map(row => row.id))
     expect(sizes).toEqual([50, 50, 20, 0])
     expect(NATIVE_PAGE_LIMIT).toBe(50)
-    expect(requests[0]).toEqual({ project: PROJECT, parentID: null, limit: 50 })
+    expect(requests[0]).toEqual({ parentID: null, limit: 50 }) // no project and no directory: the list is the database's, whichever instance asks
     for (const request of requests.slice(1)) expect(request).toEqual({ cursor: expect.any(String), limit: 50 }) // no project, parent or directory beside a cursor
     expect(requests).toHaveLength(4)
   })
@@ -409,30 +411,28 @@ describe("root page (ADR-013 rule 9)", () => {
     }
   })
 
-  test("sparse versus empty: a page of refused rows is not an empty read and still continues", async () => {
+  test("the roots read judges no row's locality or project: every row is released and the path check never runs", async () => {
     const rows = [...roots(50).map(row => ({ ...row, local: false })), ...roots(60).slice(50)]
-    const { inventory, seen } = inventoryOver(rows)
-    const sparse = await inventory.roots()
-    expect(sparse.rows).toEqual([])
-    expect(sparse.empty).toBe(false) // the host returned rows, so this is not "nothing to show"
-    expect(sparse.next).toEqual(expect.any(String))
-    expect(seen).toHaveLength(50)
-    expect(JSON.stringify(sparse)).not.toContain("ses_r0")
-    const next = await inventory.roots(sparse.next!)
+    const { inventory, seen } = inventoryOver(rows, { transform: native => native.id === "ses_r007" ? { ...native, projectID: "prj_other" } : native })
+    const first = await inventory.roots()
+    expect(first.rows.map(row => row.id)).toEqual(rows.slice(0, 50).map(row => row.id)) // refused-here and other-project rows included, in native order
+    expect(first.empty).toBe(false)
+    expect(first.next).toEqual(expect.any(String))
+    const next = await inventory.roots(first.next!)
     expect(next.rows).toHaveLength(10)
+    expect(seen).toHaveLength(0)
     const none = await inventoryOver([]).inventory.roots()
     expect(none).toEqual({ rows: [], next: null, empty: true })
   })
 
-  test("archived and fork roots are roots; refused rows and the Session's own children are not released", async () => {
-    const rows = familyRows().filter(row => row.id !== FAMILY.cutKid).filter(row => row.parentID === undefined)
-    rows.push({ id: "ses_refused_root", local: false, directory: "/work/other" })
-    const { inventory } = inventoryOver(rows)
+  test("archived and fork roots are roots, a root of another project is a root too; the Session's own children are not released", async () => {
+    const rows = familyRows().filter(row => row.id !== FAMILY.cutKid)
+    rows.push({ id: "ses_elsewhere_root", local: false, directory: "/work/other" })
+    const { inventory } = inventoryOver(rows, { transform: native => native.id === "ses_elsewhere_root" ? { ...native, projectID: "prj_other" } : native })
     const page = await inventory.roots()
-    expect(page.rows.map(row => row.id)).toEqual([FAMILY.root, FAMILY.archivedRoot, FAMILY.forkRoot])
-    expect(page.rows.map(row => row.created)).toEqual([FAMILY_CREATED.root, FAMILY_CREATED.archivedRoot, FAMILY_CREATED.forkRoot].map(createdAt))
-    expect(JSON.stringify(page)).not.toContain("ses_refused_root")
-    expect(JSON.stringify(page)).not.toContain("/work/other")
+    expect(page.rows.map(row => row.id)).toEqual([FAMILY.root, FAMILY.archivedRoot, FAMILY.forkRoot, "ses_elsewhere_root"])
+    expect(page.rows.map(row => row.created).slice(0, 3)).toEqual([FAMILY_CREATED.root, FAMILY_CREATED.archivedRoot, FAMILY_CREATED.forkRoot].map(createdAt))
+    expect(page.rows[3]!.record.projectID).toBe("prj_other") // its own project stays on the record, for placement to compare
   })
 
   test("nothing is remembered between reads: a repeated ID is the caller's to deduplicate", async () => {
@@ -440,22 +440,21 @@ describe("root page (ADR-013 rule 9)", () => {
     const { inventory, requests } = inventoryOver(rows)
     expect((await inventory.roots()).rows.map(row => row.id)).toEqual(["ses_a", "ses_b"])
     expect((await inventory.roots()).rows.map(row => row.id)).toEqual(["ses_a", "ses_b"])
-    expect(requests).toEqual([{ project: PROJECT, parentID: null, limit: 50 }, { project: PROJECT, parentID: null, limit: 50 }])
+    expect(requests).toEqual([{ parentID: null, limit: 50 }, { parentID: null, limit: 50 }])
   })
 
-  test("the admitting record and creation time are kept for each released root", async () => {
-    const { inventory, seen } = inventoryOver([{ id: "ses_a", title: hostile.title, created: 77 }, { id: "ses_b", local: false }, { id: "ses_c", created: 78 }])
+  test("the record the host returned and its creation time are kept for each released root", async () => {
+    const { inventory, returned } = inventoryOver([{ id: "ses_a", title: hostile.title, created: 77 }, { id: "ses_b", local: false }, { id: "ses_c", created: 78 }])
     const page = await inventory.roots()
-    expect(page.rows.map(row => row.id)).toEqual(["ses_a", "ses_c"])
-    expect(page.rows.map(row => row.created)).toEqual([77, 78])
-    expect(page.rows[0]!.record).toBe(seen[0]!)
-    expect(page.rows[1]!.record).toBe(seen[2]!)
+    expect(page.rows.map(row => row.id)).toEqual(["ses_a", "ses_b", "ses_c"])
+    expect(page.rows.map(row => row.created)).toEqual([77, expect.any(Number), 78])
+    expect(page.rows[0]!.record).toBe(returned[0] as Record<string, unknown>)
+    expect(page.rows[2]!.record).toBe(returned[2] as Record<string, unknown>)
     expect(page.rows[0]!.record.title).toBe(hostile.title)
   })
 
   test.each([
     ["a child of some Session", { transform: (native: Record<string, unknown>) => native.id === "ses_b" ? { ...native, parentID: "ses_a" } : native }],
-    ["a row of another project", { transform: (native: Record<string, unknown>) => native.id === "ses_b" ? { ...native, projectID: "prj_other" } : native }],
     ["a duplicate ID on one page", { transform: (native: Record<string, unknown>) => native.id === "ses_b" ? { ...native, id: "ses_a" } : native }],
     ["a row with no creation time", { transform: (native: Record<string, unknown>) => native.id === "ses_b" ? { ...native, time: {} } : native }],
     ["a row with no string id", { transform: (native: Record<string, unknown>) => native.id === "ses_b" ? { ...native, id: null } : native }],

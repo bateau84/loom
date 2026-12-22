@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { createHmac, randomBytes } from "node:crypto"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { CONTINUATION_BOUND, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, type CatalogCoverage, type PlacementVerdict, type SessionIdentity } from "./session-catalog.js"
 import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, SessionRegistry } from "./session-registry.js"
@@ -6,9 +6,15 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
 /**
  * The owner side of the Session rail and of Session select (ARS-025 sections 1 and 2, over ARS-024 sections 2-6 and 13).
  *
- * ISOLATED PRODUCTION MODULE. Nothing imports it: no route, listener, plugin entry point or page uses it, and the flat discovery of
- * `createSessionCatalog` (`src/session-catalog.ts`) is untouched and still the live one. It is switched in only together with Timeline family
- * navigation, under ADR-014's slice holds and ARS-024's Confirmation. It adds no route, gate, scope or wire change beyond ARS-025.
+ * It is the owner behind the rail and select routes of the dashboard route table, which builds it over the lifetime's one registry.
+ *
+ * Discovery across the verified database (ARD-022 milestone 1, decisions 1 to 3). The roots read is the host's global list: no project or directory is an
+ * input, so the Sessions listed and their groups are the same whichever instance serves. Each row is judged by placement under the `database` scope: its own
+ * project and exact Location directory must match the database row (no workspace, no contradiction), whatever the owner's project is. This module decides
+ * ONLY whether a root is shown; whether its history can be read is the reading routes' (they keep today's path check, which this module no longer applies).
+ * Each shown row also carries an opaque `group`: the keyed digest of its project and exact Location directory under a secret made with this owner and
+ * never kept elsewhere, or `unknown` when the database says OpenCode may run the Session in another execution directory or cannot say. Grouping never
+ * refuses a row or a page and holds no table.
  *
  * What it owns, and nothing else:
  *   page(continuation?)  one roots page: top-level Sessions in native order, each named by the generation handle that THIS answer's own
@@ -39,6 +45,14 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
  * fingerprint, count, reason or limit. A report is one fixed message, whatever failed: no error name, message, cause or stack.
  */
 
+/**
+ * The working-directory group of a shown root (ARD-022 decision 3). `token` is 64 lowercase hex characters and says nothing about the project, the path or how many
+ * Sessions share it; it is equal for equal (project, directory) for this owner's lifetime only. `unknown` is for a Session whose Location directory may not be where it runs.
+ */
+export type RootGroup = Readonly<{ kind: "directory"; token: string }> | Readonly<{ kind: "unknown" }>
+/** One shown root: its handle and exact title (`SessionIdentity`) and its group. Keys in this order. */
+export type RootRow = SessionIdentity & Readonly<{ group: RootGroup }>
+
 /** ARS-025 section 2, exact keys in this order. */
 export type RootsPage = Readonly<{
   status: "ok"
@@ -47,7 +61,7 @@ export type RootsPage = Readonly<{
    * scan stops after the native page that brings the response to at least that many rows, and a native page is never cut. So a response holds
    * at most `ROW_TARGET - 1 + NATIVE_PAGE_LIMIT` = 69 rows.
    */
-  rows: readonly SessionIdentity[]
+  rows: readonly RootRow[]
   /** An owner table key for a native cursor, or null. Never the cursor. */
   continuation: string | null
   coverage: CatalogCoverage
@@ -87,6 +101,9 @@ export interface RootsCatalog {
   select(handle: string): Promise<SelectedSession | "changed" | "unavailable">
 }
 
+/** Whose project placement compares each row with (ARD-022 decision 1): the owner's (every route's own admission) or each native record's own (the rail and select). */
+export type RootsScope = "owner-project" | "database"
+
 /** What the accepting caller learned about one admitted ID in the snapshot (ARS-024 section 8). Absent IDs have no entry. */
 export type RootsLookup = Readonly<{ lookup: LookupState; cur: Evidence }>
 
@@ -95,14 +112,19 @@ export type RootsSnapshot = Readonly<{
   placement: PlacementVerdict
   /** Only for IDs that placement admitted. `cur` is null unless `lookup` is `slug`. An ID with no entry is `absent` with no fingerprint. */
   lookups: ReadonlyMap<string, RootsLookup>
+  /**
+   * Of the admitted IDs, those whose row states that no separate execution directory is stored, so that their Location directory is where they run (ADR-011 amendment).
+   * Used for grouping only. Absent means none is known, and every group is `unknown`.
+   */
+  knownDirectory?: ReadonlySet<string>
 }>
 
 /** What the answer's one Store snapshot gives the decision: hPost (never below an observation's `hPre`) and the intervening-mark probe, both read in that snapshot. */
 export type RootsStoreSnapshot = Readonly<{ hPost: number; marksSince: MarksSince }>
 
 export interface RootsSource {
-  /** Synchronous, and called only after the native reads of `records` have completed. */
-  snapshot(records: readonly Record<string, unknown>[]): RootsSnapshot
+  /** Synchronous, and called only after the native reads of `records` have completed. `scope` defaults to `owner-project`. */
+  snapshot(records: readonly Record<string, unknown>[], scope?: RootsScope): RootsSnapshot
   /**
    * Runs `run` synchronously inside one Store read snapshot that opens before `run` and is closed again before this returns or throws (ARS-024
    * section 3: hPost, every `marksSince` and the final registry decision see the same Store). `run` must not await. It returns what `run`
@@ -111,14 +133,15 @@ export interface RootsSource {
   decide<T>(run: (store: RootsStoreSnapshot) => T): T
 }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const UNKNOWN_GROUP: RootGroup = Object.freeze({ kind: "unknown" as const })
+
 export function createRootsCatalog(deps: Readonly<{
   /** The owner's one registry, and so the owner lifetime (I3). */
   registry: SessionRegistry
   inventory: NativeFamilyInventory
   /** The admission read of one Session: the record the host returns for exactly this Session. */
   get(sessionID: string): Promise<Record<string, unknown>>
-  /** The owner's path check (`sessionIsLocal`). */
-  isLocal(session: Record<string, unknown>): Promise<boolean>
   source: RootsSource
   /** Receives a fixed message only; never native text, identifiers or paths. */
   report(message: string): void
@@ -127,8 +150,12 @@ export function createRootsCatalog(deps: Readonly<{
   const { signal } = registry
   const continuations = new Map<string, string>()
   const live = () => registry.live()
-  if (signal.aborted) continuations.clear()
-  else signal.addEventListener("abort", () => continuations.clear(), { once: true })
+  // The group secret (ARD-022 decision 3): 32 random bytes for this owner's lifetime, never read or written anywhere else, and zeroed with the lifetime. Every token
+  // is computed from it on demand, so no table of groups exists to fill or refuse a page.
+  const groupSecret = randomBytes(32)
+  const end = () => { continuations.clear(); groupSecret.fill(0) }
+  if (signal.aborted) end()
+  else signal.addEventListener("abort", end, { once: true })
 
   /** The only writer of the continuation table, and only ever called from a held page's `release`. */
   const remember = (key: string, cursor: string) => {
@@ -143,6 +170,19 @@ export function createRootsCatalog(deps: Readonly<{
     if (live()) deps.report("Dashboard Session roots read failed")
     return "unavailable"
   }
+  const prefixed = (text: Buffer): Buffer => { const length = Buffer.alloc(4); length.writeUInt32BE(text.length); return Buffer.concat([length, text]) }
+  /**
+   * The group of an admitted root, from the very record that admitted it: that record's project and exact Location directory are what the snapshot's row matched. A key
+   * that is not well-formed text cannot be told apart from another in UTF-8, so it is never given a token (`unknown`): two different keys never share one.
+   */
+  const groupOf = (record: Record<string, unknown>, known: boolean): RootGroup => {
+    const location = record.location
+    const directory = typeof location === "object" && location !== null ? (location as Record<string, unknown>).directory : undefined
+    const project = record.projectID
+    if (!known || typeof project !== "string" || typeof directory !== "string" || LONE_SURROGATE.test(project) || LONE_SURROGATE.test(directory)) return UNKNOWN_GROUP
+    const token = createHmac("sha256", groupSecret).update(prefixed(Buffer.from(project, "utf8"))).update(prefixed(Buffer.from(directory, "utf8"))).digest("hex")
+    return Object.freeze({ kind: "directory" as const, token })
+  }
   const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
     const known = snapshot.lookups.get(id)
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
@@ -156,7 +196,7 @@ export function createRootsCatalog(deps: Readonly<{
       if (cursor === undefined) return "unavailable"
     }
     const reads: AdmittedRead[] = []
-    const shown: Array<{ id: string; title: string | null }> = []
+    const shown: Array<{ id: string; title: string | null; group: RootGroup }> = []
     const seen = new Set<string>()
     let firstReadEmpty = false
     let coverage: CatalogCoverage
@@ -170,7 +210,7 @@ export function createRootsCatalog(deps: Readonly<{
         if (scanned === 1) firstReadEmpty = native.empty
         // One snapshot per native page, acquired after every native read of it. An unavailable source makes the WHOLE request unavailable,
         // even for a page with no admitted row: otherwise unavailability would tell whether the page had rows. A refused row is only omitted.
-        const snapshot = source.snapshot(native.rows.map(row => row.record))
+        const snapshot = source.snapshot(native.rows.map(row => row.record), "database")
         if (!snapshot.placement.available) return "unavailable"
         for (const row of native.rows) {
           if (!snapshot.placement.admitted.has(row.id)) continue
@@ -179,7 +219,7 @@ export function createRootsCatalog(deps: Readonly<{
           reads.push({ id: row.id, created: row.created, ...lookupOf(snapshot, row.id), observation })
           if (!seen.has(row.id)) {
             seen.add(row.id)
-            shown.push({ id: row.id, title: releasedTitle(row.record as Record<string, unknown>) })
+            shown.push({ id: row.id, title: releasedTitle(row.record as Record<string, unknown>), group: groupOf(row.record as Record<string, unknown>, snapshot.knownDirectory?.has(row.id) === true) })
           }
         }
         next = native.next
@@ -195,12 +235,12 @@ export function createRootsCatalog(deps: Readonly<{
         : source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
       if (answer?.kind === "aborted") return "unavailable"
       if (answer?.kind === "unavailable") return failed()
-      const rows: SessionIdentity[] = []
+      const rows: RootRow[] = []
       for (const row of shown) {
         const issued = answer?.kind === "issued" ? answer.byId.get(row.id) : undefined
         // T6 and T7: this observation is stale, so the whole answer is unavailable and the page retries (ARS-024 section 5).
         if (issued === undefined || issued.kind !== "issued") return "unavailable"
-        rows.push(Object.freeze({ handle: issued.handle, title: row.title }))
+        rows.push(Object.freeze({ handle: issued.handle, title: row.title, group: row.group }))
       }
       if (!live()) return "unavailable"
       // The key is minted now and stored only by `release`: nothing of this answer is in an owner table until its caller has passed its final guards.
@@ -246,9 +286,9 @@ export function createRootsCatalog(deps: Readonly<{
       try {
         session = await deps.get(id)
         signal.throwIfAborted()
-        // A Session that disappeared, cannot be read, is another record, left this scope or has no available placement is simply
-        // unavailable; the browser must not learn which, and an expected miss is not a warning.
-        if (session.id !== id || !await deps.isLocal(session)) return "unavailable"
+        // A Session that disappeared, cannot be read, is another record or has no available placement is simply unavailable; the browser must not
+        // learn which, and an expected miss is not a warning. Placement below decides whether it is shown, in any project of the database.
+        if (session.id !== id) return "unavailable"
         signal.throwIfAborted()
       } catch {
         return "unavailable"
@@ -257,7 +297,7 @@ export function createRootsCatalog(deps: Readonly<{
         const time = session.time
         const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
         if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) throw new Error("Native Session record has no valid creation time")
-        const snapshot = source.snapshot([session])
+        const snapshot = source.snapshot([session], "database")
         if (!snapshot.placement.available || !snapshot.placement.admitted.has(id)) return "unavailable"
         signal.throwIfAborted()
         const answer = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads: [{ id, created, ...lookupOf(snapshot, id), observation }], hPost, marksSince }))

@@ -545,7 +545,7 @@ describe("admission and selection through the plugin's own comparison", () => {
     expect(w.f.sessionPrompts).toEqual([])
   }
 
-  test("every admitted root appears as its handle and exact title, and a canonical alias of the directory, another workspace and another location are told apart", async () => {
+  test("every eligible root of the database appears as its handle and exact title, whatever its directory; a Session placed in a workspace, or that the row and the host disagree on, does not", async () => {
     const w = await open()
     const alias = `${w.f.directory}-alias`
     await symlink(w.f.directory, alias)
@@ -564,31 +564,30 @@ describe("admission and selection through the plugin's own comparison", () => {
       const answer = await w.post("/catalog/sessions", {})
       expect(answer.status).toBe(200)
       const page = answer.json as { rows: Array<{ handle: string; title: string | null }> }
-      // Only this instance's roots: the child is a family note, and the foreign workspace, the two disagreements and the foreign location show nothing.
-      expect(page.rows.map(row => row.title)).toEqual([markupTitle, null, "alias title"])
-      expect(new Set(page.rows.map(row => row.handle)).size).toBe(3)
+      // Every root without a workspace, wherever it is (ARD-022): the child is a family note, and the foreign workspace and the two disagreements show nothing; the Session of another location is listed.
+      expect(page.rows.map(row => row.title)).toEqual([markupTitle, null, "alias title", "foreign location"])
+      expect(new Set(page.rows.map(row => row.handle)).size).toBe(4)
       for (const row of page.rows) { expect(row.handle).toMatch(HANDLE); expect(keys(row)).toEqual(["handle", "title"]) }
       // Every byte that is not a title value is free of native identifiers, locations and flags.
       const bytes = JSON.stringify({ ...page, rows: page.rows.map(row => row.handle) })
       for (const leaked of ["ses_", "title", "img", "script", "archived", "parent", "workspace", "tool-help", "other", w.f.directory, alias]) expect(bytes).not.toContain(leaked)
-      // The native list is asked for this project only: no archive, parent or directory filter beyond the roots the route itself needs.
-      for (const request of w.f.nativeListRequests as Array<Record<string, unknown>>) expect(Object.keys(request).filter(key => !["project", "limit", "cursor", "parentID"].includes(key))).toEqual([])
-      expect((w.f.nativeListRequests as Array<{ project?: string }>).filter(request => request.project !== undefined).every(request => request.project === "tool-help")).toBe(true)
+      // The root list names no project and no directory: no archive, parent or directory filter beyond the roots the route itself needs.
+      for (const request of w.f.nativeListRequests as Array<Record<string, unknown>>) expect(Object.keys(request).filter(key => !["limit", "cursor", "parentID"].includes(key))).toEqual([])
       // The select read admitted the Session itself, so its title is that read's, not the list row's.
       w.session({ id: "ses_archived", created: 1000, title: "renamed since the list", archived: 5 })
       expect((await w.post("/catalog/session", { handle: page.rows[0]!.handle })).json).toEqual({ status: "ok", title: "renamed since the list" })
       // The alias is admitted at select too: the plugin compares canonical locations.
       expect((await w.post("/catalog/session", { handle: page.rows[2]!.handle })).json).toEqual({ status: "ok", title: "alias title" })
       nothingNative(w)
-      // A row of another project is not a refused Session: the host lists one project, so it is a contradiction that makes the whole read unavailable, never a shorter list.
+      // A Session of another project is a root of the same database like any other: it is listed, judged under its own project.
       w.session({ id: "ses_foreign_project", created: 1004, title: "foreign project", projectID: "other" })
-      expect((await w.post("/catalog/sessions", {})).text).toBe(UNAVAILABLE)
+      expect(((await w.post("/catalog/sessions", {})).json as { rows: Array<{ title: string | null }> }).rows.map(row => row.title)).toEqual(["renamed since the list", null, "alias title", "foreign project", "foreign location"])
       w.natives.delete("ses_foreign_project")
-      expect(((await w.post("/catalog/sessions", {})).json as { rows: unknown[] }).rows).toHaveLength(3)
+      expect(((await w.post("/catalog/sessions", {})).json as { rows: unknown[] }).rows).toHaveLength(4)
     } finally { await rm(alias, { force: true }) }
   })
 
-  test("selection rechecks membership with the host's own record and fails closed when a Session moved, changed project or workspace, vanished, or is another record", async () => {
+  test("selection rechecks membership with the host's own record and fails closed when a Session changed workspace, vanished, or is another record; a move or a project change is still the same eligible Session", async () => {
     const w = await open()
     family(w,
       { id: "ses_stay", created: 1000, title: "stay" }, { id: "ses_moves", created: 1001, title: "moves" }, { id: "ses_gone", created: 1002, title: "gone" },
@@ -603,7 +602,9 @@ describe("admission and selection through the plugin's own comparison", () => {
     w.f.sessions.set("ses_gone", new Error("Session not found: ses_gone"))
     w.f.sessions.set("ses_wrong", { ...(w.f.sessions.get("ses_stay") as object), id: "ses_somebody_else" })
     expect((await w.post("/catalog/session", { handle: stay })).json).toEqual({ status: "ok", title: "stay" })
-    for (const handle of [moves, gone, wrong, otherWorkspace, otherProject]) expect((await w.post("/catalog/session", { handle })).text).toBe(UNAVAILABLE)
+    for (const handle of [gone, wrong, otherWorkspace]) expect((await w.post("/catalog/session", { handle })).text).toBe(UNAVAILABLE)
+    // Location and project no longer decide eligibility (ARD-022): the Session is judged under its own project and the row that agrees with the host's new record.
+    for (const handle of [moves, otherProject]) expect((await w.post("/catalog/session", { handle })).json).toMatchObject({ status: "ok" })
     nothingNative(w)
   })
 })

@@ -324,7 +324,7 @@ describe("F2 placement lookup, adapter contract (scripted exec seam; no database
     const importers = files.filter(file => /from\s+"[^"]*placement-lookup(\.js)?"/.test(readFileSync(root + file, "utf8")))
     expect(importers).toEqual(["src/placement-reader.ts"])
     const source = readFileSync(root + "src/placement-lookup.ts", "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
-    expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual(['import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type AdmissionRow, type NativeRecord } from "./placement-admission.js"', 'import { uid } from "./model.js"'])
+    expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual(['import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type AdmissionRow, type AdmissionScope, type NativeRecord } from "./placement-admission.js"', 'import { uid } from "./model.js"'])
     expect(source).not.toMatch(/dashboard-placement|createPlacementCheck/)
     expect(source).not.toMatch(/placement-reader|bindPlacementReader|PLACEMENT_SQL|placement-qualification|injectPlacementFault|bun:|node:|process\.|console\.|Database|\bfs\b|setTimeout|JSON\.|Bun\./)
     expect(source).not.toMatch(/^(let|var|export let|const \w+ = new (Map|Set))/m)

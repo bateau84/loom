@@ -112,7 +112,6 @@ class World {
         if (!this.rows.some(row => row.id === id)) throw new Error(`not found ${SECRET_ID}`)
         return this.record(id)
       },
-      isLocal,
       source: { snapshot: records => { this.calls.snapshots++; const snapshot = this.bridge.source.snapshot(records); const after = this.hooks.afterSnapshot; this.hooks.afterSnapshot = undefined; after?.(); return snapshot },
         decide: run => { const value = this.bridge.source.decide(run); const after = this.hooks.afterDecide; this.hooks.afterDecide = undefined; after?.(); return value } },
       report: message => { this.reported.push(message); if (this.hooks.reporterThrows) throw new Error("reporter down /home/secret ses_leak") },

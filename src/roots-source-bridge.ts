@@ -1,9 +1,9 @@
-import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type NativeRecord } from "./placement-admission.js"
+import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, WHOLE_DATABASE, type AdmissionRow, type NativeRecord } from "./placement-admission.js"
 import type { SharedReader } from "./placement-reader.js"
 import { compareFingerprints, directHistory } from "./session-fingerprint.js"
 import { ownedReadTransaction, type TransactionContainment } from "./session-mark-capture.js"
 import { captureFingerprint, type MarksProbe, type MarksSince } from "./session-registry.js"
-import type { RootsLookup, RootsSnapshot, RootsSource, RootsStoreSnapshot } from "./session-roots-catalog.js"
+import type { RootsLookup, RootsScope, RootsSnapshot, RootsSource, RootsStoreSnapshot } from "./session-roots-catalog.js"
 import type { RetirableSQL, SQL } from "./store.js"
 
 /**
@@ -24,6 +24,10 @@ import type { RetirableSQL, SQL } from "./store.js"
  *                 no key        the reader's placement-only `read(ids)`: the slug statement never runs, every admitted ID reads as
  *                               `{ lookup: "absent", cur: null }` (section 8 rule 8: unread is absent), and no lookup failure can make the
  *                               snapshot unavailable. Placement alone decides admission, exactly as it does for the placement check.
+ *               `scope` says whose project each row is compared with (ARD-022 decision 1): `owner-project` (the default) is the owner's, as every route has always
+ *               required; `database` is each native record's own, for the rail and select, and is passed on to the lookup so that its in-snapshot decision and the
+ *               after-close decision stay the one function (R8). Placement answers the same way for both scopes everywhere else. The snapshot also names the admitted
+ *               IDs whose row says that the Location directory is the Session's own (`knownDirectory`, `database` scope only), for grouping only: it never admits or refuses.
  *               The key is lent only while a mark owner is on (`SessionMarkOwner.lend`), so with tracking off no fingerprint statement exists.
  *   decide      ONE actual synchronous Store snapshot for hPost, every `marksSince` and the registry's decision (ARS-024 section 3, "read from the
  *               answer's Store snapshot"). `decide(run)` is the neutral owned-read core (`ownedReadTransaction`, ADR-016) bound to this bridge: it opens
@@ -237,15 +241,21 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     return outcome === "ended" ? "ended" : "retired"
   }
 
-  function snapshot(records: readonly Record<string, unknown>[]): RootsSnapshot {
+  function snapshot(records: readonly Record<string, unknown>[], scope: RootsScope = "owner-project"): RootsSnapshot {
     try {
-      return read(records)
+      return read(records, scope)
     } catch {
       return refuse("the placement snapshot could not be read")
     }
   }
 
-  function read(records: readonly Record<string, unknown>[]): RootsSnapshot {
+  /** The admitted IDs whose row states that no separate execution directory is stored: the only Sessions whose Location directory is a group (ADR-011 amendment). */
+  function known(rows: readonly AdmissionRow[], admitted: ReadonlySet<string>, rootsScope: RootsScope): Pick<RootsSnapshot, "knownDirectory"> {
+    return rootsScope === "database" ? { knownDirectory: new Set(rows.filter(row => admitted.has(row.id) && row.executionDirectory === 0).map(row => row.id)) } : {}
+  }
+
+  function read(records: readonly Record<string, unknown>[], rootsScope: RootsScope): RootsSnapshot {
+    const scope = rootsScope === "database" ? WHOLE_DATABASE : projectID
     // The admission's own collection: a record that cannot be compared, or two that disagree, is unknown and makes the whole answer unavailable.
     if (faulted) return UNAVAILABLE // a latched Store owner has nothing to say, not even an empty answer
     const collected = collectNativeFacts(records)
@@ -272,15 +282,15 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     if (key === null) {
       const taken = reader.read([...facts.keys()])
       if (!taken.available) { reportLatch(taken); return UNAVAILABLE }
-      const verdict = admitSnapshot(taken.rows, facts, projectID)
+      const verdict = admitSnapshot(taken.rows, facts, scope)
       if (!verdict.ok) return contradicted()
       for (const id of verdict.admitted) lookups.set(id, { lookup: "absent", cur: null })
-      return { placement: { available: true, admitted: verdict.admitted }, lookups }
+      return { placement: { available: true, admitted: verdict.admitted }, lookups, ...known(taken.rows, verdict.admitted, rootsScope) }
     }
-    const taken = reader.readLookup({ kind: "ordinary", sessions }, projectID)
+    const taken = reader.readLookup({ kind: "ordinary", sessions }, scope)
     reportLatch(taken.placement)
     if (!taken.placement.available || !taken.lookup.available) return UNAVAILABLE
-    const verdict = admitSnapshot(taken.placement.rows, facts, projectID)
+    const verdict = admitSnapshot(taken.placement.rows, facts, scope)
     if (!verdict.ok) return contradicted()
     for (const id of verdict.admitted) {
       const state = taken.lookup.results.get(id)
@@ -291,7 +301,7 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
       const cur = typeof created === "number" ? captureFingerprint(key, "slug", { id, slug: state.slug, timeCreated: created }) : null
       lookups.set(id, { lookup: "slug", cur })
     }
-    return { placement: { available: true, admitted: verdict.admitted }, lookups }
+    return { placement: { available: true, admitted: verdict.admitted }, lookups, ...known(taken.placement.rows, verdict.admitted, rootsScope) }
   }
 
   return Object.freeze({ source: Object.freeze({ snapshot, decide }), ledgerBoundary, retired: () => faulted })

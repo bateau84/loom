@@ -41,7 +41,9 @@ export function routeSite(inventory: ReturnType<typeof nativeInventory>) {
     if (state.unavailable || ids.some(id => state.unavailableFor.has(id))) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => inventory.state.rows.some(row => row.id === id)).map(id => {
       const row = inventory.state.rows.find(candidate => candidate.id === id)!
-      return { id, projectID: SITE_PROJECT, workspaceType: "null", directory: state.refused.has(id) ? "/elsewhere/not-this-instance" : (row.directory ?? SITE_DIRECTORY), timeUpdated: (row.created ?? 1) + 5 }
+      // A row the fixture marks `local: false` is one the database does not admit for the rail (a placed Session): the roots read lists every project and directory now,
+      // so the refusal that the path check used to make is placement's.
+      return { id, projectID: SITE_PROJECT, workspaceType: row.local === false ? "wrk_other" : "null", directory: state.refused.has(id) ? "/elsewhere/not-this-instance" : (row.directory ?? SITE_DIRECTORY), timeUpdated: (row.created ?? 1) + 5 }
     })
     return { available: true, rows, evidence: {} }
   }

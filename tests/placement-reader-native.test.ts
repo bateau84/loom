@@ -1592,7 +1592,7 @@ describe("static constraints on the module", () => {
 
   test("one thread (ARS-026 section 2): the reader module neither imports nor creates nor posts to a Worker, and imports no thread module", () => {
     expect(code).not.toMatch(/\bWorker\b|worker_threads|node:worker|postMessage|SharedArrayBuffer|MessageChannel|BroadcastChannel|Atomics\./)
-    expect([...source.matchAll(/^import .* from "([^"]+)"$/gm)].map(match => match[1])).toEqual(["bun:sqlite", "node:fs", "node:fs/promises", "node:os", "node:path", "./dispatch-recipient-lookup.js", "./placement-lookup.js"])
+    expect([...source.matchAll(/^import .* from "([^"]+)"$/gm)].map(match => match[1])).toEqual(["bun:sqlite", "node:fs", "node:fs/promises", "node:os", "node:path", "./dispatch-recipient-lookup.js", "./placement-admission.js", "./placement-lookup.js"])
   })
 })
 

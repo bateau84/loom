@@ -3,14 +3,17 @@ import { NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 
 // The native enumeration behind family navigation (ADR-013 rules 1, 2 and 9), as one owner-internal source.
 //
-// It makes the two native reads the family design rests on, over the host's own `session.list` and the owner's own path check:
-//   roots(continuation?)  one page of top-level Sessions, `{ project, parentID: null }`, continued by cursor and limit only (rule 9);
-//   family(parentID)      the whole immediate family of one Session in ONE unpaged read, `{ project, parentID, limit: C + 1 }` (rules 1 and 2).
-// Neither call passes a `directory`, so a Session under another spelling of the directory is listed and the path check decides.
+// It makes the two native reads the family design rests on, over the host's own `session.list`:
+//   roots(continuation?)  one page of top-level Sessions of EVERY project of the verified database, `{ parentID: null }` with no project or
+//                         directory filter, continued by cursor and limit only (rule 9; ARD-022 decision 2). Nothing about the serving instance
+//                         is an input, so the list is the same whichever instance serves. Which rows may be shown is placement's to say;
+//   family(parentID)      the whole immediate family of one Session in ONE unpaged read, `{ project, parentID, limit: C + 1 }` (rules 1 and 2),
+//                         of the owner's project only, whose children must also pass the owner's path check (B1).
+// Neither call passes a `directory`, so a Session under another spelling of the directory is listed and the later checks decide.
 //
-// It performs no admission beyond the native row checks and the path check: no placement snapshot (ADR-011), no Loom-side check (B1)
+// It performs no admission beyond the native row checks (and the path check of a family): no placement snapshot (ADR-011), no Loom-side check (B1)
 // and no handle. Its result is for the owner that asked and is never a response: each released row keeps the native record that
-// `isLocal` admitted, which placement needs and from which a title may be taken (ARS-022 section 4), so nothing here may be serialized
+// was read, which placement needs and from which a title may be taken (ARS-022 section 4), so nothing here may be serialized
 // as it is. A refused row and the reason for a failure never leave this module: the family is released whole, as the over-limit witness,
 // or not at all. The one count it states is `raw`, the rows read before the path check, for the owner's traversal accounting (BR-012); it
 // is private to the owner like the records, and no response may carry it. Nothing is kept between calls, and a native cursor is returned
@@ -25,14 +28,17 @@ import { NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 /** Family A (BR-010, BR-012 at ed95113b): fixed by the operator, not adjustable. A family of more than this many raw rows is withheld whole. */
 export const FAMILY_CHILD_LIMIT = 2000
 
-/** `ctx.session.list` as it is called here: the first read names the filter, a continuation names only its cursor and limit. */
+/** `ctx.session.list` as it is called here: the first read names the filter (a family names its project, the roots of the database none), a continuation names only its cursor and limit. */
 export type NativeSessionQuery =
-  | Readonly<{ project: string; parentID: string | null; limit: number }>
+  | Readonly<{ project: string; parentID: string; limit: number }>
+  | Readonly<{ parentID: null; limit: number }>
   | Readonly<{ cursor: string; limit: number }>
 export type NativeSessionList = (query: NativeSessionQuery) => Promise<unknown>
 
-/** A native row `isLocal` admitted. `created` is its native `time.created` (a finite number) and `record` is that very row. */
-export type AdmittedSession = Readonly<{ id: string; created: number; record: Readonly<Record<string, unknown>> }>
+/** A native row that passed the row checks. `created` is its native `time.created` (a safe integer) and `record` is that very row. */
+export type NativeRow = Readonly<{ id: string; created: number; record: Readonly<Record<string, unknown>> }>
+/** A child of a family that the owner's path check admitted (B1). */
+export type AdmittedSession = NativeRow
 
 /**
  * `raw` is the number of raw immediate child rows the host returned, counted before the path check and so including refused rows. It is
@@ -47,10 +53,10 @@ export type FamilyRead =
 
 /**
  * `empty` is true exactly when the host returned no row at all, which is the only read that says "no top-level Sessions"; a page whose rows
- * were all refused is not empty and still has `next`. `next` is the host's own cursor and embeds native identifiers: the caller must seal it
+ * were all refused later (by placement) is not empty and still has `next`. `next` is the host's own cursor and embeds native identifiers: the caller must seal it
  * before anything leaves the owner. A repeat of an ID across pages (a rename can move a root between them) is the caller's to remove.
  */
-export type RootPage = Readonly<{ rows: readonly AdmittedSession[]; next: string | null; empty: boolean }>
+export type RootPage = Readonly<{ rows: readonly NativeRow[]; next: string | null; empty: boolean }>
 
 export interface NativeFamilyInventory {
   roots(continuation?: string): Promise<RootPage>
@@ -64,10 +70,10 @@ const isSimpleID = (value: unknown): value is string => {
 }
 
 export function createNativeFamilyInventory(deps: {
-  /** The owner's project. A row of any other project fails the read, whatever the cursor carried. */
+  /** The owner's project. A family row of any other project fails the read, whatever the cursor carried. Roots are of every project. */
   project: string
   list: NativeSessionList
-  /** The owner's path check (`sessionIsLocal`): same project, workspace and real directory. */
+  /** The owner's path check (`sessionIsLocal`): same project, workspace and real directory. Applied to the children of a family only. */
   isLocal(session: Record<string, unknown>): Promise<boolean>
   signal: AbortSignal
 }): NativeFamilyInventory {
@@ -98,8 +104,9 @@ export function createNativeFamilyInventory(deps: {
 
   /**
    * Rule 1 for EVERY raw row of one read, refused ones included: an `id` of the simple-identifier alphabet that is new to the read, this
-   * owner's project, the parent that was asked for (none for a root), and a `time.created` that is a safe non-negative integer. A fork fails
-   * a family read (rule 2); a fork root is an ordinary root.
+   * owner's project (a family only: a root is of any project, and its own project is judged against placement), the parent that was asked
+   * for (none for a root), and a `time.created` that is a safe non-negative integer. A fork fails a family read (rule 2); a fork root is an
+   * ordinary root.
    */
   function checked(data: unknown[], parentID: string | null): Array<{ id: string; created: number; record: Record<string, unknown> }> {
     const seen = new Set<string>()
@@ -109,7 +116,7 @@ export function createNativeFamilyInventory(deps: {
       if (!isSimpleID(id)) throw new Error("Native Session row has no valid ID")
       if (seen.has(id)) throw new Error("Native Session read repeats a row")
       seen.add(id)
-      if (raw.projectID !== project) throw new Error("Native Session row belongs to another project")
+      if (parentID !== null && raw.projectID !== project) throw new Error("Native Session row belongs to another project")
       if ((raw.parentID ?? null) !== parentID || id === parentID) throw new Error("Native Session row is not in the requested family")
       if (parentID !== null && raw.fork !== undefined && raw.fork !== null) throw new Error("Native family read returned a fork")
       const created = isObject(time) ? time.created : undefined
@@ -134,14 +141,14 @@ export function createNativeFamilyInventory(deps: {
       if (continuation !== undefined && (typeof continuation !== "string" || continuation.length === 0))
         throw new TypeError("A root continuation is a native cursor")
       const page = await read(continuation === undefined
-        ? { project, parentID: null, limit: NATIVE_PAGE_LIMIT } : { cursor: continuation, limit: NATIVE_PAGE_LIMIT }, NATIVE_PAGE_LIMIT)
+        ? { parentID: null, limit: NATIVE_PAGE_LIMIT } : { cursor: continuation, limit: NATIVE_PAGE_LIMIT }, NATIVE_PAGE_LIMIT)
       if (!isObject(page.cursor)) throw new Error("Native Session list did not return a continuation object")
       const rows = checked(page.data, null)
       const next = page.cursor.next
       // An absent or null cursor ends the chain; a cursor that is present but is not text is a malformed host answer, not an end.
       if (next !== undefined && next !== null && (typeof next !== "string" || next.length === 0)) throw new Error("Native Session list returned a malformed continuation")
       return {
-        rows: await local(rows),
+        rows: rows.map(row => Object.freeze(row)),
         // A final non-empty page still carries a cursor; an empty page ends the list.
         next: page.data.length === 0 || typeof next !== "string" ? null : next,
         empty: page.data.length === 0,

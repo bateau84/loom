@@ -1,4 +1,4 @@
-import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type AdmissionRow, type NativeRecord } from "./placement-admission.js"
+import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS, type AdmissionRow, type AdmissionScope, type NativeRecord } from "./placement-admission.js"
 import { uid } from "./model.js"
 
 // F2 optional lookup (ARS-024 at 1f0af5e section 8, "F2 production lookup interface"; V28, V34, V35; ADR-014 R1-R8). It is run by `placement-reader.ts`, and only there
@@ -104,10 +104,10 @@ function entryOf(row: unknown): LookupState | undefined | "contradiction" {
 }
 
 /**
- * Plans one lookup. `ids` is what the placement read must be asked for: exactly the request's Sessions, once each, in order. `projectID` is the owner's project, as
- * `createPlacementCheck` takes it.
+ * Plans one lookup. `ids` is what the placement read must be asked for: exactly the request's Sessions, once each, in order. `scope` is the owner's project, as
+ * `createPlacementCheck` takes it, or `WHOLE_DATABASE` for discovery; the after-close decision of the caller must use the same one (R8).
  */
-export function placementLookup(request: LookupRequest, projectID: string): Readonly<{ ids: readonly string[]; inSnapshot(view: SnapshotView, exec: LookupExec): PendingLookup }> {
+export function placementLookup(request: LookupRequest, scope: AdmissionScope): Readonly<{ ids: readonly string[]; inSnapshot(view: SnapshotView, exec: LookupExec): PendingLookup }> {
   const records: readonly NativeRecord[] = request.kind === "ordinary" ? request.sessions : [request.child, request.parent]
   const ids = [...new Set(records.flatMap(record => (typeof record.id === "string" ? [record.id] : [])))]
 
@@ -129,7 +129,7 @@ export function placementLookup(request: LookupRequest, projectID: string): Read
     const collected = collectNativeFacts(records)
     if (!collected.ok) return undefined
     if (ids.length === 0) return new Set() // nothing to place needs no snapshot (the reader refuses a read of zero IDs, so none exists)
-    const verdict = admitSnapshot(rows, collected.facts, projectID)
+    const verdict = admitSnapshot(rows, collected.facts, scope)
     return verdict.ok ? verdict.admitted : undefined
   }
 

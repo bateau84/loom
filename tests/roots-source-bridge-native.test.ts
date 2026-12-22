@@ -1074,7 +1074,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
       },
     }
     const get = async (id: string) => { options.onNative?.(s); return hosted.find(row => row.id === id)! }
-    const catalog = createRootsCatalog({ registry: observed, inventory, get, isLocal, source: bridge.source, report: message => reports.push(message) })
+    const catalog = createRootsCatalog({ registry: observed, inventory, get, source: bridge.source, report: message => reports.push(message) })
     const ok = async (continuation?: string): Promise<RootsPage> => {
       const page = await catalog.page(continuation)
       if (page === "unavailable") throw new Error("expected a page")

@@ -5,6 +5,7 @@
 // (`RootsSource`: placement verdict, F2 lookup, ledger high-water mark and the intervening-mark probe) are synthetic. No route, listener, Store,
 // real host or database is involved. Every native record carries its own test-only slug, so a lookup describes the record that was READ and an
 // overlapping answer sees the state of its own read, as a real snapshot would.
+import { createHash, createHmac } from "node:crypto"
 import { describe, expect, test } from "bun:test"
 import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
 import { CONTINUATION_BOUND, NATIVE_PAGE_LIMIT, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS } from "../src/session-catalog.js"
@@ -28,7 +29,12 @@ type Row = {
   created?: number | null
   /** What F2 would read for this Session. Changing it at one `created` is a same-time slug replacement. */
   slug?: string
-  local?: boolean
+  /** `false`: placement does not admit this root (a workspace, another directory, a contradicting row...). Every other root is shown, whichever project it is of. */
+  eligible?: boolean
+  /** OpenCode may run this Session in another execution directory: it is grouped as unknown. */
+  separateExecution?: boolean
+  /** The Location directory of the record; the default is one shared directory. */
+  directory?: string
   archived?: boolean
   fork?: boolean
   parentID?: string
@@ -66,7 +72,6 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     abortAtSnapshot: undefined as number | undefined,
     /** What `get` returns as the title (null: none): the admission read, which may differ from the list row's. */
     getTitles: new Map<string, string | null>(),
-    isLocalThrowsAfter: undefined as number | undefined,
     snapshotThrows: false,
     placementUnavailableAt: undefined as number | undefined,
     refused: new Set<string>(),
@@ -74,19 +79,22 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     /** IDs F2 finds no row for. */
     absent: new Set<string>(),
     keyOn: true,
+    /** A host whose schema has no `metadata` TEXT column: the snapshot cannot say where any Session runs. */
+    noExecutionColumn: false,
     contrary: new Set<string>(),
     badLookup: false,
     /** Runs after the n-th native list read returned, before the next one: a host that moves rows while a scan is under way. */
     afterList: undefined as ((call: number) => void) | undefined,
     ignoreRootFilter: false,
-    /** Dependencies that throw `thrown` itself, whatever it is: `list`, `isLocal`, `get`, `snapshot`, `highWater`, `boundary`, `marks`. */
+    /** Dependencies that throw `thrown` itself, whatever it is: `list`, `get`, `snapshot`, `highWater`, `boundary`, `marks`. */
     throwIn: new Set<string>(),
     thrown: undefined as unknown,
   }
   const maybeThrow = (where: string) => { if (state.throwIn.has(where)) throw state.thrown }
   let listCalls = 0
-  let isLocalCalls = 0
+  let isLocalCalls = 0 // the rail and select never run the path check: it is a family's (B1)
   let snapshots = 0
+  const scopes: Array<string | undefined> = []
 
   const toNative = (row: Row, title: string | null | undefined = row.title) => ({
     id: row.id,
@@ -95,9 +103,10 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     ...(row.parentID === undefined ? {} : { parentID: row.parentID }),
     ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
     time: { ...(row.created === null ? {} : { created: row.created ?? 1 }), ...(row.archived ? { archived: 2 } : {}) },
-    location: { directory: SECRET_PATH },
+    location: { directory: row.directory ?? SECRET_PATH },
     slugForTest: row.slug ?? `slug-${row.id}`,
-    local: row.local !== false,
+    eligible: row.eligible !== false,
+    separateExecution: row.separateExecution === true,
   })
 
   const list: NativeSessionList = async query => {
@@ -125,9 +134,7 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   }
   const isLocal = async (session: Record<string, unknown>) => {
     isLocalCalls++
-    maybeThrow("isLocal")
-    if (state.isLocalThrowsAfter !== undefined && isLocalCalls > state.isLocalThrowsAfter) throw new Error(`path check failed ${SECRET_PATH}`)
-    return session.local === true
+    return false
   }
   const get = async (id: string) => {
     events.push("get")
@@ -145,7 +152,8 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     return captureFingerprint(KEY, "slug", { id: String(record.id), slug: String(record.slugForTest), timeCreated: time.created })
   }
   const source: RootsSource = {
-    snapshot(records): RootsSnapshot {
+    snapshot(records, scope): RootsSnapshot {
+      scopes.push(scope)
       events.push("snapshot")
       snapshots++
       maybeThrow("snapshot")
@@ -153,7 +161,11 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
       if (state.abortAtSnapshot === snapshots) abort.abort()
       if (state.placementUnavailableAt === snapshots) return { placement: { available: false }, lookups: new Map() }
       const ids = records.map(record => String(record.id))
-      const admitted = new Set(ids.filter(id => !state.refused.has(id)))
+      // Placement under the scope it is asked for: the database scope compares each row with its own record's project, the owner's scope with the owner's.
+      const admitted = new Set(records.map(record => String(record.id)).filter(id => {
+        const record = records.find(candidate => candidate.id === id)!
+        return !state.refused.has(id) && record.eligible !== false && (scope === "database" || record.projectID === PROJECT)
+      }))
       const lookups = new Map<string, { lookup: "slug" | "mismatch" | "absent"; cur: Evidence }>()
       for (const record of records) {
         const id = String(record.id)
@@ -162,7 +174,8 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
         else if (state.badLookup) lookups.set(id, { lookup: "absent", cur: evidenceOf(record) })
         else if (state.keyOn) lookups.set(id, { lookup: "slug", cur: evidenceOf(record) })
       }
-      return { placement: { available: true, admitted }, lookups }
+      const knownDirectory = new Set([...admitted].filter(id => records.find(candidate => candidate.id === id)!.separateExecution !== true))
+      return { placement: { available: true, admitted }, lookups, ...(state.noExecutionColumn ? {} : { knownDirectory }) }
     },
     decide: run => {
       // The one Store snapshot of the answer: hPost, the probes and the decision are all inside this call.
@@ -181,7 +194,7 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   }
   const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); maybeThrow("boundary"); return hw } })
   const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal })
-  const catalog = createRootsCatalog({ registry, inventory, get, isLocal, source, report: message => reports.push(message) })
+  const catalog = createRootsCatalog({ registry, inventory, get, source, report: message => reports.push(message) })
 
   const ok = async (continuation?: string): Promise<RootsPage> => {
     const page = await catalog.page(continuation)
@@ -197,6 +210,8 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   return {
     abort, signal, rows, hw: (value: number) => { hw = value }, events, requests, gets, reports, probes, state, registry, catalog, ok, toNative, noNativeValue,
     listCalls: () => listCalls,
+    isLocalCalls: () => isLocalCalls,
+    scopes,
     idOf: (page: RootsPage) => page.rows.map(row => row.handle),
     handleOf: (page: RootsPage, index: number) => page.rows[index]!.handle,
   }
@@ -213,7 +228,7 @@ describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
       root(2, { fork: true, title: "Fork root" }),
       root(3, { title: undefined }),
       root(4, { title: "   " }),
-      root(5, { local: false }),
+      root(5, { eligible: false }),
       root(6, { title: "x".repeat(TITLE_MAX_UNITS) }),
       root(7, { title: "x".repeat(TITLE_MAX_UNITS + 1) }),
       root(8, { title: "bad\u0007title" }),
@@ -227,19 +242,22 @@ describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
     expect(Object.keys(page)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
     expect(page).toMatchObject({ status: "ok", continuation: null, coverage: "end-reached", empty: false })
     for (const row of page.rows) {
-      expect(Object.keys(row)).toEqual(["handle", "title"])
+      expect(Object.keys(row)).toEqual(["handle", "title", "group"])
       expect(row.handle).toMatch(HEX64)
+      expect(row.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
     }
     // Two Sessions with one title are two identities.
     expect(new Set(w.idOf(page)).size).toBe(page.rows.length)
     w.noNativeValue(withoutTitles(page))
-    // One native read: the project, no parent, no directory, archive or order filter (ADR-013 rule 9).
-    expect(w.requests[0]).toEqual({ project: PROJECT, parentID: null, limit: NATIVE_PAGE_LIMIT })
+    // One native read: no project, no parent, no directory, archive or order filter (ADR-013 rule 9, ARD-022 decision 2). Every row is judged under the database scope.
+    expect(w.requests[0]).toEqual({ parentID: null, limit: NATIVE_PAGE_LIMIT })
+    expect(new Set(w.scopes)).toEqual(new Set(["database"])) // the list ends only at an empty page, so more than one snapshot ran
+    expect(w.isLocalCalls()).toBe(0)
     expect(w.reports).toEqual([])
   })
 
   test("one native read observes before it starts, the snapshot follows its reads, and one issuance closes the answer", async () => {
-    const w = world([root(0, { local: false }), ...roots(2, 1)])
+    const w = world([root(0, { eligible: false }), ...roots(2, 1)])
     await w.ok()
     // I3a: the pair is taken right before the read. ADR-011 section 7: the snapshot is acquired after it. Section 3: hPost after the snapshot.
     expect(w.events.filter(event => ["boundary", "list", "snapshot", "hPost", "marks"].includes(event))).toEqual(["boundary", "list", "snapshot", "boundary", "list", "snapshot", "hPost"])
@@ -306,7 +324,7 @@ describe("continuations and paging", () => {
 
   test("the stopping target is not a cap: 19 rows then a whole native page of 50 give 69, and 20 rows stop at once", async () => {
     // The first native page admits ROW_TARGET - 1 roots and refuses the rest of its 50 rows, so the scan must continue to a second page of 50.
-    const first = [...roots(ROW_TARGET - 1), ...Array.from({ length: NATIVE_PAGE_LIMIT - (ROW_TARGET - 1) }, (_, i) => root(500 + i, { local: false }))]
+    const first = [...roots(ROW_TARGET - 1), ...Array.from({ length: NATIVE_PAGE_LIMIT - (ROW_TARGET - 1) }, (_, i) => root(500 + i, { eligible: false }))]
     const w = world([...first, ...roots(NATIVE_PAGE_LIMIT, 1000), ...roots(5, 2000)])
     const page = await w.ok()
     expect(first).toHaveLength(NATIVE_PAGE_LIMIT)
@@ -320,7 +338,7 @@ describe("continuations and paging", () => {
     expect(rest.rows.map(row => row.title)).toEqual(Array.from({ length: 5 }, (_, i) => `Root title ${2000 + i}`))
     expect(w.requests[2]).toEqual({ cursor: `cursor-${2 * NATIVE_PAGE_LIMIT}-${SECRET_ID}`, limit: NATIVE_PAGE_LIMIT })
     // Exactly ROW_TARGET rows on the first native page stop the scan there.
-    const exact = world([...roots(ROW_TARGET), ...Array.from({ length: NATIVE_PAGE_LIMIT - ROW_TARGET }, (_, i) => root(500 + i, { local: false })), ...roots(3, 3000)])
+    const exact = world([...roots(ROW_TARGET), ...Array.from({ length: NATIVE_PAGE_LIMIT - ROW_TARGET }, (_, i) => root(500 + i, { eligible: false })), ...roots(3, 3000)])
     const stopped = await exact.ok()
     expect(stopped.rows).toHaveLength(ROW_TARGET)
     expect(exact.requests).toHaveLength(1)
@@ -359,8 +377,8 @@ describe("continuations and paging", () => {
 
   test("sparse pages are followed to the bound, then reported as partial, never as empty", async () => {
     const found = [root(900), root(901)]
-    for (const how of ["not-local", "placement-refused"] as const) {
-      const foreign = Array.from({ length: SCAN_PAGE_BOUND * NATIVE_PAGE_LIMIT + 10 }, (_, i) => root(1000 + i, how === "not-local" ? { local: false } : {}))
+    for (const how of ["not-eligible", "placement-refused"] as const) {
+      const foreign = Array.from({ length: SCAN_PAGE_BOUND * NATIVE_PAGE_LIMIT + 10 }, (_, i) => root(1000 + i, how === "not-eligible" ? { eligible: false } : {}))
       const w = world([...foreign, ...found])
       if (how === "placement-refused") for (const row of foreign) w.state.refused.add(row.id)
       const first = await w.ok()
@@ -378,7 +396,7 @@ describe("continuations and paging", () => {
     const none = world([])
     expect(await none.ok()).toEqual({ status: "ok", rows: [], continuation: null, coverage: "end-reached", empty: true })
     // Rows that were all refused are not an empty project.
-    const refused = world(roots(2, 0).map(row => ({ ...row, local: false })))
+    const refused = world(roots(2, 0).map(row => ({ ...row, eligible: false })))
     expect(await refused.ok()).toMatchObject({ rows: [], continuation: null, coverage: "end-reached", empty: false })
     // A continuation that reads the empty tail is not "no top-level Sessions".
     const tail = world(roots(NATIVE_PAGE_LIMIT))
@@ -438,7 +456,7 @@ describe("continuations and paging", () => {
 
   test("a repeated or moved root is shown once, under one handle", async () => {
     // Root 0 is on the first native page; the host then moves it to the second (a rename), so the scan meets it twice.
-    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { local: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { local: false }))]
+    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { eligible: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { eligible: false }))]
     const w = world(rows)
     w.state.afterList = call => {
       if (call !== 1) return
@@ -452,7 +470,7 @@ describe("continuations and paging", () => {
   })
 
   test("a root that changed between two reads of one answer is a conflict: unavailable, nothing issued", async () => {
-    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { local: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { local: false }))]
+    const rows = [root(0), ...Array.from({ length: NATIVE_PAGE_LIMIT - 1 }, (_, i) => root(100 + i, { eligible: false })), ...Array.from({ length: 55 }, (_, i) => root(200 + i, { eligible: false }))]
     const w = world(rows)
     w.state.afterList = call => {
       if (call !== 1) return
@@ -469,10 +487,9 @@ describe("failed and hostile sources", () => {
   /** What the registry may hold after the failure: the IDs of the same read that were observed before the stale one was found (ARS-024 section 9, "a withheld control still records the observation"). */
   const failures: Array<[string, (w: ReturnType<typeof world>) => void, Row[], { ids: number; generations: number }?]> = [
     ["the first native read fails", w => { w.state.listFails = true }, roots(3)],
-    ["a later native read fails after good pages", w => { w.state.failListAt = 1 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { local: false }))]],
-    ["the path check fails after good rows", w => { w.state.isLocalThrowsAfter = 1 }, roots(3)],
+    ["a later native read fails after good pages", w => { w.state.failListAt = 1 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { eligible: false }))]],
     ["the supplied source throws", w => { w.state.snapshotThrows = true }, roots(3)],
-    ["a later snapshot is unavailable", w => { w.state.placementUnavailableAt = 2 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { local: false }))]],
+    ["a later snapshot is unavailable", w => { w.state.placementUnavailableAt = 2 }, [root(0), ...Array.from({ length: 60 }, (_, i) => root(100 + i, { eligible: false }))]],
     ["F2 reports a stored creation time that differs (T7)", w => { w.state.mismatch.add("ses_root_1") }, roots(3), { ids: 2, generations: 2 }],
     ["the lookup contract is broken (a fingerprint without a slug lookup)", w => { w.state.badLookup = true }, roots(3)],
   ]
@@ -491,7 +508,7 @@ describe("failed and hostile sources", () => {
         w.noNativeValue(report)
       }
       // Not stuck: the same owner answers the next request once the source recovers, and a continuation issued earlier still works.
-      w.state.listFails = false; w.state.failListAt = undefined; w.state.isLocalThrowsAfter = undefined; w.state.snapshotThrows = false
+      w.state.listFails = false; w.state.failListAt = undefined; w.state.snapshotThrows = false
       w.state.placementUnavailableAt = undefined; w.state.mismatch.clear(); w.state.badLookup = false
       expect((await w.ok()).rows.length).toBeGreaterThan(0)
       expect(await earlier.ok(valid.continuation!)).toMatchObject({ coverage: expect.any(String) })
@@ -500,7 +517,6 @@ describe("failed and hostile sources", () => {
 
   test("mixed and malformed native rows fail the whole read and are never skipped", async () => {
     const cases: Array<[string, Row[]]> = [
-      ["another project", [root(0), root(1, { projectID: "prj_other" })]],
       ["a child row in a roots read", [root(0), root(1, { parentID: "ses_root_0" })]],
       ["no creation time", [root(0), root(1, { created: null })]],
       ["a negative creation time", [root(0), root(1, { created: -1 })]],
@@ -548,7 +564,7 @@ describe("diagnostics are one fixed message (canaries)", () => {
 
   for (const [name, make] of thrown) {
     test(`roots page, ${name}: every failing dependency reports only the fixed message`, async () => {
-      for (const where of ["list", "isLocal", "snapshot", "highWater", "boundary"]) {
+      for (const where of ["list", "snapshot", "highWater", "boundary"]) {
         const w = world(roots(3))
         w.state.thrown = make()
         w.state.throwIn.add(where)
@@ -565,14 +581,14 @@ describe("diagnostics are one fixed message (canaries)", () => {
       expect(nameReads).toBe(0)
     })
 
-    test(`select, ${name}: the source, the registry and the probe report only the fixed message; the host and path check are silent`, async () => {
-      for (const where of ["get", "isLocal", "snapshot", "highWater", "boundary"]) {
+    test(`select, ${name}: the source, the registry and the probe report only the fixed message; the host is silent`, async () => {
+      for (const where of ["get", "snapshot", "highWater", "boundary"]) {
         const w = world(roots(2))
         const page = await w.ok()
         w.state.thrown = make()
         w.state.throwIn.add(where)
         expect(await w.catalog.select(page.rows[0]!.handle), where).toBe("unavailable")
-        expect(w.reports, where).toEqual(["get", "isLocal"].includes(where) ? [] : [FIXED_REPORT])
+        expect(w.reports, where).toEqual(where === "get" ? [] : [FIXED_REPORT])
         noCanary(w.reports)
         w.state.throwIn.clear()
         expect(await w.catalog.select(page.rows[0]!.handle), where).toEqual({ title: "Root title 0" })
@@ -628,7 +644,7 @@ describe("generations: superseded handles, stale reads and titles", () => {
     // OpenCode replaces the record: another creation time and another title under the same ID.
     w.rows.splice(0, 1, root(0, { title: "New title", created: 5_000 }))
     const second = await w.ok()
-    expect(second.rows[0]).toEqual({ handle: expect.stringMatching(HEX64), title: "New title" })
+    expect(second.rows[0]).toEqual({ handle: expect.stringMatching(HEX64), title: "New title", group: expect.any(Object) })
     expect(second.rows[0]!.handle).not.toBe(oldHandle)
     expect(await w.catalog.select(oldHandle)).toBe("changed")
     expect(await w.catalog.select(oldHandle)).toBe("changed")
@@ -729,7 +745,7 @@ describe("select (ARS-024 section 6, handle-only fresh read)", () => {
     const page = await w.ok()
     const handle = (n: number) => w.handleOf(page, n)
     w.state.getFails.add("ses_root_0")
-    w.rows.splice(1, 1, { ...w.rows[1]!, local: false })
+    w.rows.splice(1, 1, { ...w.rows[1]!, eligible: false })
     w.state.refused.add("ses_root_2")
     for (const n of [0, 1, 2]) expect(await w.catalog.select(handle(n))).toBe("unavailable")
     expect(w.reports).toEqual([])
@@ -847,5 +863,154 @@ describe("owner lifetime (I3)", () => {
     expect(pageA.rows[0]!.handle).not.toBe(pageB.rows[0]!.handle)
     expect(await b.catalog.select(pageA.rows[0]!.handle)).toBe("unavailable")
     expect(await a.catalog.select(pageA.rows[0]!.handle)).toEqual({ title: "Owner A" })
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ARD-022 milestone 1: the database's roots, each row judged by placement under its own project, grouped by an opaque token (decisions 1 to 3).
+
+describe("the database's roots (ARD-022 decisions 1 and 2)", () => {
+  test("every project and directory of the database is listed in native order, whichever the owner is, and no path check runs", async () => {
+    const w = world([
+      root(0, { projectID: "prj_atlas", directory: "/src/atlas" }),
+      root(1, { projectID: "prj_beacon", directory: "/src/beacon" }),
+      root(2, { projectID: "prj_cairn", directory: "/src/deleted-since" }), // a directory that no longer exists is still eligible: no realpath is taken
+      root(3, { eligible: false, projectID: "prj_beacon" }), // placed, moved or contradicted: placement's refusal, not the project's
+      root(4), // the owner's own project
+    ])
+    const page = await w.ok()
+    expect(page.rows.map(row => row.title)).toEqual(["Root title 0", "Root title 1", "Root title 2", "Root title 4"])
+    expect(w.isLocalCalls()).toBe(0)
+    // Select is judged the same way: any admitted root of the database, no instance-relative check.
+    expect(await w.catalog.select(page.rows[1]!.handle)).toEqual({ title: "Root title 1" })
+    expect(await w.catalog.select(page.rows[2]!.handle)).toEqual({ title: "Root title 2" })
+    expect(w.isLocalCalls()).toBe(0)
+    expect(new Set(w.scopes)).toEqual(new Set(["database"]))
+  })
+
+  test("a root that placement refuses stays unlisted and unselectable in any project", async () => {
+    const w = world([root(0, { projectID: "prj_beacon" }), root(1, { projectID: "prj_beacon" })])
+    const page = await w.ok()
+    w.rows.splice(1, 1, { ...w.rows[1]!, eligible: false })
+    expect(await w.catalog.select(page.rows[0]!.handle)).toEqual({ title: "Root title 0" })
+    expect(await w.catalog.select(page.rows[1]!.handle)).toBe("unavailable")
+    expect(w.reports).toEqual([])
+  })
+})
+
+describe("working-directory groups (ARD-022 decision 3)", () => {
+  const at = (n: number, projectID: string, directory: string, extra: Partial<Row> = {}) => root(n, { projectID, directory, ...extra })
+  const groupOf = (page: RootsPage, index: number) => page.rows[index]!.group
+  const token = (page: RootsPage, index: number) => { const group = groupOf(page, index); return group.kind === "directory" ? group.token : undefined }
+
+  test("one token per exact (project, directory): the same key shares it, any other key does not, aliases and lookalikes are separate", async () => {
+    const w = world([
+      at(0, "prj_atlas", "/src/atlas"),
+      at(1, "prj_beacon", "/src/beacon"),
+      at(2, "prj_atlas", "/src/atlas"),
+      at(3, "prj_zed", "/src/atlas"), // the same directory string in another project
+      at(4, "prj_atlas", "/src/atlas/"), // another spelling of the same directory
+      at(5, "prj_atlas", "/src/Atlas"),
+    ])
+    const page = await w.ok()
+    for (let i = 0; i < 6; i++) expect(groupOf(page, i)).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
+    expect(token(page, 0)).toBe(token(page, 2))
+    expect(new Set([0, 1, 3, 4, 5].map(i => token(page, i))).size).toBe(5)
+    expect(token(page, 1)).not.toBe(token(page, 0))
+    // Keys do not run together: ("ab", "c") and ("a", "bc") are different inputs.
+    const joined = world([at(0, "ab", "c"), at(1, "a", "bc")])
+    const two = await joined.ok()
+    expect(token(two, 0)).not.toBe(token(two, 1))
+  })
+
+  test("the token is a keyed digest: it names no project, path or count and cannot be checked against a guessed key without the owner's secret", async () => {
+    const w = world([at(0, "prj_atlas", "/src/atlas"), at(1, "prj_atlas", "/src/atlas"), at(2, "prj_beacon", "/src/beacon")])
+    const page = await w.ok()
+    const text = JSON.stringify(page)
+    for (const leaked of ["/src", "prj_atlas", "prj_beacon", "atlas", "beacon"]) expect(text).not.toContain(leaked)
+    // Neither an unkeyed digest of the key nor one under a guessed key reproduces it.
+    const prefixed = (value: string) => { const bytes = Buffer.from(value); const length = Buffer.alloc(4); length.writeUInt32BE(bytes.length); return Buffer.concat([length, bytes]) }
+    const key = Buffer.concat([prefixed("prj_atlas"), prefixed("/src/atlas")])
+    expect(token(page, 0)).not.toBe(createHash("sha256").update(key).digest("hex"))
+    expect(token(page, 0)).not.toBe(createHmac("sha256", Buffer.alloc(32)).update(key).digest("hex"))
+    expect(token(page, 0)).not.toBe(createHmac("sha256", "prj_atlas").update("/src/atlas").digest("hex"))
+    // Tokens are not ordered and not sequential: two keys are two unrelated 64-hex values.
+    expect(token(page, 0)).not.toBe(token(page, 2))
+  })
+
+  test("a token is stable for the whole owner lifetime across pages and refreshes, and a new lifetime has new tokens", async () => {
+    // 120 roots over two keys, so every native page names both keys.
+    const rows = Array.from({ length: 120 }, (_, i) => (i % 2 === 0 ? at(i, "prj_atlas", "/src/atlas") : at(i, "prj_beacon", "/src/beacon")))
+    const w = world(rows)
+    const walk = async () => {
+      const seen = new Map<string, Set<string>>()
+      let page = await w.ok()
+      for (;;) {
+        for (const row of page.rows) {
+          const key = Number(row.title!.split(" ").at(-1)) % 2 === 0 ? "atlas" : "beacon"
+          if (row.group.kind !== "directory") throw new Error("expected a directory group")
+          seen.set(key, (seen.get(key) ?? new Set()).add(row.group.token))
+        }
+        if (page.continuation === null) break
+        page = await w.ok(page.continuation)
+      }
+      return seen
+    }
+    const first = await walk()
+    expect([...first.keys()].sort()).toEqual(["atlas", "beacon"])
+    for (const tokens of first.values()) expect(tokens.size).toBe(1) // one token per key over every page
+    const again = await walk() // a refresh: same lifetime
+    expect(again).toEqual(first)
+    const restarted = await world(rows).ok()
+    expect(token(restarted, 0)).not.toBe([...first.get("atlas")!][0])
+    expect(token(restarted, 1)).not.toBe([...first.get("beacon")!][0])
+  })
+
+  test("a root that OpenCode may run in another directory, or whose schema cannot say, is unknown; grouping never refuses a row", async () => {
+    const w = world([at(0, "prj_atlas", "/src/atlas"), at(1, "prj_atlas", "/src/atlas", { separateExecution: true }), at(2, "prj_atlas", "/src/atlas")])
+    const page = await w.ok()
+    expect(page.rows.map(row => row.group.kind)).toEqual(["directory", "unknown", "directory"])
+    expect(groupOf(page, 1)).toEqual({ kind: "unknown" })
+    expect(page.rows).toHaveLength(3)
+    // A host whose `session_v2.metadata` is not TEXT: the snapshot cannot say for any row, so every root is unknown and none is refused.
+    const blind = world(roots(4))
+    blind.state.noExecutionColumn = true
+    const none = await blind.ok()
+    expect(none.rows).toHaveLength(4)
+    expect(none.rows.every(row => row.group.kind === "unknown")).toBe(true)
+  })
+
+  test("a key that is not well-formed text is never given a token, so two different keys cannot share one", async () => {
+    const w = world([at(0, "prj_atlas", "/src/lone-\ud800-a"), at(1, "prj_atlas", "/src/lone-\ud800-b"), at(2, "prj_atlas", "/src/ok")])
+    const page = await w.ok()
+    expect(page.rows.map(row => row.group.kind)).toEqual(["unknown", "unknown", "directory"])
+  })
+
+  test("a group never blocks or refuses a page: 10,000 distinct directories are all answered, each with its own token", async () => {
+    const rows = Array.from({ length: 10_000 }, (_, i) => at(i, "prj_atlas", `/src/dir-${i}`))
+    const w = world(rows)
+    const tokens = new Set<string>()
+    let shown = 0
+    let page = await w.ok()
+    for (;;) {
+      for (const row of page.rows) {
+        shown++
+        if (row.group.kind !== "directory") throw new Error("expected a directory group")
+        tokens.add(row.group.token)
+      }
+      if (page.continuation === null) break
+      page = await w.ok(page.continuation)
+    }
+    expect(shown).toBe(10_000)
+    expect(tokens.size).toBe(10_000)
+    expect(w.reports).toEqual([])
+  }, 60_000)
+
+  test("after the owner ends no page is answered, and a page answered before keeps the token it was given", async () => {
+    const w = world([at(0, "prj_atlas", "/src/atlas")])
+    const first = await w.ok()
+    w.abort.abort()
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(first.rows[0]!.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
   })
 })
