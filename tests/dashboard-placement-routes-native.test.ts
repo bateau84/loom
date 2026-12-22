@@ -64,11 +64,12 @@ test("catalog page: a refused Session is omitted, an unavailable source is unava
       expect(ok).toMatchObject({ status: "ok", coverage: "end-reached", continuation: null })
       expect(ok.rows).toHaveLength(3)
       placement(o).calls.length = 0
-      // One Session refused (placed, moved or deleted): it is only missing, and no placement read is made for what the scope check already refused.
+      // One Session refused (placed, moved or deleted): it is only missing. The roots read lists the whole database and no path check precedes placement, so the
+      // snapshot is asked about every row of the page, `ses_far` (a placed Session, refused by the database row) included.
       placement(o).refused.add("ses_b")
       const shorter = JSON.parse(await post("/catalog/sessions", {}))
       expect(shorter.rows.map((row: { handle: string }) => row.handle)).toEqual([ok.rows[0].handle, ok.rows[2].handle])
-      expect(placement(o).calls).toEqual([["ses_a", "ses_b", "ses_c"]])
+      expect(placement(o).calls).toEqual([["ses_a", "ses_b", "ses_far", "ses_c"]])
       // Every Session refused: an ok, complete page with no rows. ARS-025 section 2: a page whose rows were all refused is never `empty`, because `empty` is true only when
       // the first native read returned no row at all; so the page does not claim that there are no top-level Sessions.
       placement(o).refused.add("ses_a"); placement(o).refused.add("ses_c")

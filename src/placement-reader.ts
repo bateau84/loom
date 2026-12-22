@@ -25,7 +25,7 @@
  * same synchronous turn, with the same section 3 proof before the open and again after the close, the same statement tracking, finalization, ROLLBACK,
  * `close(true)`, release check and complete latch set:
  *   - `read(ids)`: the placement rows of up to 50 Sessions.
- *   - `readLookup(request, projectID)`: the same snapshot, plus the F2 optional lookup run at step 7 (after the step 6 rows, before
+ *   - `readLookup(request, scope)`: the same snapshot, plus the F2 optional lookup run at step 7 (after the step 6 rows, before
  *     `PRAGMA journal_mode`) on this connection. Its results are provisional and are released only after the whole read is available.
  *   - `readRecipients(session, candidates)`: a SEPARATE snapshot (ARS-023 N_B) with its own request: no step 6 rows, the reported-recipient lookup R1-R4
  *     at step 7. Its authority is the recipient batch, not placement admission.
@@ -52,6 +52,7 @@ import { open } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { isDispatchSql, readReportedRecipients, type DispatchBatchResult, type DispatchCandidate, type DispatchFailure } from "./dispatch-recipient-lookup.js"
+import type { AdmissionScope } from "./placement-admission.js"
 import { CHILD_SQL, LOOKUP_SQL, placementLookup, type LookupRequest, type LookupResult, type SnapshotView } from "./placement-lookup.js"
 
 const MAX_IDS = 50
@@ -84,7 +85,14 @@ export const PLACEMENT_SQL = Object.freeze({
 })
 export const placementRowsSql = (count: number) =>
   `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})`
-const ROWS_SQL: ReadonlySet<string> = new Set(Array.from({ length: MAX_IDS }, (_, index) => placementRowsSql(index + 1)))
+/**
+ * The same statement with one more column, computed inside SQLite and used for grouping only (ADR-011 amendment, ARD-022 decision 3): `0` for SQL NULL `metadata`, else whether
+ * valid JSON text has the key OpenCode stores a separate execution directory under (`1` or `0`), else NULL. It is run only when `session_v2.metadata` is declared `TEXT`; any other
+ * schema runs `placementRowsSql`, and every row then reads as unchecked.
+ */
+export const placementRowsWithExecutionSql = (count: number) =>
+  `SELECT id, project_id, typeof(workspace_id), directory, time_updated, CASE WHEN metadata IS NULL THEN 0 WHEN typeof(metadata)='text' AND json_valid(metadata) THEN json_type(metadata,'$."$opencode_experimental_cwd"') IS NOT NULL ELSE NULL END FROM session_v2 WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})`
+const ROWS_SQL: ReadonlySet<string> = new Set(Array.from({ length: MAX_IDS }, (_, index) => [placementRowsSql(index + 1), placementRowsWithExecutionSql(index + 1)]).flat())
 /**
  * ADR-011 section 8, "SQL allowlist, complete": on the placement (file) connection exactly the section 4 statements and ROLLBACK, and NOT the engine-version query; on the
  * separate `:memory:` connection `SELECT sqlite_version()` only. The two lists are disjoint, so neither connection can run the other's statements.
@@ -247,6 +255,8 @@ export type PlacementRow = Readonly<{
   workspaceType: string
   directory: string | null
   timeUpdated: number
+  /** `AdmissionRow.executionDirectory`: present only when the row statement with the execution column ran. Grouping only. */
+  executionDirectory?: 0 | 1 | null
 }>
 export type PlacementEvidence = Readonly<{
   sqliteVersion?: string
@@ -298,7 +308,7 @@ export type RecipientsResult =
 /** What the owner binds: the plain reader the dashboard uses, and the two optional operations that share its one lifecycle. */
 export type SharedReader = PlacementReader & Readonly<{
   /** One synchronous snapshot of the request's Sessions (1 to 50) with the F2 lookup run inside it. Never throws. */
-  readLookup(request: LookupRequest, projectID: string): LookupRead
+  readLookup(request: LookupRequest, scope: AdmissionScope): LookupRead
   /** One synchronous snapshot for 1 to 50 reported-recipient candidates of the selected Session; reads no placement row. Never throws. */
   readRecipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult
 }>
@@ -659,11 +669,16 @@ function readSnapshot<T>(host: PlacementHost, connection: Connection, ids: reado
   const rows: PlacementRow[] = []
   if (ids !== undefined) {
     const requested = new Set(ids), seen = new Set<string>()
-    for (const [id, projectID, workspaceType, directory, timeUpdated] of connection.exec(placementRowsSql(ids.length), ids)) {
+    // Grouping needs `metadata`; a schema that does not declare it as TEXT keeps the five-column statement, and every row then reads as unchecked.
+    const withExecution = String(columns.get("metadata")?.[1]).toUpperCase() === "TEXT"
+    const rowsSql = withExecution ? placementRowsWithExecutionSql(ids.length) : placementRowsSql(ids.length)
+    for (const [id, projectID, workspaceType, directory, timeUpdated, execution] of connection.exec(rowsSql, ids)) {
       if (typeof id !== "string" || !requested.has(id) || seen.has(id) || typeof workspaceType !== "string" || (projectID !== null && typeof projectID !== "string")
         || (directory !== null && typeof directory !== "string") || typeof timeUpdated !== "number" || !Number.isSafeInteger(timeUpdated)) throw new Refusal("row-shape")
       seen.add(id)
-      rows.push({ id, projectID, workspaceType, directory, timeUpdated })
+      // The column never refuses a row: anything but 0 or 1 is "cannot be checked".
+      rows.push(withExecution ? { id, projectID, workspaceType, directory, timeUpdated, executionDirectory: execution === 0 || execution === 1 ? execution : null }
+        : { id, projectID, workspaceType, directory, timeUpdated })
     }
   }
   const pending = step7({ ids: ids ?? [], rows, columns: columnRows }, connection.participant)
@@ -796,9 +811,9 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
    * The placement snapshot with the F2 lookup inside it. The lookup runs at step 7 and its results are provisional: `settle` is called here, once, with the reader's OWN
    * result after finalization, the close and every post-close check, so a read that is not available releases nothing, whatever the lookup read.
    */
-  const readLookup = (request: LookupRequest, projectID: string): LookupRead => {
+  const readLookup = (request: LookupRequest, scope: AdmissionScope): LookupRead => {
     let plan: ReturnType<typeof placementLookup> | undefined
-    try { plan = placementLookup(request, projectID) } catch { plan = undefined }
+    try { plan = placementLookup(request, scope) } catch { plan = undefined }
     if (plan === undefined) return { placement: snapshot([], placementOnly, () => undefined).result, lookup: { available: false, reason: "placement-unavailable" } } // not a request: no IDs, no snapshot
     const lookup = plan
     const taken = snapshot(lookup.ids, withLookup(request.kind), (view, participant) => lookup.inSnapshot(view, participant.exec))

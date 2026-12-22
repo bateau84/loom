@@ -35,6 +35,8 @@ export type SessionRow = Readonly<{
   time?: LookupValue
   parent?: string | null
   fork?: string | null
+  /** `session_v2.metadata`, only for a table that declares it (`SessionTable.metadata`): ARD-022's execution-directory column reads it. */
+  metadata?: LookupValue
 }>
 export type SessionTable = Readonly<{
   /** Declared type of each added column: the pinned "TEXT" / "INTEGER" by default; "" declares none; `null` omits the column. */
@@ -42,6 +44,8 @@ export type SessionTable = Readonly<{
   time?: string | null
   parent?: string | null
   fork?: string | null
+  /** Declared type of an added `metadata` column (ADR-011 amendment, ARD-022 decision 3). Default: no such column, as in every earlier host. */
+  metadata?: string
   /** `slug` and `time_created` are NOT NULL, as pinned (default true). `false` allows NULL, for the missing-value cases. */
   strict?: boolean
   /** Declared type of `time_updated` (default "INTEGER", the pinned one): a placement-schema fault the rebuild would otherwise overwrite. */
@@ -68,6 +72,7 @@ export function rebuildSessions(fixture: Fixture, rows: readonly SessionRow[] = 
   const added: readonly (readonly [name: string, type: string | null, constraint: string])[] = [
     ["slug", declared(table.slug, "TEXT"), constraint], ["time_created", declared(table.time, "INTEGER"), constraint],
     ["parent_id", declared(table.parent, "TEXT"), ""], ["fork_session_id", declared(table.fork, "TEXT"), ""],
+    ...(table.metadata === undefined ? [] : [["metadata", table.metadata, ""] as const]),
   ]
   const present = new Set(["id", "project_id", "workspace_id", "directory", "time_updated", ...added.filter(([, type]) => type !== null).map(([name]) => name)])
   const definitions = [
@@ -79,7 +84,7 @@ export function rebuildSessions(fixture: Fixture, rows: readonly SessionRow[] = 
       ["id", row.id], ["project_id", row.project === undefined ? PROJECT_ID : row.project], ["workspace_id", row.workspace === undefined ? null : row.workspace],
       ["directory", row.directory === undefined ? WORK_DIR : row.directory], ["time_updated", row.updated ?? 100],
       ["slug", row.slug === undefined && constraint ? `slug-${row.id}` : row.slug], ["time_created", row.time === undefined && constraint ? 1_700_000_000_000 : row.time],
-      ["parent_id", row.parent], ["fork_session_id", row.fork],
+      ["parent_id", row.parent], ["fork_session_id", row.fork], ["metadata", row.metadata],
     ]
     const names: string[] = [], placeholders: string[] = [], params: (string | number | Uint8Array | null)[] = []
     for (const [name, value] of values) {

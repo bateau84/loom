@@ -167,7 +167,7 @@ export function composeDashboardOwners(deps: Readonly<{
   const fingerprints = () => { const lent = deps.lend(); return lent ? { status: "on" as const, keyId: lent.keyId } : { status: "off" as const } }
   const links = createEntryQuestionLinks({ registry, history, entries, source, marks: createEntryMarks(db), tracking })
   return {
-    roots: createRootsRouteOwner({ registry, inventory, get, isLocal, source, report }),
+    roots: createRootsRouteOwner({ registry, inventory, get, source, report }),
     timeline: createRetainedTimelineOwner({ registry, inventory, get, isLocal, history, entries, fingerprints, report,
       recipientCapability: () => false,
       source: { snapshot: source.snapshot, decide: source.decide, recipients: (session, candidates) => {
