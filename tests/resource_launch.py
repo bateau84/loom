@@ -1,5 +1,8 @@
 """Probe OpenCode native shell identity propagation. Requires the disposable question fixture."""
+import argparse
+import os
 import json
+import sys
 import secrets
 import shutil
 import tempfile
@@ -12,7 +15,8 @@ from resource_probe import probe
 
 TESTS = Path(__file__).resolve().parent
 # All calls receive byte-identical input. Only the hook can supply the token.
-COMMAND = """printf '%s\\n' "${LOOM_PROBE_TOKEN:-missing}" >> .starts
+COMMAND = """cat /proc/self/cgroup > ".group-${LOOM_PROBE_TOKEN:-missing}"
+printf '%s\\n' "${LOOM_PROBE_TOKEN:-missing}" >> .starts
 for i in $(seq 1 200); do
   if [ -e .release ]; then printf 'COMPAT_SHELL_FINISHED:%s\\n' "${LOOM_PROBE_TOKEN:-missing}"; exit 0; fi
   sleep 0.05
@@ -36,7 +40,32 @@ def provider(directory):
     return target
 
 
-def run(s, root):
+def install_launcher(root):
+    # Only the short-lived systemd client uses the real user manager.
+    # Restore the disposable host runtime directory for the approved shell.
+    runtime = os.environ["XDG_RUNTIME_DIR"]
+    launcher = root / "launcher"
+    launcher.write_text("#!" + sys.executable + "\n" + f"runtime = {runtime!r}\n" + r"""
+import os, uuid
+from pathlib import Path
+import sys
+token = str(uuid.UUID(os.environ["LOOM_PROBE_TOKEN"]))
+shell = os.environ.pop("LOOM_ORIGINAL_SHELL")
+with (Path(__file__).parent / "launches").open("a") as log:
+    print(token, file=log)
+private = os.environ["XDG_RUNTIME_DIR"]
+os.environ["XDG_RUNTIME_DIR"] = runtime
+os.execvp("systemd-run", ["systemd-run", "--user", "--scope", "--quiet",
+    "--unit=loomprobe" + token.replace("-", "") + ".scope", "--expand-environment=no",
+    "-p", "CPUQuota=100%", "-p", "MemoryMax=256M", "-p", "RuntimeMaxSec=15s",
+    "--", "env", "XDG_RUNTIME_DIR=" + private, shell, *sys.argv[1:]])
+""")
+    launcher.chmod(0o700)
+
+
+def run(s, root, managed=False):
+    if managed:
+        install_launcher(root)
     project = root / "project"
     started = project / ".starts"
     sessions = [s.session("asker") for _ in range(3)]
@@ -70,7 +99,19 @@ def run(s, root):
         and any(t["name"] == "shell" for t in e["data"].get("tools", [])) for e in trace),
         "permission_checks": [e["data"].get("action") for e in trace if e["type"] == "permission-evaluate"],
         "denied_before": any(r.get("session") == sessions[2] for r in rows)}), flush=True)
-    print(json.dumps(assess(sessions, rows, after, started.read_text().splitlines() if started.exists() else [], overlap)))
+    starts = started.read_text().splitlines() if started.exists() else []
+    result = assess(sessions, rows, after, starts, overlap)
+    if managed:
+        launches = (root / "launches").read_text().splitlines() if (root / "launches").exists() else []
+        groups = [(project / (".group-" + token)).read_text().strip() for token in starts]
+        scopes = ["loomprobe" + token.replace("-", "") + ".scope" for token in starts]
+        print(json.dumps({"launcher_count": len(launches), "scope_count": sum(
+            g.split("/")[-1] in scopes for g in groups)}), flush=True)
+        require(sorted(launches) == sorted(starts) and [g.split("/")[-1] for g in groups] == scopes
+                and result["before_hook_to_shell_identity"] == "OBSERVED",
+                "UNPROVEN: no verified session-to-scope match")
+        result["scope"] = "Two matched systemd scopes and zero denied launches. No aggregate or expiry claim."
+    print(json.dumps(result))
 
 
 def assess(sessions, rows, after, starts, overlap):
@@ -93,13 +134,19 @@ def assess(sessions, rows, after, starts, overlap):
         entry = terminal[session]
         require(entry["status"] == "completed" and "COMPAT_SHELL_FINISHED:" in json.dumps(entry["result"]),
                 "UNPROVEN: shell result missing")
-    matched = len(hooks) == 2 and sorted(starts) == sorted(tokens.values()) and all(
+    # A pre-launch preparation hook can also fire on the denied session.
+    # Match real starts and session-specific results, not hook count.
+    matched = all(sum(h["token"] == token for h in hooks) == 1 for token in tokens.values()) and (
+        sorted(starts) == sorted(tokens.values())) and all(
         "COMPAT_SHELL_FINISHED:" + tokens[s] in json.dumps(terminal[s]["result"]) for s in sessions[:2])
     return {"before_hook_to_shell_identity": "OBSERVED" if matched else "NOT ESTABLISHED",
             "scope": "One concurrent pair and one denial. No cgroup placement or general permission ordering claim."}
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--managed", action="store_true", help="test native shell launcher on Linux with user systemd")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=TESTS, prefix=".launch-") as temp:
         with probe("launch", TESTS / "resource-launch", fixture=provider(temp)) as pair:
-            run(*pair)
+            run(*pair, managed=args.managed)

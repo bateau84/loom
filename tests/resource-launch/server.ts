@@ -1,7 +1,7 @@
 /** Disposable native shell hook probe. Do not register in a user installation. */
 import { Plugin } from "@opencode/plugin"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { randomUUID } from "node:crypto"
 
@@ -26,6 +26,12 @@ export default Plugin.define({
         if (!event.command.includes("COMPAT_SHELL_FINISHED")) return
         const call = local.getStore()
         emit("shell", {token: call?.token ?? null, keys: Object.keys(event).sort()})
+        // The hook may also run on a denied call. Only the native spawn
+        // should start this launcher. The command text stays unchanged.
+        if (existsSync(join(root, "launcher"))) {
+          event.env.LOOM_ORIGINAL_SHELL = event.shell
+          event.shell = join(root, "launcher")
+        }
         event.env.LOOM_PROBE_TOKEN = call?.token ?? "absent"
       }),
     ]

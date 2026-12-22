@@ -29,6 +29,14 @@ jobs:
       - run: npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Observe native host with local scripted provider
         run: OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 "tests/resource_${{ matrix.probe }}.py"
+      - name: Test native shell placement under user systemd
+        if: matrix.probe == 'launch'
+        run: |
+          if systemctl --user show -p Version >/dev/null 2>&1; then
+            OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 tests/resource_launch.py --managed
+          else
+            echo '::notice::UNAVAILABLE — run the managed probe on a Linux user session'
+          fi
   placement:
     runs-on: ubuntu-latest
     timeout-minutes: 3
