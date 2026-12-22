@@ -58,7 +58,7 @@ class Owner {
     if (!more) session.kids.forEach((kid, order) => {
       const child = this.identity(kid), at = session.entries + order
       occurrences.push(order === 0
-        ? { occurrence: "fact", dated: true, tied: false, attribution: "best-effort", fact: { kind: "tool-started", recorded_at: stamp(at), agent: "coder", entry: entryHandle(at), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: child } } }
+        ? { occurrence: "fact", dated: true, tied: false, attribution: "best-effort", fact: { kind: "tool-started", recorded_at: stamp(at), agent: "coder", entry: entryHandle(at), tool: "subagent", dispatch: { outcome: "completed", reported_recipient: child } }, paired_entry: null, recorded_skill: null, requested_subagent: null }
         : { occurrence: "note", dated: true, tied: false, attribution: null, created_at: stamp(at), child })
     })
     return { session: this.identity(session.name), scope: "retained", tracking: true, family: "links", occurrences, continuation: more ? "c".repeat(64) : null }   // every non-null continuation is 64 lowercase hexadecimal characters (ARS-025 section 1)
@@ -126,7 +126,8 @@ try {
     check(tag + "rail names are the exact titles with the fixed prefix, and Title unavailable alone", JSON.stringify(names) === JSON.stringify(["OpenCode title: Fix cache expiry regression", "Title unavailable", "OpenCode title: " + MARKUP, "OpenCode title: " + LONG, "OpenCode title: " + RLO]), JSON.stringify(names).slice(0, 160))
     check(tag + "markup created no element and no script ran", (await page.$$eval("img, b", (els: Element[]) => els.length)) === 0 && (await page.title()) === "Sessions · Loom Ltd.")
     check(tag + "every title sits in its own bdi isolate", await page.$$eval("#sessions a .name bdi", (els: Element[]) => els.length === 4 && els.every(el => getComputedStyle(el).unicodeBidi === "isolate")))
-    // The whole title wraps: no clipping or horizontal scroll, the long unbroken title included.
+    // The whole title wraps: no clipping or horizontal scroll, the long unbroken title included. The rail's groups start closed and a closed link has no box, so they are opened first.
+    await openRailGroups(page)
     const layout = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth,
       clipped: [...document.querySelectorAll("#sessions a")].filter(a => a.scrollWidth > a.clientWidth + 1).length }))
     check(tag + "no horizontal scrolling and no clipped link", layout.doc <= layout.win && layout.clipped === 0, JSON.stringify(layout))
@@ -138,6 +139,7 @@ try {
       await serve(small, owner)
       await small.goto(origin + "/")
       await small.waitForFunction(() => document.querySelectorAll("#sessions a").length === 5)
+      await openRailGroups(small)
       const doubled = await small.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth,
         clipped: [...document.querySelectorAll("#sessions a")].filter(a => a.scrollWidth > a.clientWidth + 1).length,
         longest: Math.max(...[...document.querySelectorAll("#sessions a .name")].map(el => el.getBoundingClientRect().right)) }))
@@ -215,6 +217,7 @@ try {
       await serve(page, owner2)
       await page.goto(origin + "/")
       await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 4)
+      await openRailGroups(page)
       const measured = await page.evaluate(() => {
         const bdis = [...document.querySelectorAll("#sessions a .name bdi")] as HTMLElement[]
         return { white: bdis.map(el => getComputedStyle(el).whiteSpace), text: bdis.map(el => el.innerText), widths: bdis.map(el => el.getBoundingClientRect().width) }
