@@ -1,13 +1,14 @@
 import { test, expect } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
-import { cueIn, entriesOf, hex, json, linksIn, nameIn, NO_TITLE, openTab, titleOf, until, withSite, type Tab } from "./helpers/fake-browser.js"
+import { cueIn, entriesOf, hex, json, linksIn, nameIn, NO_TITLE, openTab, titleOf, until, withRailGroups, withSite, type Tab } from "./helpers/fake-browser.js"
 import { SITE_STATUS } from "./helpers/route-site.js"
 
 // The page against the shared ARS-025 bodies of tests/fixtures/ars025-family-timeline/ (see its README). Nothing here reads a live service: the
 // listener serves only the page, and every /catalog answer is a fixture body or one built from one.
 
 const ROOT = new URL("./fixtures/ars025-family-timeline/", import.meta.url)
-const load = (rel: string): any => JSON.parse(readFileSync(new URL(rel, ROOT), "utf8"))
+// The rail fixtures are the earlier {handle, title} rows, kept byte for byte; every row of the wire now also names its group, so each is read with the one `unknown` group.
+const load = (rel: string): any => withRailGroups(JSON.parse(readFileSync(new URL(rel, ROOT), "utf8")))
 const files = (dir: string) => readdirSync(new URL(dir, ROOT)).filter(name => name.endsWith(".json")).sort()
 const X = hex("1"), Y = hex("2"), C = hex("c"), D = hex("d"), E = hex("e")
 const SELF = "Fix cache expiry"
@@ -324,16 +325,16 @@ for (const input of ["keydown", "wheel", "touchstart", "pointerdown", "mousedown
         held = gate()
         tab.click("return")
         await until("held in the list", () => tab.dom.views()[0] === "list")
-        // The reader acts: the key, wheel, touch or pointer, and moves focus to the Session list's first link.
+        // The reader acts: the key, wheel, touch or pointer, and moves focus to the Session list's first control (a group starts closed, so that is its button).
         tab.dom.window.dispatch(input, {})
-        const own0 = tab.dom.links()[0]!
+        const own0 = tab.dom.groupButtons()[0]!
         own0.focus()
         const place = tab.dom.scrollY
         held.release()
         await until("returned", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 4)
         expect(tab.dom.active).not.toBe(linksIn(tab, "children")[1])
         expect(tab.dom.scrollY).toBe(place)
-        // Focus is a control the reader can see: still the list link where the list stays (wide), else the first entry shown, or the heading.
+        // Focus is a control the reader can see: still the list button where the list stays (wide), else the first entry shown, or the heading.
         expect(tab.dom.rendered(tab.dom.active!)).toBe(true)
         if (viewport === 1280) expect(tab.dom.active).toBe(own0)
         else expect([...rows(tab), tab.dom.get("h-session")]).toContain(tab.dom.active!)

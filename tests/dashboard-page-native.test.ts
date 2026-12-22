@@ -77,7 +77,10 @@ test("opening the site goes straight to the Session list, each Session named by 
     expect(tab.sent[0]!.headers).toEqual({ "Content-Type": "application/json", "X-Loom-Catalog": "1" })
     expect(tab.sent[0]!.init).toMatchObject({ method: "POST", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" })
     expect(tab.dom.views()).toEqual(["list"])
-    expect(tab.dom.text("group-heading")).toBe("Unknown working directory")
+    // The native test rows carry no directory evidence, so they are one Unknown working directory section, closed on a fresh visit (DS-004 "Directory disclosures").
+    expect(tab.dom.groupButtons().map(button => button.textContent)).toEqual(["Unknown working directory"])
+    expect(tab.dom.groupButtons()[0]!.getAttribute("aria-expanded")).toBe("false")
+    expect(tab.dom.visible("rail-group-1")).toBe(false)
     expect(tab.dom.get("sessions").getAttribute("aria-busy")).toBe("false")
     expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.dom.text("list-status")).toBe("Loading Sessions…")
@@ -278,7 +281,8 @@ test("a partial list offers More Sessions and Previous Sessions, and says it is 
     expect(tab.dom.text("coverage")).toContain("read the list to its end")
     expect(tab.dom.get("next").hidden).toBe(true)
     expect(tab.dom.get("prev").hidden).toBe(false)
-    expect(tab.active()).toBe("Session 51")
+    // A page turn navigates to the list, not to a root: focus is on the first directory button.
+    expect(tab.active()).toBe("Unknown working directory")
     // Previous Sessions returns to the first page by its private continuation trail.
     tab.click("prev")
     await until("first again", () => tab.dom.labels().length === 50 && tab.dom.labels()[0] === "Session 1")
@@ -1534,7 +1538,8 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("return"))
     expect(tab.dom.rendered(tab.dom.get("return"))).toBe(true)
     tab.click("back")
-    await until("list", () => tab.dom.views()[0] === "list" && tab.dom.rendered(tab.dom.links()[0]))
+    // The rail is open again; the child is no row of it, so no group is opened for it (only the group holding the invoking root is).
+    await until("list", () => tab.dom.views()[0] === "list" && tab.dom.rendered(tab.dom.groupButtons()[0]!))
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
     // The stylesheet itself: one column for entries, wrapping long names, no horizontal page scroll.
     const style = /<style>([\s\S]*?)<\/style>/.exec(tab.html)![1]!

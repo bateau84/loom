@@ -1,16 +1,15 @@
-import { createRootsCatalog, type RootsCatalog } from "./session-roots-catalog.js"
+import { createRootsCatalog, type RootGroup, type RootsCatalog } from "./session-roots-catalog.js"
 
 /**
  * The wire hand-over of the Session rail and of Session select (ARS-025 sections 1, 2, 2.1 and 12.9), over the owner `createRootsCatalog`
  * (`src/session-roots-catalog.ts`).
  *
- * ISOLATED PRODUCTION MODULE. Nothing imports it: no listener, route table, plugin entry point or page uses it, and the dashboard listener still answers
- * `/catalog/sessions` and `/catalog/session` from today's `SessionCatalog`. Switching those routes to it is the composition step that ARS-025 section 12.2
- * makes in ONE change. It adds no route, gate, scope or wire change beyond ARS-025.
+ * The route table (`src/dashboard-routes.ts`) answers `/catalog/sessions` and `/catalog/session` through it. It adds no route, gate or scope beyond ARS-025.
  *
  * What it adds to the owner, and nothing else. The owner returns data (`RootsPage`, `{ title }`, `"changed"`, `"unavailable"`); this module turns it into
  * the closed bodies of section 1 and 2.1 and sends them under the final guard of section 12.9:
- *   page(continuation, send)  `{"status":"ok","rows":[{"handle","title"}...],"continuation","coverage","empty"}`, or the unavailable body;
+ *   page(continuation, send)  `{"status":"ok","rows":[{"handle","title","group"}...],"continuation","coverage","empty"}` (`group` is `{"kind":"unknown"}` or
+ *                             `{"kind":"directory","token"}`), or the unavailable body;
  *   select(handle, send)      `{"status":"ok","title"}`, `{"status":"changed"}` (byte for byte the Timeline's and the entry route's, never spread into an `ok`
  *                             body) or the unavailable body.
  * It owns no registry, bridge, inventory or reader: they are handed in ONCE, and the catalog is built here over exactly them (`createRootsCatalog(deps)`),
@@ -56,6 +55,12 @@ export interface RootsRouteOwner {
   select(handle: unknown, send: (json: string) => void): Promise<void>
 }
 
+/**
+ * A row's group as the wire names it (ARS-025 section 2): built afresh with exactly `kind`, and `token` for a directory, in that order. Nothing else the
+ * catalog row might carry (a project, a directory, a scope, an ordinal or a count) is copied.
+ */
+const groupBody = (group: RootGroup) => group.kind === "directory" ? { kind: "directory" as const, token: group.token } : { kind: "unknown" as const }
+
 export function createRootsRouteOwner(deps: Parameters<typeof createRootsCatalog>[0]): RootsRouteOwner {
   const { registry } = deps
   const catalog: RootsCatalog = createRootsCatalog(deps)
@@ -72,7 +77,7 @@ export function createRootsRouteOwner(deps: Parameters<typeof createRootsCatalog
     for (const row of page.rows) if (!registry.current(row.handle)) return ROOTS_UNAVAILABLE_BODY
     const json = JSON.stringify({
       status: "ok",
-      rows: page.rows.map(row => ({ handle: row.handle, title: row.title })),
+      rows: page.rows.map(row => ({ handle: row.handle, title: row.title, group: groupBody(row.group) })),
       continuation: page.continuation,
       coverage: page.coverage,
       empty: page.empty,

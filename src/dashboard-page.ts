@@ -46,7 +46,14 @@ ul{padding:0;list-style:none}
 .rail a.sel,.rail a[aria-current]{border-left-color:#146454;background:#d9e7dc;font-weight:700;text-decoration:underline;text-decoration-thickness:2px}
 .rail h2{font:bold 14px/1.4 system-ui,sans-serif;margin:20px 0 4px;padding-left:16px}
 .rail .note{padding-left:16px;margin:0 0 10px}
-.rail ul[aria-busy=true]{opacity:.55}
+.rail #sessions[aria-busy=true]{opacity:.55}
+.rail h2.group{margin:10px 0 0;padding:0;font:inherit}
+button.group{display:flex;align-items:center;gap:8px;width:100%;max-width:100%;min-height:44px;padding:8px 12px;border:0;border-bottom:1px solid #d8dcd4;border-radius:0;background:transparent;color:#172e39;font:700 14px/1.4 system-ui,sans-serif;text-align:left;overflow-wrap:anywhere}
+button.group:hover{background:#e3e7de}
+button.group::before{content:"\25B8";content:"\25B8" / "";flex:none}
+button.group[aria-expanded=true]::before{content:"\25BE";content:"\25BE" / ""}
+button.group .cue{margin-top:0;font-weight:400}
+.rail ul.members{margin:0 0 6px 12px}
 .pager{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0 16px}
 button{min-height:44px;min-width:44px;padding:8px 18px;border-radius:4px;border:2px solid #142f3c;background:#142f3c;color:#fffdf4;font-weight:650}
 button:hover{background:#1e4456}
@@ -374,6 +381,13 @@ const epoch = (() => {
 let nav = 0          // bumped by every navigation; answers for an older one are dropped
 let current = null   // history state of the entry on screen
 let model = { rows: [], continuation: null, coverage: "end-reached" }
+// The rail's working-directory groups (ARS-025 section 2, DS-004 "Directory disclosures"), in memory for this visit only: a reload, a new tab or an owner restart
+// starts them empty. A token (the owner's opaque group digest) is the key of its neutral number and of its open or closed state; a token is never shown, spoken,
+// written to the DOM, the address, history.state, storage or any report, and a group is never matched by anything else. The "Unknown working directory" section
+// has no token and so no continuity: each response lays it out closed.
+const groupNumbers = new Map()   // token -> N of "Working directory N", the next number the first time any response of this visit shows it
+const groupOpen = new Map()      // token -> true while the reader has it open
+let railGroups = []              // the sections on screen: { key, directory, rows, label, open, button, name, list, cue }
 let links = new Map()
 let selected = ""
 let busy = false
@@ -666,7 +680,7 @@ function observe(n, path, body, result, accepts) {
     const page = readJournal(result)
     // A "changed" or "interrupted" body is no answer about any Session and observes nothing. The names an answer gives are the viewed Session's, each
     // note's child and each reported recipient (and, for a witnessed answer, its family links), every one admitted by this very request.
-    if (page) seen = page.unavailable ? none() : page.superseded || page.interrupted ? [] : !accepts || accepts(page) ? [page.session].concat(page.parent ? [page.parent] : [], page.children,
+    if (page) seen = page.notHere ? [] : page.unavailable ? none() : page.superseded || page.interrupted ? [] : !accepts || accepts(page) ? [page.session].concat(page.parent ? [page.parent] : [], page.children,
       page.occurrences.flatMap(occurrence => occurrence.type === "note" ? [occurrence.child] : occurrence.fact.dispatch && occurrence.fact.dispatch.recipient ? [occurrence.fact.dispatch.recipient] : [])) : []
   } else if (path === "/catalog/session/entry") {
     const answer = readEntry(result)
@@ -708,16 +722,33 @@ function parsePage(result) {
   if (!COVERAGE.includes(data.coverage) || typeof data.empty !== "boolean") return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && CONT.test(data.continuation))) return null
   if (data.empty && (data.rows.length !== 0 || data.continuation !== null || data.coverage !== "end-reached")) return null
-  const rows = [], seen = new Set()
+  const rows = [], seen = new Map()
   for (const row of data.rows) {
-    if (!isIdentity(row)) return null
-    // A handle already shown is the same Session lifetime and is not shown twice; two Sessions that merely look alike have two handles.
-    if (seen.has(row.handle)) continue
-    seen.add(row.handle)
-    rows.push({ handle: row.handle, title: row.title })
+    // ARS-025 section 2 (ARD-022 milestone 1): a rail row is exactly handle, title and group, in that order; its handle and title pass the identity check.
+    if (!inOrder(row, ["handle", "title", "group"]) || !isIdentity({ handle: row.handle, title: row.title })) return null
+    const group = readGroup(row.group)
+    if (!group) return null
+    // A handle already shown is the same Session lifetime and is not shown twice, only when it names the same group as its first row: otherwise the answer
+    // contradicts itself. Two Sessions that merely look alike have two handles.
+    if (seen.has(row.handle)) { if (sameGroup(seen.get(row.handle), group)) continue; return null }
+    seen.set(row.handle, group)
+    rows.push({ handle: row.handle, title: row.title, group })
   }
   return { rows, continuation: data.continuation, coverage: data.coverage, empty: data.empty }
 }
+
+// A rail row's working-directory group (ARS-025 section 2): exactly {"kind":"unknown"} or {"kind":"directory","token":<64 lowercase hexadecimal>}. The token is
+// the owner's opaque, per-lifetime digest: the page compares it and keeps it in memory for this visit, and never shows, stores or sends it.
+function readGroup(value) {
+  if (inOrder(value, ["kind"]) && value.kind === "unknown") return { kind: "unknown" }
+  if (inOrder(value, ["kind", "token"]) && value.kind === "directory" && typeof value.token === "string" && HANDLE.test(value.token)) return { kind: "directory", token: value.token }
+  return null
+}
+const sameGroup = (a, b) => a.kind === b.kind && a.token === b.token
+
+// The body of a Session the serving instance can list but cannot verify the Loom records of (ARS-025 section 2, ARD-022 decision 5): exactly these two keys and values, and
+// no Session, no title and nothing else. It is an unavailable history of its own kind: it needs no status request, offers no Retry, and names no title, so it observes none.
+const historyNotHere = data => inOrder(data, ["status", "reason"]) && data.reason === "not-verified-here" ? { unavailable: true, notHere: true } : null
 
 // A Session as the owner names it (ARS-022 section 1): its handle and its exact title or null, and nothing else. The Plans routes name it by handle alone.
 const isIdentity = value => keysAre(value, ["handle", "title"]) && typeof value.handle === "string" && HANDLE.test(value.handle) && (value.title === null || titleOk(value.title))
@@ -776,6 +807,7 @@ function readFact(fact, scope) {
 function parseJournal(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
+  if (data.status === "history-unavailable") return historyNotHere(data)
   if (data.status !== undefined) {
     if (!keysAre(data, ["status"])) return null
     return data.status === "unavailable" ? { unavailable: true } : data.status === "changed" ? { superseded: true } : data.status === "interrupted" ? { interrupted: true } : null
@@ -958,6 +990,7 @@ function parseEntry(result) {
 function readActions(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
+  if (data.status === "history-unavailable") return historyNotHere(data)
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
   if (!inOrder(data, ["session", "tracking", "actions", "continuation"]) || !isHandleOnly(data.session) || typeof data.tracking !== "boolean") return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
@@ -1175,45 +1208,115 @@ async function accessProblem() {
 }
 // An answer read from the wire: an unavailable one is given its "access" (the message, or null) before any view uses it.
 async function withAccess(answer) {
-  if (answer && answer.unavailable) answer.access = await accessProblem()
+  if (answer && answer.unavailable && !answer.notHere) answer.access = await accessProblem()
   return answer
 }
 // The Timeline's own unavailable panel: its heading and sentence about this Session, or "Dashboard unavailable" and the access text in their place. A text
 // whose section 4.1 row has a Retry control (both failed-status texts too) gets the panel's Retry, which reads the Timeline again (reload).
 const NO_HISTORY_TEXT = "Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it."
-function paintNoHistory(access) {
-  el.noHistoryHeading.textContent = access ? DASHBOARD_UNAVAILABLE : NO_HISTORY
-  el.noHistoryText.textContent = access ? access.text : NO_HISTORY_TEXT
-  el.noHistoryRetry.hidden = !(access && access.retry === true)
+// DS-004 "First milestone": only for the finding that history cannot be verified here, and in place of history, never as an empty journal, with no Retry.
+const NOT_HERE = "History unavailable here"
+const NOT_HERE_TEXT = "The OpenCode instance serving this site can list this Session, but it can\u2019t verify which Loom records belong to it. Choose another Session."
+function paintNoHistory(page) {
+  const access = page.access
+  el.noHistoryHeading.textContent = page.notHere ? NOT_HERE : access ? DASHBOARD_UNAVAILABLE : NO_HISTORY
+  el.noHistoryText.textContent = page.notHere ? NOT_HERE_TEXT : access ? access.text : NO_HISTORY_TEXT
+  el.noHistoryRetry.hidden = page.notHere || !(access && access.retry === true)
 }
-const noHistorySaid = access => access ? DASHBOARD_UNAVAILABLE + ". " + access.text : NO_HISTORY + "."
+const noHistorySaid = page => page.notHere ? NOT_HERE + "." : page.access ? DASHBOARD_UNAVAILABLE + ". " + page.access.text : NO_HISTORY + "."
 
 // Each link says where it is among the choices of its group, outside the title and as part of its accessible name, because titles repeat and can be
 // missing. The position describes where to act; it is never a name, an identity or a rank (DS-004 "Choosing between links"). Only the selected
 // rail link says "Current", in text and programmatically.
 const cueOf = (group, row) => group + " · row " + row
 let railCues = new Map()   // handle -> the cue element of its rail link, and the row it says
+
+// One section per group, in order of first appearance in this response's rows, rows in wire order inside it (DS-004 "Root order and refresh": A1, B1, A2 gives A [A1, A2],
+// B [B1]). Every unknown row of the response joins the one Unknown working directory section, at the place of the first of them. Nothing is merged across responses.
+function sectionsOf(rows) {
+  const found = new Map(), order = []
+  for (const row of rows) {
+    const key = row.group.kind === "directory" ? row.group.token : "unknown"
+    if (!found.has(key)) { const section = { key, directory: row.group.kind === "directory", rows: [] }; found.set(key, section); order.push(section) }
+    found.get(key).rows.push(row)
+  }
+  return order
+}
+
+// A section's button says its neutral name and, only while the group is closed and holds the Session being read, "Contains current Session" (visible text and so
+// spoken). The name is built from fixed words and the number alone; the token never reaches the page.
+function paintGroup(section) {
+  section.button.setAttribute("aria-expanded", String(section.open))
+  section.list.hidden = !section.open
+  const holds = !section.open && section.rows.some(row => row.handle === selected)
+  section.cue.hidden = !holds
+  section.cue.textContent = holds ? "Contains current Session" : ""
+  // The name and the cue are two boxes; the space between them is in the text, so the one accessible name reads "Working directory 1 Contains current Session".
+  section.name.textContent = section.label + (holds ? " " : "")
+}
+function setGroup(section, open) {
+  section.open = open
+  if (section.directory) { if (open) groupOpen.set(section.key, true); else groupOpen.delete(section.key) }
+  paintGroup(section)
+}
+// A return (DS-004 "Root order and refresh"): the group holding the invoking root opens, so its link can be focused.
+function revealGroupOf(handle) {
+  const section = railGroups.find(candidate => candidate.rows.some(row => row.handle === handle))
+  if (section && !section.open) setGroup(section, true)
+}
+
 function renderRows() {
   links = new Map()
   railCues = new Map()
+  railGroups = []
   el.list.replaceChildren()
-  model.rows.forEach((row, index) => {
-    const item = document.createElement("li")
-    const link = document.createElement("a")
-    link.href = "/"
+  let number = 0
+  for (const section of sectionsOf(model.rows)) {
+    // The neutral number of a directory: the next one the first time any response of this visit shows its token, the same one after that.
+    if (section.directory && !groupNumbers.has(section.key)) groupNumbers.set(section.key, groupNumbers.size + 1)
+    const index = railGroups.length + 1
+    const head = make("h2", "group")
+    const button = make("button", "group")
+    button.setAttribute("type", "button")
+    section.label = section.directory ? "Working directory " + groupNumbers.get(section.key) : "Unknown working directory"
+    const name = make("span", "", section.label)
     const cue = make("span", "cue")
-    link.appendChild(nameOf(row.handle))
-    link.appendChild(cue)
-    railCues.set(row.handle, { cue, text: cueOf("Sessions", index + 1) + " on this page" })
-    link.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: row.handle }, null, "") })
-    item.appendChild(link)
-    el.list.appendChild(item)
-    links.set(row.handle, link)
-  })
+    cue.hidden = true
+    button.appendChild(name)
+    button.appendChild(cue)
+    head.appendChild(button)
+    // The list's id is its place among this response's sections, never anything of the group.
+    const list = make("ul", "members")
+    list.setAttribute("id", "rail-group-" + index)
+    button.setAttribute("aria-controls", "rail-group-" + index)
+    section.button = button
+    section.name = name
+    section.list = list
+    section.cue = cue
+    section.open = section.directory && groupOpen.get(section.key) === true
+    button.addEventListener("click", () => setGroup(section, !section.open))
+    for (const row of section.rows) {
+      const item = document.createElement("li")
+      const link = document.createElement("a")
+      link.href = "/"
+      const rowCue = make("span", "cue")
+      link.appendChild(nameOf(row.handle))
+      link.appendChild(rowCue)
+      // The row cue counts this page in its grouped reading order, closed groups included, so toggling never renumbers.
+      railCues.set(row.handle, { cue: rowCue, text: cueOf("Sessions", ++number) + " on this page" })
+      link.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: row.handle }, null, "") })
+      item.appendChild(link)
+      list.appendChild(item)
+      links.set(row.handle, link)
+    }
+    el.list.appendChild(head)
+    el.list.appendChild(list)
+    railGroups.push(section)
+  }
   markRail()
 }
 
-// The selected Session's rail link: marked current in text and programmatically; every other link is not.
+// The selected Session's rail link: marked current in text and programmatically; every other link is not. A closed group holding it says so on its own button.
 function markRail() {
   for (const [handle, link] of links) {
     link.className = handle === selected ? "sel" : ""
@@ -1221,6 +1324,7 @@ function markRail() {
     const shown = railCues.get(handle)
     if (shown) shown.cue.textContent = shown.text + (handle === selected ? " · Current" : "")
   }
+  for (const section of railGroups) paintGroup(section)
 }
 
 function describe(page, state) {
@@ -1268,7 +1372,7 @@ async function loadList(state, focus, move) {
     return false
   }
   // The list keeps the handles it names; every name comes from the title states, so a rename seen on another route shows here too.
-  model = { ...page, rows: page.rows.map(row => ({ handle: row.handle })) }
+  model = { ...page, rows: page.rows.map(row => ({ handle: row.handle, group: row.group })) }
   renderRows()
   const text = describe(page, state)
   el.status.hidden = true
@@ -1283,7 +1387,10 @@ async function loadList(state, focus, move) {
   const lost = move && !!focus && !links.has(focus)
   if (move) {
     setRail(true)
-    if (lost) el.refresh.focus(); else ((focus && links.get(focus)) || views.list[1]).focus()
+    // An exact return opens the group holding the invoking root before its link takes focus; a group that stays closed has no link that could.
+    if (lost) el.refresh.focus()
+    else if (focus && links.has(focus)) { revealGroupOf(focus); links.get(focus).focus() }
+    else views.list[1].focus()
   }
   say(lost ? "This view changed. " + text : text)
   return true
@@ -2038,6 +2145,8 @@ function relatedOf(found, target) {
   if (found.status === 0) return { status: "down", text: "Related Actions and Plans couldn't be read. " + noAnswer(found), actions: [], continuation: null }
   const answer = readActions(found)
   if (!answer) return null
+  // A Session whose history is not verified here shows no Action, Plan or note about them: the one finding is told once, in the Session view.
+  if (answer.notHere) return { status: "none", text: "", actions: [], continuation: null }
   if (answer.unavailable) return { status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null }
   if (answer.session.handle !== target.handle) return null
   return { status: "ok", text: "", tracking: answer.tracking, actions: answer.actions, continuation: answer.continuation, loading: false }
@@ -2537,7 +2646,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.family.hidden = true
     el.journalView.hidden = true
     el.noHistory.hidden = !!page.superseded
-    paintNoHistory(page.access)
+    paintNoHistory(page)
     el.supersededView.hidden = !page.superseded
     el.familyNote.hidden = true
   } else {
@@ -2583,7 +2692,8 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   railTrip = null
   setRail(false)
   renderRelated()
-  renderStatistics(kept)
+  // A Session whose history is not verified here shows no counts and no team (DS-004 "First milestone"): nothing is asked about it.
+  if (page.notHere) { clearStatistics(); syncDesk() } else renderStatistics(kept)
   renderViews()
   if (extra.pane === "plan") renderPlans(extra.plans || new Map(), extra.expanded)
   applyPane()
@@ -2628,7 +2738,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
   // An unavailable Timeline says why before anything else, also when the Timeline was asked for (Reload, Retry, choosing Timeline): the reason, not "Timeline.".
-  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : page.unavailable && extra.pane !== "plan" ? noHistorySaid(page.access) : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement()
+  say(extra.lost ? "This view changed. Session." : "Session. " + (page.superseded ? "This view changed." : page.unavailable && extra.pane !== "plan" ? noHistorySaid(page) : extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement()
     : page.superseded ? "This view changed."
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
@@ -2636,7 +2746,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   calmY = window.scrollY
   travelling = false
   if (extra.superseded) supersededStatistics(screen)  // The handle is known to be a superseded lifetime: nothing is asked about it again.
-  else void loadStatistics(screen)
+  else if (!page.notHere) void loadStatistics(screen)
   if (reading) pump(reading)
 }
 
@@ -3305,7 +3415,7 @@ async function more() {
   // The owner could not decide just now (ARS-023 B8, transient): the rows shown are still what they were, and Retry asks for the same continuation.
   if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
-  if (page.unavailable) { endChain(); paintNoHistory(page.access); el.noHistory.hidden = false; say(noHistorySaid(page.access)); el.timelineHeading.focus(); return }
+  if (page.unavailable) { endChain(); paintNoHistory(page); el.noHistory.hidden = false; say(noHistorySaid(page)); el.timelineHeading.focus(); return }
   const sameScope = !page.superseded && page.scope === owner.scope
   if (page.superseded || !accepts(page) || (!sameScope && !(owner.scope === "retained" && page.scope === "this-instance")) || (sameScope && (page.occurrences.length === 0 && page.continuation !== null))) {
     if (!page.superseded && !accepts(page)) { changed(); return }
@@ -3390,9 +3500,9 @@ async function turn(direction) {
   if (!await loadList(state, "", true)) return
   current = state
   history.pushState(state, "")
-  // A new page of Sessions: put focus on its first Session, not on the old control.
-  const first = model.rows[0]
-  if (first) links.get(first.handle).focus()
+  // A page turn navigates to the list, not to a root (DS-004 "Root order and refresh"): focus goes to the first directory button, or to the Sessions heading
+  // when the page has none. Every group starts as it was left this visit, so no link is assumed visible.
+  ;(railGroups.length ? railGroups[0].button : views.list[1]).focus()
 }
 
 // "Refresh Sessions" (DS-004 "Root order and refresh"): the first page of this project's roots is read again and the rail's pages are replaced together. Focus stays on
@@ -3415,7 +3525,7 @@ async function refreshRail() {
     say(el.railStatus.textContent)
     return
   }
-  model = { ...page, rows: page.rows.map(row => ({ handle: row.handle })) }
+  model = { ...page, rows: page.rows.map(row => ({ handle: row.handle, group: row.group })) }
   renderRows()
   el.railStatus.textContent = "Sessions refreshed."
   el.prev.hidden = true
@@ -3650,9 +3760,7 @@ ${sprite}
 <p class="note">This list may be incomplete. Refresh to check for changes.</p>
 <p><button type="button" class="quiet" id="rail-refresh" aria-disabled="false">Refresh Sessions</button></p>
 <p class="note" id="rail-status"></p>
-<h2 id="group-heading">Unknown working directory</h2>
-<p class="note">Loom can't tell where each Session ran, so none are grouped by directory.</p>
-<ul id="sessions" aria-labelledby="group-heading" aria-busy="true"></ul>
+<div id="sessions" aria-busy="true"></div>
 <div class="pager"><button type="button" class="quiet" id="prev" aria-disabled="false" hidden>Previous Sessions</button><button type="button" class="quiet" id="next" aria-disabled="false" hidden>More Sessions</button></div>
 </div>
 </nav>

@@ -271,6 +271,16 @@ export class FakeDom {
   views() { return ["list", "session", "changed", "unavailable"].filter(name => this.rendered(this.get(name === "unavailable" ? "view-unavailable" : `view-${name}`))) }
   text(id: string) { return this.get(id).textContent }
   links() { return this.get("sessions").descendants().filter(node => node.tag === "a") }
+  /** The disclosure button of the rail group that holds this link. */
+  groupButtonOf(link: FakeNode) {
+    const list = link.parent?.parent
+    const at = list?.parent?.children.indexOf(list!) ?? -1
+    return at > 0 ? list!.parent!.children[at - 1]!.descendants().find(node => node.tag === "button") : undefined
+  }
+  /** What a reader does before using a rail link in a closed group: presses the group's button. An open group is left as it is. */
+  openGroupOf(link: FakeNode) { const list = link.parent?.parent; if (list?.hidden) this.groupButtonOf(link)?.click() }
+  /** The rail's group buttons, in order: their visible text (the name, and "Contains current Session" while it applies). */
+  groupButtons() { return this.get("sessions").descendants().filter(node => node.tag === "button") }
   /** The title each rail link shows ("Title unavailable" when it has none). */
   labels() { return this.links().map(titleOf) }
   /** The cue each rail link gives outside its title. */
@@ -341,11 +351,20 @@ export type Intercept = (path: string, body: string) => Promise<Response> | Resp
  * It is not evidence of the owner's behaviour. Delete it when the owner emits ARS-025 itself; fixture tests (family-fixtures) do not use it.
  */
 const lastTimes = new Map<string, string | undefined>()
+/**
+ * The earlier rail row `{handle, title}` restated with the group every row of ARS-025 section 2 now carries: `{"kind":"unknown"}`, which says nothing about where the Session ran. Only a row of
+ * exactly those two keys is restated, so every other row (an extra key, a missing title, a retired label) stays as malformed as it was, and the historic fixture files stay byte for byte as they are.
+ */
+export const withRailGroups = (body: any): any => body && typeof body === "object" && body.status === "ok" && Array.isArray(body.rows)
+  ? { ...body, rows: body.rows.map((row: any) => row && typeof row === "object" && !Array.isArray(row) && Object.keys(row).join() === "handle,title" ? { ...row, group: { kind: "unknown" } } : row) }
+  : body
 export function bridgeOwnerWire(path: string, request: string, data: any, children: Map<string, any[]> = new Map(), tracked = false): any {
   if (!data || typeof data !== "object" || data.status === "unavailable") return data
   if (path === "/catalog/session/entry") return bridgeEntryWire(data)
   if (path === "/catalog/session/actions") return bridgeActionsWire(data, tracked)
   if (path === "/catalog/session/plan") return bridgePlanWire(data, tracked)
+  // A roots page whose rows are exactly the earlier {handle, title} gains the group each row now carries (see `withRailGroups`); a test whose subject is the group wire opts out with `bridge: false`.
+  if (path === "/catalog/sessions") data = withRailGroups(data)
   // Only the earlier roots page exactly (its four keys, a handle-form continuation) is restated; anything else stays as it is.
   if (path === "/catalog/sessions" && Object.keys(data).sort().join() === "continuation,coverage,rows,status" && data.status === "ok" && Array.isArray(data.rows)
       && (data.continuation === null || /^[a-f0-9]{64}$/.test(data.continuation))) {
@@ -443,8 +462,8 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
     active: () => dom.active?.id || (dom.active ? titleOf(dom.active) : undefined),
     click: (id: string) => dom.get(id).click(),
     /** Opens the first rail link that shows this title. */
-    open: (label: string) => dom.links().find(node => titleOf(node) === label)!.click(),
-    openRow: (index: number) => dom.links()[index]!.click(),
+    open: (label: string) => { const link = dom.links().find(node => titleOf(node) === label)!; dom.openGroupOf(link); link.click() },
+    openRow: (index: number) => { const link = dom.links()[index]!; dom.openGroupOf(link); link.click() },
     setNetwork: (up: boolean) => { fail = !up },
   }
 }

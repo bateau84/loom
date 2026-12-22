@@ -29,7 +29,7 @@ const NO_EVIDENCE: PlacementEvidence = {}
 const OWNER_REPORT = "Dashboard Session roots read failed"
 const CREATED = 1_765_000_000_000
 
-type Row = { id: string; created: number; title: string | null; slug: string }
+type Row = { id: string; created: number; title: string | null; slug: string; directory?: string }
 
 const worlds = new Set<World>()
 afterEach(() => { for (const world of [...worlds]) world.close() })
@@ -56,6 +56,8 @@ class World {
     afterDecide?: () => void
     /** The same, after the placement snapshot: the last synchronous step of an answer that has no row and so takes no `decide`. */
     afterSnapshot?: () => void
+    /** The source says that every admitted row's Location directory is the Session's own (ADR-011 amendment), so each is in a directory group rather than `unknown`. */
+    knownDirectory?: boolean
     holdList?: Promise<void>
     holdGet?: Promise<void>
     listThrows?: boolean
@@ -112,23 +114,24 @@ class World {
         if (!this.rows.some(row => row.id === id)) throw new Error(`not found ${SECRET_ID}`)
         return this.record(id)
       },
-      source: { snapshot: records => { this.calls.snapshots++; const snapshot = this.bridge.source.snapshot(records); const after = this.hooks.afterSnapshot; this.hooks.afterSnapshot = undefined; after?.(); return snapshot },
+      source: { snapshot: records => { this.calls.snapshots++; const snapshot = this.bridge.source.snapshot(records); const after = this.hooks.afterSnapshot; this.hooks.afterSnapshot = undefined; after?.()
+        return this.hooks.knownDirectory ? { ...snapshot, knownDirectory: new Set(snapshot.lookups.keys()) } : snapshot },
         decide: run => { const value = this.bridge.source.decide(run); const after = this.hooks.afterDecide; this.hooks.afterDecide = undefined; after?.(); return value } },
       report: message => { this.reported.push(message); if (this.hooks.reporterThrows) throw new Error("reporter down /home/secret ses_leak") },
     })
   }
 
-  add(n: number, title: string | null = `Root title ${n}`) { this.rows.push({ id: `ses_root_${n}`, created: CREATED + n, title, slug: `slug-secret-${n}-${++this.slugs}` }) }
+  add(n: number, title: string | null = `Root title ${n}`, directory?: string) { this.rows.push({ id: `ses_root_${n}`, created: CREATED + n, title, slug: `slug-secret-${n}-${++this.slugs}`, ...(directory === undefined ? {} : { directory }) }) }
   id(n: number) { return `ses_root_${n}` }
   /** The host re-creates the Session under the same ID: another creation time, another slug. */
   recreate(n: number) { const row = this.rows.find(candidate => candidate.id === this.id(n))!; row.created += 1_000; row.slug = `slug-secret-${n}-${++this.slugs}` }
   record(id: string): Record<string, unknown> {
     const row = this.rows.find(candidate => candidate.id === id)!
-    return { id, projectID: PROJECT, ...(row.title === null ? {} : { title: row.title }), time: { created: row.created, updated: row.created + 5 }, location: { directory: DIRECTORY } }
+    return { id, projectID: PROJECT, ...(row.title === null ? {} : { title: row.title }), time: { created: row.created, updated: row.created + 5 }, location: { directory: row.directory ?? DIRECTORY } }
   }
   /** The placement answer for these IDs: what `read` returns and what `readLookup` carries as its `placement` (the reader's own contract: they are byte-identical). */
   private placementOf(ids: readonly string[]): PlacementResult {
-    const rows: PlacementRow[] = ids.map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.find(row => row.id === id)!.created + 5 }))
+    const rows: PlacementRow[] = ids.map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: this.rows.find(row => row.id === id)!.directory ?? DIRECTORY, timeUpdated: this.rows.find(row => row.id === id)!.created + 5 }))
     return { available: true, rows, evidence: NO_EVIDENCE }
   }
   private readonly reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
@@ -191,13 +194,43 @@ describe("rail page: the closed body of ARS-025 section 2", () => {
     const body = parse(text)
     expect(Object.keys(body)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
     expect(body).toMatchObject({ status: "ok", continuation: null, coverage: "end-reached", empty: false })
-    const rows = body.rows as Array<{ handle: string; title: string | null }>
+    const rows = body.rows as Array<{ handle: string; title: string | null; group: unknown }>
     expect(rows.map(row => row.title)).toEqual([markup, null, "Same title", "Same title"])
-    for (const row of rows) { expect(Object.keys(row)).toEqual(["handle", "title"]); expect(row.handle).toMatch(HEX64) }
+    // Exactly handle, title and group, in that order; with no directory evidence the group is the closed `unknown`, which names nothing.
+    for (const row of rows) { expect(Object.keys(row)).toEqual(["handle", "title", "group"]); expect(row.handle).toMatch(HEX64); expect(row.group).toEqual({ kind: "unknown" }); expect(Object.keys(row.group as object)).toEqual(["kind"]) }
     expect(new Set(rows.map(row => row.handle)).size).toBe(4) // two Sessions with one title are two identities
     // Canonical bytes: nothing but the closed key sets, no whitespace.
     expect(text).toBe(JSON.stringify(body))
     w.noNativeValue(JSON.stringify({ ...body, rows: rows.map(row => row.handle) }))
+    expect(w.reported).toEqual([])
+  })
+
+  test("a directory group is exactly kind and token, in that order, built afresh: the same directory has one token, another has another, and no project, path or count is sent", async () => {
+    const w = new World()
+    w.hooks.knownDirectory = true
+    w.add(0, "A first", "/synthetic/atlas"); w.add(1, "B first", "/synthetic/beacon"); w.add(2, "A second", "/synthetic/atlas"); w.add(3, "Same name", "/other/atlas")
+    const text = await w.page()
+    const body = parse(text)
+    expect(Object.keys(body)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
+    const rows = body.rows as Array<{ handle: string; title: string | null; group: { kind: string; token?: string } }>
+    expect(rows.map(row => row.title)).toEqual(["A first", "B first", "A second", "Same name"])
+    for (const row of rows) {
+      expect(Object.keys(row)).toEqual(["handle", "title", "group"])
+      expect(Object.keys(row.group)).toEqual(["kind", "token"])
+      expect(row.group.kind).toBe("directory")
+      expect(row.group.token).toMatch(HEX64)
+    }
+    expect(rows[0]!.group.token).toBe(rows[2]!.group.token)
+    expect(new Set(rows.map(row => row.group.token)).size).toBe(3) // two directories ending in the same name stay two groups
+    // Nothing of where a Session ran, nor any ordinal or count of groups, is in the bytes; the token is not a handle.
+    for (const leaked of ["synthetic", "atlas", "beacon", PROJECT, "directory\":\"/", "ordinal", "count"]) expect(text, leaked).not.toContain(leaked)
+    expect(rows.some(row => row.group.token === row.handle)).toBe(false)
+    expect(text).toBe(JSON.stringify(body))
+    // A group token is the owner's per-lifetime secret digest: another owner (another lifetime) names the same directory differently.
+    const other = new World()
+    other.hooks.knownDirectory = true
+    other.add(0, "A first", "/synthetic/atlas")
+    expect((parse(await other.page()).rows as typeof rows)[0]!.group.token).not.toBe(rows[0]!.group.token)
     expect(w.reported).toEqual([])
   })
 
@@ -479,7 +512,7 @@ describe("what this module is", () => {
     // The catalog is built once, over exactly the injected dependencies; the only runtime import is the owner.
     expect(source.replace(/\/\*[\s\S]*?\*\//g, "").match(/createRootsCatalog\(/g)).toHaveLength(1)
     const runtime = source.split("\n").filter(line => /^import /.test(line) && !/^import type /.test(line))
-    expect(runtime).toEqual(['import { createRootsCatalog, type RootsCatalog } from "./session-roots-catalog.js"'])
+    expect(runtime).toEqual(['import { createRootsCatalog, type RootGroup, type RootsCatalog } from "./session-roots-catalog.js"'])
   })
 
   test("the one importer is the route composition: no listener, plugin, page or entry point names it (ARS-025 section 12)", () => {

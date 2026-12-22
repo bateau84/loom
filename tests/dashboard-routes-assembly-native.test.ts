@@ -92,7 +92,8 @@ describe("one handle space across every Session-handle route", () => {
     expect(rail.status).toBe(200)
     expect(keys(rail.json)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
     expect(rail.json).toMatchObject({ status: "ok", continuation: null, coverage: "end-reached", empty: false })
-    expect(rail.json.rows).toEqual([{ handle: expect.stringMatching(HANDLE), title: "Alpha" }]) // roots only: the child has no row
+    expect(rail.json.rows).toEqual([{ handle: expect.stringMatching(HANDLE), title: "Alpha", group: { kind: "unknown" } }]) // roots only: the child has no row
+    expect(keys(rail.json.rows[0])).toEqual(["handle", "title", "group"])
     const { handle } = rail.json.rows[0]
 
     expect((await w.post("/catalog/session", { handle })).text).toBe('{"status":"ok","title":"Alpha"}')
@@ -567,7 +568,7 @@ describe("admission and selection through the plugin's own comparison", () => {
       // Every root without a workspace, wherever it is (ARD-022): the child is a family note, and the foreign workspace and the two disagreements show nothing; the Session of another location is listed.
       expect(page.rows.map(row => row.title)).toEqual([markupTitle, null, "alias title", "foreign location"])
       expect(new Set(page.rows.map(row => row.handle)).size).toBe(4)
-      for (const row of page.rows) { expect(row.handle).toMatch(HANDLE); expect(keys(row)).toEqual(["handle", "title"]) }
+      for (const row of page.rows) { expect(row.handle).toMatch(HANDLE); expect(keys(row)).toEqual(["handle", "title", "group"]) }
       // Every byte that is not a title value is free of native identifiers, locations and flags.
       const bytes = JSON.stringify({ ...page, rows: page.rows.map(row => row.handle) })
       for (const leaked of ["ses_", "title", "img", "script", "archived", "parent", "workspace", "tool-help", "other", w.f.directory, alias]) expect(bytes).not.toContain(leaked)

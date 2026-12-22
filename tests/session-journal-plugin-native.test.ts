@@ -62,7 +62,7 @@ test("the retained Timeline route emits the Session's tool, skill and authored f
     const body = JSON.parse(answer.text)
     expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
     expect(body).toMatchObject({ scope: "retained", tracking: false, family: "links", continuation: null })
-    expect(body.session).toEqual(handle)
+    expect(body.session).toEqual({ handle: handle.handle, title: handle.title }) // the Timeline names a Session by handle and title; only a rail row also carries its group
     // Every occurrence is a dated fact of this Session, with no attribution while Loom tracks no identity.
     expect(body.occurrences.slice(0, 6).map(Object.keys)).toEqual(Array(6).fill([
       "occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill",

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { entriesOf, FakeNode, hex, json, linksIn, openTab, titleOf, until, withSite, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, hex, json, linksIn, openTab, titleOf, until, withRailGroups, withSite, type Intercept, type Tab } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import { activityFiles, activityFixture, activityFor, activityText, CHANGED, familyFixture, familyText, railOf, recordedOver, shortTimeline, STATISTICS } from "./helpers/recorded-activity-fixtures.js"
 
@@ -551,7 +551,7 @@ test("an answer for a Session that is no longer on screen is dropped: the panels
   await withSite(undefined, async origin => {
     const sent: string[] = []
     const tab = await openTab(origin, (path, text) => {
-      if (path === "/catalog/sessions") return json({ ...familyFixture("rail/valid/first-page.json"), rows: [{ handle: X, title: "First" }, { handle: Y, title: "Second" }] })
+      if (path === "/catalog/sessions") return json(withRailGroups({ ...familyFixture("rail/valid/first-page.json"), rows: [{ handle: X, title: "First" }, { handle: Y, title: "Second" }] }))
       if (path === "/catalog/session/timeline") return json(shortTimeline(JSON.parse(text).handle, JSON.parse(text).handle === X ? "First" : "Second"))
       if (path === STATISTICS) { const handle = JSON.parse(text).handle as string; sent.push(handle); return held.reply().then(() => json(handle === X ? activityFor("valid/inclusive-tracking.json", X, "First") : activityFor("valid/own-tracking.json", Y, "Second"))) }
       return json({ status: "unavailable" })

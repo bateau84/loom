@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { CATALOG_HEADER } from "../../src/dashboard-listener.js"
-import { json, type Intercept } from "./fake-browser.js"
+import { json, withRailGroups, type Intercept } from "./fake-browser.js"
 
 // The shared ARS-025 section 7 bodies of tests/fixtures/ars025-recorded-activity/ (see its README), as the page's tests read them. Nothing here reads
 // a live service and nothing restates a body: a fixture is served exactly as its file is, and where a test needs the page to ask about a Session it
@@ -19,7 +19,7 @@ export const activityFiles = (directory: "valid" | "invalid") => readdirSync(new
 export const familyText = (relative: string) => readFileSync(new URL(relative, FAMILY), "utf8")
 export const CHANGED = "timeline/valid/status-changed.json"
 /** A family-Timeline fixture (rail and Timeline bodies), the way the page's Timeline tests read them. */
-export const familyFixture = (relative: string): any => JSON.parse(readFileSync(new URL(relative, FAMILY), "utf8"))
+export const familyFixture = (relative: string): any => withRailGroups(JSON.parse(readFileSync(new URL(relative, FAMILY), "utf8")))
 
 /** The fixture's body for the Session the page asked about: the same counts, with only that Session's identity set (the title stays the file's unless given). */
 export function activityFor(relative: string, handle: string, title?: string | null) {
@@ -33,7 +33,7 @@ export const activityRoute = (relative: string, title?: string | null) => (path:
 /** A rail first page whose first row is exactly this Session, so a fixture body can be served byte for byte under its own handle. */
 export function railOf(handle: string, title: string | null) {
   const page = familyFixture("rail/valid/first-page.json")
-  return { ...page, rows: [{ handle, title }, ...page.rows.slice(1)] }
+  return withRailGroups({ ...page, rows: [{ handle, title }, ...page.rows.slice(1)] })
 }
 /** A short retained Timeline for any Session: one dated entry, no family and no continuation (a body any Session may be answered with). */
 export const shortTimeline = (handle: string, title: string | null) => {
