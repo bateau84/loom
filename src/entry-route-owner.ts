@@ -1,7 +1,8 @@
 import type { EngineeringHistory } from "./engineering-history.js"
 import type { EntryQuestionInput, EntryQuestionLinks } from "./entry-question-link.js"
 import { releasedTitle, type EntryHandles } from "./session-catalog.js"
-import type { AdmittedRead, SessionRegistry } from "./session-registry.js"
+import { decideAway, HISTORY_UNAVAILABLE_BODY, type ForeignAdmission } from "./foreign-history.js"
+import type { AdmittedRead, IssueOutcome, ScopedRead, ScopedSessionRegistry, SessionRegistry } from "./session-registry.js"
 import type { RootsSource } from "./session-roots-catalog.js"
 import type { Store } from "./store.js"
 
@@ -14,14 +15,20 @@ import type { Store } from "./store.js"
  * ARS-025 section 12.2 makes in ONE change. This module owns no instance of the shared lifetime (section 12.1): the registry, the entry codec, the
  * history, the Store, the roots source and the owner method are all handed in, and nothing here creates, replaces or caches another one.
  *
- * The reads, in the order of section 12.6, and what each one decides:
+ * The reads, in the order of section 12.6 and the ARS-023 B2 / ARS-025 amendment for Sessions listed from other directories, and what each one decides:
  *   1. `registry.resolve(handle)`, then `entries.open(entry, id)` for the ID it named. Either fails: unavailable, and nothing is read. A superseded
  *      reference still reads on: whether it is `changed` is decided only for an admitted X (section 4.4 step 3).
- *   2. ONE `Store.ownerRead`: the ledger boundary and `answerQuestionSession`, which names the Session that asked the question of an answer.
+ *   2. ONE `Store.ownerRead`: the ledger boundary b and nothing else. It reads no row of X, because whether X may be read here is not yet known.
  *   3. X: `registry.observe()` and the native `get(X)` with no `await` between them, then the record's identity (`id === X`), the path check, and ONE
  *      placement snapshot of that record. Any of them failing, or a read that did not complete, leaves X not admitted: the answer is unavailable
  *      (section 4.4 step 4; the entry route has no O3 fallback and no positive-absence split, both outcomes are the same body). The route STOPS here.
  *      It does not take a boundary for, observe, read or snapshot the question's Session, and it does not call the owner method.
+ *      Only when the composition passes `foreign`, an X that the path check refused may be `eligible-elsewhere`: it is then issued as a scoped read, and
+ *      nothing of it is read (no journal row, question, fact, entry or mark, and no owner method). Its answer is decided in ONE synchronous turn after
+ *      the issuance by `decideAway` (`src/foreign-history.ts`): unavailable when the generation is `local` (today's answer for a refusal), `changed` when a
+ *      never-local handle is superseded (before or by T4 in this request), otherwise the closed history-unavailable body.
+ *   3b. For an admitted X only, a second `Store.ownerRead`: `answerQuestionSession` at the SAME boundary b. Rows at or below b cannot change after b was
+ *      read, so this names the Session a read at step 2 would have named; a failed read is unavailable, as when it was part of step 2.
  *   4. The question's slot, by who asked:
  *        - nobody (not an answer, or no question named): no `question` input;
  *        - X itself: `{ session_id: X, boundary }` with step 2's boundary and no admission (X's own read is it);
@@ -63,13 +70,23 @@ export interface EntryRouteOwner {
 }
 
 type Admitted = Readonly<{ record: Record<string, unknown>; read: AdmittedRead }>
+/** X eligible but not readable here (`ForeignAdmission`): only its admission read, which is all that is issued. No record of it is kept. */
+type Away = Readonly<{ away: true; read: AdmittedRead }>
 type Prepared =
   | Readonly<{ kind: "body"; body: string }>
+  | Readonly<{ kind: "away"; handle: string; read: AdmittedRead }>
   | Readonly<{ kind: "ready"; x: Admitted; input: EntryQuestionInput }>
 
-export function createEntryRouteOwner(deps: Readonly<{
-  /** The lifetime's ONE registry (section 12.1): the one that issued the request's handle, and so the owner lifetime. */
-  registry: SessionRegistry
+/**
+ * The lifetime's ONE registry (section 12.1): the one that issued the request's handle, and so the owner lifetime. A `ForeignAdmission` needs the registry's
+ * scoped issuance and this route's own `decide`, so the type keeps one registry for both kinds of read and gives a route without `foreign` no way to issue an
+ * `eligible-elsewhere` read.
+ */
+type Registered =
+  | Readonly<{ registry: SessionRegistry; foreign?: undefined; source: Pick<RootsSource, "snapshot"> }>
+  | Readonly<{ registry: ScopedSessionRegistry; foreign: ForeignAdmission; source: Pick<RootsSource, "snapshot" | "decide"> }>
+
+export function createEntryRouteOwner(deps: Registered & Readonly<{
   /** The lifetime's ONE entry codec: `open` here, `seal` in the owner method. */
   entries: Pick<EntryHandles, "open">
   /** `ledgerBoundary` and `answerQuestionSession` read inside `store.ownerRead`. Bound to the same connection as `store`. */
@@ -80,14 +97,15 @@ export function createEntryRouteOwner(deps: Readonly<{
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The owner's path check (`sessionIsLocal`). */
   isLocal(session: Record<string, unknown>): Promise<boolean>
-  /** The bridge's placement snapshot, acquired after the native reads it is given. Its `decide` is the owner method's. */
-  source: Pick<RootsSource, "snapshot">
   /** The owner method of `src/entry-question-link.ts`, built over the same registry, codec, bridge and history. */
   links: EntryQuestionLinks
   /** Receives one fixed message only; never native text, identifiers or paths. */
   report(message: string): void
 }>): EntryRouteOwner {
   const { registry, entries, history, store, source, links } = deps
+  const foreign = deps.foreign
+  const scoped: ScopedSessionRegistry | undefined = deps.foreign === undefined ? undefined : deps.registry
+  const decide: Pick<RootsSource, "decide">["decide"] | undefined = deps.foreign === undefined ? undefined : deps.source.decide
   const live = () => registry.live()
   /**
    * A report never decides the answer. It runs inside `catch` blocks and on the way to the one `send`, so a reporter (or a lifetime check) that throws
@@ -102,22 +120,27 @@ export function createEntryRouteOwner(deps: Readonly<{
    * One native admission read (section 12.6 steps 3 and 4): `observe` and `get` with no `await` between them, then identity, path and placement.
    * Undefined is "not admitted", whatever the reason, and keeps none.
    */
-  async function admit(id: string): Promise<Admitted | undefined> {
+  async function admit(id: string, mayBeAway = false): Promise<Admitted | Away | undefined> {
     try {
       // I3a: the observation is taken in the same synchronous turn that starts the read, so no `await` stands between them.
       const observation = registry.observe()
       let record: Record<string, unknown>
       try { record = await deps.get(id) } catch { return undefined } // a rejected read is not admitted, and is not a failure of ours
       if (!live() || record === null || typeof record !== "object" || record.id !== id) return undefined
-      if (!await deps.isLocal(record)) return undefined
+      const local = await deps.isLocal(record)
       if (!live()) return undefined
+      // Today a record the path check refuses is not admitted, with no placement snapshot. Only X, and only with the composition's `foreign` seam, may instead be
+      // placed once and classified; a question's Session never is: a link to it needs it readable here (ARD-022 decision 5).
+      if (!local && (!mayBeAway || foreign === undefined)) return undefined
       const time = record.time
       const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
       if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) return undefined
       const snapshot = source.snapshot([record])
-      if (!snapshot.placement.available || !snapshot.placement.admitted.has(id)) return undefined
+      if (!snapshot.placement.available) return undefined
       const known = snapshot.lookups.get(id)
-      return { record, read: { id, created, cur: known?.cur ?? null, lookup: known?.lookup ?? "absent", observation } }
+      const read: AdmittedRead = { id, created, cur: known?.cur ?? null, lookup: known?.lookup ?? "absent", observation }
+      if (!local) return foreign!.verdict({ record, snapshot }) === "eligible-elsewhere" ? { away: true, read } : undefined
+      return snapshot.placement.admitted.has(id) ? { record, read } : undefined
     } catch { diagnose(); return undefined }
   }
 
@@ -134,19 +157,22 @@ export function createEntryRouteOwner(deps: Readonly<{
     const content = entries.open(entry, x)
     if (content === undefined) return unavailable
 
-    // 2. One owned read: the boundary, and who asked the question when the entry is an answer.
-    const first = owned(() => {
-      const boundary = history.ledgerBoundary()
-      return { boundary, asked: history.answerQuestionSession({ session_id: x, boundary, record_id: content.record_id, seq: content.seq }) }
-    })
-    if (first === undefined) return unavailable
-    const { boundary, asked } = first
+    // 2. One owned read: the boundary b, and nothing of X's records.
+    const boundary = owned(() => history.ledgerBoundary())
+    if (boundary === undefined) return unavailable
 
     // 3. X. Not admitted ends the route: no probe of the question's Session, no owner method.
     // Every `await` is a gap in which the lifetime can end, and so is the return of an async function: the lifetime is checked again at once, before the
     // next read (t's boundary) is taken.
-    const viewer = await admit(x)
+    const viewer = await admit(x, true)
     if (viewer === undefined || !live()) return unavailable
+    // X eligible but not readable here: nothing of it is read. Its issuance and answer are one synchronous block (`releaseAway`).
+    if ("away" in viewer) return { kind: "away", handle: handle as string, read: viewer.read }
+
+    // 3b. Who asked the question, when the entry is an answer: X's own journal, so only for an X readable here, at the SAME boundary b (ARS-023 B2 amendment).
+    const named = owned(() => ({ asked: history.answerQuestionSession({ session_id: x, boundary, record_id: content.record_id, seq: content.seq }) }))
+    if (named === undefined) return unavailable
+    const { asked } = named
 
     // 4. The question's slot.
     let question: EntryQuestionInput["question"]
@@ -177,6 +203,22 @@ export function createEntryRouteOwner(deps: Readonly<{
     return JSON.stringify({ session: { handle: ready.input.handle, title: releasedTitle(ready.x.record) }, entry: answer.entry })
   }
 
+  /**
+   * An X that is eligible but not readable here: ONE scoped issuance and the decision of `decideAway` in the same synchronous block, with no `await` between
+   * them and the caller's `send`. Nothing of X is read, and the owner method is not called. A failed issuance proves nothing about supersession: unavailable.
+   */
+  function releaseAway(handle: string, read: AdmittedRead): string {
+    let issued: IssueOutcome | undefined
+    try {
+      const scopedRead: ScopedRead = { ...read, scope: "eligible-elsewhere" }
+      const outcome = decide!(({ hPost, marksSince }) => scoped!.issueScopedAnswer({ reads: [scopedRead], hPost, marksSince }))
+      if (outcome.kind === "issued") issued = outcome.byId.get(read.id)
+    } catch { diagnose() }
+    if (!live()) return ENTRY_UNAVAILABLE_BODY
+    const decision = decideAway(registry, handle, issued)
+    return decision === "changed" ? ENTRY_CHANGED_BODY : decision === "history-unavailable" ? HISTORY_UNAVAILABLE_BODY : ENTRY_UNAVAILABLE_BODY
+  }
+
   return {
     async entry(handle, entry, send) {
       let body: string
@@ -184,7 +226,7 @@ export function createEntryRouteOwner(deps: Readonly<{
         const prepared = await prepare(handle, entry)
         // No `await` from here to `send`.
         // The lifetime is checked again at the resumption of this `await`, before the owner method (which issues) is called.
-        body = prepared.kind === "body" ? prepared.body : live() ? release(prepared) : ENTRY_UNAVAILABLE_BODY
+        body = prepared.kind === "body" ? prepared.body : !live() ? ENTRY_UNAVAILABLE_BODY : prepared.kind === "away" ? releaseAway(prepared.handle, prepared.read) : release(prepared)
       } catch { diagnose(); body = ENTRY_UNAVAILABLE_BODY }
       try { send(body) } catch { /* The connection is gone; there is nothing left to hand over. */ }
     },

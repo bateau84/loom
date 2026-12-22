@@ -386,8 +386,7 @@ Gen gains  local: boolean   // set-once true; never cleared
   only starts with `local = false`. T6, T7 and a conflicting answer change
   nothing. `scope` is not compared by I3 and never decides a transition.
 - `resolve(handle)` and the release block's view of the request's
-  generation expose `local`. It is read in the same synchronous block as
-  the decision that uses it.
+  generation expose `local`.
 - I6 (new): `local` is monotone per generation, and no transition copies it
   from one generation to another.
 - Vectors to add:
@@ -397,9 +396,29 @@ Gen gains  local: boolean   // set-once true; never cleared
   - V45: on a `local` G0, an `eligible-elsewhere` read of a replacement
     (T4) creates G1 with `local = false`; G0 stays true.
   - V46: T6, T7 and a conflict leave `local` unchanged.
-  - V47: across any sequence in which X leaves the serving directory and
-    returns, every outcome for a handle issued while `local` equals what
-    the same sequence gives when the away reads are refused.
+  - V47 (parity, unchanged generation only): X has a `local` G0, leaves
+    the serving directory and returns, with no replacement observed. Every
+    outcome for G0's handle equals what the same sequence gives when the
+    away reads are refused. Parity is not claimed beyond this: with a
+    replacement, the away read may now be the one that gives T4.
+  - V48 (replacement precedence, A→B→A, V42's shape): G0 = (100, A) is
+    `local`. An `eligible-elsewhere` read of (200, B) gives T4 and G1 with
+    `local = false`. A later read of (100, A) gives T4 and G2, whose `local`
+    is set only if that read is `readable-here`. It is never copied from
+    G0, although the fingerprints are equal. Requests then answer:
+    - G0's handle: `changed` when X is `readable-here`, today's journal
+      rule when X is `eligible-elsewhere`;
+    - G1's handle: `changed` (ARS-025 step 4c), never
+      `history-unavailable`, in either scope.
+  - V49 (concurrent capture): a capture issuance (section 14) for X
+    completes between a request's `issueAnswer` and its final release, once
+    setting `local` on the request's generation and once superseding it by
+    T4. The final release observes each completed change. A capture that
+    completes after that turn changes only later requests.
+- **Read point.** `local` and supersession of the request's generation are
+  read in the answer's final synchronous release turn (the generation
+  guard's own turn, ARS-025 section 12), never from a value taken earlier
+  in the request.
 
 ## 3. Inputs to every issuing answer
 

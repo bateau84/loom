@@ -856,3 +856,30 @@ for (const tracking of [true, false]) {
     } finally { w.close() }
   })
 }
+
+// ---- A handle that was only ever issued for a Session listed from another directory (ARD-022 decision 5) -------------------------------------------
+
+test("a never-local handle is never an O3 answer on any entry: unavailable, decided from the resolved reference before any read; a local one still is", async () => {
+  const w = openO3World()
+  try {
+    const { f } = w
+    const A = lifetime(S, "slug-a", 100)
+    const local = bind(f, S, 100, A)
+    w.write(S, A, local.binding)
+    const page = pageOf(await w.ask(w.first(local.handle, ref(100))))
+    expect(page.facts.length).toBeGreaterThan(0) // the control: the same rows are served under a local handle
+    // A handle of another Session's generation that a rail issued only for an `eligible-elsewhere` listing: never local.
+    w.session("ses_away", 300, null, false)
+    const outcome = f.registry.issueScopedAnswer({ reads: [{ id: "ses_away", created: 300, cur: null, lookup: "absent", observation: f.registry.observe(), scope: "eligible-elsewhere" }],
+      hPost: f.boundary(), marksSince: () => { throw new Error("fixture: no mark probe expected") } })
+    const issued = outcome.kind === "issued" ? outcome.byId.get("ses_away") : undefined
+    if (issued?.kind !== "issued") throw new Error("fixture: not issued")
+    const away = issued.handle
+    expect(f.registry.resolve(away)).toMatchObject({ id: "ses_away", local: false })
+    w.write("ses_away", null, undefined)
+    const before = { get: w.calls.get.length, isLocal: w.calls.isLocal.length, snapshots: w.calls.snapshots.length, decide: w.calls.decide, ownerRead: w.calls.ownerRead, observe: w.calls.observe }
+    for (const request of [w.first(away, ref(300)), { entry: "retained-fallback", handle: away, refused: ref(300) }, { entry: "continuation", handle: away, continuation: "x".repeat(8), refused: ref(300) }] as const)
+      expect(await w.ask(request), request.entry).toEqual({ status: "unavailable" })
+    expect({ get: w.calls.get.length, isLocal: w.calls.isLocal.length, snapshots: w.calls.snapshots.length, decide: w.calls.decide, ownerRead: w.calls.ownerRead, observe: w.calls.observe }).toEqual(before)
+  } finally { w.close() }
+})

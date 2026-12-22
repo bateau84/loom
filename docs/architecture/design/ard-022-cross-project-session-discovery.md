@@ -6,14 +6,14 @@ tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
-**Status:** Proposed, fifth revision. Only the server catalog slice of
-milestone 1 is implemented (see "Implementation status"). It realizes scope A
+**Status:** Proposed, sixth revision. Only the server catalog slice and the
+history owners of milestone 1 are implemented (see "Implementation status"). It realizes scope A
 (Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
 extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
 accepted in requirements commit `136370cd` (BR-011) and design commit
 `4983ab26` (DS-004 rail), both merged into this branch, so the linked BR-011
-and DS-004 are that authority. This revision answers critic session
-`ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32` (see "Revision history").
+and DS-004 are that authority. The fifth and sixth revisions answer critic session
+`ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32` and `9cbc2a23` (see "Revision history").
 OpenCode facts are cited at `v2.6.6`, the tested reference; no version is
 compared at runtime.
 
@@ -221,11 +221,17 @@ added.
 ARS-024's inputs in their order: `hPre` and `startObs` before X's native
 read, then the path check and the placement snapshot. Then one
 `issueAnswer`, whose `hPost` and `marksSince` come from the owner Store
-snapshot. The Timeline's L0 read of the ledger boundary and provisional
-candidates still runs before X's native read
-(`src/session-timeline-owner.ts:329–338`). These reads of the owner's own
-Store are registry inputs. For an `eligible-elsewhere` X nothing they
-return is released.
+snapshot. The Timeline's L0 still reads the ledger boundary b before
+`hPre` (`src/session-timeline-owner.ts:329–338`), but no longer X's rows.
+Today, with tracking on, L0 also selects X's provisional candidates from
+X's real journal rows and marks (`src/retained-timeline.ts:195–202`). That
+selection (L0′) is deferred to the issuance transaction and runs only for a
+`readable-here` X, at the same b, before `issueAnswer`. Rows and marks at
+or below b cannot change after commit, so L0′ selects the same candidates
+(governing amendment:
+[ARS-023 B2](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification)).
+The remaining reads (`b`, `hPre`, `hPost`, `marksSince`) are registry
+inputs and read none of X's records.
 
 **Decision, in the final release block.**
 
@@ -238,17 +244,21 @@ return is released.
 | Family, question and Plan reporter links | the target must be `readable-here` (B1) | no link | no link |
 
 - In ARS-025 steps 3–10, "admitted now" means `readable-here`, which is
-  today's admission. Existing local references therefore get exactly
-  today's answers. Running issuance for their away reads changes no
-  outcome (ARS-024 V47).
+  today's admission. An existing local reference whose generation is
+  unchanged therefore gets exactly today's answers (ARS-024 V47). No wider
+  parity is claimed. With a replacement, an away read may now give the T4.
+  The precedence then follows ARS-024 V48 (A→B→A): `changed` before
+  `history-unavailable`, and a new generation never inherits `local`.
 - **The Store read boundary.** For an `eligible-elsewhere` X, the owner
   picks the statement set from the snapshot's verdict before running any
-  of it. So no journal rows, facts, entries, statistics, ties, Plans or
-  family reads run, and the answer is decided where a refused X is decided
-  today (`session-timeline-owner.ts:348`), after issuance. The verdict and
-  `local` are read inside `source.decide`, the same synchronous block as
-  issuance. A concurrent move of X, or a concurrent `local = true`, changes
-  only later requests.
+  of it. So no candidate selection, journal rows, facts, entries,
+  statistics, ties, Plans or family reads run.
+- **The final decision.** It is made after issuance, in one synchronous
+  turn that reads the generation guard and `local` in that turn (ARS-024
+  amendment, "Read point"); for a `readable-here` X that turn is L_f, as
+  today. Changes completed before the turn are observed, including a
+  concurrent capture issuance that supersedes the generation or sets
+  `local` (ARS-024 V49). Later changes affect only later requests.
 - `history-unavailable` offers no Retry, keeps the title and the way back,
   and never reads as an empty journal, "no records" or zero activity. It
   never suggests that another instance would show the same thing (DS-004
@@ -349,35 +359,45 @@ operator's live data or state.
 3. **New selections from elsewhere.** On every reading route, a handle
    issued only by `eligible-elsewhere` reads gives `history-unavailable`
    with no Retry and no figure. A replacement detected in the request gives
-   `changed` instead. A statement spy shows that no journal, fact, entry,
-   statistics, tie, Plan or family statement runs for X. The registry
-   inputs (L0, `hPre`, `marksSince`, `hPost`) still run in their ARS-024
-   order. Planted owner-Store rows for X are never released.
-4. **Existing local references.** A handle issued while X was
-   `readable-here` gets today's outcomes after X moves away: first page,
-   journal rule (O3 when witnessed); retained continuation, the chain ends;
-   O3 continuation, still O3; Actions and Plan, O2 as today; superseded,
-   as today. ARS-024 V44–V47 pass.
-5. **Races.** X moves between the rail answer and the request, in both
-   directions; `local` becomes true during a request. Each answer matches
-   its own request's verdict, and the next request sees the change.
-6. **Groups.** A1, B1, A2 gives A [A1, A2], B [B1]; a continuation with A3
+   `changed` instead. With tracking on and recipients wanted, a statement
+   spy shows that no candidate selection, journal, fact, entry, statistics,
+   tie, Plan or family statement runs for X on any route. L0 reads only `b`
+   and the mark-schema state. `b`, `hPre`, the native read, the snapshot,
+   `hPost` and `marksSince` still run in that order. Rows planted in the
+   owner's Store for X are never read or released.
+4. **Deferred selection equals today's.** For a `readable-here` X, with a
+   second writer committing rows and marks between L0 and issuance, L0′'s
+   candidates equal those a selection at L0 would give. A mark-schema
+   state that differs from L0's, or a failed L0′, gives the transient
+   failure (step 5b) with nothing issued. Recipient answers are
+   byte-identical to today's.
+5. **Existing local references, unchanged generation.** A handle issued
+   while X was `readable-here`, with no replacement since, gets today's
+   outcomes after X moves away: on a first page the journal rule (O3 when
+   witnessed); a retained continuation ends its chain; an O3 continuation
+   stays O3; Actions and Plan keep O2. ARS-024 V44–V47 pass.
+6. **Replacement and races.** ARS-024 V48 (A→B→A) and V49 (a concurrent
+   capture completing before, and after, the final turn). X moves between
+   the rail answer and the request, in both directions. Each answer
+   reflects every change completed before its final turn and nothing
+   later.
+7. **Groups.** A1, B1, A2 gives A [A1, A2], B [B1]; a continuation with A3
    carries A's token; two projects with one directory string give two
    tokens; the same key gives the same token across pages and a different
    one after an owner restart; the execution-directory key gives Unknown;
    `metadata` not `TEXT` gives all Unknown and refuses none; pages with
    10,000 distinct directories are all answered.
-7. **Families.** Family query carries the parent's freshly read project; a
+8. **Families.** Family query carries the parent's freshly read project; a
    row of another project fails the family read; an eligible-elsewhere child
    gets no link.
-8. **Launch order, discovery only.** Installed `v2.6.6`, two instances in
+9. **Launch order, discovery only.** Installed `v2.6.6`, two instances in
    different projects plus an inactive third: A then B, B then A,
    concurrently. Root sets across pages and group membership are equal.
    History outcomes are recorded and **expected to differ** by serving
    instance. Placed-root exclusion is proven on fixture databases only:
    stock OpenCode cannot place a root (research session
    `ses_d62ee9111ffe9JwJzr6VwGUZvq`).
-9. **Native paths unchanged.** Questions, delivery, reminders and recording
+10. **Native paths unchanged.** Questions, delivery, reminders and recording
    still refuse Sessions outside `sessionIsLocal`.
 
 ## Question for the requirements owner and the user
@@ -418,6 +438,15 @@ does not depend on the answer.
 
 ## Revision history
 
+- **Sixth revision** (this): a route correction after critic session
+  `ses_d623fb664ffex1OmSMGPZRB2S3` on `9cbc2a23`.
+  - X's provisional candidate selection, which read real journal rows
+    and marks in L0 with tracking on, is deferred to the issuance
+    transaction for `readable-here` X only (ARS-023 B2 amendment).
+  - Parity is claimed only for unchanged generations (V47), replacement
+    precedence is fixed by V48, and the final synchronous turn's
+    observation of concurrent capture by V49.
+  - Grouping, the catalog and everything else are unchanged.
 - **Fifth revision** (this), after critic session
   `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32`:
   - Corrected "no Store read before deciding": ARS-024's `hPre`,
@@ -456,7 +485,9 @@ does not depend on the answer.
 - [Retained journal rows (ADR-007)](../decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows):
   Store authority unchanged; the closed body for eligible-elsewhere Sessions.
 - [Session reference registry (ARS-024 section 2)](../spec/ars-024-session-reference-registry.md#2-state):
-  the set-once `local` flag per generation, I6 and vectors V44–V47.
+  the set-once `local` flag per generation, I6, vectors V44–V49 and its read point.
+- [Answer procedure (ARS-023 B2)](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification):
+  L₀ reads `b` only; X's candidate selection (L₀′) runs in the issuance transaction for a `readable-here` X.
 - [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions):
   global roots read, group token, `history-unavailable`, family query.
 - [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status):

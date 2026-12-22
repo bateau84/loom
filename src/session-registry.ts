@@ -16,6 +16,15 @@
  * Synchronous. `observe`, `issueAnswer`, `handleOf`, `resolve` and `current` never await, so one answer's transitions cannot interleave with another's.
  * Order between answers is carried only by the observation numbers (`startObs`) and the ledger high-water marks taken together in `observe`.
  *
+ * Local authority (ARS-024 amendment, ARD-022 decision 5). Each generation carries `local`, set once to true and never cleared or copied: it
+ * says that some `readable-here` read, or a capture, issued this generation. A handle whose generation is not `local` was only ever issued for a
+ * Session this owner has not been admitted to read (a "discovered-only" reference). Which kind a read is comes only from an explicit `scope`:
+ *   - `issueAnswer` is today's admission. Every read in it is `readable-here`, and a read that carries a `scope` is refused there, so nothing
+ *     foreign can reach it by omission. Capture (section 14) and every existing caller use it unchanged.
+ *   - `issueScopedAnswer` requires `scope` on every read and accepts nothing else. It is the only way to issue an `eligible-elsewhere` read.
+ * `scope` is never compared by I3b and never decides a transition; it only decides `local` once the transition for an ID is known. A consumer reads
+ * `local` and supersession together from one `resolve` in its final synchronous turn, never from a value taken earlier (the amendment's read point).
+ *
  * No fingerprint, key, ID or slug appears in an error message (I5, OC-003). `Evidence` never leaves the owner.
  */
 import { randomBytes } from "node:crypto"
@@ -44,9 +53,22 @@ export type AdmittedRead = Readonly<{
   observation: Observation
 }>
 
-/** The section 2 record. Every field is written once, except `lastObs`, a missing continuity baseline (once) and `closeHw` (once). */
+/**
+ * What kind of authority an issuing read has (ARD-022 decision 1). `readable-here` is eligible and `sessionIsLocal`, today's admission;
+ * `eligible-elsewhere` is eligible but not readable by this owner.
+ */
+export type ReadScope = "readable-here" | "eligible-elsewhere"
+/** A read for `issueScopedAnswer`: the scope is explicit and required. */
+export type ScopedRead = AdmittedRead & Readonly<{ scope: ReadScope }>
+
+/**
+ * The section 2 record. Every field is written once, except `lastObs`, a missing continuity baseline (once), `closeHw` (once) and `local`
+ * (false to true, once, I6).
+ */
 export type Generation = Readonly<{
   g: number
+  /** I6: some `readable-here` read or capture issued this generation. Monotone, and never copied from another generation. */
+  local: boolean
   handle: Handle64
   created: number
   fp: Uint8Array | null
@@ -78,8 +100,11 @@ export type AnswerOutcome =
   /** I3: the owner lifetime ended. The answer is abandoned. */
   | Readonly<{ kind: "aborted" }>
 
-/** A read-only copy of one ID's generations at the moment of the call. */
-export type Reference = Readonly<{ id: string; g: number; state: "current" | "superseded"; generations: readonly Generation[] }>
+/**
+ * A read-only copy of one ID's generations at the moment of the call. `local` is the flag of generation `g`, the handle's own, taken in the same
+ * synchronous step as `state`, so a release turn that calls `resolve` once sees both together. The copy never changes afterwards.
+ */
+export type Reference = Readonly<{ id: string; g: number; local: boolean; state: "current" | "superseded"; generations: readonly Generation[] }>
 
 export interface SessionRegistry {
   /** The owner lifetime (I3). */
@@ -91,6 +116,9 @@ export interface SessionRegistry {
    * One call per answer, after `hPost` is read (section 3). Applies I3b, then T1-T7 per ID (section 5). `marksSince` is a synchronous
    * read in the answer's Store snapshot; it is called only when the ID's continuity baseline is known and the answer is not already
    * decided by the creation time or the fingerprint. A throw or an unrecognized result from it reads as `unknown`.
+   *
+   * Today's admission: every read is `readable-here`, so a transition for an ID sets that generation's `local`. A read that carries a `scope` is
+   * refused here (`issueScopedAnswer` is the only way to issue any other scope); the absence of a scope is never read as a foreign read.
    */
   issueAnswer(input: Readonly<{
     reads: readonly AdmittedRead[]
@@ -112,10 +140,30 @@ export interface SessionRegistry {
   size(): Readonly<{ ids: number; generations: number }>
 }
 
+/**
+ * The registry with the explicit scoped issuance. It is a separate type on purpose: a consumer typed `SessionRegistry` (every existing caller, and any
+ * fake of it) cannot issue an `eligible-elsewhere` read. Only the code that is handed a `ScopedSessionRegistry` can.
+ */
+export interface ScopedSessionRegistry extends SessionRegistry {
+  /**
+   * `issueAnswer` for reads that name their scope (ARS-024 amendment). Identical in every transition, input check and failure result. After the
+   * transition for an ID is T1-T4, `local` is set on the resulting current generation if ANY of that ID's reads in the answer is `readable-here`:
+   * T1 and T4 create the generation with `local` equal to that, T2 and T3 may only raise it. T6, T7, a conflict, an invalid input and an abort
+   * change no `local`. An `eligible-elsewhere` read never lowers it, and no generation takes `local` from another one. Every read must name a
+   * scope, and anything else is refused with nothing written.
+   */
+  issueScopedAnswer(input: Readonly<{
+    reads: readonly ScopedRead[]
+    hPost: number
+    marksSince: MarksSince
+  }>): AnswerOutcome
+}
+
 const HANDLE = /^[0-9a-f]{64}$/
 const FP_BYTES = 32
 const KEY_ID_BYTES = 8
 const LOOKUPS: ReadonlySet<unknown> = new Set<LookupState>(["slug", "absent", "mismatch"])
+const SCOPES: ReadonlySet<unknown> = new Set<ReadScope>(["readable-here", "eligible-elsewhere"])
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 const isBytes = (value: unknown, length: number): value is Uint8Array => value instanceof Uint8Array && value.length === length
@@ -132,7 +180,7 @@ const invalid = (what: string): never => { throw new TypeError(`session registry
 /**
  * One native read that is checked and trusted from here on. `cur` is a private copy: the registry keeps no reference to a caller's array.
  */
-type Read = Readonly<{ id: string; created: number; cur: Evidence; lookup: LookupState; observation: Observation }>
+type Read = Readonly<{ id: string; created: number; cur: Evidence; lookup: LookupState; observation: Observation; scope: ReadScope }>
 
 type Step =
   | Readonly<{ kind: "stale"; transition: "T6" | "T7" }>
@@ -146,7 +194,7 @@ export function createSessionRegistry(deps: Readonly<{
   ledgerBoundary: () => number
   /** Tests only. Default: 32 random bytes as hex. */
   mint?: () => Handle64
-}>): SessionRegistry {
+}>): ScopedSessionRegistry {
   const { signal, ledgerBoundary } = deps
   const mint = deps.mint ?? (() => randomBytes(32).toString("hex"))
   const gens = new Map<string, MutableGeneration[]>()
@@ -223,7 +271,18 @@ export function createSessionRegistry(deps: Readonly<{
     return { kind: "T3", rep, last }
   }
 
+  /** Today's admission: every read is `readable-here`. A read that names a scope is refused, so omission can never stand for a foreign read. */
   function issueAnswer(input: Readonly<{ reads: readonly AdmittedRead[]; hPost: number; marksSince: MarksSince }>): AnswerOutcome {
+    const { reads, hPost, marksSince } = input
+    const scoped: ScopedRead[] = []
+    for (const raw of reads) {
+      if (typeof raw === "object" && raw !== null && "scope" in raw) return invalid("a read with a scope is issued through issueScopedAnswer")
+      scoped.push({ ...raw, scope: "readable-here" })
+    }
+    return issue({ reads: scoped, hPost, marksSince })
+  }
+
+  function issue(input: Readonly<{ reads: readonly ScopedRead[]; hPost: number; marksSince: MarksSince }>): AnswerOutcome {
     if (issuing) throw new Error("session registry: issueAnswer is not re-entrant")
     if (!live()) return { kind: "aborted" }
     const { reads, hPost, marksSince } = input
@@ -232,8 +291,9 @@ export function createSessionRegistry(deps: Readonly<{
     // 1. Check every read before anything is decided: a bad input never leaves a half-applied answer.
     const byId = new Map<string, Read[]>()
     for (const raw of reads) {
-      const { id, created, cur, lookup, observation } = raw
+      const { id, created, cur, lookup, observation, scope } = raw
       if (typeof id !== "string" || id.length === 0) return invalid("a read needs a non-empty ID")
+      if (!SCOPES.has(scope)) return invalid("scope must be readable-here or eligible-elsewhere")
       if (!isCount(created)) return invalid("created must be a safe non-negative integer")
       if (!LOOKUPS.has(lookup)) return invalid("lookup must be slug, absent or mismatch")
       if (cur !== null && !usableEvidence(cur)) return invalid("cur must be null or a 32-byte fingerprint with an 8-byte key ID")
@@ -244,7 +304,7 @@ export function createSessionRegistry(deps: Readonly<{
       const group = byId.get(id) ?? []
       if (group.some((other) => other.observation === observation)) return invalid("an observation is used once per ID in an answer")
       if (observation.hPre > hPost) return invalid("hPost must not be below an observation's hPre")
-      group.push({ id, created, cur: cur === null ? null : { fp: Uint8Array.from(cur.fp), keyId: Uint8Array.from(cur.keyId) }, lookup, observation })
+      group.push({ id, created, cur: cur === null ? null : { fp: Uint8Array.from(cur.fp), keyId: Uint8Array.from(cur.keyId) }, lookup, observation, scope })
       byId.set(id, group)
     }
 
@@ -284,17 +344,21 @@ export function createSessionRegistry(deps: Readonly<{
         continue
       }
       const { startObs, hPre } = step.rep.observation
+      // Local authority: any `readable-here` read of this ID in the answer, not only the representative one. Scope decides nothing before this point.
+      const here = byId.get(id)!.some((read) => read.scope === "readable-here")
       if (step.kind === "T1") {
         const list: MutableGeneration[] = []
-        const gen = append(id, list, 0, handles.shift()!, step.rep, null)
+        const gen = append(id, list, 0, handles.shift()!, step.rep, null, here)
         gens.set(id, list)
         outcomes.set(id, { kind: "issued", transition: "T1", handle: gen.handle, g: 0 })
       } else if (step.kind === "T4") {
         step.last.closeHw = hPre
-        const gen = append(id, step.list, step.last.g + 1, handles.shift()!, step.rep, hPost)
+        // The new generation starts from this answer's own reads. It takes nothing from the one it replaces, even when the fingerprints are equal (I6).
+        const gen = append(id, step.list, step.last.g + 1, handles.shift()!, step.rep, hPost, here)
         outcomes.set(id, { kind: "issued", transition: "T4", handle: gen.handle, g: gen.g, superseded: { handle: step.last.handle, g: step.last.g } })
       } else {
         const { last } = step
+        if (here) last.local = true
         // T3 sets a missing baseline only as the newest observation, judged before `lastObs` is raised (owner ruling F3).
         const newest = startObs > last.lastObs
         last.lastObs = Math.max(last.lastObs, startObs)
@@ -312,11 +376,11 @@ export function createSessionRegistry(deps: Readonly<{
   }
 
   /** Writes one generation into `list` and the handle table. The caller adds a new list to `gens`. */
-  function append(id: string, list: MutableGeneration[], g: number, handle: Handle64, rep: Read, openHw: number | null): MutableGeneration {
+  function append(id: string, list: MutableGeneration[], g: number, handle: Handle64, rep: Read, openHw: number | null, local: boolean): MutableGeneration {
     const { startObs, hPre } = rep.observation
     const cur = rep.cur
     const gen: MutableGeneration = {
-      g, handle, created: rep.created,
+      g, local, handle, created: rep.created,
       fp: cur?.fp ?? null, keyId: cur?.keyId ?? null,
       issuedHw: hPre, obs: startObs, lastObs: startObs,
       cmpFp: cur?.fp ?? null, cmpKeyId: cur?.keyId ?? null, cmpHw: cur === null ? null : hPre,
@@ -332,6 +396,7 @@ export function createSessionRegistry(deps: Readonly<{
     live,
     observe,
     issueAnswer,
+    issueScopedAnswer: issue,
     handleOf(binding) {
       if (!live() || typeof binding !== "object" || binding === null) return undefined
       const { id, g } = binding as Partial<Record<"id" | "g", unknown>>
@@ -345,7 +410,7 @@ export function createSessionRegistry(deps: Readonly<{
       const entry = byHandle.get(handle)
       if (entry === undefined) return undefined
       return Object.freeze({
-        id: entry.id, g: entry.gen.g, state: entry.gen.closeHw === null ? "current" : "superseded",
+        id: entry.id, g: entry.gen.g, local: entry.gen.local, state: entry.gen.closeHw === null ? "current" : "superseded",
         generations: Object.freeze(entry.list.map(snapshot)),
       })
     },

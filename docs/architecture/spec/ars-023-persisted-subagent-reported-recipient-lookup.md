@@ -556,6 +556,49 @@ snapshots agree with one another.
    8. merged order and ties (ADR-013 rule 4);
    9. the page window and the consumed-prefix evidence (B8).
 
+**Proposed amendment: candidate selection only for a Session readable here
+([ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 5;
+not implemented).** Once the rail lists Sessions from other directories,
+step 1 would read the real journal rows and marks of a Session X whose
+records this owner may not read. Step 1 is therefore split:
+
+1. **L₀ (synchronous, before `hPre`).** Read `b` only, in the bridge's
+   `decide` transaction, as today, and record the mark-schema state
+   (`inspectSessionMarkSchema`, a schema inspection only). No statement
+   reads X's rows or marks.
+   The order "b, then `hPre`, then N_X" is unchanged, so b ≤ `hPre`.
+2. **N_X** as step 2. Its placement verdict is `readable-here`,
+   `eligible-elsewhere` or refused (ADR-011 amendment for ARD-022).
+3. **N_F** as step 3, only for a `readable-here` X, as today.
+4. **L₀′, inside issuance's Store snapshot.** Only for a `readable-here`
+   X with recipients wanted: in the same `source.decide` transaction that
+   gives `hPost` and `marksSince` (ARS-024 section 3), and **before**
+   `issueAnswer` runs, select P(b)'s provisional candidates at the **same**
+   `b` from step 1, by the same row-local rule. If the selection fails, the
+   transaction throws before issuance, nothing is issued, and the answer is
+   the same transient failure that a failed L₀ gives today (ARS-025 step
+   5b). For an `eligible-elsewhere` or refused X, L₀′ never runs.
+5. Steps 4–6 follow unchanged, over the candidates of L₀′.
+
+**Why the deferred selection equals today's.** P(b) is selected from ledger
+rows with `seq ≤ b` and their ledger-subject marks. Those cannot change
+after b is read:
+
+- `b` is read in a read transaction, so every row with `seq ≤ b` is
+  committed.
+- No production statement updates or deletes a ledger row.
+- A ledger row's author and reported-child marks are written in that row's
+  own write transaction (`src/session-lifetime-marks.ts:378`,
+  `src/store.ts:661`). The only mark deletions are the focus-subject
+  triggers.
+
+So any later snapshot holds the same rows and marks at or below b, and L₀′
+selects the same candidates that L₀ would have. One condition is checked
+rather than assumed: the mark-schema state that the selection reads
+(`inspectSessionMarkSchema`) must equal the state L₀ observed. Otherwise
+L₀′ fails as above. Loom evidence after b still enters only through L_f
+(the rule above), so nothing about revocation changes.
+
 **Residual, stated rather than hidden.** c's native row may change
 between N_F, N_Bᵢ and L_f, and so may X's after N_X. This answer does not
 detect that. The next answer reads them again, and handle resolution

@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { HISTORY_UNAVAILABLE_BODY } from "../src/foreign-history.js"
 import { ENTRY_CHANGED_BODY, ENTRY_ROUTE_FAILED_MESSAGE, ENTRY_UNAVAILABLE_BODY, createEntryRouteOwner, type EntryRouteOwner } from "../src/entry-route-owner.js"
 import { createEntryMarks, createEntryQuestionLinks, type EntryQuestionInput } from "../src/entry-question-link.js"
 import type { LookupRead, PlacementEvidence, PlacementRow, SharedReader } from "../src/placement-reader.js"
@@ -15,9 +16,10 @@ import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
 import { createEntryHandles } from "../src/session-catalog.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { installSessionMarkSchema, sessionKeyId } from "../src/session-lifetime-marks.js"
-import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../src/session-registry.js"
+import { captureFingerprint, createSessionRegistry, type Evidence, type ScopedSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Store } from "../src/store.js"
+import { hookedAdapter } from "./helpers/owner-read-faults.js"
 
 const PROJECT = "proj_synthetic"
 const DIRECTORY = "/synthetic/work"
@@ -40,10 +42,12 @@ afterEach(() => { for (const world of [...worlds]) world.close() })
 class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-entry-route-owner-"))
   readonly db = new Database(join(this.dir, "ledger.sqlite"))
-  readonly raw = sqliteConnection(this.db)
+  /** The Store's connection, recording every statement it is asked to run (`hooked.trace`). */
+  readonly hooked = hookedAdapter(sqliteConnection(this.db))
+  readonly raw = this.hooked.shared
   readonly store: Store
   readonly abort = new AbortController()
-  readonly registry: SessionRegistry
+  readonly registry: ScopedSessionRegistry
   readonly bridge
   readonly entries = createEntryHandles(this.abort.signal)
   readonly route: EntryRouteOwner
@@ -63,14 +67,20 @@ class World {
   readonly getAs = new Map<string, string>()
   readonly noCreated = new Set<string>()
   placementDown = false
+  /** Ids the composition's `foreign` seam classifies `eligible-elsewhere` when the path check refuses them (`hidden`); any other refused id is `refused`. Needs `foreign: true`. */
+  readonly elsewhere = new Set<string>()
+  readonly verdicts: string[] = []
+  /** Every scoped issuance, as `id:scope` per read. */
+  readonly scoped: string[][] = []
+  verdictThrows = false
   /** Each runs inside the dependency it names. `live` runs after the route's own `registry.live()` has been answered, with that answer unchanged. */
-  readonly hooks: { get?: (id: string) => void | Promise<void>; isLocal?: (id: string) => void; snapshot?: (id: string) => void; live?: () => void; afterAnswer?: () => void } = {}
+  readonly hooks: { get?: (id: string) => void | Promise<void>; isLocal?: (id: string) => void; snapshot?: (id: string) => void; live?: () => void; afterAnswer?: () => void; scoped?: (input: Parameters<ScopedSessionRegistry["issueScopedAnswer"]>[0]) => void } = {}
   /** The reporter itself is down: every report is recorded, then throws. */
   reportThrows = false
   keyOn: boolean
   private slugs = 0
 
-  constructor(options: { tracking?: boolean; keyOn?: boolean } = {}) {
+  constructor(options: { tracking?: boolean; keyOn?: boolean; foreign?: true } = {}) {
     this.keyOn = options.keyOn ?? true
     worlds.add(this)
     this.db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL")
@@ -99,13 +109,22 @@ class World {
     const entries = { open: (handle: unknown, session: string) => { this.events.push("open"); return this.entries.open(handle, session) } }
     const store = { ownerRead: <T>(read: () => T): T => { this.events.push("ownerRead"); this.calls.ownerRead++; return this.store.ownerRead(read) } }
     const history = this.store.engineeringHistory
+    const bridge = this.bridge
+    const away = options.foreign === true ? {
+      registry: { ...registry, issueScopedAnswer: (input: Parameters<ScopedSessionRegistry["issueScopedAnswer"]>[0]) => { this.scoped.push(input.reads.map(read => `${read.id}:${read.scope}`)); this.events.push("issueScoped"); const outcome = this.registry.issueScopedAnswer(input); this.hooks.scoped?.(input); return outcome } },
+      foreign: { verdict: (read: { record: Readonly<Record<string, unknown>> }) => {
+        this.verdicts.push(read.record.id as string); this.events.push(`verdict:${String(read.record.id)}`)
+        if (this.verdictThrows) throw new Error("SECRET verdict failure /home/secret ses_leak")
+        return this.elsewhere.has(read.record.id as string) ? "eligible-elsewhere" as const : "refused" as const } },
+    } : {}
     this.route = createEntryRouteOwner({
       registry, entries, history, store, links,
       get: id => this.get(id),
       isLocal: async record => { this.calls.isLocal.push(record.id as string); this.events.push(`isLocal:${String(record.id)}`); this.hooks.isLocal?.(record.id as string); return !this.hidden.has(record.id as string) },
-      source: { snapshot: records => { const ids = records.map(record => record.id as string); this.calls.snapshots.push(ids); this.events.push(`snapshot:${ids.join(",")}`); for (const id of ids) this.hooks.snapshot?.(id); return this.bridge.source.snapshot(records) } },
+      source: { ...(options.foreign === true ? { decide: bridge.source.decide } : {}), snapshot: records => { const ids = records.map(record => record.id as string); this.calls.snapshots.push(ids); this.events.push(`snapshot:${ids.join(",")}`); for (const id of ids) this.hooks.snapshot?.(id); return this.bridge.source.snapshot(records) } },
       report: message => { this.reported.push(message); if (this.reportThrows) throw new Error("reporter down /home/secret ses_leak") },
-    })
+      ...away,
+    } as Parameters<typeof createEntryRouteOwner>[0])
     this.session(X, 1000)
     this.session(T, 1100)
     this.session(OTHER, 1200)
@@ -190,13 +209,24 @@ class World {
     return issued.handle
   }
 
+  /** The handle the rail issues for `id` when it lists a Session from another directory: a scoped `eligible-elsewhere` read, by the real registry and bridge. */
+  issueElsewhere(id: string): string {
+    const created = this.rows.get(id)!.created
+    const observation = this.registry.observe()
+    const answer = this.bridge.source.decide(({ hPost, marksSince }) => this.registry.issueScopedAnswer({
+      reads: [{ id, created, cur: null, lookup: "absent", observation, scope: "eligible-elsewhere" }], hPost, marksSince }))
+    const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
+    if (issued?.kind !== "issued") throw new Error("fixture: not issued")
+    return issued.handle
+  }
+
   /** The two handles a request arrives with: X's Session handle and the entry handle of `record`. Nothing is traced for them. */
   request(record: { id: string }) {
     const handle = this.issue(X), entry = this.entryHandle(X, record.id)
     this.reset()
     return { handle, entry }
   }
-  reset() { this.events.length = 0; this.inputs.length = 0; this.reported.length = 0; this.calls.get.length = 0; this.calls.isLocal.length = 0; this.calls.snapshots.length = 0; this.calls.ownerRead = 0; this.calls.answer = 0; this.readerCalls.read = 0; this.readerCalls.readLookup = 0 }
+  reset() { this.verdicts.length = 0; this.scoped.length = 0; this.hooked.trace.length = 0; this.events.length = 0; this.inputs.length = 0; this.reported.length = 0; this.calls.get.length = 0; this.calls.isLocal.length = 0; this.calls.snapshots.length = 0; this.calls.ownerRead = 0; this.calls.answer = 0; this.readerCalls.read = 0; this.readerCalls.readLookup = 0 }
   /** One request. Exactly one `send`, whatever happened. */
   async open(handle: unknown, entry: unknown, send?: (json: string) => void): Promise<string> {
     const sent: string[] = []
@@ -230,16 +260,16 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
     const { handle, entry } = w.request(answer)
     const body = await w.open(handle, entry)
 
-    // 2. the ONE owned read (boundary and the asker), then X: observe and get with no await between them (the tick marker comes after the get), identity, path, placement;
-    // then t: its own owned read BEFORE its observation, and the same again; then the owner method, then the guards and the send.
-    expect(w.reads()).toEqual(["ownerRead", "observe", `get:${X}`, `isLocal:${X}`, `snapshot:${X}`, "ownerRead", "observe", `get:${T}`, `isLocal:${T}`, `snapshot:${T}`, "answer", "send"])
+    // 2. the owned read of the boundary b, then X: observe and get with no await between them (the tick marker comes after the get), identity, path, placement;
+    // then, for an admitted X only, the owned read of the asker at b; then t: its own owned read BEFORE its observation, and the same again; then the owner method, then the guards and the send.
+    expect(w.reads()).toEqual(["ownerRead", "observe", `get:${X}`, `isLocal:${X}`, `snapshot:${X}`, "ownerRead", "ownerRead", "observe", `get:${T}`, `isLocal:${T}`, `snapshot:${T}`, "answer", "send"])
     for (const id of [X, T]) {
       const at = w.events.indexOf(`get:${id}`)
       expect(w.events[at - 1]).toBe("observe")
       expect(w.events.indexOf("tick", at - 1)).toBeGreaterThan(at) // the get was started before any microtask could run
     }
     expect(w.calls.get).toEqual([X, T]) // the asker is the Session the journal named, and the decoy host Session is never read
-    expect(w.calls.ownerRead).toBe(2)
+    expect(w.calls.ownerRead).toBe(3)
 
     // The owner method got X's own read (with the observation taken before it) and t's admission, and nothing else.
     expect(w.inputs).toHaveLength(1)
@@ -379,7 +409,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       const real = w.store.ownerRead.bind(w.store)
       let reads = 0
       // Only the second owned read fails, as it would if another transaction held the connection then.
-      w.store.ownerRead = <U>(read: () => U): U => { if (++reads === 2) throw new Error("not free /home/secret ses_leak"); return real(read) }
+      w.store.ownerRead = <U>(read: () => U): U => { if (++reads === 3) throw new Error("not free /home/secret ses_leak"); return real(read) }
       const sent = parse(await w.open(handle, entry))
       w.store.ownerRead = real
       expect(w.calls.get).toEqual([X]) // t is not read without its own boundary
@@ -395,7 +425,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       const sent = parse(await w.open(handle, entry))
       expect(sent.entry).toMatchObject({ kind: "claim" })
       expect(w.calls.get).toEqual([X])
-      expect(w.calls.ownerRead).toBe(1)
+      expect(w.calls.ownerRead).toBe(2)
       expect(w.inputs[0]).not.toHaveProperty("question")
     })
   })
@@ -406,7 +436,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       const answer = w.answer(X, w.ask(X, X).id)
       const { handle, entry } = w.request(answer)
       const sent = parse(await w.open(handle, entry))
-      expect(w.reads()).toEqual(["ownerRead", "observe", `get:${X}`, `isLocal:${X}`, `snapshot:${X}`, "answer", "send"])
+      expect(w.reads()).toEqual(["ownerRead", "observe", `get:${X}`, `isLocal:${X}`, `snapshot:${X}`, "ownerRead", "answer", "send"])
       expect(w.inputs[0]!.question).toEqual({ session_id: X, boundary: w.inputs[0]!.boundary })
       expect(w.inputs[0]!.question).not.toHaveProperty("admission")
       expect(sent.entry.question).toMatchObject({ session: null, kind: "question" })
@@ -420,7 +450,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       const { handle, entry } = w.request(answer)
       const sent = parse(await w.open(handle, entry))
       expect(w.calls.get).toEqual([X]) // still no further read
-      expect(w.calls.ownerRead).toBe(1)
+      expect(w.calls.ownerRead).toBe(2)
       expect(w.inputs[0]!.viewer.cur).toBeNull()
       expect(w.inputs[0]!.question).toEqual({ session_id: X, boundary: w.inputs[0]!.boundary })
       expect(w.inputs[0]!.question).not.toHaveProperty("admission") // the same-Session link has the tracking-on shape: X's own read is its admission
@@ -581,7 +611,7 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       const { handle, entry } = w.request(answer)
       const real = w.store.ownerRead.bind(w.store)
       let reads = 0
-      w.store.ownerRead = <U>(read: () => U): U => { if (++reads === 2) throw new Error("not free /home/secret ses_leak"); return real(read) }
+      w.store.ownerRead = <U>(read: () => U): U => { if (++reads === 3) throw new Error("not free /home/secret ses_leak"); return real(read) }
       let sent: ReturnType<typeof parse>
       try { sent = parse(await w.open(handle, entry)) } finally { w.store.ownerRead = real }
       expect(w.reported).toEqual([ENTRY_ROUTE_FAILED_MESSAGE])
@@ -682,9 +712,9 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       for (const forbidden of ["createSessionRegistry(", "createEntryHandles(", "createRootsSourceBridge(", "createEntryQuestionLinks(", "new Store(", "new RetainedJournal(", "setTimeout", "setInterval"]) {
         expect(source, forbidden).not.toContain(forbidden)
       }
-      // The only runtime import is the title rule; every other import is a type.
+      // The only runtime imports are the title rule and the shared decision for a Session listed from elsewhere (it reads nothing); every other import is a type.
       const runtime = source.split("\n").filter(line => /^import /.test(line) && !/^import type /.test(line))
-      expect(runtime).toEqual(['import { releasedTitle, type EntryHandles } from "./session-catalog.js"'])
+      expect(runtime).toEqual(['import { releasedTitle, type EntryHandles } from "./session-catalog.js"', 'import { decideAway, HISTORY_UNAVAILABLE_BODY, type ForeignAdmission } from "./foreign-history.js"'])
     })
 
     test("the one importer is the route composition: no listener, plugin, page or entry point names it (ARS-025 section 12)", () => {
@@ -694,5 +724,169 @@ describe("the entry route's reads (ARS-025 section 12.6)", () => {
       for (const entry of ["dashboard-listener.ts", "dashboard-page.ts", "plugin.ts"]) expect(readFileSync(join(src, entry), "utf8"), entry).not.toContain("entry-route-owner")
       expect(readFileSync(join(import.meta.dir, "..", "server.ts"), "utf8")).not.toContain("entry-route-owner")
     })
+  })
+})
+
+// ---- Sessions listed from another directory (ARD-022 decision 5; ARS-023 B2 amendment; ARS-025 section 4.4 step 4c and section 2) ----
+const HISTORY_UNAVAILABLE = '{"status":"history-unavailable","reason":"not-verified-here"}'
+/** Every statement a request for an unreadable X may run: the registry's inputs (ledger boundary, mark-schema state, intervening-mark probe) and the owned read's savepoints. */
+const BOUNDARY = "SELECT seq FROM sqlite_sequence WHERE name = 'ledger'"
+const ALLOWED: ReadonlyArray<(sql: string) => boolean> = [
+  sql => /^SAVEPOINT loom_owner_txn_\d+$/.test(sql) || /^RELEASE loom_owner_txn_\d+$/.test(sql),
+  sql => sql === BOUNDARY || sql === "SELECT COALESCE(MAX(seq),0) AS seq FROM ledger",
+  sql => /^SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE /.test(sql),
+  sql => /^SELECT subject, subject_id AS subjectId, role, session_id AS sessionId, kind, fp, key_id AS keyId FROM session_lifetime_mark WHERE subject = 'ledger' AND role = 'author'/.test(sql),
+]
+const stray = (trace: readonly string[]) => trace.filter(sql => !ALLOWED.some(allowed => allowed(sql)))
+const NO_MARKS = () => { throw new Error("fixture: no mark probe expected") }
+/** X is listed from another directory: the path check refuses it, and the composition says it is `eligible-elsewhere`. */
+const away = (w: World, id = X) => { w.hidden.add(id); w.elsewhere.add(id) }
+
+describe("the entry of a Session listed from another directory (ARS-025 section 4.4 step 4c)", () => {
+  /** An answer of X to a question of T: a request with real content, as the readable-here control has. */
+  function entryOfX(w: World) {
+    const answer = w.answer(X, w.ask(T, X).id)
+    return w.entryHandle(X, answer.id)
+  }
+
+  test("a handle only ever issued for an eligible-elsewhere X: the closed history-unavailable body, no statement reads X, no owner method, nothing of the question's Session", async () => {
+    const w = new World({ foreign: true }); const entry = entryOfX(w)
+    away(w); const handle = w.issueElsewhere(X)
+    w.reset()
+    const body = await w.open(handle, entry)
+    expect(body).toBe(HISTORY_UNAVAILABLE)
+    expect(body).toBe(HISTORY_UNAVAILABLE_BODY)
+    expect(w.reads()).toEqual(["ownerRead", "observe", `get:${X}`, `isLocal:${X}`, `snapshot:${X}`, `verdict:${X}`, "issueScoped", "send"])
+    expect(stray(w.hooked.trace), "only the registry's inputs and the owned read's savepoints").toEqual([])
+    expect(w.calls).toMatchObject({ get: [X], answer: 0, ownerRead: 1 })
+    expect(w.scoped).toEqual([[`${X}:eligible-elsewhere`]])
+    expect(w.verdicts).toEqual([X])
+    expect(w.reported).toEqual([])
+    expect(body).not.toMatch(/ses_|slug|Title/)
+  })
+
+  test("the readable-here control, same handle shape, does read X's rows: the statement spy is not vacuous", async () => {
+    const w = new World({ foreign: true }); const entry = entryOfX(w)
+    const handle = w.issue(X)
+    w.reset()
+    const body = await w.open(handle, entry)
+    expect(parse(body).entry).toMatchObject({ kind: "answer" })
+    expect(stray(w.hooked.trace).length).toBeGreaterThan(0)
+    expect(w.scoped).toEqual([])
+    expect(w.verdicts).toEqual([])
+    expect(w.calls.answer).toBe(1)
+  })
+
+  test("a generation that some readable-here read issued keeps today's unavailable, whether or not it is superseded (V48)", async () => {
+    for (const superseded of [false, true]) {
+      const w = new World({ foreign: true }); const entry = entryOfX(w)
+      const handle = w.issue(X) // local
+      if (superseded) { w.recreate(X, 1500); w.issue(X) } // another lifetime: the first handle is superseded, and still local
+      away(w)
+      w.reset()
+      expect(await w.open(handle, entry), `superseded ${superseded}`).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.scoped, "the refused read still counts as a completed read").toEqual([[`${X}:eligible-elsewhere`]])
+      expect(stray(w.hooked.trace)).toEqual([])
+      expect(w.calls.answer).toBe(0)
+    }
+  })
+
+  test("a never-local handle that is superseded is changed, before the request or by T4 in it; changed takes precedence over history-unavailable", async () => {
+    // before the request: a later eligible-elsewhere issuance of a new lifetime superseded it
+    const a = new World({ foreign: true }); const entryA = entryOfX(a)
+    away(a); const old = a.issueElsewhere(X); a.recreate(X, 1500); a.issueElsewhere(X)
+    a.reset()
+    expect(await a.open(old, entryA)).toBe(ENTRY_CHANGED_BODY)
+    expect(stray(a.hooked.trace)).toEqual([])
+    // by T4 in this request: the host re-created X after the handle was issued, and this request's own read sees the new lifetime
+    const b = new World({ foreign: true }); const entryB = entryOfX(b)
+    away(b); const handle = b.issueElsewhere(X); b.recreate(X, 1500)
+    b.reset()
+    expect(await b.open(handle, entryB)).toBe(ENTRY_CHANGED_BODY)
+    expect(stray(b.hooked.trace)).toEqual([])
+    expect(b.registry.resolve(handle)).toMatchObject({ state: "superseded", local: false })
+  })
+
+  test("a read of the same generation that lands while X's native read is pending leaves this request stale (T6): unavailable, whatever it would have been", async () => {
+    // A readable-here issuance, and a later lifetime's issuance: each overtakes this request's observation, so its own issuance is not the newest word on the generation.
+    const cases: Array<[string, (w: World) => void]> = [
+      ["a readable-here capture of the generation", w => { w.hidden.delete(X); w.issue(X); away(w) }],
+      ["another lifetime of X, listed from elsewhere", w => { w.recreate(X, 1500); w.issueElsewhere(X) }],
+    ]
+    for (const [name, land] of cases) {
+      const w = new World({ foreign: true }); const entry = entryOfX(w)
+      away(w); const handle = w.issueElsewhere(X)
+      w.reset()
+      w.hooks.get = () => { w.hooks.get = undefined; land(w) }
+      expect(await w.open(handle, entry), name).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.calls.answer, name).toBe(0)
+    }
+  })
+
+  test("T6 and T7: a lifetime that ended, at any point, is unavailable and never history-unavailable", async () => {
+    const stops: Array<[string, (w: World) => void]> = [
+      ["before the request", w => w.abort.abort()],
+      ["in the native read", w => { w.hooks.get = () => { w.abort.abort() } }],
+      ["in the path check", w => { w.hooks.isLocal = () => w.abort.abort() }],
+      ["after the issuance", w => { w.hooks.scoped = () => w.abort.abort() }],
+    ]
+    for (const [name, stop] of stops) {
+      const w = new World({ foreign: true }); const entry = entryOfX(w)
+      away(w); const handle = w.issueElsewhere(X)
+      w.reset(); stop(w)
+      expect(await w.open(handle, entry), name).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.calls.answer, name).toBe(0)
+      if (name === "after the issuance") expect(w.scoped, "the issuance ran before the lifetime ended").toHaveLength(1)
+    }
+  })
+
+  test("a verdict of refused, a verdict that throws, no placement and a record without a creation time are unavailable, and none issues a scoped read", async () => {
+    const cases: Array<[string, (w: World) => void, boolean]> = [
+      ["refused", w => w.elsewhere.delete(X), true],
+      ["verdict throws", w => { w.verdictThrows = true }, true],
+      ["placement unavailable", w => { w.placementDown = true }, false],
+      ["no valid creation time", w => w.noCreated.add(X), false],
+    ]
+    for (const [name, setup, asked] of cases) {
+      const w = new World({ foreign: true }); const entry = entryOfX(w)
+      const handle = w.issueElsewhere(X)
+      away(w); setup(w); w.reset()
+      expect(await w.open(handle, entry), name).toBe(ENTRY_UNAVAILABLE_BODY)
+      expect(w.scoped, name).toEqual([])
+      expect(w.verdicts.length > 0, name).toBe(asked)
+      expect(stray(w.hooked.trace), name).toEqual([])
+      expect(w.reported, name).toEqual(name === "verdict throws" ? [ENTRY_ROUTE_FAILED_MESSAGE] : [])
+    }
+  })
+
+  test("without the composition's seam nothing differs from today: a refused X takes no placement snapshot, asks no verdict and issues no scoped read", async () => {
+    const w = new World(); const entry = entryOfX(w)
+    const handle = w.issue(X)
+    away(w); w.reset()
+    expect(await w.open(handle, entry)).toBe(ENTRY_UNAVAILABLE_BODY)
+    expect(w.calls.snapshots).toEqual([])
+    expect(w.verdicts).toEqual([])
+    expect(w.scoped).toEqual([])
+    expect(w.readerCalls).toEqual({ read: 0, readLookup: 0 })
+  })
+
+  test("the question's Session is never classified: a t listed from elsewhere is not linked, and asks no verdict", async () => {
+    const w = new World({ foreign: true })
+    const answer = w.answer(X, w.ask(T, X).id)
+    const { handle, entry } = w.request(answer)
+    away(w, T)
+    const sent = parse(await w.open(handle, entry))
+    expect(sent.entry.question).toBeNull()
+    expect(w.verdicts).toEqual([])
+    expect(w.scoped).toEqual([])
+  })
+
+  test("the answer for the unreadable X is the same wherever X asked the question itself", async () => {
+    const w = new World({ foreign: true })
+    const question = w.ask(X, T)
+    const entry = w.entryHandle(X, question.id)
+    away(w); const handle = w.issueElsewhere(X); w.reset()
+    expect(await w.open(handle, entry)).toBe(HISTORY_UNAVAILABLE)
+    expect(stray(w.hooked.trace)).toEqual([])
   })
 })

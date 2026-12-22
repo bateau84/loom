@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto"
 import type { DispatchPosition, FamilyMember, LookupRead, LookupResult } from "./dispatch-recipient.js"
 import type { EngineeringHistory } from "./engineering-history.js"
+import { HISTORY_UNAVAILABLE, type ForeignAdmission, type HistoryUnavailable } from "./foreign-history.js"
 import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
 import type { RecipientsResult, SharedReader } from "./placement-reader.js"
 import { releasedTitle, type EntryHandles, type SessionIdentity } from "./session-catalog.js"
 import { JOURNAL_CONTINUATION_BOUND, JOURNAL_PAGE_LIMIT } from "./session-journal.js"
-import type { AdmittedRead, AnswerOutcome, Evidence, Observation, SessionRegistry } from "./session-registry.js"
+import type { AdmittedRead, AnswerOutcome, Evidence, Observation, ScopedRead, ScopedSessionRegistry, SessionRegistry } from "./session-registry.js"
 import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
 
 /**
@@ -22,21 +23,24 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  * answer names in ONE registry issuance, gives the projection that issuance's own evidence, and returns what the projection returned.
  *
  *   1. L0, ONE real Store read transaction before any await: `source.decide`'s own transaction, whose first read fixes the snapshot and gives the
- *      ledger boundary b (its hPost), and inside which the projection's base read `sessionTimelineCandidates` selects the provisional candidates at
- *      that b. It is confirmed closed, or the shared connection is contained by the Store owner (ADR-014 F3a), before this module can yield; a
- *      foreign or unconfirmed transaction, a latched bridge or a failed selection ends the answer there, with nothing awaited. X's own observation
- *      (`registry.observe()`, hPre) is taken right after, so b <= hPre. `history` MUST be the Store whose connection the bridge reads: that is what
- *      puts the selection inside the bridge's transaction (a test proves it with a second writer).
- *   2. N_X. X's native `get`, the path check and ONE placement snapshot (`source.snapshot`).
- *   3. N_F. ONE unpaged native family read (`inventory.family`, with its own observation), then the children in placement snapshots of at most
- *      `SNAPSHOT_IDS` records each, each acquired after every native read of it. A family of one read is never several reads of one family: a failed
- *      or refused snapshot, an over-limit family or a stale child makes the WHOLE family read failed, never a shorter list.
+ *      ledger boundary b (its hPost), and, when recipients are wanted, the mark-schema state (a schema inspection, no row or mark of any Session; ARS-023 B2
+ *      amendment). It selects nothing and reads no record of X, because X's placement is not yet known. It is confirmed closed, or the shared connection is
+ *      contained by the Store owner (ADR-014 F3a), before this module can yield; a foreign or unconfirmed transaction or a latched bridge ends the answer
+ *      there, with nothing awaited. X's own observation (`registry.observe()`, hPre) is taken right after, so b <= hPre.
+ *   2. N_X. X's native `get`, the path check and ONE placement snapshot (`source.snapshot`). X is `readable-here` (today's admission), `eligible-elsewhere`
+ *      (only when the composition supplies `foreign`, below) or refused.
+ *   3. N_F. ONE unpaged native family read (`inventory.family`, with its own observation), only for a `readable-here` X, then the children in placement
+ *      snapshots of at most `SNAPSHOT_IDS` records each, each acquired after every native read of it. A family of one read is never several reads of one
+ *      family: a failed or refused snapshot, an over-limit family or a stale child makes the WHOLE family read failed, never a shorter list.
  *   4. ONE `registry.issueAnswer` for X and every admitted child, inside one Store snapshot (`source.decide`: hPost, every `marksSince` and the
  *      registry's own decision). This is what makes the caller's and the children's admissions one answer (ARS-024 section 9; D27 R7): the
  *      projection's `FamilyMember.handle`, its `child` evidence and its `subject` are all taken from THIS issuance, in the synchronous step that
- *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints.
+ *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints. L0′ (ARS-023 B2 amendment) runs inside this
+ *      same transaction, before `issueAnswer`, and only for a `readable-here` X with recipients wanted: the projection's `sessionTimelineCandidates`
+ *      selects the provisional candidates at the SAME b that L0 read, and only if the mark-schema state equals L0's. A failed selection throws out of the
+ *      transaction before issuance, so nothing is issued and the answer is the transient failure (step 5b) a failed L0 gives.
  *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `RECIPIENT_BATCH_LIMIT` candidates, asked about
- *      exactly the candidates L0 selected (step 1): that selection is never read again, so no later change can add a candidate, and the final
+ *      exactly the candidates L0′ selected (step 4): that selection is never read again, so no later change can add a candidate, and the final
  *      release revalidates every pair. One failed batch fails
  *      the lookups whole; no batch is retried, and nothing claims that two batches agree. No Store transaction is open across any await.
  *   6. L_f and the release: ONE synchronous `sessionRetainedTimeline` call, with the registry's `current` as the generation guard evaluated in that
@@ -44,6 +48,19 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  *      section 9, and calls `remember` once for a released page. This module adds no eligibility rule and no fallback. The projection reads the Store
  *      through `Store.ownerRead` (ADR-016) and only for an admitted X: every answer for an X that is not admitted (a refusal, a failed read, a refused
  *      L0 snapshot) is decided by `sessionTimelineUnread`, with no Store statement.
+ *
+ * An `eligible-elsewhere` X (ARD-022 decision 5; ARS-025 "Routes with a fresh admission read", step 4c). Only when the composition passes `foreign`. The order
+ * of steps 1, 2 and 4 is unchanged (the registry's issuance runs for this X too, as a scoped read), but nothing reads a record of X: no candidate selection
+ * (L0′ never runs), no journal row, fact, entry or family read, no host batch and no projection call. Its answer is decided after issuance, in ONE
+ * synchronous turn that reads `registry.resolve(handle)`, whose `local` and `state` belong to the request's own generation and are read together there,
+ * never from a value taken earlier:
+ *   - T6 or T7 for X: unavailable (step 2), before anything below;
+ *   - the generation is `local` (some readable-here read or capture issued it): today's answer for a completed read that refused X, the journal rule
+ *     (O3 when it applies; a retained chain ends; an O3 continuation stays O3), whether or not the handle is superseded (ARS-024 V48);
+ *   - otherwise a continuation cannot be one of ours: unavailable; otherwise step 4c: `changed` when the handle is superseded (before this request or by T4
+ *     in it), else `{"status":"history-unavailable","reason":"not-verified-here"}`.
+ * A failed issuance is decided from the same registry state: `local` keeps today's transient failure (step 5b), anything else is unavailable, so a handle that
+ * was never local never reaches the O3 owner.
  *
  * What it does not own, and passes through. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable body) is the O3
  * witness owner's: the answer is `{ status: "journal-rule", refused }` and nothing here builds an O3 body. `refused` is X's refusal
@@ -91,12 +108,14 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  */
 
 /** The projection's own types, taken from the one module that exposes it, so this module imports nothing from the projection's file. */
-type Projection = Pick<EngineeringHistory, "sessionTimelineCandidates" | "sessionRetainedTimeline" | "sessionTimelineUnread">
+type Projection = Pick<EngineeringHistory, "sessionTimelineCandidates" | "sessionTimelineMarkSchema" | "sessionRetainedTimeline" | "sessionTimelineUnread">
 type TimelineInput = Parameters<Projection["sessionRetainedTimeline"]>[0]
 export type TimelineAnswer = ReturnType<Projection["sessionRetainedTimeline"]>
 export type TimelinePage = Extract<TimelineAnswer, { status: "page" }>["body"]
 type TimelineSubject = NonNullable<TimelineInput["subject"]>
 type FingerprintKey = TimelineInput["fingerprints"]
+/** The mark-schema state L0 observed, as the projection names it: this module reads no mark module. */
+type MarkSchema = ReturnType<Projection["sessionTimelineMarkSchema"]>
 type FamilyReads = TimelineInput["reads"]["family"]
 
 /**
@@ -137,8 +156,10 @@ export type RefusedRecord = Readonly<{ created: number; parentID: string | null;
  */
 export type RuleHandover = Readonly<{ status: "journal-rule"; refused: RefusedRecord | null }>
 
+export type { HistoryUnavailable }
+
 /** What the owner hands to the route's `send`: the projection's answer, with `journal-rule` carrying X's refusal evidence. */
-export type TimelineHandover = Exclude<TimelineAnswer, { status: "journal-rule" }> | RuleHandover
+export type TimelineHandover = Exclude<TimelineAnswer, { status: "journal-rule" }> | RuleHandover | HistoryUnavailable
 
 /** The route's guarded block of ARS-025 section 12.9: it serializes the answer and writes it in the turn it is called, and never awaits. */
 export type TimelineSend = (answer: TimelineHandover) => void
@@ -170,9 +191,15 @@ type Family =
   | Readonly<{ status: "failed" | "over-limit" }>
   | Readonly<{ status: "ok"; children: readonly Child[]; observation: Observation }>
 
-export function createRetainedTimelineOwner(deps: Readonly<{
-  /** The owner's one registry, and so the owner lifetime (I3). */
-  registry: SessionRegistry
+export type { ForeignAdmission }
+
+/**
+ * The owner's one registry, and so the owner lifetime (I3). A `ForeignAdmission` needs the registry's scoped issuance (`ScopedSessionRegistry`), so the
+ * type itself keeps one registry for both kinds of read and gives an owner without `foreign` no way to issue an `eligible-elsewhere` read.
+ */
+type Registered = Readonly<{ registry: SessionRegistry; foreign?: undefined }> | Readonly<{ registry: ScopedSessionRegistry; foreign: ForeignAdmission }>
+
+export function createRetainedTimelineOwner(deps: Registered & Readonly<{
   inventory: NativeFamilyInventory
   /** The admission read of one Session: the record the host returns for exactly this Session. */
   get(sessionID: string): Promise<Record<string, unknown>>
@@ -195,6 +222,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   report(message: string): void
 }>): RetainedTimelineOwner {
   const { registry, inventory, source, history } = deps
+  const foreign = deps.foreign
+  const scoped: ScopedSessionRegistry | undefined = deps.foreign === undefined ? undefined : deps.registry
   const { signal } = registry
   const live = () => registry.live()
   const continuations = new Map<string, Stored>()
@@ -229,9 +258,13 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   /**
    * X: the record this request's `get` returned, and the placement snapshot's verdict. `refused` is a completed read that did not admit X (5a), `failed` one
    * that did not complete (5b). A refusal carries `evidence` only when the record read has `id = X` and a valid creation time (see `RefusedRecord`): a positive
-   * absence and a record of another ID have none. The record is the one this call already read; nothing is read again for it.
+   * absence and a record of another ID have none. The record is the one this call already read; nothing is read again for it. `elsewhere` is X eligible but not
+   * readable here (`ForeignAdmission`), with the same evidence a refusal carries: the journal rule needs it when the request's generation is local.
    */
-  async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
+  async function admitX(id: string): Promise<
+    | Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>
+    | Readonly<{ kind: "elsewhere"; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup">; evidence: RefusedRecord | null }>
+    | Readonly<{ kind: "refused"; evidence: RefusedRecord | null }> | Readonly<{ kind: "failed" }>> {
     let record: Record<string, unknown>
     // ARS-025 section 4.3, ARS-026 section 2: only a positive absence of X (either NotFound tag with X's `sessionID`, on any OpenCode version) is a completed
     // refusal (5a); every other rejection is a transient failure (5b).
@@ -244,8 +277,16 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     const evidence: RefusedRecord | null = validCreated
       ? { created, parentID: typeof record.parentID === "string" ? record.parentID : null, fork: record.fork !== undefined && record.fork !== null } : null
     try {
-      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused", evidence } }
+      const local = await deps.isLocal(record)
       signal.throwIfAborted()
+      if (!local) {
+        // Today: not admitted, no placement snapshot. With the composition's `foreign` seam an X with a valid creation time is placed once and classified.
+        if (foreign === undefined || !validCreated) return { kind: "refused", evidence }
+        const placed = source.snapshot([record])
+        if (!placed.placement.available) return { kind: "failed" }
+        return foreign.verdict({ record, snapshot: placed }) === "eligible-elsewhere"
+          ? { kind: "elsewhere", created, lookup: lookupOf(placed, id), evidence } : { kind: "refused", evidence }
+      }
       if (!validCreated) return { kind: "failed" }
       const snapshot = source.snapshot([record])
       if (!snapshot.placement.available) return { kind: "failed" }
@@ -303,7 +344,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     // X's refusal evidence (ARS-025 section 12.5): set once, by X's own admission read below, and attached to EVERY `journal-rule` this answer hands over,
     // whatever the family read did. Before that read completes there is none.
     let refused: RefusedRecord | null = null
-    const handOver = (answer: TimelineAnswer): void => deliver(answer.status === "journal-rule" ? { status: "journal-rule", refused } : answer)
+    const handOver = (answer: TimelineAnswer | HistoryUnavailable): void => deliver(answer.status === "journal-rule" ? { status: "journal-rule", refused } : answer)
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
     const recipientsCapable = deps.recipientCapability?.() === true
@@ -326,17 +367,45 @@ export function createRetainedTimelineOwner(deps: Readonly<{
       return handOver(history.sessionTimelineUnread(input))
     }
 
-    // L0 (ARS-023 B2 step 1): the boundary b and the provisional candidates come from ONE real Store read transaction, taken here before any await. It is the
-    // bridge's own `decide` transaction: its first read fixes the snapshot and gives b (hPost), the candidates are selected inside it at that b, and it is
-    // closed and CONFIRMED closed (or the shared connection is contained, ADR-014 F3a) before this function can yield. A connection that is busy with
-    // someone else's transaction, a latched bridge, an unclosable snapshot or a failed selection stops the answer here: nothing is awaited from it.
+    /**
+     * An `eligible-elsewhere` X (see the header): issued as a scoped read, nothing of X read, and decided in one synchronous turn after the issuance. The caller
+     * has already set `refused` (the journal rule needs X's refusal evidence), and `observation` is the one taken before X's native read.
+     */
+    const elsewhere = (x: Readonly<{ created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>, observation: Observation): void => {
+      let outcome: AnswerOutcome | undefined
+      try {
+        const read: ScopedRead = { id, created: x.created, ...x.lookup, observation, scope: "eligible-elsewhere" }
+        outcome = source.decide(({ hPost, marksSince }) => scoped!.issueScopedAnswer({ reads: [read], hPost, marksSince }))
+      } catch { signal.throwIfAborted(); diagnose() }
+      if (outcome?.kind === "aborted") return handOver(UNAVAILABLE)
+      const issued = outcome?.kind === "issued" ? outcome.byId.get(id) : undefined
+      // Step 2: T6 or T7. The page retries.
+      if (issued !== undefined && issued.kind !== "issued") return handOver(UNAVAILABLE)
+      // THE read point (ARS-024 amendment, ARS-025 "Final synchronous decision"): the request's generation, its `local` and its supersession, in one synchronous
+      // copy taken here, after issuance, with nothing awaited since. Nothing is taken from before this turn.
+      const request = registry.resolve(handle)
+      if (request === undefined) return handOver(UNAVAILABLE)
+      // Local: some readable-here read or capture issued this generation, so today's answers stand for a completed read that refused X, superseded or not.
+      // A failed issuance keeps today's transient failure for it.
+      if (request.local) return stopped({ status: issued === undefined ? "failed" : "lost" })
+      // Never local: its answer is never the journal rule and never O3. A failed issuance proves nothing about supersession in this request.
+      if (issued === undefined || scope !== "first") return handOver(UNAVAILABLE)
+      // Step 4c: `changed` when the handle is superseded or this request superseded it (T4), else the closed unavailable-history body.
+      return handOver(request.state === "superseded" ? CHANGED : HISTORY_UNAVAILABLE)
+    }
+
+    // L0 (ARS-023 B2 amendment, step 1): the boundary b, and the mark-schema state when recipients are wanted, come from ONE real Store read transaction, taken
+    // here before any await. It is the bridge's own `decide` transaction: its first read fixes the snapshot and gives b (hPost), it is closed and CONFIRMED
+    // closed (or the shared connection is contained, ADR-014 F3a) before this function can yield. It reads no row or mark of X: whether X may be read here is
+    // not yet known, so the provisional candidates are selected later (L0′, in the issuance transaction, at this same b). A connection that is busy with
+    // someone else's transaction, a latched bridge or an unclosable snapshot stops the answer here: nothing is awaited from it.
     // What the answer learns later can only revoke (a candidate with no exact host result is unbound) and the projection revalidates every pair at L_f.
-    let base: BaseSelection | undefined
+    let schema: MarkSchema | undefined
     if (scope !== "instance") {
       try {
-        const l0 = source.decide(({ hPost }) => ({ hPost, base: wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary: hPost, tracking: true }) : undefined }))
+        const l0 = source.decide(({ hPost }) => ({ hPost, schema: wantsRecipients ? history.sessionTimelineMarkSchema() : undefined }))
         boundary = l0.hPost
-        base = l0.base
+        schema = l0.schema
       } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
     }
     // X's own observation (hPre) follows b, so b <= hPre: the registry's mark window covers at least every row the page can show. Still before X's native read.
@@ -344,7 +413,8 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
     if (observation === undefined) return stopped({ status: "failed" })
     const x = await admitX(id)
-    if (x.kind === "refused") refused = x.evidence
+    if (x.kind === "refused" || x.kind === "elsewhere") refused = x.evidence
+    if (x.kind === "elsewhere") return elsewhere(x, observation)
     if (x.kind !== "admitted") return stopped({ status: x.kind === "refused" ? "lost" : "failed" })
 
     // A chain without family links asks no family read; a chain without recipients asks no host read (ARS-023 B8, "a later page reads only what the stored modes need").
@@ -356,7 +426,19 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     const reads: AdmittedRead[] = [{ id, created: x.created, ...x.lookup, observation }]
     if (family.status === "ok") for (const child of family.children) reads.push({ id: child.id, created: child.created, ...child.lookup, observation: family.observation })
     let outcome: AnswerOutcome
-    try { outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince })) } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
+    // L0′ (ARS-023 B2 amendment): in this very transaction, before `issueAnswer`, only for a `readable-here` X (this point is reached for no other) and only when
+    // recipients are wanted. It selects at L0's b, with L0's mark-schema state required. A failed selection throws out of the transaction: nothing is issued and
+    // the answer is the transient failure a failed L0 gives (step 5b).
+    let base: BaseSelection | undefined
+    try {
+      const issuance = source.decide(({ hPost, marksSince }) => {
+        const selected = wantsRecipients ? history.sessionTimelineCandidates({ session: id, boundary, tracking: true, ...(schema === undefined ? {} : { schema }) }) : undefined
+        if (selected !== undefined && selected.status !== "available") throw new Error("candidate selection unavailable")
+        return { base: selected, outcome: registry.issueAnswer({ reads, hPost, marksSince }) }
+      })
+      outcome = issuance.outcome
+      base = issuance.base
+    } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
     if (outcome.kind === "aborted") return handOver(UNAVAILABLE)
     // I3b: reads of one ID conflict. Nothing was issued, so X's admission did not complete as an answer.
     if (outcome.kind === "unavailable") return stopped({ status: "failed" })
@@ -388,7 +470,7 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     }
     if (subject === undefined) return stopped({ status: "failed" })
 
-    // L0 was taken only for a chain that asks for recipients (capable, tracked, family links, recipients mode), so `base` is the whole decision. A lookup that was
+    // L0′ ran only for a chain that asks for recipients (capable, tracked, family links, recipients mode), so `base` is the whole decision. A lookup that was
     // not asked for cannot be reported as one that ran and found nothing: `ok` with no result is a successful lookup and makes a first page a `recipients` chain
     // (ARS-023 B8). A disabled capability, or no tracking, is an optional dispatch failure, so the first page stores `outcomes-only` for the whole chain, and a
     // later page of a chain that needs the lookup finds it unavailable and is interrupted. A chain that is already `outcomes-only` never reads this. A candidate

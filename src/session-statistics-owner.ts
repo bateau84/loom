@@ -1,10 +1,11 @@
 import type { RecordedActivity } from "./consolidated-statistics.js"
+import { decideAway, HISTORY_UNAVAILABLE, type ForeignAdmission, type HistoryUnavailable } from "./foreign-history.js"
 import { createFamilyStatistics, type FamilyStatistics, type FamilyStatisticsDeps, type LifetimeInput } from "./family-statistics.js"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
 import { releasedTitle, type PlacementCheck, type SessionIdentity } from "./session-catalog.js"
-import { admittedReadsConflict, representativeRead, type AdmittedRead, type Evidence, type Observation, type SessionRegistry } from "./session-registry.js"
+import { admittedReadsConflict, representativeRead, type AdmittedRead, type Evidence, type IssueOutcome, type Observation, type ScopedRead, type ScopedSessionRegistry, type SessionRegistry } from "./session-registry.js"
 import type { RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
 import type { SQL, Store } from "./store.js"
 
@@ -36,6 +37,13 @@ import type { SQL, Store } from "./store.js"
  *   5. The final settlement and tally, unchanged: ONE Loom snapshot opened by the statistics, where B1, the lifetime qualification (this issuance's references,
  *      judged again with `registry.current` inside that snapshot) and every fact are read at one boundary and tallied once. The own-only fallback is the
  *      statistics' own, read in that same snapshot; a descendant whose issuance was stale (T6, T7) has no lifetime and gives the same fallback.
+ *
+ * A Session listed from another directory (ARD-022 decision 5; ARS-025 "Routes with a fresh admission read", step 4c). Only when the composition passes
+ * `foreign` (`src/foreign-history.ts`) may an X that the path check refused be `eligible-elsewhere`. Order, observation and placement are unchanged, and ONE
+ * scoped issuance runs for it, but nothing of X is read: no family walk, no journal statement, no figure. Its answer is decided in the same synchronous turn
+ * as that issuance by `decideAway`: `unavailable` when the generation is `local` (today's answer for a refusal), `changed` when a never-local handle is
+ * superseded (before this request or by T4 in it), otherwise `{"status":"history-unavailable","reason":"not-verified-here"}`. Without `foreign` nothing
+ * differs from the above.
  *
  * Not decided here, and not decided anywhere yet: ARS-025 section 7 gives the statistics route no body for `changed`. The status is handed over as it is, for
  * the route owner to map; nothing in this module chooses wire bytes.
@@ -76,6 +84,8 @@ export type StatisticsAnswer =
   /** The handle names a superseded lifetime of a Session this request admitted, or this request superseded it. No figure, no handle. */
   | Readonly<{ status: "changed" }>
   | Readonly<{ status: "unavailable" }>
+  /** A Session listed from elsewhere whose handle was never local (see the header). Handed over whole: the route sends it as `JSON.stringify` and never by status alone. */
+  | HistoryUnavailable
 
 export const STATISTICS_FAILED_MESSAGE = "Dashboard Session statistics read failed"
 export const STATISTICS_CONTRACT_MESSAGE = "Dashboard Session statistics contract violated"
@@ -84,7 +94,11 @@ const UNAVAILABLE: StatisticsAnswer = Object.freeze({ status: "unavailable" })
 const CHANGED: StatisticsAnswer = Object.freeze({ status: "changed" })
 
 type Lookup = Pick<AdmittedRead, "cur" | "lookup">
-type Admission = Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Lookup }> | Readonly<{ kind: "refused" | "failed" }>
+type Admission =
+  | Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Lookup }>
+  /** Eligible but not readable here (`ForeignAdmission`): its admission read alone is kept. */
+  | Readonly<{ kind: "elsewhere"; created: number; lookup: Lookup }>
+  | Readonly<{ kind: "refused" | "failed" }>
 
 export interface SessionStatisticsOwner {
   /** True until the owner lifetime ends. Callers check it again when they write a response. */
@@ -93,8 +107,13 @@ export interface SessionStatisticsOwner {
   read(request: Readonly<{ handle: unknown }>, send: StatisticsSend): Promise<void>
 }
 
-export function createSessionStatisticsOwner(deps: Readonly<{
-  registry: SessionRegistry
+/**
+ * The owner's one registry. A `ForeignAdmission` needs its scoped issuance, so the type keeps one registry for both kinds of read and gives an owner without
+ * `foreign` no way to issue an `eligible-elsewhere` read.
+ */
+type Registered = Readonly<{ registry: SessionRegistry; foreign?: undefined }> | Readonly<{ registry: ScopedSessionRegistry; foreign: ForeignAdmission }>
+
+export function createSessionStatisticsOwner(deps: Registered & Readonly<{
   inventory: NativeFamilyInventory
   /** The admission read of one Session: the record the host returns for exactly this Session. */
   get(sessionID: string): Promise<Record<string, unknown>>
@@ -115,6 +134,8 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   report(message: string): void
 }>): SessionStatisticsOwner {
   const { registry, inventory, source } = deps
+  const foreign = deps.foreign
+  const scoped: ScopedSessionRegistry | undefined = deps.foreign === undefined ? undefined : deps.registry
   const { signal } = registry
   const live = () => registry.live()
   /** The diagnostic channel is not part of the answer: a reporter that throws is contained here, so it can neither change an outcome nor start, repeat or replace a handover. */
@@ -158,11 +179,19 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     signal.throwIfAborted()
     if (record.id !== id) return { kind: "refused" }
     try {
-      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused" } }
+      const local = await deps.isLocal(record)
       signal.throwIfAborted()
       const time = record.time
       const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
-      if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) return { kind: "failed" }
+      const validCreated = typeof created === "number" && Number.isSafeInteger(created) && created >= 0
+      if (!local) {
+        // Today: not admitted, no placement snapshot. With the composition's `foreign` seam an X with a valid creation time is placed once and classified.
+        if (foreign === undefined || !validCreated) return { kind: "refused" }
+        const placed = source.snapshot([record])
+        if (!placed.placement.available) return { kind: "failed" }
+        return foreign.verdict({ record, snapshot: placed }) === "eligible-elsewhere" ? { kind: "elsewhere", created, lookup: lookupOf(placed, id) } : { kind: "refused" }
+      }
+      if (!validCreated) return { kind: "failed" }
       const snapshot = source.snapshot([record])
       if (!snapshot.placement.available) return { kind: "failed" }
       return snapshot.placement.admitted.has(id) ? { kind: "admitted", record, created, lookup: lookupOf(snapshot, id) } : { kind: "refused" }
@@ -184,6 +213,18 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     return { reference, cur, keyId }
   }
 
+  /** ONE scoped issuance for an `eligible-elsewhere` X and `decideAway` in the same synchronous turn. A failed issuance is unavailable: it proves nothing about supersession. */
+  function away(handle: string, read: AdmittedRead, deliver: (answer: StatisticsAnswer) => void): void {
+    let issued: IssueOutcome | undefined
+    try {
+      const scopedRead: ScopedRead = { ...read, scope: "eligible-elsewhere" }
+      const outcome = source.decide(({ hPost, marksSince }) => scoped!.issueScopedAnswer({ reads: [scopedRead], hPost, marksSince }))
+      if (outcome.kind === "issued") issued = outcome.byId.get(read.id)
+    } catch { signal.throwIfAborted(); diagnose() }
+    const decision = decideAway(registry, handle, issued)
+    return deliver(decision === "changed" ? CHANGED : decision === "history-unavailable" ? HISTORY_UNAVAILABLE : UNAVAILABLE)
+  }
+
   async function answer(handle: string, id: string, deliver: (answer: StatisticsAnswer) => void): Promise<void> {
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
@@ -192,6 +233,8 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     let observation: Observation
     try { observation = registry.observe() } catch { signal.throwIfAborted(); return deliver(failed()) }
     const x = await admitX(id)
+    // An X readable elsewhere is issued and decided in this one synchronous step, and nothing of it is read (see the header).
+    if (x.kind === "elsewhere") return away(handle, { id, created: x.created, ...x.lookup, observation }, deliver)
     if (x.kind !== "admitted") return deliver(UNAVAILABLE)
 
     const state: Request = { pending: undefined, reads: [], reached: [], lifetimes: new Map(), changed: false }

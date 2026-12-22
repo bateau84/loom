@@ -8,6 +8,17 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Sixth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  after critic session `ses_d623fb664ffex1OmSMGPZRB2S3` on `9cbc2a23`:
+  - [ARS-023 B2](spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification)
+    amendment: L₀ reads the boundary only, and X's provisional candidates
+    are selected in the issuance transaction, at the same boundary, for a
+    `readable-here` X only.
+  - [ARS-024](spec/ars-024-session-reference-registry.md#2-state): parity
+    is claimed for unchanged generations only (V47); A→B→A replacement
+    precedence is V48; concurrent capture is V49; `local` is read in the
+    final synchronous turn.
+  - The ARS-025 route notes match.
 - [ARD-022](design/ard-022-cross-project-session-discovery.md): added
   "Implementation status". The server catalog slice of milestone 1 (global
   root list, per-row eligibility under each row's own project, the

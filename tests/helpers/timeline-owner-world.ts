@@ -10,8 +10,8 @@ import type { LookupRead, PlacementEvidence, PlacementResult, PlacementRow, Reci
 import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
 import { createEntryHandles } from "../../src/session-catalog.js"
 import { installSessionMarkSchema, sessionKeyId } from "../../src/session-lifetime-marks.js"
-import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../../src/session-registry.js"
-import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineAnswer, type TimelinePage, type TimelineRequest } from "../../src/session-timeline-owner.js"
+import { captureFingerprint, createSessionRegistry, type Evidence, type ScopedSessionRegistry, type SessionRegistry } from "../../src/session-registry.js"
+import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineHandover, type TimelinePage, type TimelineRequest } from "../../src/session-timeline-owner.js"
 import { sqliteConnection } from "../../src/sqlite-connection.js"
 import { Store, type RetirableSQL } from "../../src/store.js"
 
@@ -44,14 +44,28 @@ export type Hooks = {
   list?: () => void | Promise<void>
   /** Runs inside the host's recipient batch, with the zero-based batch index and its size; it may throw as the reader would not. */
   batch?: (index: number, size: number) => void
-  /** Runs inside the projection's base read L0, when it is called: after the boundary has been read and before the candidate scan. */
+  /**
+   * Runs inside the projection's provisional candidate selection (L0′, ARS-023 B2 amendment), when it is called: in the issuance's own Store snapshot, after
+   * its boundary has been read and before the scan.
+   */
   l0?: () => void
+  /** Runs when the owner asks the projection for the mark-schema state (L0), before the projection answers. */
+  schema?: () => void
+  /** Runs when the owner's registry is asked to resolve a handle (the final release's read point included), before the registry answers. */
+  resolve?: (handle: string) => void
+  /** Runs inside the host's native `get`, before it answers. */
+  get?: (id: string) => void
+  /** Runs inside the composition's `foreign` seam, after X's record was read and placed and before the issuance. */
+  verdict?: () => void
   /** Runs when the owner's registry is asked whether a generation is still current (the release's generation guard), before the registry answers. */
   current?: (handle: string) => void
 }
 
 /** What every scripted dependency was asked, in order: the evidence that nothing was reused between requests. */
-export type Calls = { get: string[]; list: Array<string | null>; snapshots: string[][]; /** Placement-only `read` snapshots (no key lent). */ placementReads: string[][]; batches: number[]; issued: string[][]; releases: number }
+export type Calls = {
+  get: string[]; list: Array<string | null>; snapshots: string[][]; /** Placement-only `read` snapshots (no key lent). */ placementReads: string[][]; batches: number[]
+  issued: string[][]; /** Every scoped issuance, as `id:scope` per read. */ scoped: string[][]; releases: number
+}
 
 export class World {
   readonly dir = mkdtempSync(join(tmpdir(), "loom-timeline-owner-"))
@@ -81,11 +95,19 @@ export class World {
   readonly openAtAwait: boolean[] = []
   /** Ids whose placement snapshot says refused (no placement row). */
   readonly unplaced = new Set<string>()
+  /** Ids the composition's seam classifies `eligible-elsewhere` when the path check refuses them (`hidden`); any other refused id is `refused`. Needs `foreign: true`. */
+  readonly elsewhere = new Set<string>()
+  /** What the seam was asked about, in order. */
+  readonly verdicts: string[] = []
+  /** The seam itself fails (it throws what a broken composition would). */
+  verdictThrows = false
+  /** What the projection's candidate selection (L0′) was asked, in order. */
+  readonly selections: Array<{ boundary: number; schema: unknown }> = []
   /** What the F2 lookup says per id when it is not `slug`. */
   readonly lookupAs = new Map<string, "absent" | "mismatch">()
   /** What the persisted subagent part reports for a call (by `call_id`): a child ID, or nothing. */
   readonly reports = new Map<string, string | null>()
-  readonly calls: Calls = { get: [], list: [], snapshots: [], placementReads: [], batches: [], issued: [], releases: 0 }
+  readonly calls: Calls = { get: [], list: [], snapshots: [], placementReads: [], batches: [], issued: [], scoped: [], releases: 0 }
   readonly hooks: Hooks = {}
   /** Every report the owner attempted, in order. A reporter that throws has still been asked. */
   readonly reported: string[] = []
@@ -108,12 +130,18 @@ export class World {
   /** Every request the owner handed to the projection's no-statement path (a refused Store snapshot). */
   readonly unread: Array<Parameters<Store["engineeringHistory"]["sessionTimelineUnread"]>[0]> = []
   readonly seen: Array<Parameters<Store["engineeringHistory"]["sessionRetainedTimeline"]>[0]> = []
-  readonly registry: SessionRegistry
+  readonly registry: ScopedSessionRegistry
   readonly bridge
   readonly owner: RetainedTimelineOwner
   private slugs = 0
 
-  constructor(options: { adapter?: (raw: RetirableSQL) => RetirableSQL; /** The owner is built without the recipient capability dependency at all (its default: disabled). */ recipientCapability?: "omitted" } = {}) {
+  constructor(options: {
+    adapter?: (raw: RetirableSQL) => RetirableSQL
+    /** The owner is built without the recipient capability dependency at all (its default: disabled). */
+    recipientCapability?: "omitted"
+    /** The owner is built with the composition's `foreign` seam (ARD-022 decision 1): `elsewhere` ids are `eligible-elsewhere`. Without it the owner is today's. */
+    foreign?: true
+  } = {}) {
     // The private objects move the schema generation, so they are installed into a stopped Store and the Store is opened again (`session-marks-private-state.ts`).
     new Store(this.raw)
     if (installSessionMarkSchema(this.raw) !== "intact") throw new Error("fixture: mark schema")
@@ -123,8 +151,9 @@ export class World {
     this.registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: () => this.bridge.ledgerBoundary() })
     const real = this.store.engineeringHistory
     const history = {
+      sessionTimelineMarkSchema: () => { this.order.push("L0"); this.hooks.schema?.(); return real.sessionTimelineMarkSchema() },
       sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => {
-        this.order.push("L0"); this.l0InTransaction = this.raw.inTransaction === true; this.hooks.l0?.()
+        this.order.push("L0'"); this.l0InTransaction = this.raw.inTransaction === true; this.selections.push({ boundary: input.boundary, schema: input.schema }); this.hooks.l0?.()
         return real.sessionTimelineCandidates(input)
       },
       sessionTimelineUnread: (input: Parameters<typeof real.sessionTimelineUnread>[0]) => { this.unread.push(input); return real.sessionTimelineUnread(input) },
@@ -133,10 +162,18 @@ export class World {
         return real.sessionRetainedTimeline({ ...input, remember: position => { this.positions.push(position); return input.remember(position) } })
       },
     }
-    const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) },
+    const registry: ScopedSessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) },
+      issueScopedAnswer: input => { this.calls.scoped.push(input.reads.map(read => `${read.id}:${read.scope}`)); return this.registry.issueScopedAnswer(input) },
+      resolve: handle => { this.hooks.resolve?.(handle as string); return this.registry.resolve(handle) },
       current: handle => { this.hooks.current?.(handle); return this.registry.current(handle) } }
+    const foreign = options.foreign === true ? { registry, foreign: { verdict: (read: { record: Readonly<Record<string, unknown>> }) => {
+      this.verdicts.push(read.record.id as string)
+      this.hooks.verdict?.()
+      if (this.verdictThrows) throw new Error("SECRET verdict failure /home/secret ses_leak")
+      return this.elsewhere.has(read.record.id as string) ? "eligible-elsewhere" as const : "refused" as const
+    } } } : { registry }
     this.owner = createRetainedTimelineOwner({
-      registry,
+      ...foreign,
       inventory: createNativeFamilyInventory({ project: PROJECT, list: query => this.list(query), isLocal: async record => !this.hidden.has(record.id as string), signal: this.abort.signal }),
       get: async id => this.get(id),
       isLocal: async record => !this.hidden.has(record.id as string),
@@ -176,6 +213,7 @@ export class World {
   }
   private async get(id: string) {
     this.calls.get.push(id); this.order.push("get"); this.openAtAwait.push(this.raw.inTransaction === true)
+    this.hooks.get?.(id)
     if (this.getError.has(id)) throw this.getError.get(id)
     if (this.getFails.has(id) || !this.rows.has(id)) throw new Error("not found /home/secret ses_leak")
     const record = this.record(this.getAs.get(id) ?? id)
@@ -289,14 +327,27 @@ export class World {
     if (issued?.kind !== "issued") throw new Error("fixture: not issued")
     return issued.handle
   }
+  /**
+   * The handle the rail would have issued for `id` when it lists a Session from another directory: a scoped `eligible-elsewhere` read, so its generation
+   * is not `local` unless a readable-here read or a capture issued it too.
+   */
+  issueElsewhere(id: string): string {
+    const created = this.rows.get(id)!.created
+    const observation = this.registry.observe()
+    const answer = this.bridge.source.decide(({ hPost, marksSince }) => this.registry.issueScopedAnswer({
+      reads: [{ id, created, cur: null, lookup: "absent", observation, scope: "eligible-elsewhere" }], hPost, marksSince }))
+    const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
+    if (issued?.kind !== "issued") throw new Error("fixture: not issued")
+    return issued.handle
+  }
   /** The answer the owner handed to `send` for one request. The owner must call `send` exactly once, and `page` must not settle before it did. */
-  async answer(request: TimelineRequest): Promise<TimelineAnswer> {
-    const sent: TimelineAnswer[] = []
+  async answer(request: TimelineRequest): Promise<TimelineHandover> {
+    const sent: TimelineHandover[] = []
     await this.owner.page(request, answer => { sent.push(answer) })
     if (sent.length !== 1) throw new Error(`the owner called send ${sent.length} times`)
     return sent[0]!
   }
-  ask(handle: unknown, continuation?: unknown): Promise<TimelineAnswer> { return this.answer({ handle, ...(continuation === undefined ? {} : { continuation }) }) }
+  ask(handle: unknown, continuation?: unknown): Promise<TimelineHandover> { return this.answer({ handle, ...(continuation === undefined ? {} : { continuation }) }) }
   async page(handle: unknown, continuation?: unknown): Promise<TimelinePage> {
     const answer = await this.ask(handle, continuation)
     if (answer.status !== "page") throw new Error(`expected a page, got ${answer.status}`)
