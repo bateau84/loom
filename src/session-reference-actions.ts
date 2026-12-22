@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionActionsPosition, SessionPlan } from "./engineering-history.js"
 import { releasedPlan, type JournalTarget, type PlanRoster } from "./retained-journal.js"
 import { ACTION_HANDLE_BOUND, ACTIONS_CONTINUATION_BOUND, PLAN_ROSTER_ATTEMPTS } from "./session-actions.js"
+import { HISTORY_UNAVAILABLE_BODY } from "./foreign-history.js"
 import type { EntryHandles } from "./session-catalog.js"
 import { UNAVAILABLE_BODY } from "./session-journal.js"
 import { createReporterControls, type ReporterCandidate, type ReporterDecision } from "./session-reference-controls.js"
@@ -57,6 +58,13 @@ import type { SQL, Store } from "./store.js"
  *
  * `send` is called exactly once with the final bytes, also when the owner has ended (the one unavailable body; the route's abort handling decides
  * whether anything reaches the client). Registry issuance made in an attempt that was dropped (`drift`, a refused read) stays (ADR-016).
+ *
+ * A Session that was only ever listed from another directory (ARD-022 decision 5; ARS-025 section 2, "Routes without a native read"). `registry.resolve`
+ * exposes the generation's `local`. A handle whose generation is NOT local (`local === false`: no readable-here read or capture ever issued it) gets the closed
+ * history-unavailable body, decided in the route's first synchronous turn, before any continuation or Action handle is looked up and before any Store or native
+ * read; nothing else is released. It outranks `unavailable` for an Action or continuation that cannot exist for such a handle, and is never `changed`: O2 does
+ * not report supersession. Because `local` never reverts, a generation found local stays so through the answer's reads, so there is no second check. Every
+ * other answer, including O2 for superseded local handles, is untouched. Nothing here is opt-in: a registry that never issued a scoped read has no such handle.
  *
  * Interface the accepting caller must supply: `registry` and `source` of ONE bridge, `db` the connection that bridge reads and `store` that Store
  * (ADR-016's `ownerRead`), the lifetime's one entry codec, and the owner's native `get` and `isLocal`. `tracking` is the owner's one decision per
@@ -137,6 +145,8 @@ export function createSessionReferenceActions(deps: Readonly<{
   }
   const label = (tie: TieAttribution): Attribution => (!tracking ? null : tie === "attributed" ? "best-effort" : "provisional")
   const pairKey = (handle: string, action: string) => `${handle}\0${action}`
+  /** True only for a handle this registry knows whose generation was never issued by a readable-here read or capture (strictly `false`, never merely absent). */
+  const neverLocal = (handle: unknown): boolean => registry.resolve(handle)?.local === false
 
   /** Step 1 of the Plan answer: the Action handle belongs to exactly this Session handle, and that handle names a reference. */
   const pairing = (handle: unknown, action: unknown) => {
@@ -150,6 +160,7 @@ export function createSessionReferenceActions(deps: Readonly<{
     list(handle, continuation) {
       try {
         if (!registry.live() || typeof handle !== "string") return UNAVAILABLE_BODY
+        if (neverLocal(handle)) return HISTORY_UNAVAILABLE_BODY
         let after: SessionActionsPosition | undefined
         if (continuation !== undefined) {
           // Bound to the request's Session handle, decided before any read: another handle for the same Session is unavailable.
@@ -302,6 +313,8 @@ export function createSessionReferenceActions(deps: Readonly<{
         }
       }
 
+      // A never-local handle: the closed body before the pairing, the roster, any native read and any Store read.
+      if (neverLocal(handle)) return deliver(HISTORY_UNAVAILABLE_BODY)
       try {
         for (let attempt = 0; attempt < PLAN_ROSTER_ATTEMPTS; attempt++) {
           const prepared = await preflight()

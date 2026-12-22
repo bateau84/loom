@@ -786,3 +786,94 @@ test("PLAN: a `send` that throws after the write is swallowed: it is called exac
     } finally { f.close() }
   }
 })
+
+// ---- A Session listed from another directory (ARD-022 decision 5; ARS-024 amendment, "local authority per generation"; ARS-025 section 2, "Routes without a native read") ----
+const HISTORY_UNAVAILABLE = '{"status":"history-unavailable","reason":"not-verified-here"}'
+/** The handle the rail issues for `id` when it lists a Session from another directory: a scoped `eligible-elsewhere` read by the real registry and bridge. */
+function issueElsewhere(f: ActionsWorld, id: string): string {
+  const observation = f.base.observe()
+  const answer = f.bridge.source.decide(({ hPost, marksSince }) => f.base.issueScopedAnswer({
+    reads: [{ id, created: f.natives.get(id)!.created, cur: null, lookup: "absent", observation, scope: "eligible-elsewhere" }], hPost, marksSince }))
+  const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
+  if (issued?.kind !== "issued") throw new Error("fixture: not issued")
+  return issued.handle
+}
+/** V with a marked Action, and a handle that was only ever issued for V listed from elsewhere. Nothing has been read since. */
+function elsewhere() {
+  const f = openActionsWorld()
+  for (const id of [V, R, U]) f.session(id)
+  const { action } = f.seed(V, [{ node: "t0", reporter: R }, { node: "t1", reporter: U, marked: false }])
+  const local = f.issue(V)
+  const actionHandle = f.actionHandle(local)
+  return { f, action, local, actionHandle }
+}
+
+test("FOREIGN LIST and PLAN: a handle whose generation was never local is the closed history-unavailable body, decided before any read of any kind", async () => {
+  const { f, actionHandle: sameSessionAction } = elsewhere()
+  try {
+    // A second world generation for another Session: its handle is never local. (V's own handle above is local and gave the Action handle for the control.)
+    f.session("ses_away")
+    const away = issueElsewhere(f, "ses_away")
+    expect(f.base.resolve(away)).toMatchObject({ id: "ses_away", local: false, state: "current" })
+    f.hooked.trace.length = 0; f.events.length = 0; f.state.gets.length = 0; f.state.snapshots.length = 0; f.state.decides = 0; f.state.planRosters = 0
+    const continuation = f.list(f.issue(V)).body.continuation
+    f.hooked.trace.length = 0; f.events.length = 0
+    expect(f.owner.list(away)).toBe(HISTORY_UNAVAILABLE)
+    expect(f.owner.list(away, "anything")).toBe(HISTORY_UNAVAILABLE)
+    expect(f.owner.list(away, continuation ?? undefined)).toBe(HISTORY_UNAVAILABLE)
+    for (const action of [sameSessionAction, "not-an-action", undefined, 7]) expect((await f.plan(away, action)).bodies, String(action)).toEqual([HISTORY_UNAVAILABLE])
+    expect(f.hooked.trace, "no statement of any kind").toEqual([])
+    expect(f.events.filter(event => event !== "resolve"), "only the registry's resolve").toEqual(["send", "send", "send", "send"])
+    expect(f.state.gets).toEqual([]); expect(f.state.snapshots).toEqual([]); expect(f.state.decides).toBe(0); expect(f.state.planRosters).toBe(0)
+    expect(f.reported).toEqual([])
+  } finally { f.close() }
+})
+
+test("FOREIGN: a local handle is untouched: the same requests read and answer as today, and the control reads the Store (the spy is not vacuous)", async () => {
+  const { f, local, actionHandle } = elsewhere()
+  try {
+    f.hooked.trace.length = 0
+    const list = f.list(local)
+    expect(list.body.actions).toHaveLength(1)
+    expect(f.hooked.trace.length).toBeGreaterThan(0)
+    expect((await f.plan(local, actionHandle)).body).toMatchObject({ session: { handle: local } })
+    // A scoped issuance of the same Session does not make its local generation never-local.
+    issueElsewhere(f, V)
+    expect(f.base.resolve(local)).toMatchObject({ local: true })
+    expect(f.list(local).body.actions).toHaveLength(1)
+  } finally { f.close() }
+})
+
+test("FOREIGN (V48): `local` is never inherited by a new generation: the superseded local handle is served in its own window, the replacement's handle is history-unavailable", async () => {
+  const { f, local, actionHandle } = elsewhere()
+  try {
+    f.replace(V, "slug-new", 999)
+    const next = issueElsewhere(f, V)
+    expect(f.base.resolve(local)).toMatchObject({ state: "superseded", local: true })
+    expect(f.base.resolve(next)).toMatchObject({ state: "current", local: false })
+    // O2 for the superseded local handle: unchanged, never `changed`, never history-unavailable.
+    expect(f.owner.list(local)).not.toBe(HISTORY_UNAVAILABLE)
+    expect(f.list(local).body).toHaveProperty("actions")
+    expect((await f.plan(local, actionHandle)).text).not.toBe(HISTORY_UNAVAILABLE)
+    // The replacement is never local, and its older Action handle (paired with the old Session handle) cannot name it: still the closed body, nothing read.
+    f.hooked.trace.length = 0
+    expect(f.owner.list(next)).toBe(HISTORY_UNAVAILABLE)
+    expect((await f.plan(next, actionHandle)).bodies).toEqual([HISTORY_UNAVAILABLE])
+    expect(f.hooked.trace).toEqual([])
+  } finally { f.close() }
+})
+
+test("FOREIGN: an unknown handle, a malformed one and an ended owner stay the one unavailable body, never history-unavailable", async () => {
+  const { f } = elsewhere()
+  try {
+    f.session("ses_away")
+    const away = issueElsewhere(f, "ses_away")
+    for (const handle of [undefined, null, 7, "", "nope", "f".repeat(64)]) {
+      expect(f.owner.list(handle), String(handle)).toBe(UNAVAILABLE)
+      expect((await f.plan(handle, "x")).bodies, String(handle)).toEqual([UNAVAILABLE])
+    }
+    f.w.abort.abort()
+    expect(f.owner.list(away)).toBe(UNAVAILABLE)
+    expect((await f.plan(away, "x")).bodies).toEqual([UNAVAILABLE])
+  } finally { f.close() }
+})
