@@ -38,7 +38,9 @@ export type NativeSpec = { id: string; created: number; parentID?: string; title
   /** A workspace on the placement row only (the database says the Session has one). */
   rowWorkspace?: boolean
   /** The time the Session was archived. */
-  archived?: number }
+  archived?: number
+  /** The placement row's `executionDirectory` column (ADR-011 amendment): `0` says its Location directory is where it runs, which is what lets the rail group it by directory. Absent: no column, so `unknown`. */
+  executionDirectory?: 0 | 1 }
 
 export async function openRouteAssembly(options: { bind?: "reader" | "never"; /** `null`: no `ctx.app.version`. */ hostVersion?: string | null; skills?: any[]; directory?: string; config?: string
   /** The reader binds ALREADY latched, with this as its original `engine.failure` (a failed probe at birth); every read of it then says "latched". */
@@ -60,7 +62,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; /*
     if (reader.unavailable) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !reader.placed.has(id)).map(id => {
       const spec = natives.get(id)!
-      return { id, projectID: spec.projectID ?? PROJECT, workspaceType: spec.rowWorkspace ? "text" : "null", directory: spec.directory ?? (spec.moved ? "/elsewhere/not-this-instance" : directory), timeUpdated: spec.updated ?? spec.created + 5 }
+      return { id, projectID: spec.projectID ?? PROJECT, workspaceType: spec.rowWorkspace ? "text" : "null", directory: spec.directory ?? (spec.moved ? "/elsewhere/not-this-instance" : directory), timeUpdated: spec.updated ?? spec.created + 5, ...(spec.executionDirectory === undefined ? {} : { executionDirectory: spec.executionDirectory }) }
     })
     return { available: true, rows, evidence: {} }
   }
