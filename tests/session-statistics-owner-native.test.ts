@@ -1261,6 +1261,26 @@ describe("the statistics of a Session listed from another directory (ARS-025 sec
     }
   })
 
+  test("a generation some readable-here read issued, whose Session moved away, keeps today's completed refusal when the extra placement read is unavailable: no report, no verdict, no issuance", async () => {
+    const rows = familyRows()
+    const w = world({ rows, foreign: AWAY })
+    const handle = w.handleOf(FAMILY.root) // local: this site could read it
+    rows.find(row => row.id === FAMILY.root)!.local = false
+    w.script.unavailableFor.add(FAMILY.root)
+    w.fault.trace.length = 0
+    expect(await w.read(handle)).toEqual(UNAVAILABLE)
+    expect(w.reports, "a completed refusal is not a failure").toEqual([])
+    expect(w.away.verdicts).toEqual([])
+    expect(w.away.scoped).toEqual([])
+    expect(w.spy.rows).toEqual([])
+    expect(stray(w.fault.trace)).toEqual([])
+    // The same placement for a handle that was never local is the transient failure it always was: the same body, and one fixed report.
+    const { w: never, handle: elsewhere } = away()
+    never.script.unavailableFor.add(FAMILY.root)
+    expect(await never.read(elsewhere)).toEqual(UNAVAILABLE)
+    expect(never.reports.length).toBe(1)
+  })
+
   test("a never-local handle that is superseded is changed, before the request or by T4 in it", async () => {
     const rows = elsewhereRows()
     // before the request: another lifetime of X was listed from elsewhere after the handle was issued

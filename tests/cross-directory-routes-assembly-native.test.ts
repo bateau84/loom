@@ -134,3 +134,62 @@ describe("a database with Sessions of two directories and two projects, served b
     expect(JSON.stringify(failed)).not.toContain("ses_kid")
   })
 })
+
+describe("a handle this instance could read, whose Session has moved away without being replaced", () => {
+  /** A parent and a child with more rows than a page, so that its handle (issued by the parent's family note, a readable-here read) has a retained continuation. */
+  const world = async () => {
+    const w = await open()
+    w.session(here("ses_p", 1000)); w.session(here("ses_a", 2000, { parentID: "ses_p" }))
+    for (let n = 0; n < 52; n++) await w.claim("ses_a", `A-ROW-${n}`)
+    const parent = (await rail(w))[0]!.handle
+    const note = (await w.post("/catalog/session/timeline", { handle: parent })).json.occurrences.find((o: { occurrence: string }) => o.occurrence === "note").child
+    const retained = (await w.post("/catalog/session/timeline", { handle: note.handle })).json
+    expect(retained.scope).toBe("retained")
+    expect(retained.continuation).toMatch(HANDLE)
+    return { w, handle: note.handle as string, continuation: retained.continuation as string }
+  }
+
+  /** An O3 answer with its own continuation key replaced: two fresh first pages differ in nothing else. */
+  const sameButKey = (json: { continuation: string | null }) => ({ ...json, continuation: json.continuation === null ? null : "<key>" })
+
+  test("it moves away without a replacement: its retained continuation meets the same completed refusal whether or not the placement source can be read, never an interruption", async () => {
+    const { w, handle, continuation } = await world()
+    w.session(here("ses_a", 2000, { parentID: "ses_p", moved: true })) // the path check now refuses it; the database still places it in another directory
+    const placed = await w.post("/catalog/session/timeline", { handle, continuation })
+    expect(placed.status).toBe(200)
+    // A retained continuation that meets a completed refusal is a fresh O3 first page (the retained fallback), without links.
+    expect(placed.json).toMatchObject({ session: { handle, title: null }, scope: "this-instance", parent: null, children: [], continuation: expect.stringMatching(HANDLE) })
+    expect(placed.json.facts.length).toBeGreaterThan(40) // a full first O3 page of the Session's own claims
+    expect(placed.json.facts.every((fact: { kind: string }) => fact.kind === "claim")).toBe(true)
+
+    // The extra placement read that classifies an away Session is unavailable: the refusal is still the path check's, and nothing is interrupted.
+    w.reader.unavailable = true
+    const unplaced = await w.post("/catalog/session/timeline", { handle, continuation })
+    expect(unplaced.text).not.toBe('{"status":"interrupted"}')
+    expect(unplaced.json.scope).toBe("this-instance")
+    expect(sameButKey(unplaced.json)).toEqual(sameButKey(placed.json))
+    expect(unplaced.json.continuation).not.toBe(placed.json.continuation)
+    // The retained token was not consumed by either, and a first entry is the same completed refusal.
+    expect(sameButKey((await w.post("/catalog/session/timeline", { handle, continuation })).json)).toEqual(sameButKey(placed.json))
+    expect(sameButKey((await w.post("/catalog/session/timeline", { handle })).json)).toEqual(sameButKey(placed.json))
+    // The O3 chain it started opens under the same handle.
+    expect((await w.post("/catalog/session/timeline", { handle, continuation: unplaced.json.continuation })).json).toMatchObject({ scope: "this-instance", continuation: null })
+    // Recorded activity is today's completed refusal too, and the placement being unreadable changes nothing about it.
+    expect((await w.post("/catalog/session/statistics", { handle })).text).toBe(UNAVAILABLE)
+    w.reader.unavailable = false
+    expect((await w.post("/catalog/session/statistics", { handle })).text).toBe(UNAVAILABLE)
+  })
+
+  test("a handle that was only ever listed from elsewhere keeps its behavior when the placement source cannot be read: unavailable, not history-unavailable and not an interruption", async () => {
+    const w = await open()
+    w.session(away("ses_dir2", 2000))
+    const [row] = await rail(w)
+    expect((await w.post("/catalog/session/timeline", { handle: row!.handle })).text).toBe(HISTORY_UNAVAILABLE)
+    w.reader.unavailable = true
+    // The rail itself needs the placement source: nothing here is asked of it, only the reading routes.
+    expect((await w.post("/catalog/session/timeline", { handle: row!.handle })).text).toBe(UNAVAILABLE)
+    expect((await w.post("/catalog/session/statistics", { handle: row!.handle })).text).toBe(UNAVAILABLE)
+    w.reader.unavailable = false
+    expect((await w.post("/catalog/session/timeline", { handle: row!.handle })).text).toBe(HISTORY_UNAVAILABLE)
+  })
+})
