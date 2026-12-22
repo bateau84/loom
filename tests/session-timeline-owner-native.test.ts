@@ -1061,7 +1061,7 @@ describe("no second eligibility, classification or fallback implementation", () 
     const text = readFileSync(join(root, "src", "session-timeline-owner.ts"), "utf8")
     const imported = [...text.matchAll(/from "\.\/([a-z-]+)\.js"/g)].map(m => m[1]).sort()
     // The private reported-recipient lookup is not among them: the reader alone imports it (ARS-023 D18). The owner names the shared reader's TYPES only and takes the batch limit from the pure `SNAPSHOT_IDS`.
-    expect(imported).toEqual(["dispatch-recipient", "engineering-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
+    expect(imported).toEqual(["dispatch-recipient", "engineering-history", "foreign-history", "native-family-inventory", "native-session-loss", "placement-admission", "placement-reader",
       "session-catalog", "session-journal", "session-registry", "session-roots-catalog"])
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
     expect(code.match(/^import .* from "\.\/placement-reader\.js"$/gm)).toEqual(['import type { RecipientsResult, SharedReader } from "./placement-reader.js"']) // type-only: no binder, no reader value

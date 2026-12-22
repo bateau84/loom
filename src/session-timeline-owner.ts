@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { DispatchPosition, FamilyMember, LookupRead, LookupResult } from "./dispatch-recipient.js"
 import type { EngineeringHistory } from "./engineering-history.js"
+import { HISTORY_UNAVAILABLE, type ForeignAdmission, type HistoryUnavailable } from "./foreign-history.js"
 import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
@@ -155,11 +156,7 @@ export type RefusedRecord = Readonly<{ created: number; parentID: string | null;
  */
 export type RuleHandover = Readonly<{ status: "journal-rule"; refused: RefusedRecord | null }>
 
-/**
- * ARS-025 section 2, "History for a Session listed from elsewhere": the closed body of a first request whose handle was only ever issued by
- * `eligible-elsewhere` reads. It is handed over whole: the route sends `JSON.stringify` of it (exactly these two keys in this order), never a status alone.
- */
-export type HistoryUnavailable = Readonly<{ status: "history-unavailable"; reason: "not-verified-here" }>
+export type { HistoryUnavailable }
 
 /** What the owner hands to the route's `send`: the projection's answer, with `journal-rule` carrying X's refusal evidence. */
 export type TimelineHandover = Exclude<TimelineAnswer, { status: "journal-rule" }> | RuleHandover | HistoryUnavailable
@@ -184,7 +181,6 @@ export const TIMELINE_CONTRACT_MESSAGE = "Dashboard Session timeline projection 
 const UNAVAILABLE: TimelineAnswer = Object.freeze({ status: "unavailable" })
 const CHANGED: TimelineAnswer = Object.freeze({ status: "changed" })
 const JOURNAL_RULE: TimelineAnswer = Object.freeze({ status: "journal-rule" })
-const HISTORY_UNAVAILABLE: HistoryUnavailable = Object.freeze({ status: "history-unavailable", reason: "not-verified-here" })
 
 type BaseSelection = ReturnType<Projection["sessionTimelineCandidates"]>
 /** A continuation: the position, and the one request handle it was issued under. The handle names the Session and its generation; nothing else is kept. */
@@ -195,17 +191,7 @@ type Family =
   | Readonly<{ status: "failed" | "over-limit" }>
   | Readonly<{ status: "ok"; children: readonly Child[]; observation: Observation }>
 
-/**
- * The seam of ARD-022 decision 1 for the composition that lists Sessions from other directories. It is optional: without it every X that the path check
- * does not admit is refused, today's behavior, and no placement snapshot is taken for it.
- *
- * `verdict` is asked only for an X whose record has a valid creation time and which `isLocal` did not admit (so it can only be `eligible-elsewhere` or
- * refused: `readable-here` is exactly today's admission and is never decided here), after ONE placement snapshot of that record (`source.snapshot`) whose
- * placement is available. It is synchronous and must not read a record of X from the Store. A throw is a transient failure (step 5b).
- */
-export type ForeignAdmission = Readonly<{
-  verdict(read: Readonly<{ record: Readonly<Record<string, unknown>>; snapshot: RootsSnapshot }>): "eligible-elsewhere" | "refused"
-}>
+export type { ForeignAdmission }
 
 /**
  * The owner's one registry, and so the owner lifetime (I3). A `ForeignAdmission` needs the registry's scoped issuance (`ScopedSessionRegistry`), so the

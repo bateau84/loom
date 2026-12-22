@@ -6,7 +6,7 @@ import { RetainedJournal } from "../src/retained-journal.js"
 import { createRootsSourceBridge } from "../src/roots-source-bridge.js"
 import { assertClassification } from "../src/semantic-reader.js"
 import { installSessionMarkSchema, sessionKeyId, writeSessionMarks } from "../src/session-lifetime-marks.js"
-import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../src/session-registry.js"
+import { captureFingerprint, createSessionRegistry, type Evidence, type ScopedSessionRegistry, type SessionRegistry } from "../src/session-registry.js"
 import type { RootsSource } from "../src/session-roots-catalog.js"
 import { createSessionStatisticsOwner, STATISTICS_CONTRACT_MESSAGE, STATISTICS_FAILED_MESSAGE, type StatisticsAnswer } from "../src/session-statistics-owner.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
@@ -57,6 +57,8 @@ type Options = {
   keyId?: Uint8Array
   /** Replaces the owner's decision read (a dependency that throws). */
   fingerprints?: () => { status: "on"; keyId: Uint8Array } | { status: "off" }
+  /** The composition's `foreign` seam (ARD-022 decision 1): the Sessions the owner's path check refuses that it classifies `eligible-elsewhere`. Without it the owner is today's. */
+  foreign?: ReadonlySet<string>
 }
 
 function world(options: Options) {
@@ -169,6 +171,7 @@ function world(options: Options) {
   const getRejections = new Map<string, unknown>()
   const get = async (id: string) => {
     gets.push(id); events.push(`get:${id}`)
+    away.onGet?.(id)
     if (getRejections.has(id)) throw getRejections.get(id)
     if (getFails.has(id)) throw new Error(CANARY)
     const row = options.rows.find(candidate => candidate.id === id)
@@ -189,6 +192,15 @@ function world(options: Options) {
     },
     statisticStarts: (...args: Parameters<RetainedJournal["statisticStarts"]>) => journal.statisticStarts(...args),
   }
+  const away = { verdicts: [] as string[], scoped: [] as string[][], verdictThrows: false, afterIssue: undefined as (() => void) | undefined, onGet: undefined as ((id: string) => void) | undefined }
+  const foreignDeps = options.foreign === undefined ? {} : {
+    registry: { ...registry, issueScopedAnswer: (input: Parameters<ScopedSessionRegistry["issueScopedAnswer"]>[0]) => {
+      away.scoped.push(input.reads.map(read => `${read.id}:${read.scope}`)); const outcome = base.issueScopedAnswer(input); away.afterIssue?.(); return outcome } },
+    foreign: { verdict: (read: { record: Readonly<Record<string, unknown>> }) => {
+      away.verdicts.push(read.record.id as string)
+      if (away.verdictThrows) throw new Error(CANARY)
+      return options.foreign!.has(read.record.id as string) ? "eligible-elsewhere" as const : "refused" as const } },
+  }
   const stats = createSessionStatisticsOwner({
     registry, inventory: host.inventory, get, isLocal: async session => session.local === true, source, journal: spied, db: seam, store,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
@@ -199,7 +211,8 @@ function world(options: Options) {
       if (throws === "once") reporter.throws = undefined
       if (throws !== undefined) throw new Error(CANARY)
     },
-  })
+    ...foreignDeps,
+  } as Parameters<typeof createSessionStatisticsOwner>[0])
 
   const writerDb = new Database(f.file)
   const writer = new Store(sqliteConnection(writerDb))
@@ -253,6 +266,16 @@ function world(options: Options) {
       if (result?.kind !== "issued") throw new Error("fixture: the registry did not issue")
       return result.handle
     },
+    /** The handle the rail issues for `id` when it lists a Session from another directory: a scoped `eligible-elsewhere` read by the real registry and bridge. */
+    handleElsewhere(id: string): string {
+      const row = options.rows.find(candidate => candidate.id === id)!
+      const observation = registry.observe()
+      const outcome = bridge.source.decide(({ hPost, marksSince }) => base.issueScopedAnswer({ reads: [{ id, created: created(row), cur: null, lookup: "absent", observation, scope: "eligible-elsewhere" }], hPost, marksSince }))
+      const result = outcome.kind === "issued" ? outcome.byId.get(id) : undefined
+      if (result?.kind !== "issued") throw new Error("fixture: the registry did not issue")
+      return result.handle
+    },
+    away,
     /** The answer the owner handed to `send`. The owner must call `send` exactly once, and `read` must not settle before it did. */
     read: async (handle: unknown): Promise<StatisticsAnswer> => {
       const sent: StatisticsAnswer[] = []
@@ -1164,5 +1187,144 @@ describe("ADR-016: the statistics owner meets a connection that is not free, and
     const out = await outcomes()
     const last = out.reads.length, total = out.reads[last - 1]!
     expect(await sweep(out, last, range(Math.ceil(total / 2) + 1, total))).toMatch(/^A+$/)
+  })
+})
+
+// ---- A Session listed from another directory (ARD-022 decision 5; ARS-023 B2 amendment; ARS-025 "Routes with a fresh admission read", step 4c) ----
+const HISTORY_UNAVAILABLE: StatisticsAnswer = { status: "history-unavailable", reason: "not-verified-here" }
+const BOUNDARY_SQL = ["SELECT seq FROM sqlite_sequence WHERE name = 'ledger'", "SELECT COALESCE(MAX(seq),0) AS seq FROM ledger"]
+/** Every statement a request for an unreadable X may run: the registry's inputs and the owned read's savepoints. Anything else reads a record of X. */
+const ALLOWED: ReadonlyArray<(sql: string) => boolean> = [
+  sql => /^SAVEPOINT loom_owner_txn_\d+$/.test(sql) || /^RELEASE loom_owner_txn_\d+$/.test(sql),
+  sql => BOUNDARY_SQL.includes(sql),
+  sql => /^SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE /.test(sql),
+  sql => /^SELECT subject, subject_id AS subjectId, role, session_id AS sessionId, kind, fp, key_id AS keyId FROM session_lifetime_mark WHERE subject = 'ledger' AND role = 'author'/.test(sql),
+]
+const stray = (trace: readonly string[]) => trace.filter(sql => !ALLOWED.some(allowed => allowed(sql)))
+/** The family of `familyRows()`, with the root listed from another directory: the owner's path check refuses it. */
+const elsewhereRows = (): NativeRow[] => familyRows().map(row => (row.id === FAMILY.root ? { ...row, local: false } : row))
+const AWAY = new Set([FAMILY.root])
+
+describe("the statistics of a Session listed from another directory (ARS-025 section 7, step 4c)", () => {
+  function away(options: Partial<Options> = {}) {
+    const w = world({ rows: elsewhereRows(), foreign: AWAY, ...options })
+    w.load(FAMILY.kid, 1); w.load(FAMILY.root, 2)
+    const handle = w.handleElsewhere(FAMILY.root)
+    w.fault.trace.length = 0
+    return { w, handle }
+  }
+
+  test("a handle only ever issued for an eligible-elsewhere X is the closed history-unavailable answer, and no statement reads X, its family or its figures", async () => {
+    const { w, handle } = away()
+    expect(await w.read(handle)).toEqual(HISTORY_UNAVAILABLE)
+    expect(stray(w.fault.trace), "only the registry's inputs and the owned read's savepoints").toEqual([])
+    expect(w.host.reads, "no family walk").toEqual([])
+    expect(w.gets).toEqual([FAMILY.root])
+    expect(w.spy.rows, "no figure read").toEqual([])
+    expect(w.spy.journalDecide).toEqual([])
+    expect(w.spy.boundaries).toBe(0)
+    expect(w.spy.snapshots).toEqual([[FAMILY.root]]) // X's one placement snapshot
+    expect(w.away.verdicts).toEqual([FAMILY.root])
+    expect(w.away.scoped).toEqual([[`${FAMILY.root}:eligible-elsewhere`]])
+    expect(w.issued.answers, "no readable-here issuance").toBe(0)
+    expect(w.reports).toEqual([])
+  })
+
+  test("the readable-here control does read the family and the figures: the spy is not vacuous", async () => {
+    const w = world({ rows: familyRows(), foreign: AWAY })
+    w.load(FAMILY.root, 2)
+    const handle = w.handleOf(FAMILY.root)
+    w.fault.trace.length = 0
+    expect((await w.read(handle)).status).toBe("ok")
+    expect(stray(w.fault.trace).length).toBeGreaterThan(0)
+    expect(w.host.reads.length).toBeGreaterThan(0)
+    expect(w.away.verdicts).toEqual([])
+    expect(w.away.scoped).toEqual([])
+  })
+
+  test("a generation some readable-here read issued keeps today's unavailable, whether or not it is superseded (V48)", async () => {
+    for (const superseded of [false, true]) {
+      const rows = familyRows()
+      const w = world({ rows, foreign: AWAY })
+      const handle = w.handleOf(FAMILY.root) // local: this site could read it
+      const root = rows.find(row => row.id === FAMILY.root)!
+      if (superseded) { root.created = 5000; w.handleOf(FAMILY.root) } // a later lifetime: the first handle is superseded, and still local
+      root.local = false // the path check now refuses it, and the composition says eligible-elsewhere
+      w.fault.trace.length = 0
+      expect(await w.read(handle), `superseded ${superseded}`).toEqual(UNAVAILABLE)
+      expect(w.away.scoped, "the refused read still counts").toEqual([[`${FAMILY.root}:eligible-elsewhere`]])
+      expect(w.spy.rows).toEqual([])
+      expect(stray(w.fault.trace)).toEqual([])
+    }
+  })
+
+  test("a never-local handle that is superseded is changed, before the request or by T4 in it", async () => {
+    const rows = elsewhereRows()
+    // before the request: another lifetime of X was listed from elsewhere after the handle was issued
+    const a = world({ rows, foreign: AWAY })
+    const old = a.handleElsewhere(FAMILY.root)
+    rows.find(row => row.id === FAMILY.root)!.created = 5000
+    a.handleElsewhere(FAMILY.root)
+    expect(await a.read(old)).toEqual({ status: "changed" })
+    // by T4 in this request: the host re-created X after the handle was issued, and the request's own read finds the new lifetime
+    const rowsB = elsewhereRows()
+    const b = world({ rows: rowsB, foreign: AWAY })
+    const handle = b.handleElsewhere(FAMILY.root)
+    rowsB.find(row => row.id === FAMILY.root)!.created = 5000
+    b.fault.trace.length = 0
+    expect(await b.read(handle)).toEqual({ status: "changed" })
+    expect(stray(b.fault.trace)).toEqual([])
+    expect(b.spy.rows).toEqual([])
+  })
+
+  test("T6 and T7: a lifetime that ended is unavailable at any point and never history-unavailable", async () => {
+    const stops: Array<[string, (w: World) => void]> = [
+      ["before the request", w => w.abort.abort()],
+      ["after the issuance", w => { w.away.afterIssue = () => w.abort.abort() }],
+    ]
+    for (const [name, stop] of stops) {
+      const { w, handle } = away()
+      stop(w)
+      expect(await w.read(handle), name).toEqual(UNAVAILABLE)
+      if (name === "after the issuance") expect(w.away.scoped, "the issuance ran before the lifetime ended").toHaveLength(1)
+    }
+  })
+
+  test("another lifetime of X listed from elsewhere that lands while X's native read is pending makes this request stale (T6): unavailable, never changed or history-unavailable", async () => {
+    const rows = elsewhereRows()
+    const w = world({ rows, foreign: AWAY })
+    const handle = w.handleElsewhere(FAMILY.root)
+    w.away.onGet = () => { w.away.onGet = undefined; rows.find(row => row.id === FAMILY.root)!.created = 5000; w.handleElsewhere(FAMILY.root) }
+    expect(await w.read(handle)).toEqual(UNAVAILABLE)
+    expect(w.away.scoped, "the request's own issuance ran and was stale").toEqual([[`${FAMILY.root}:eligible-elsewhere`]])
+    expect(w.spy.rows).toEqual([])
+  })
+
+  test("a verdict of refused, a verdict that throws, and unavailable placement are unavailable, and none issues a scoped read", async () => {
+    const cases: Array<[string, (w: World) => void, boolean]> = [
+      ["refused", () => AWAY.delete(FAMILY.root), true],
+      ["verdict throws", w => { w.away.verdictThrows = true }, true],
+      ["placement unavailable", w => { w.script.unavailableFor.add(FAMILY.root) }, false],
+    ]
+    for (const [name, setup, asked] of cases) {
+      const { w, handle } = away()
+      try {
+        setup(w)
+        expect(await w.read(handle), name).toEqual(UNAVAILABLE)
+        expect(w.away.scoped.length, name).toBe(0)
+        expect(w.away.verdicts.length > 0, name).toBe(asked)
+        expect(stray(w.fault.trace), name).toEqual([])
+        expect(w.reports.join("\n"), name).not.toContain("SECRET")
+      } finally { AWAY.add(FAMILY.root) }
+    }
+  })
+
+  test("without the composition's seam nothing differs from today: a refused X takes no placement snapshot, asks no verdict and issues no scoped read", async () => {
+    const w = world({ rows: elsewhereRows() })
+    const handle = w.handleOf(FAMILY.root)
+    expect(await w.read(handle)).toEqual(UNAVAILABLE)
+    expect(w.spy.snapshots).toEqual([])
+    expect(w.away.scoped).toEqual([])
+    expect(w.spy.rows).toEqual([])
   })
 })
