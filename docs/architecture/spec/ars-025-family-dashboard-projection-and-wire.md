@@ -468,16 +468,20 @@ back, and never words it as an empty journal, "no records" or zero activity
 
 *Routes with a fresh admission read* (Timeline, entry, Session statistics):
 
-- Everything before the decision is unchanged and runs for both kinds:
-  - steps 1 and 2 of section 4.1;
-  - L0 (the ledger boundary and the provisional candidates, read before X's
-    native read; `src/session-timeline-owner.ts:329–338`);
-  - `hPre`, X's native read, the path check and the placement snapshot;
-  - one `issueAnswer`, whose `hPost` and `marksSince` come from the owner
-    Store snapshot.
-
-  These are the owner Store's own registry inputs. Nothing read in L0 or in
-  that snapshot is released for an `eligible-elsewhere` X.
+- The registry order is unchanged and runs for both kinds: steps 1 and 2 of
+  section 4.1; L₀, which now reads the ledger boundary `b` and the
+  mark-schema state only (ARS-023 B2 amendment); `hPre` and `startObs`; X's
+  native read, the path check and the placement snapshot; then one
+  `source.decide` transaction giving `hPost`, `marksSince` and
+  `issueAnswer`. None of these reads X's journal rows or marks.
+- **X's candidate selection is deferred.** The provisional candidates (L₀′)
+  are selected only for a `readable-here` X with recipients wanted, inside
+  that same issuance transaction, before `issueAnswer`, at the same `b`.
+  ARS-023's B2 amendment shows that this gives the same candidates as
+  today's L₀ and keeps a failed selection a transient failure (step 5b).
+  For any other X, no statement that reads X's records runs at all: no
+  candidate selection, journal rows, facts, entries, statistics, family
+  read or child link.
 - In steps 3–10, "X is admitted now" means `readable-here`, which is today's
   admission. An `eligible-elsewhere` X counts as a completed read that
   refused X (step 5a), exactly as today, **unless** the request's
@@ -486,17 +490,25 @@ back, and never words it as an empty journal, "no records" or zero activity
   in this request; otherwise `history-unavailable`. Continuations reach
   step 4c only if malformed, because only `TimelinePage` and O3 answers
   issue them; there the answer is unavailable.
-- For an `eligible-elsewhere` X, no statement after admission runs: no
-  journal rows, facts, entries, statistics, family read or child link. The
-  owner chooses the statement set from the snapshot's verdict before
-  running any of them. The verdict and `local` are read in the final release
-  block (`source.decide`), so a concurrent change of scope or a concurrent
-  `local = true` affects only later requests.
+- **Final synchronous decision.** For an `eligible-elsewhere` X, the answer is
+  decided after issuance, in one synchronous turn that reads the generation
+  guard (`current`: supersession of the request's generation) and `local` in
+  that turn (ARS-024 amendment, "Read point"). For a `readable-here` X, L_f
+  is that turn, as today. Changes that complete before the turn, including a
+  concurrent capture issuance that supersedes the generation or sets
+  `local`, are observed. Later changes affect only later requests.
+- **Parity for local references** is claimed only for an unchanged
+  generation (ARS-024 V47). With a replacement, precedence follows V48:
+  `changed` before `history-unavailable`, and `local` is never inherited by
+  a new generation.
 
 *Routes without a native read* (Actions and Plan, section 11):
 `registry.resolve(handle)` exposes `local`. A generation with
-`local = false` gets `history-unavailable` before any Store read. Every
-other answer, including O2 for superseded local handles, is unchanged.
+`local = false` gets `history-unavailable`, decided in the route's one
+synchronous turn before any Store read; nothing else is released. Because
+`local` never reverts, a generation found `local` stays so through the
+answer's reads. Every other answer, including O2 for superseded local
+handles, is unchanged.
 
 **Family read (ARD-022 decision 4).** Families are read only for a Session P
 that is `readable-here` in this request, with `{ project: P.projectID,
