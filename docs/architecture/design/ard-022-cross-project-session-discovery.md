@@ -6,18 +6,20 @@ tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
-**Status:** Proposed, fourth revision. Not implemented. It realizes scope A
+**Status:** Proposed, fifth revision. Not implemented. It realizes scope A
 (Loom answer `17515586-f513-4155-b7f9-fc8cbeb8cff3`) and the user's
 extension of D-1 (Loom answer `6b6d333d-d27b-4ae1-b35c-57fecd65f2d7`) as
 accepted in requirements commit `136370cd` (BR-011) and design commit
-`4983ab26` (DS-004 rail). Neither commit is on this branch yet; where this
-branch's copies of BR-011 or DS-004 differ, those commits are the
-authority. This revision answers critic session
-`ses_d6247ec07ffe4ChpH5nE9C3CP6` on `1f9aec31` (see "Revision history").
+`4983ab26` (DS-004 rail), both merged into this branch, so the linked BR-011
+and DS-004 are that authority. This revision answers critic session
+`ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32` (see "Revision history").
 OpenCode facts are cited at `v2.6.6`, the tested reference; no version is
 compared at runtime.
 
-**Readiness.** Milestone 1 (decisions 1–5) is ready for implementation.
+**Readiness.** Milestone 1 (decisions 1–5) is ready for implementation. It
+is a partial, discovery-only increment of BR-010 and BR-011: it gives the
+same listed Sessions whichever instance serves, **not** the same readable
+history.
 Reading other Sessions' history beyond it is assessed, not settled
 (decision 6), and depends on one answer about older records (the question
 at the end).
@@ -33,8 +35,10 @@ whichever compatible instance won the port.
 
 History reading does not widen. A Session that the serving instance can
 read today (`sessionIsLocal`: its own project, workspace and real
-directory) opens exactly as today, from that instance's own Loom Store. Any
-other listed Session opens to a closed **history unavailable** answer: Loom
+directory) opens exactly as today, from that instance's own Loom Store, and
+so does every reference this instance issued while it could read it. A
+Session newly selected from another directory opens to a closed **history
+unavailable** answer (or "This view changed" if it was replaced): Loom
 can't show its records from this instance. That answer never reads as an
 empty journal or zero activity, and the site never claims that every
 instance would show the same history.
@@ -60,7 +64,7 @@ instance). Atlas wins the port.
 | [BR-010, installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment): roots across every project of the verified database, including inactive ones; no separate databases, profiles or placed Sessions; membership alone grants nothing | Decisions 1 and 2. |
 | BR-010: grouping by each root's own established working directory, neutral labels, **Unknown working directory**, page-local first-appearance order, groups may recur | Decision 3, with DS-004 `4983ab26` rules 3 and 4 and "Directory disclosures". |
 | BR-010: children only through the immediate parent; the B1 rule (relationship established, both journals independently eligible) | Decision 4; B1 unchanged. |
-| BR-010: opening a root selects it for Timeline and statistics | Decision 5: for Sessions readable today, unchanged; otherwise the closed `history-unavailable` answer. |
+| BR-010: opening a root selects it for Timeline and statistics | Decision 5: Sessions readable today, and every existing local reference, are unchanged; a new selection from elsewhere gets `changed` or the closed `history-unavailable` answer. |
 | [BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md) at `136370cd`: launch order must not change which Sessions can be **found** | Decisions 1–3: no input depends on the serving instance. |
 | BR-011: … or **read**; "do not guess that association or disclose dependent history without verifying it" | **Not met by milestone 1, and not claimed.** History is read only where today's authority holds (the serving instance's own Store, ADR-007), so readability still depends on which instance serves. Decision 6 and the question at the end cover the rest. |
 | BR-011: extended D-1, no version gate, isolated-workspace Sessions excluded; a failed condition never presents the remaining inventory as complete | Decision 1; ADR-018 D-1 guards unchanged. |
@@ -139,11 +143,23 @@ another project's Session starts nothing for that project.
   never refuses.
 - **Wire token, not a number.** DS-004 `4983ab26` numbers groups on the page
   in first-seen order per visit and never matches groups by label or
-  ordinal. So the owner sends an opaque token: a random 64-hex value per key,
-  kept in a private per-lifetime map bounded at 4,096 keys (an answer that
-  would exceed it is unavailable with a fixed report; a guard-dropped
-  answer assigns none). The page numbers tokens itself. A new owner lifetime
-  gives new tokens, so the page treats group continuity as not established.
+  ordinal. So the owner sends an opaque token computed, not stored:
+  `token = hex(HMAC-SHA256(groupSecret, u32be(len(p)) ‖ p ‖ u32be(len(d)) ‖ d))`,
+  where `p` and `d` are the UTF-8 project ID and exact Location directory
+  and `groupSecret` is 32 random bytes made when the owner is composed,
+  held only in owner memory, and zeroed when it stops.
+  - **Bounded and never blocking.** Memory is one secret, whatever the
+    number of groups. No table can fill, so no page is ever refused for
+    grouping. The length prefixes make distinct keys distinct inputs.
+  - **Continuity.** The same key gives the same token for the whole owner
+    lifetime, across pages and refreshes. A new lifetime has a new secret,
+    so every token changes and the page treats group continuity as not
+    established (DS-004 "Directory disclosures").
+  - **No path disclosure.** Without the secret, a token cannot be checked
+    against a guessed path. Tokens are not ordered and reveal no count.
+  - **Rejected:** a random token per key in a lifetime table, the fourth
+    revision. Its bound would eventually refuse rail pages, and with no
+    bound its memory would be unbounded.
 - **Order:** one section per token in order of first appearance in each
   response; wire order inside a section (A1, B1, A2 gives A [A1, A2],
   B [B1]).
@@ -164,26 +180,61 @@ project in milestone 1. The query names the parent's project anyway, so
 that a later reading increment cannot inherit the owner's project by
 accident.
 
-### 5. Reading routes
+### 5. Reading routes: new selections from elsewhere, existing local references
 
-| Route | `readable-here` | `eligible-elsewhere` |
-| --- | --- | --- |
-| Select | today's body | today's body (title and handle) |
-| Timeline, entry, Session statistics, Actions and Plan | today's bodies and rules, unchanged | `{"status":"history-unavailable","reason":"not-verified-here"}` |
-| Family links, question links, Plan reporter links | target must be `readable-here` (B1) | no link |
-| Generation evidence | unchanged | not read |
+Listing Sessions from elsewhere means the rail now issues handles for them.
+Two kinds of request must stay apart:
 
-- `history-unavailable` follows the handle checks and `changed`, and is
-  served only to an `eligible-elsewhere` S on this read. It discloses
-  nothing the rail does not.
-- It offers no Retry: retrying here cannot change it. The page keeps the
-  title and the way back and says that history from other directories is
-  not available from this instance. It must not say "no records", show
-  zero, or suggest another instance would show the same thing (DS-004
+- a **new selection from elsewhere**: a handle whose generation was only
+  ever issued by `eligible-elsewhere` reads, so this owner never held
+  reading authority for it;
+- an **existing local reference**: a handle whose generation some
+  `readable-here` read or capture has issued, now or earlier, including
+  stale and superseded handles and every continuation.
+
+The registry tells them apart with a set-once `local` flag per generation
+(ARS-024 amendment, "local authority per generation"). No other state is
+added.
+
+**Issuance is unchanged and runs for both kinds.** Every route keeps
+ARS-024's inputs in their order: `hPre` and `startObs` before X's native
+read, then the path check and the placement snapshot. Then one
+`issueAnswer`, whose `hPost` and `marksSince` come from the owner Store
+snapshot. The Timeline's L0 read of the ledger boundary and provisional
+candidates still runs before X's native read
+(`src/session-timeline-owner.ts:329–338`). These reads of the owner's own
+Store are registry inputs. For an `eligible-elsewhere` X nothing they
+return is released.
+
+**Decision, in the final release block.**
+
+| Request | `readable-here` X | `eligible-elsewhere` X, generation `local` | `eligible-elsewhere` X, not `local` |
+| --- | --- | --- | --- |
+| Rail, select | today's body | today's body | today's body |
+| Timeline first page, entry, Session statistics | today's precedence and bodies | today's outcome for a completed read that refused X (ARS-025 step 5a: the journal rule, O3 when it applies) | **step 4c:** `changed` if the handle is superseded or superseded by T4 in this request; otherwise `{"status":"history-unavailable","reason":"not-verified-here"}` |
+| Timeline continuations (retained or O3) | today | today (5a ends a retained chain; an O3 continuation stays O3) | cannot arise (only `TimelinePage` and O3 answers issue continuations); unavailable |
+| Actions, Plan (O2; no native read) | today | today, including superseded handles | `history-unavailable`, before any Store read |
+| Family, question and Plan reporter links | the target must be `readable-here` (B1) | no link | no link |
+
+- In ARS-025 steps 3–10, "admitted now" means `readable-here`, which is
+  today's admission. Existing local references therefore get exactly
+  today's answers. Running issuance for their away reads changes no
+  outcome (ARS-024 V47).
+- **The Store read boundary.** For an `eligible-elsewhere` X, the owner
+  picks the statement set from the snapshot's verdict before running any
+  of it. So no journal rows, facts, entries, statistics, ties, Plans or
+  family reads run, and the answer is decided where a refused X is decided
+  today (`session-timeline-owner.ts:348`), after issuance. The verdict and
+  `local` are read inside `source.decide`, the same synchronous block as
+  issuance. A concurrent move of X, or a concurrent `local = true`, changes
+  only later requests.
+- `history-unavailable` offers no Retry, keeps the title and the way back,
+  and never reads as an empty journal, "no records" or zero activity. It
+  never suggests that another instance would show the same thing (DS-004
   wording).
-- The reading routes keep their present composition: the owners still
-  receive `isLocal`, the owner's `store` and `db` (`src/dashboard-routes.ts:160–180`).
-  They gain only the three-way answer.
+- The owners keep their composition (`src/dashboard-routes.ts:160–180`):
+  `isLocal`, the owner's `store` and `db`. They gain the three-way verdict
+  and `local`.
 
 ### 6. Reading beyond milestone 1: what provenance exists, and the options
 
@@ -254,10 +305,12 @@ below):
 | --- | --- | --- | --- |
 | Launch order does not change the listed roots or their grouping | Predicate, inventory, roots catalog | No serving-instance input in eligibility, the global list or group keys | Instances in A and B, served A then B, B then A and concurrently: equal root sets across pages and equal group membership |
 | Everything readable today stays readable, unchanged | Reading routes | `readable-here` equals today's admission; owners unchanged | Every existing route test passes with identical bodies |
-| No history is shown without today's authority | Reading routes | `eligible-elsewhere` answers `history-unavailable` before any Store read | A foreign root with matching rows in a fixture Store shows nothing from it |
+| No history is shown without today's authority | Reading routes, registry | The verdict selects statements before any read of X's records; O2 refuses generations without `local` before any Store read | A new selection from elsewhere, with matching rows planted in the owner's fixture Store, releases nothing from them on any route |
+| Existing local references keep today's answers | Registry, reading routes | "Admitted now" means `readable-here` in steps 3–10; `local` is set-once | ARS-024 V44–V47 and the existing precedence tests, with X moving away and back |
+| `changed` keeps its precedence for new selections | Reading routes | Issuance runs for every eligible read; step 4c before `history-unavailable` | A replaced Session listed from elsewhere answers `changed`, not `history-unavailable` |
 | Unavailable is never empty or zero | Routes, page | Closed body; DS-004 wording | No "no records", zero figure or empty Timeline for an `eligible-elsewhere` Session |
 | No placed Session is listed | Predicate | `workspace_id` NULL per row; G1, G2, E2 | A placed root of another project never appears |
-| Grouping discloses no path or count | Roots catalog | Random tokens; page-side numbering | Canary paths absent; tokens unrelated to key count |
+| Grouping discloses no path or count and never blocks a page | Roots catalog | Keyed digest under a lifetime secret; page-side numbering; no table | Canary paths absent; tokens stable within a lifetime and different across lifetimes; 10,000 distinct directories on fixture pages all answer |
 | B1 holds | Family reads | Parent's project; child `readable-here` and journal eligible | A child in another directory gets no link |
 
 ## Proof obligations (milestone 1)
@@ -272,24 +325,38 @@ operator's live data or state.
 2. **Unchanged reading.** All existing Timeline, entry, statistics, Actions,
    Plan, family and witness tests pass byte-for-byte for `readable-here`
    Sessions.
-3. **Closed unavailable.** For an `eligible-elsewhere` Session on every
-   reading route: `history-unavailable` with no Retry; no Store read (open
-   spy); no figure.
-4. **Groups.** A1, B1, A2 gives A [A1, A2], B [B1]; a continuation with A3
+3. **New selections from elsewhere.** On every reading route, a handle
+   issued only by `eligible-elsewhere` reads gives `history-unavailable`
+   with no Retry and no figure. A replacement detected in the request gives
+   `changed` instead. A statement spy shows that no journal, fact, entry,
+   statistics, tie, Plan or family statement runs for X. The registry
+   inputs (L0, `hPre`, `marksSince`, `hPost`) still run in their ARS-024
+   order. Planted owner-Store rows for X are never released.
+4. **Existing local references.** A handle issued while X was
+   `readable-here` gets today's outcomes after X moves away: first page,
+   journal rule (O3 when witnessed); retained continuation, the chain ends;
+   O3 continuation, still O3; Actions and Plan, O2 as today; superseded,
+   as today. ARS-024 V44–V47 pass.
+5. **Races.** X moves between the rail answer and the request, in both
+   directions; `local` becomes true during a request. Each answer matches
+   its own request's verdict, and the next request sees the change.
+6. **Groups.** A1, B1, A2 gives A [A1, A2], B [B1]; a continuation with A3
    carries A's token; two projects with one directory string give two
-   tokens; the execution-directory key gives Unknown; `metadata` not `TEXT`
-   gives all Unknown and refuses none; the token bound.
-5. **Families.** Family query carries the parent's freshly read project; a
+   tokens; the same key gives the same token across pages and a different
+   one after an owner restart; the execution-directory key gives Unknown;
+   `metadata` not `TEXT` gives all Unknown and refuses none; pages with
+   10,000 distinct directories are all answered.
+7. **Families.** Family query carries the parent's freshly read project; a
    row of another project fails the family read; an eligible-elsewhere child
    gets no link.
-6. **Launch order, discovery only.** Installed `v2.6.6`, two instances in
+8. **Launch order, discovery only.** Installed `v2.6.6`, two instances in
    different projects plus an inactive third: A then B, B then A,
    concurrently. Root sets across pages and group membership are equal.
    History outcomes are recorded and **expected to differ** by serving
    instance. Placed-root exclusion is proven on fixture databases only:
    stock OpenCode cannot place a root (research session
    `ses_d62ee9111ffe9JwJzr6VwGUZvq`).
-7. **Native paths unchanged.** Questions, delivery, reminders and recording
+9. **Native paths unchanged.** Questions, delivery, reminders and recording
    still refuse Sessions outside `sessionIsLocal`.
 
 ## Question for the requirements owner and the user
@@ -330,6 +397,18 @@ does not depend on the answer.
 
 ## Revision history
 
+- **Fifth revision** (this), after critic session
+  `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32`:
+  - Corrected "no Store read before deciding": ARS-024's `hPre`,
+    `marksSince` and `hPost` and the Timeline's L0 read run for every
+    eligible read, and `changed` keeps its precedence (step 4c).
+  - Separated new selections from elsewhere from existing local references
+    with a set-once `local` flag per generation (ARS-024 amendment).
+    Today's answers are kept for local references, including O2.
+  - Replaced the bounded token table with a keyed digest under a lifetime
+    secret, so grouping can never refuse a page.
+  - Merged the accepted authority (`136370cd`, `4983ab26`) into this
+    branch.
 - **Fourth revision** (this), after critic session
   `ses_d6247ec07ffe4ChpH5nE9C3CP6` on `1f9aec31`:
   - Restored existing history access. Withdrew the blanket switch to
@@ -355,6 +434,8 @@ does not depend on the answer.
   per-row project for discovery, the three-way answer, the execution-directory column.
 - [Retained journal rows (ADR-007)](../decisions/adr-007-retained-session-journal-and-entry-evidence.md#whose-rows):
   Store authority unchanged; the closed body for eligible-elsewhere Sessions.
+- [Session reference registry (ARS-024 section 2)](../spec/ars-024-session-reference-registry.md#2-state):
+  the set-once `local` flag per generation, I6 and vectors V44–V47.
 - [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md#2-rail-roots-pages-catalogsessions):
   global roots read, group token, `history-unavailable`, family query.
 - [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md#3-compatibility-status):

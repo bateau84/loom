@@ -8,6 +8,18 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- Fifth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  after critic session `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32`:
+  - ARS-024's registry inputs and the Timeline's L0 read run for every
+    eligible read, so `changed` keeps its precedence.
+  - A set-once `local` flag per generation
+    ([ARS-024 amendment](spec/ars-024-session-reference-registry.md#2-state))
+    separates new selections from elsewhere from existing local references.
+    Local references keep today's answers, including O2.
+  - Group tokens are a keyed digest under a lifetime secret, so grouping
+    never refuses a page.
+  - ARS-025, ADR-007 and ADR-011 notes match. Merged the accepted
+    authority (BR-011 `136370cd`, DS-004 `4983ab26`) into this branch.
 - Fourth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
   after critic session `ses_d6247ec07ffe4ChpH5nE9C3CP6`, against BR-011 at
   `136370cd` and DS-004 at `4983ab26`:

@@ -415,7 +415,9 @@ empty. The page shows "No top-level Sessions to show" only for
 
 **Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md) milestone 1; not implemented).**
 The rail lists eligible roots from every project of the verified database,
-and its rows carry an opaque working-directory group token.
+and its rows carry an opaque working-directory group token. Milestone 1 is
+a partial, discovery-only increment: it does not give the same readable
+history whichever instance serves.
 
 ```ts
 type RootsPage = {
@@ -437,24 +439,24 @@ type RootsPage = {
 - Native read: the first page `{ parentID: null, limit: 50 }` with no
   project filter, continuations `{ cursor, limit: 50 }` as today. A row of
   another project no longer fails the read. Rows are admitted by ARD-022
-  decision 1 (`readable-here` or `eligible-elsewhere`). Every bound above
-  is unchanged.
-- `group` comes from ARD-022 decision 3: one random token per key (the
-  admitted record's project and exact Location directory) for the owner's
-  lifetime, so a group that recurs on a later page carries the same token;
-  `unknown` when the execution directory may differ or cannot be checked.
-  The token is never displayed; the page numbers groups itself in
-  first-seen order per visit (DS-004 `4983ab26`).
+  decision 1 (`readable-here` or `eligible-elsewhere`), and every admitted
+  read is issued (ARS-024, with its `scope`). Every bound above is
+  unchanged.
+- `group` comes from ARD-022 decision 3: `token` is a keyed digest of the
+  admitted record's project and exact Location directory under a secret
+  held for the owner's lifetime, so a group that recurs on a later page
+  carries the same token. No table, no bound, and no answer is ever refused
+  for the number of groups. `unknown` when the execution directory may
+  differ or cannot be checked. The token is never displayed; the page
+  numbers groups itself in first-seen order per visit (DS-004 `4983ab26`).
 - The page groups each response's rows by `group`: sections in order of
   first appearance in that response, rows in wire order within a section.
   It never sorts across responses or implies completeness from one page
   (BR-010).
 - Select (section 2.1) answers today's body for both admitted kinds.
 
-**History unavailable here (ARD-022 decision 5).** For a Session judged
-`eligible-elsewhere` on this read, the Timeline, entry, Session statistics,
-Actions and Plan routes answer, after the handle checks and after
-`{"status":"changed"}` would apply, and before any Store read:
+**History for a Session listed from elsewhere (ARD-022 decision 5).** The
+new body:
 
 ```json
 {"status":"history-unavailable","reason":"not-verified-here"}
@@ -462,14 +464,46 @@ Actions and Plan routes answer, after the handle checks and after
 
 No other key or value. The page offers no Retry, keeps the title and the way
 back, and never words it as an empty journal, "no records" or zero activity
-(DS-004 owns the wording). `readable-here` Sessions keep every existing body.
+(DS-004 owns the wording).
+
+*Routes with a fresh admission read* (Timeline, entry, Session statistics):
+
+- Everything before the decision is unchanged and runs for both kinds:
+  - steps 1 and 2 of section 4.1;
+  - L0 (the ledger boundary and the provisional candidates, read before X's
+    native read; `src/session-timeline-owner.ts:329–338`);
+  - `hPre`, X's native read, the path check and the placement snapshot;
+  - one `issueAnswer`, whose `hPost` and `marksSince` come from the owner
+    Store snapshot.
+
+  These are the owner Store's own registry inputs. Nothing read in L0 or in
+  that snapshot is released for an `eligible-elsewhere` X.
+- In steps 3–10, "X is admitted now" means `readable-here`, which is today's
+  admission. An `eligible-elsewhere` X counts as a completed read that
+  refused X (step 5a), exactly as today, **unless** the request's
+  generation has `local = false`. Then a new step **4c**, placed after step
+  4, decides: `changed` when the handle is superseded, or superseded by T4
+  in this request; otherwise `history-unavailable`. Continuations reach
+  step 4c only if malformed, because only `TimelinePage` and O3 answers
+  issue them; there the answer is unavailable.
+- For an `eligible-elsewhere` X, no statement after admission runs: no
+  journal rows, facts, entries, statistics, family read or child link. The
+  owner chooses the statement set from the snapshot's verdict before
+  running any of them. The verdict and `local` are read in the final release
+  block (`source.decide`), so a concurrent change of scope or a concurrent
+  `local = true` affects only later requests.
+
+*Routes without a native read* (Actions and Plan, section 11):
+`registry.resolve(handle)` exposes `local`. A generation with
+`local = false` gets `history-unavailable` before any Store read. Every
+other answer, including O2 for superseded local handles, is unchanged.
 
 **Family read (ARD-022 decision 4).** Families are read only for a Session P
-whose history is readable here, with `{ project: P.projectID, parentID: P.id,
-limit: 2001 }`, where `P.projectID` is from P's native record in the same
-read. A row of another project still fails the family read. A child is linked
-only when it is `readable-here` and its journal is eligible in the same
-snapshot (B1).
+that is `readable-here` in this request, with `{ project: P.projectID,
+parentID: P.id, limit: 2001 }`, where `P.projectID` comes from P's native
+record in the same read. A row of another project still fails the family
+read. A child is linked only when it is `readable-here` and its journal is
+eligible in the same snapshot (B1).
 
 ### 2.1 Select (`/catalog/session`)
 

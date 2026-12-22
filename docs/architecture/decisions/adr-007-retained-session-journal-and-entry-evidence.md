@@ -154,10 +154,13 @@ Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
 **Which Store (proposed amendment, [ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 5; not implemented).**
 Unchanged: "the project Store" is the serving instance's own Store, and only
 Sessions admitted as today (`sessionIsLocal` plus the placement snapshot)
-are read from it. A Session listed from another directory or project gets
-the closed `history-unavailable` body (ARS-025 section 2) before any Store
-read; it is never shown as an empty journal. No other Store is opened or
-searched. Reading other Stores would need per-row host-database provenance
+are read from it. References issued while a Session was admitted keep
+today's answers after it moves away. A Session newly selected from another
+directory or project, with no such reference, gets `changed` or the closed
+`history-unavailable` body (ARS-025 section 2). No statement that reads its
+records runs; only the registry inputs of ARS-024 section 3 are read from
+the owner's Store. It is never shown as an empty journal. No other Store is
+opened or searched. Reading other Stores would need per-row host-database provenance
 (ARD-022 decision 6).
 
 A row belongs in Session S's retained journal when **all** of these hold, in

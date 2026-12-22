@@ -114,9 +114,11 @@ routes:
 - The predicate answers `readable-here` (eligible, and `sessionIsLocal` held
   before the snapshot: exactly today's admission), `eligible-elsewhere`
   (eligible, not `sessionIsLocal`) or `refused`. The rail and select list
-  both admitted kinds. Section 7's reading routes keep today's admission:
-  only `readable-here` reads a Store; `eligible-elsewhere` gets ARS-025's
-  `history-unavailable` body.
+  both admitted kinds, and every admitted read is issued with its scope
+  (ARS-024). Section 7's reading routes keep today's admission: only a
+  `readable-here` Session's records are read. An `eligible-elsewhere`
+  Session gets today's refused outcome for a reference issued while it was
+  readable, and otherwise `changed` or ARS-025's `history-unavailable` body.
 - Native tool paths (questions, delivery, reminders, recording) keep
   `sessionIsLocal`.
 - Section 4 step 6 and section 8 gain one column on the row statement,

@@ -367,6 +367,40 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
 - **I5.** Fingerprints stay in owner memory, under the same rules as K
   (ADR-014 section 1). They never reach the page, logs or errors.
 
+**Proposed amendment: local authority per generation
+([ARD-022](../design/ard-022-cross-project-session-discovery.md) decision 5;
+not implemented).** Once the rail lists Sessions from other directories, an
+issued handle no longer implies that the Session was ever admitted for
+reading. The registry therefore records that, per generation:
+
+```text
+Gen gains  local: boolean   // set-once true; never cleared
+```
+
+- Every issuing read carries `scope`: `readable-here` (eligible and
+  `sessionIsLocal`, which is today's admission) or `eligible-elsewhere`
+  (ARD-022 decision 1). Capture issuance (section 14) is `readable-here`.
+- After an answer's transition for an ID (T1–T5), if **any** of that ID's
+  reads in the answer is `readable-here`, the resulting current generation
+  gets `local = true`. A generation created by `eligible-elsewhere` reads
+  only starts with `local = false`. T6, T7 and a conflicting answer change
+  nothing. `scope` is not compared by I3 and never decides a transition.
+- `resolve(handle)` and the release block's view of the request's
+  generation expose `local`. It is read in the same synchronous block as
+  the decision that uses it.
+- I6 (new): `local` is monotone per generation, and no transition copies it
+  from one generation to another.
+- Vectors to add:
+  - V44: an `eligible-elsewhere` read creates G0 with `local = false`, and a
+    later `readable-here` read with the same fingerprint (T2) sets it to
+    true.
+  - V45: on a `local` G0, an `eligible-elsewhere` read of a replacement
+    (T4) creates G1 with `local = false`; G0 stays true.
+  - V46: T6, T7 and a conflict leave `local` unchanged.
+  - V47: across any sequence in which X leaves the serving directory and
+    returns, every outcome for a handle issued while `local` equals what
+    the same sequence gives when the away reads are refused.
+
 ## 3. Inputs to every issuing answer
 
 - **`hPre`:** the Store's ledger high-water mark, read **before** the
