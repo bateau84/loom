@@ -30,7 +30,7 @@ export const PIN = Object.freeze({
    * pinned because its types are shared) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  readerSha256: "97aa115e6f60daad59553e3172fa65652a2fec91dd0ac2c06e9c3a9786c8e1d7",
+  readerSha256: "cf66e41aae7efe807c00eb923ccc1f622be86feacf7c1bfc9fdcffb0ec616e47",
   /**
    * DELIBERATE REBASELINE (ADR-018 / ARS-026, branch `impl/ars-026-release-independent-dashboard-e3d57090`). All three pins moved:
    *  - `readerSha256` was `a8b6697d…`: the reader binds on the runtime data contract E1-E17 instead of the version profile (no artifact digest, no
@@ -41,6 +41,13 @@ export const PIN = Object.freeze({
    *  - `consumerSha256` was `5bf70c67…`: `src/dashboard-placement.ts` owns the compatibility status and its warning line (ARS-026 sections 3, 4.2).
    * Earlier history: `hostVersionSha256` was `0b865ba0…` and `consumerSha256` `a60d58dc…` before Action e3d57090's plugin capture; the pins before the
    * ADR-012 profile mechanism were `c7588e9b…` (reader) and `e2da34a9…` (consumer). The guard still compares the exact bytes under test.
+   *
+   * DELIBERATE REBASELINE (ARD-022 catalog slice `f4b8a8c1`, assembled at `2b574a2a`). Only `readerSha256` moved, from `97aa115e…` (the reader of `f9fdbba4`).
+   * The sole source change in `src/placement-reader.ts` since `f9fdbba4` is ARD-022's per-row admission, schema and lookup input: the optional sixth row column
+   * (`placementRowsWithExecutionSql`, run only when `session_v2.metadata` is declared TEXT; every other schema keeps the five-column statement), the
+   * `executionDirectory` field of `PlacementRow`, and `readLookup(request, scope)` taking an `AdmissionScope` where it took a project ID.
+   * `hostVersionSha256`, `consumerSha256` and the ARS-023 lookup component's reviewed code hash (`tests/ars023-dispatch-lifecycle-native.test.ts`) are
+   * unchanged because their files are byte-identical at `f9fdbba4` and `2b574a2a`.
    */
   hostVersionSha256: "6a27696edbdc96be95ff6cb91bcceff81a099fa313633f616b8c771fe1ce602f",
   consumerSha256: "bcbc24611802f223488f5011c893c3fd931d3accad6d579c1367d77d41ef3e90",
