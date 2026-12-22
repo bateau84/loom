@@ -1,0 +1,106 @@
+---
+type: Architectural Specification
+title: "ARS-020 — Resource reservations"
+description: "How agents share a bounded Linux workload pool, wait without polling and run ordinary commands under a booking."
+tags: [loom, resources, opencode, linux, specification]
+timestamp: 2026-12-22T00:00:00Z
+---
+
+# ARS-020 — Resource reservations
+
+**Draft proposal.** No runtime support is claimed. The first release targets one Linux user on one machine across repositories, worktrees and OpenCode processes.
+
+Coder, Reviewer and Debugger can run verification concurrently without each claiming the laptop's entire budget. The operator sets a ceiling below machine capacity. Agents choose how much of that pool they need and how long they need it. A waiting agent can yield until its turn without spending model turns checking availability.
+
+## First use
+
+Suppose the operator makes 12 CPU equivalents and 20 GiB available. Coder holds 6 and 8 GiB. Reviewer holds 4 and 6 GiB. Debugger asks for 4 and 4 GiB. Memory fits but only 2 CPUs remain. Loom queues Debugger. When Reviewer releases, Loom reserves capacity for Debugger before signalling its session. Another process cannot take the same grant.
+
+An agent uses one proposed tool, `loom_resource`. Waiting is part of booking. There is no second call to register interest and no need to remember a command prefix.
+
+```json
+{"operation":"reserve","cpu":4,"memory":"4GiB","duration":"30m","wait":true,"wait_timeout":"1h","purpose":"Reproduce integration failure"}
+```
+
+| Operation | Contract |
+| --- | --- |
+| `inspect` | Return effective pool, free capacity, defaults, supported modes and enforcement availability. Inspection holds nothing. |
+| `reserve` | Return a grant, a durable waiting receipt, or a reason for refusal. Bind ownership from the host. Deduplicate an identical retry of the same invocation. |
+| `status` | Return the caller's booking, queue position or current grant, deadlines, active work and any delivery or cleanup problem. No promised start time. |
+| `release` | Cancel a pending request or close a grant to new launches. Repeating release is harmless. Return capacity only after running work drains. |
+
+Choose exactly one of a positive CPU and memory pair, `"capacity":"auto"` (machine defaults), or `"capacity":"all"` (exclusive use of the configured pool). Reject malformed, impossible or disallowed requests immediately with the applicable limits. CPU measures aggregate time, not pinned cores. Memory is a ceiling, not preallocated RAM. No minimum throughput is promised.
+
+`duration` accepts positive intervals such as `30m` or `1h`, or `unlimited` if enabled. Omission uses the configured default. The clock starts at grant, including time spent resuming. Optional `wait_timeout` runs only while queued. With `wait:false` return busy without subscribing. Default to waiting. Unlimited removes the execution deadline only. Ownership, cancellation and cleanup still apply.
+
+## One authority for the machine
+
+Store capacity, default allocation and duration, permission for unlimited or exclusive bookings, and a finite start grace period in user-owned machine configuration. Project settings cannot enlarge the pool. Keep the feature opt-in. An enabled but unavailable provider reports a managed execution failure. Never retry an affected command outside the pool.
+
+Use one local coordinator per user with a durable queue independent of any project or plugin lifetime. Reuse the separate-process SQLite transaction pattern in [quota-state.ts](../../../src/quota-state.ts), with separate storage and accounting. Model subscription quotas have different owners and lifetimes. All instances must resolve the same authority, even with different project config roots. Refuse conflicting budgets. Apply a smaller pool ceiling immediately and pause new grants until existing commitments fit. Report affected work.
+
+- Serialize admission, cancellation, expiry and release. Count every granted, starting, active or draining booking against both dimensions. Admit only when both sums fit. Use a stable arrival order for simultaneous requests.
+- Start with strict FIFO. New arrivals cannot bypass an older exclusive request. This can leave capacity idle. Show the blocking reason and permit cancellation. An unlimited holder can delay the queue indefinitely.
+- Allow one outstanding booking per owning session. Return the existing receipt on retry and reject conflicting requests. Child sessions book independently. Do not wait for a child needing capacity while holding the pool it needs.
+- Bind the receipt to the host instance identity, project, workspace, session and request generation. A replacement process must revalidate ownership. A receipt alone grants no execution authority. Expose aggregate availability across projects without disclosing another project's commands or purpose.
+
+## Subscribe and resume
+
+### What exists
+
+At [Loom cc174ac](https://github.com/bateau84/loom/tree/cc174ac8cda231de2e2617e520b11563f39ae9d6), the [tool inventory](../../../README.md) has no standalone resource or generic subscribe tool. Two existing paths are relevant.
+
+1. [Question handling in the plugin](../../../src/plugin.ts) delegates direct typed questions to native foreground or background subagents. Resource availability has no respondent. Spawning a child to wait would be unnecessary.
+2. [Answer resumption](../../../src/answer-resume.ts) checks the exact target, uses synthetic steer input with resume enabled, bounds the attempt and records its outcome after the answer commits. Reuse that delivery pattern and locality checks. Keep question eligibility, permissions and records separate. Current delivery is best effort and does not establish consumption or recovery.
+
+OpenCode's [server plugin API](https://opencode.ai/docs/build/plugins/server/) exposes `ctx.event.subscribe` for server events. It can observe lifecycle changes on a connected server. It does not provide a durable cross-process queue or by itself park a model turn.
+
+### Proposed handoff
+
+1. Persist the request and its wait interest together. Have the owning adapter attach to the coordinator and re-read the generation after attaching. A grant between registration and yielding must be visible.
+2. Prefer a cancellable pending tool result if the installed host keeps it idle without a model call, blocking unrelated sessions or hitting a shorter tool deadline. Deliver the grant as that single result. Qualify this behaviour before relying on it.
+3. Where a long pending tool is unsuitable, return a waiting receipt and yield. Commit grant and pending notice atomically. Signal the owning adapter across process boundaries. It rechecks the exact local session and current delivery authority before using a synthetic resume. Never send both a result and a separate resume for the same handoff.
+4. Treat a notice as a hint. Claim the live generation atomically before launch. Duplicate, stale or ambiguous delivery cannot create another grant or replay a command. Reconcile pending notices on reconnect. Show uncertain delivery in status. Never redirect to General or another session.
+5. If nobody starts within the configured grace period, withdraw the unused grant and notify the owner of the missed start. Wake the next eligible waiter. If neither host path can actually yield and resume, expose that limitation and withhold automatic waiting on that host.
+
+No model polling, synthetic user consent or new agent role is required. An idle session waiting for capacity is still an owner.
+
+## Transparent execution on Linux
+
+The agent issues ordinary Bash calls while its grant is active. Cover every native Bash launch in that session during the grant, including parallel calls. Do not guess which shell strings are expensive. Calls outside a booking remain ordinary OpenCode work. The operator ceiling covers managed work only. Browser servers, external container daemons, remote jobs and tools that spawn independently need their own integration. A booking is not a sandbox.
+
+### Host integration to prove first
+
+[Loom's package](../../../package.json) pins plugin SDK 2.4.2. The [repository compatibility notes](../../../README.md) identify CLI 2.5.1 as a CI target. Current upstream documentation is a discovery aid, not qualification of that pair or the user's installed version.
+
+| Candidate | Assessment |
+| --- | --- |
+| [Tool execute hooks](https://opencode.ai/docs/build/plugins/server/) | Use for invocation context and result observation where supported. Rewriting Bash input can change what native permissions inspect. Completion of the hook cannot prove descendants exited. |
+| Shell `create.before` | The documented fields are command, cwd, timeout, shell and environment. There is no documented session or call identity there. A shell launcher is viable only if the host preserves exact call context through to spawn and the hook runs after native approval. |
+| Native launch adapter | Preferred boundary if the hooks cannot prove attribution and ordering. Ask the host to pass verified session and invocation identity plus the approved executable, argv, cwd, environment, streams and cancellation signal to a managed launcher immediately before spawn. |
+
+First trace an installed, approved Bash call and a denied call through both hooks to process creation. Test invocation-local context propagation with two simultaneous, identical commands in the same directory under different sessions. Include an unrelated unmanaged call. Never correlate by command text, cwd, timing, process-global current session or an agent-supplied environment variable. Check permission prompts and remembered rules against unmodified native execution. Do not broaden permission for a generic launcher.
+
+If a supported hook cannot bind the approved invocation, prevent an unmanaged start on failure, or preserve native semantics, mark transparent mode unavailable before accepting a booking. A dedicated managed tool would be a separate, explicitly non-transparent option. Do not silently substitute it or claim the feature shipped.
+
+### Enforcement contract
+
+- Create a shared user [systemd slice](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) with operator CPUQuota and MemoryMax. Allow MemoryHigh for earlier pressure. Verify effective cgroup v2 controllers and limits before admission.
+- Give each booking a subordinate slice with its own aggregate limits. Put each invocation in a fresh [transient scope](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) under that slice before any workload code runs. Two concurrent commands share one allowance. A four-CPU allocation maps to `CPUQuota=400%`.
+- A candidate launcher uses `systemd-run --user --scope --quiet --expand-environment=no` with a coordinator-selected slice and unit, followed by `--` and the host's original shell argv. Preserve quoting, dollar signs, cwd, environment, streams, exit status, signals and native timeout. Verify supported options on the installed version. Never concatenate a second shell command or move an already-running workload after spawn.
+- Serialize launch claims against closure. Track starting units until their outcome is known. Bound each finite [scope lifetime](https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html) by the remaining booking time. At expiry close admission and stop all owned scopes, including descendants. A later launch never resets the deadline.
+- Normal release drains existing commands. Explicit cancellation of running work, expiry and confirmed owner loss stop owned work. Never infer abandonment from silence alone. Reconcile persisted ownership, boot identity, deadlines and live units before admitting after restart. Keep uncertain capacity charged and visible until reconciliation. Provide operator cancellation for abandoned unlimited holds.
+- Distinguish test failure, native permission denial, timeout, cancellation, confirmed memory-limit termination, expiration and provider failure. Preserve raw results. An exit code alone cannot identify an out-of-memory kill.
+
+## Acceptance evidence for the first release
+
+| Exercise | Required observation |
+| --- | --- |
+| Race two independent OpenCode servers in different repositories for the last slot | One grant. Neither dimension exceeds capacity. An impossible request fails immediately. An exclusive request eventually runs when earlier holders drain. |
+| Queue an agent, free capacity just before and just after yield, then duplicate or lose a wake | No model turns while waiting. Other sessions progress. One usable grant, no repeated command. Missed starts release capacity even for unlimited requests. |
+| Cancel a waiter, expire a grant, release twice and restart during launch | No late launch, leaked descendant, duplicate charge or premature reuse. A live unlimited booking survives a plugin reconnect with verified ownership. |
+| Run concurrent identical commands plus a denied command | Observe correct per-process cgroup membership from first workload instruction, unchanged native decisions and zero workload starts on denial. |
+| Run parallel CPU and memory workloads inside one booking and across bookings | Inspect cgroup limits, usage and events at both levels. Confirm sharing, throttling and distinct reporting of a controlled memory termination on a disposable test host. |
+| Compare native and managed shell fixtures | Matching quoting, pipelines, environment, output, exit and interruption behaviour. Missing controllers, ambiguous identity or failed placement never cause an unrestricted retry. |
+
+Qualify the launch and wait boundaries before building the full queue. Ship booking, waiting and enforcement together. Historical sizing, remote placement, priority scheduling and automatic detection of expensive commands are deferred.
