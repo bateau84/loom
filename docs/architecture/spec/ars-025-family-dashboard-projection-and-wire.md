@@ -11,7 +11,10 @@ timestamp: 2026-12-21T00:00:00Z
 **Status:** Proposed contract. Section 3.1's approved grouping is unchanged by
 the proposed requested-name extension in 3.2. Neither relies on the
 earlier implementation claims below. Only 3.2 extends capture, under
-`05bdcade`; neither enables recipient links or tracking.
+`05bdcade`; neither enables recipient links or tracking. Section 2's ARD-022
+amendment (the rail's `group`, the `history-unavailable` body) and section
+12.6's order for it are implemented on local, unreleased branches (ARD-022
+"Implementation status"); the rest of this status line is unchanged.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
@@ -413,7 +416,11 @@ empty. The page shows "No top-level Sessions to show" only for
 - Refresh drops the chain and posts `{}`.
 - Rows are roots only. No child rows, counts or nesting appear.
 
-**Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md) milestone 1; not implemented).**
+**Amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md) milestone 1; implemented on local branches, not released).**
+This contract is implemented in two slices, neither released nor accepted as a
+whole product: the server owners, and the roots wire with the page's grouping
+and its **History unavailable here** body. ARD-022 "Implementation status" names
+the branches and what each does and does not claim.
 The rail lists eligible roots from every project of the verified database,
 and each row names its working-directory group by an opaque token.
 Milestone 1 is a partial, discovery-only increment: it does not give the
@@ -2488,16 +2495,31 @@ section 7.4, "What this does not use").
 ### 12.6 Entry route reads (R4)
 
 Before the entry owner's answer, the route reads in this order:
-1. `registry.resolve(handle)`, then `entries.open(entry, id)` for the
-   resolved ID. If either fails, the answer is unavailable, with no read.
-2. One `Store.ownerRead`. It takes the boundary and
-   `answerQuestionSession`, which says which Session asked the question.
+1. `registry.resolve(handle)`, then `entries.open(entry, id)` for the resolved
+   ID. If either fails, the answer is unavailable, with no read.
+2. One `Store.ownerRead`. It takes the ledger boundary `b` and nothing else.
+   It reads no row of X, because whether X may be read here is not yet known.
 3. For X: `observe`, then `get(X)`, with no await between them. The
-   record must have `id === X` and must pass `isLocal`; then comes the
-   bridge snapshot. If the identity check, the path check or placement
-   fails, X is not admitted. The answer is then unavailable (section 4.4
-   step 4) and the route **stops here**: it does not probe the question's
-   Session and does not call `answer(...)`.
+   record must have `id === X`; then come the path check (`isLocal`) and one
+   placement snapshot of that record.
+   - **X readable here** (it passes `isLocal` and placement admits it): X is
+     admitted.
+   - **X refused or not placed:** X is not admitted. The answer is
+     unavailable (section 4.4 step 4) and the route **stops here**: it does
+     not probe the question's Session and does not call `answer(...)`.
+   - **X eligible but not readable here** (only when the composition passes
+     its `foreign` seam, and only for X, never for a question's Session): X
+     is issued as one scoped read and nothing of it is read: no journal row,
+     question, fact, entry or mark, and no owner method. The route also
+     **stops here**. Its answer is decided by the final synchronous block
+     below, not by step 5.
+   - If the identity check, the path check or placement fails to complete,
+     X is not admitted.
+3b. For an admitted X only: a second `Store.ownerRead` takes
+   `answerQuestionSession`, which says which Session asked the question, at
+   the **same** boundary `b`. Rows at or below `b` cannot change after `b`
+   was read, so it names the Session a read at step 2 would have named. A
+   failed read is unavailable.
 4. The question slot, by who asked:
    - **X itself** (`answerQuestionSession` names X): no further read. The
      question input is `{ session_id: X, boundary }`, with step 2's
@@ -2510,18 +2532,27 @@ Before the entry owner's answer, the route reads in this order:
    - **Another Session t**, and only after step 3 admitted X: t's
      boundary through `Store.ownerRead`, then `observe`, `get(t)`, the
      identity check `id === t`, `isLocal`, and the snapshot for t. t is
-     the Session that `answerQuestionSession` named in step 2, never
-     another. If any of these fails, t has no `admission`. The control is
-     then withheld (ARS-024 section 9 rule 3), and X's answer is
-     unaffected.
+     the Session that `answerQuestionSession` named in step 3b, never
+     another. t is never admitted as eligible-elsewhere: a link to it needs
+     it readable here (ARD-022 decision 5). If any of these fails, t has no
+     `admission`. The control is then withheld (ARS-024 section 9 rule 3),
+     and X's answer is unaffected.
 5. `answer(...)`, inside the bridge's `decide` (ADR-016). Its issuance,
-   decision and V27b guard run in that one synchronous call.
+   decision and V27b guard run in that one synchronous call. An X from the
+   eligible-elsewhere case of step 3 does not reach it.
 
 Then, in the same synchronous block as `answer(...)`, with no await (12.9):
 - A released entry is wrapped as `{ handle, title: releasedTitle(record) }`,
   using X's record from step 3 (section 1, "Title observations"). It is
   then serialized and sent.
 - `abandoned` and unavailable both give the one unavailable body.
+- An X that was eligible but not readable here: one scoped issuance
+  (`issueScopedAnswer`, with scope `eligible-elsewhere`) and the answer's
+  decision (`decideAway`) in this same block. It is unavailable when the
+  generation is `local` (today's answer for a refusal), `changed` when a
+  never-local handle is superseded before the issuance or by T4 in this
+  request, and otherwise the closed `history-unavailable` body (section 2). A
+  failed issuance proves nothing about supersession and gives unavailable.
 - Both snapshots follow 12.3. With the placement reader ready but no
   successful mark binding, they are placement-only and every `cur` is
   null. That forbids **only** the cross-Session question control, because

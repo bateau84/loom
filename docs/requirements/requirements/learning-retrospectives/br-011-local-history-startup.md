@@ -25,7 +25,9 @@ on the configured port without a separate launch when that port is available.
   Occupancy alone does not identify Loom or establish website readiness.
 - With the same verified database, evidence, permissions and established
   placement, changing which compatible standalone instance starts first
-  or serves the port must not change which [Sessions](br-010-layered-engineering-history.md#installed-session-timeline-increment)
+  or serves the port must not change which Sessions
+  (see "Installed Session timeline increment" in
+  [BR-010](br-010-layered-engineering-history.md))
   can be found and read. Listener ownership grants no evidence access.
 - Bind the listener only to loopback, with no wildcard, non-loopback or
   externally bindable option. Keep access local and read-only. Neither local reachability nor a request
