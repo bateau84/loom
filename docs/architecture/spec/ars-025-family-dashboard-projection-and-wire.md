@@ -415,16 +415,19 @@ empty. The page shows "No top-level Sessions to show" only for
 
 **Proposed amendment ([ARD-022](../design/ard-022-cross-project-session-discovery.md) milestone 1; not implemented).**
 The rail lists eligible roots from every project of the verified database,
-and its rows carry an opaque working-directory group token. Milestone 1 is
-a partial, discovery-only increment: it does not give the same readable
-history whichever instance serves.
+and each row names its working-directory group by an opaque token.
+Milestone 1 is a partial, discovery-only increment: it does not give the
+same readable history whichever instance serves. The page design is DS-004
+at `3e86bfbf` ("Directory disclosures" and "First milestone").
+
+**Wire, exact.**
 
 ```ts
 type RootsPage = {
   status: "ok"
   rows: Array<{
-    handle: string
-    title: string | null
+    handle: string                     // 64 lowercase hex, as today
+    title: string | null               // exact native title or null, as today
     group: { kind: "directory"; token: string } | { kind: "unknown" }
   }>
   continuation: string | null
@@ -433,27 +436,75 @@ type RootsPage = {
 }
 ```
 
-- Keys in exactly this order, in the page, each row and each group.
-  `token` is 64 lowercase hex characters. Any other key or value is an
-  unexpected answer, as today.
+Example:
+`{"status":"ok","rows":[{"handle":"<64 hex>","title":"Fix cache","group":{"kind":"directory","token":"<64 hex>"}},{"handle":"<64 hex>","title":null,"group":{"kind":"unknown"}}],"continuation":null,"coverage":"end-reached","empty":false}`
+
+- Keys appear in exactly the order of the type, in the page, in each row and
+  in each `group`. `token` matches `^[0-9a-f]{64}$`. The unavailable body,
+  the bounds above, `empty`, `coverage` and the continuation are unchanged.
+- **Owner.** The roots route owner sends each catalog row as
+  `{handle, title, group}`. It builds `group` afresh with exactly `kind`,
+  plus `token` for `directory`, and copies nothing else from the catalog.
+  No project, directory, path, scope, `local`, ordinal or count is sent.
+- **Strict decoder (page).** In `parsePage`, a row is accepted only when its
+  keys are exactly `handle`, `title`, `group` in that order, `handle` and
+  `title` pass today's identity check, and `group` is exactly
+  `{"kind":"unknown"}` or `{"kind":"directory","token":<64 hex>}`. Any
+  other key, order, kind or token makes the whole answer unexpected
+  ("Loom gave an unexpected answer"), as today. A repeated handle in one
+  answer is skipped, as today, only when its `group` equals the first
+  occurrence's; otherwise the answer is unexpected. The select route
+  (section 2.1) and every other route that names a Session keep
+  `{handle, title}`: `group` appears only on rail rows.
 - Native read: the first page `{ parentID: null, limit: 50 }` with no
-  project filter, continuations `{ cursor, limit: 50 }` as today. A row of
+  project filter; continuations `{ cursor, limit: 50 }` as today. A row of
   another project no longer fails the read. Rows are admitted by ARD-022
-  decision 1 (`readable-here` or `eligible-elsewhere`), and every admitted
-  read is issued (ARS-024, with its `scope`). Every bound above is
-  unchanged.
-- `group` comes from ARD-022 decision 3: `token` is a keyed digest of the
-  admitted record's project and exact Location directory under a secret
-  held for the owner's lifetime, so a group that recurs on a later page
-  carries the same token. No table, no bound, and no answer is ever refused
-  for the number of groups. `unknown` when the execution directory may
-  differ or cannot be checked. The token is never displayed; the page
-  numbers groups itself in first-seen order per visit (DS-004 `4983ab26`).
-- The page groups each response's rows by `group`: sections in order of
-  first appearance in that response, rows in wire order within a section.
-  It never sorts across responses or implies completeness from one page
-  (BR-010).
-- Select (section 2.1) answers today's body for both admitted kinds.
+  decision 1, and each is issued with its scope (ARS-024,
+  `issueScopedAnswer`). The rail answer is identical whatever the scopes
+  are. Select (section 2.1) answers today's `{handle, title}` body for both
+  admitted kinds and issues with the same scope rule.
+- `token` comes from ARD-022 decision 3: a keyed digest of the admitted
+  record's project and exact Location directory under a secret held for
+  the owner's lifetime. No table, no bound, and no answer is refused for the
+  number of groups. `unknown` when the execution directory may differ or
+  cannot be checked.
+
+**Page grouping, per response.**
+
+- One section per group in order of first appearance in that response's
+  `rows`; rows keep wire order inside a section. All `unknown` rows of a
+  response form one **Unknown working directory** section, at the position
+  of the first `unknown` row; that implies no common location. A, B, A
+  gives A [1st, 3rd], B [2nd].
+- The secondary row cue ("Sessions N on this page") counts rows in the
+  page's grouped reading order, including rows in closed groups, so
+  toggling never renumbers. Today it counts wire order.
+- Nothing is merged across responses, sorted by label, or used to predict
+  history availability. No group is marked unreadable (DS-004).
+
+**Numbering and continuity, per visit.**
+
+- The page keeps, in memory only, a map from token to the neutral number of
+  **Working directory N**. A token gets the next number the first time any
+  response of this visit shows it. A token seen again, on another page or
+  after **Refresh Sessions**, keeps its number and its open or closed state.
+  The map holds only tokens of rows this visit received.
+- A reload, new tab or fresh visit starts an empty map, with every group
+  closed. An owner restart gives new tokens, so its groups get new numbers
+  and start closed. Group continuity is then not established, and the page
+  never matches groups by label, number or similar spelling.
+- **Exact return.** On **Back to Sessions**, the group that contains the
+  invoking handle in the rechecked page is expanded and that link focused.
+  If the handle is gone: "This view changed", focus on **Refresh Sessions**
+  (DS-004).
+- **No leak.** Tokens are never shown, spoken, put in the DOM (no `id`,
+  `data-*`, `aria-*`, `title` or text), in addresses, history state,
+  storage, the console or a report. Headings and cues are built from
+  numbers and fixed text only.
+- The pager (**Previous Sessions**, **More Sessions**, the continuation
+  trail), selection (handle-based **Current**, "Contains current Session"
+  on a closed group) and the title states are unchanged. The page's list
+  model gains `group` per row.
 
 **History for a Session listed from elsewhere (ARD-022 decision 5).** The
 new body:
@@ -462,9 +513,11 @@ new body:
 {"status":"history-unavailable","reason":"not-verified-here"}
 ```
 
-No other key or value. The page offers no Retry, keeps the title and the way
-back, and never words it as an empty journal, "no records" or zero activity
-(DS-004 owns the wording).
+No other key or value. It carries no Session and no title, so it changes no
+title state. The page shows DS-004 `3e86bfbf`'s **History unavailable here**
+text below the selected Session's heading, offers no Retry, and keeps
+**Back to Sessions** and the selection. It never words it as an empty
+journal, "no records" or zero activity.
 
 *Routes with a fresh admission read* (Timeline, entry, Session statistics):
 

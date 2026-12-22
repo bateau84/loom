@@ -8,6 +8,18 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## 2026-12-22
 
+- UI handoff for [ARD-022](design/ard-022-cross-project-session-discovery.md)
+  milestone 1, with DS-004 at `3e86bfbf` merged:
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 2 fixes the exact rail row `{handle, title, group}`, the strict
+    page decoder, the page-local sections and row cues, and per-visit
+    numbering and continuity by token, with no token in the DOM or the
+    address.
+  - [ARS-024](spec/ars-024-session-reference-registry.md) adds
+    `issueScopedAnswer` and says who passes which scope; scope and `local`
+    never enter a handle or the wire.
+  - Removed the file fragments from ARD-022 and ARS-027 links, which the
+    OKF link test rejects.
 - Sixth revision of [ARD-022](design/ard-022-cross-project-session-discovery.md)
   after critic session `ses_d623fb664ffex1OmSMGPZRB2S3` on `9cbc2a23`:
   - [ARS-023 B2](spec/ars-023-persisted-subagent-reported-recipient-lookup.md#b2-answer-procedure-one-sequence-of-snapshots-final-only-classification)

@@ -419,6 +419,42 @@ Gen gains  local: boolean   // set-once true; never cleared
   read in the answer's final synchronous release turn (the generation
   guard's own turn, ARS-025 section 12), never from a value taken earlier
   in the request.
+- **Interface (additions to section 13).**
+
+  ```ts
+  type ReadScope = "readable-here" | "eligible-elsewhere"
+  type ScopedRead = AdmittedRead & Readonly<{ scope: ReadScope }>
+
+  interface SessionRegistry {
+    /** issueAnswer, with each read's scope. Same I3b, T1–T7 and AnswerOutcome; additionally sets `local` as above. */
+    issueScopedAnswer(input: Readonly<{
+      reads: readonly ScopedRead[]
+      hPost: number
+      marksSince: (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => MarksProbe
+    }>): AnswerOutcome
+  }
+  // Generation (section 2) gains `local: boolean`, so Reference.generations[g].local is readable through resolve(handle).
+  ```
+
+  - `issueAnswer(input)` is `issueScopedAnswer` with every read
+    `readable-here`. It stays for callers whose reads are readable here by
+    construction (capture, section 14).
+  - **Who passes which scope.** The rail and select owners pass
+    `readable-here` only when `sessionIsLocal(record)` returned true for the
+    record they read, before the placement snapshot, and that snapshot
+    admitted the row. Otherwise they pass `eligible-elsewhere`.
+    `sessionIsLocal` compares project and workspace before it resolves any
+    path (`src/plugin.ts:518–522`), so a row of another project causes no
+    file-system read. The scope never changes which rows are listed, their
+    order or their group. The Timeline, entry and statistics owners pass
+    their three-way verdict (ARD-022 decision 1). No caller derives a
+    scope from anything else, and no caller passes `readable-here` for a
+    record it did not just check.
+  - **Nothing outside the owner carries scope.** `Handle64` stays 32
+    random bytes minted as today. `scope` and `local` never enter a handle,
+    a continuation, an Action handle, a wire body, a log line or an error.
+    A handle therefore grants nothing by itself: reading needs the owner's
+    `local` for that generation, or a fresh `readable-here` verdict.
 
 ## 3. Inputs to every issuing answer
 
