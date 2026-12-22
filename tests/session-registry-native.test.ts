@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   captureFingerprint, createSessionRegistry,
-  type AdmittedRead, type AnswerOutcome, type Evidence, type IssueOutcome, type LookupState, type MarksProbe, type MarksSince, type Observation, type Reference, type SessionRegistry,
+  type AdmittedRead, type AnswerOutcome, type Evidence, type IssueOutcome, type LookupState, type MarksProbe, type MarksSince, type Observation, type ReadScope, type Reference, type ScopedRead, type SessionRegistry,
 } from "../src/session-registry.js"
 import { computeSessionFingerprint } from "../src/session-fingerprint.js"
 
@@ -44,6 +44,24 @@ function world(options: { mint?: () => string; signal?: AbortSignal } = {}) {
   }
   const reg = createSessionRegistry({ signal, ledgerBoundary: () => hw, mint: options.mint ?? (() => (++counter).toString(16).padStart(64, "0")) })
   const handles = new Set<string>()
+  /** I6: a generation that has been seen `local` is `local` in every later look. */
+  const wasLocal = new Set<string>()
+  /** The registry invariants are checked after an answer, on every ID it issued. */
+  const settle = (outcome: AnswerOutcome): AnswerOutcome => {
+    if (outcome.kind === "issued") {
+      for (const issued of outcome.byId.values()) {
+        if (issued.kind !== "issued") continue
+        const reference = reg.resolve(issued.handle)!
+        invariants(reference)
+        for (const gen of reference.generations) {
+          if (wasLocal.has(gen.handle) && !gen.local) throw new Error("invariant broken: local went back to false (I6)")
+          if (gen.local) wasLocal.add(gen.handle)
+          handles.add(gen.handle)
+        }
+      }
+    }
+    return outcome
+  }
   const w = {
     reg, abort, marks, probes,
     setHw: (value: number) => { hw = value },
@@ -52,19 +70,12 @@ function world(options: { mint?: () => string; signal?: AbortSignal } = {}) {
     take: (at: number): Observation => { hw = at; return reg.observe() },
     read: (observation: Observation, created: number, cur: Evidence, extra: { id?: string; lookup?: LookupState } = {}): AdmittedRead =>
       ({ id: extra.id ?? ID, created, cur, lookup: extra.lookup ?? (cur === null ? "absent" : "slug"), observation }),
-    /** One answer: the registry invariants are checked after it, on every ID it issued. */
-    answer: (reads: readonly AdmittedRead[], hPost = Math.max(0, ...reads.map((r) => r.observation.hPre))): AnswerOutcome => {
-      const outcome = reg.issueAnswer({ reads, hPost, marksSince })
-      if (outcome.kind === "issued") {
-        for (const issued of outcome.byId.values()) {
-          if (issued.kind !== "issued") continue
-          const reference = reg.resolve(issued.handle)!
-          invariants(reference)
-          for (const gen of reference.generations) handles.add(gen.handle)
-        }
-      }
-      return outcome
-    },
+    /** One answer through today's admission (every read `readable-here`). */
+    answer: (reads: readonly AdmittedRead[], hPost = Math.max(0, ...reads.map((r) => r.observation.hPre))): AnswerOutcome =>
+      settle(reg.issueAnswer({ reads, hPost, marksSince })),
+    /** One answer whose reads name their scope. */
+    answerScoped: (reads: readonly ScopedRead[], hPost = Math.max(0, ...reads.map((r) => r.observation.hPre))): AnswerOutcome =>
+      settle(reg.issueScopedAnswer({ reads, hPost, marksSince })),
     /** A one-ID answer; fails the test unless the answer was released. */
     one: (observation: Observation, created: number, cur: Evidence, hPost?: number, extra: { id?: string; lookup?: LookupState } = {}): IssueOutcome =>
       issuedOnly(w.answer([w.read(observation, created, cur, extra)], hPost), extra.id ?? ID),
@@ -99,6 +110,7 @@ function invariants(reference: Reference): void {
     must((gen.cmpFp === null) === (gen.cmpKeyId === null) && (gen.cmpFp === null) === (gen.cmpHw === null), "the baseline is whole or absent")
     must((gen.fp === null) === (gen.keyId === null), "a fingerprint has its key ID")
     must(/^[0-9a-f]{64}$/.test(gen.handle), "the handle is 64 hex characters")
+    must(typeof gen.local === "boolean", "local is a boolean")
   })
 }
 
@@ -939,9 +951,9 @@ describe("owner lifetime (I3)", () => {
     expect(w.reg.live()).toBe(false)
   })
 
-  test("a registry has no way to be reset: its public surface is only observe, issueAnswer, handleOf, resolve, current, size, live and signal", () => {
+  test("a registry has no way to be reset: its public surface is only observe, issueAnswer, issueScopedAnswer, handleOf, resolve, current, size, live and signal", () => {
     const reg = createSessionRegistry({ signal: new AbortController().signal, ledgerBoundary: () => 0 })
-    expect(Object.keys(reg).sort()).toEqual(["current", "handleOf", "issueAnswer", "live", "observe", "resolve", "signal", "size"])
+    expect(Object.keys(reg).sort()).toEqual(["current", "handleOf", "issueAnswer", "issueScopedAnswer", "live", "observe", "resolve", "signal", "size"])
   })
 
   test("handles are 64 lowercase hex characters from random bytes, unique, and never reused within a registry", () => {
@@ -1146,5 +1158,384 @@ describe("bounded state: one entry per generation, never per visit (L1)", () => 
     const grown = process.memoryUsage().heapUsed - before
     // 100,000 visits that each kept even a 16-byte entry would add more than 1.6 MB; the margin below tolerates collector noise.
     expect(grown).toBeLessThan(1_500_000)
+  })
+})
+
+// ------------------------------------------------------------------------------------------------------------------------------------------
+// ARS-024 amendment, "local authority per generation" (ARD-022 decision 5): V44-V49 and the contract around them. Registry boundary only: whether a
+// route answers `changed` or `history-unavailable` for a given `local` and state is the route's decision and is not exercised here.
+describe("local authority per generation: set-once `local`, explicit scope (V44-V49)", () => {
+  const HERE: ReadScope = "readable-here"
+  const ELSEWHERE: ReadScope = "eligible-elsewhere"
+  type World = ReturnType<typeof world>
+  type Extra = { id?: string; lookup?: LookupState }
+  const scoped = (w: World, scope: ReadScope, observation: Observation, created: number, cur: Evidence, extra: Extra = {}): ScopedRead =>
+    ({ ...w.read(observation, created, cur, extra), scope })
+  /** One one-ID scoped answer at ledger mark `at`, released. */
+  const visit = (w: World, scope: ReadScope, at: number, created: number, cur: Evidence, extra: Extra = {}): IssueOutcome =>
+    issuedOnly(w.answerScoped([scoped(w, scope, w.take(at), created, cur, extra)]), extra.id ?? ID)
+  /** The same visit through today's admission, `issueAnswer`: every read there is `readable-here`. */
+  const visitToday = (w: World, at: number, created: number, cur: Evidence, extra: Extra = {}): IssueOutcome => w.one(w.take(at), created, cur, undefined, extra)
+  const here: [string, (w: World, at: number, created: number, cur: Evidence, extra?: Extra) => IssueOutcome][] = [
+    ["a scoped readable-here read", (w, at, created, cur, extra) => visit(w, HERE, at, created, cur, extra)],
+    ["today's issueAnswer", visitToday],
+  ]
+  const localOf = (w: World, handle: string) => w.reg.resolve(handle)!.local
+  /** Everything a generation holds except `lastObs`, which a repeated visit moves and nothing else reads here. */
+  const withoutLastObs = (w: World, handle: string) => w.reg.resolve(handle)!.generations.map(({ lastObs: _lastObs, ...rest }) => rest)
+
+  describe("V44: eligible-elsewhere creates G0 with local false; a later readable-here read of the same fingerprint (T2) sets it", () => {
+    test.each(here)("%s raises it, on the same handle", (_name, hereVisit) => {
+      const w = world()
+      const first = visit(w, ELSEWHERE, 1, 100, A)
+      expect(first).toMatchObject({ kind: "issued", transition: "T1", g: 0 })
+      const h0 = handleOf(first)
+      expect(w.reg.resolve(h0)).toMatchObject({ g: 0, state: "current", local: false })
+      expect(w.reg.resolve(h0)!.generations.map((gen) => gen.local)).toEqual([false])
+
+      const again = hereVisit(w, 2, 100, A)
+      expect(again).toMatchObject({ kind: "issued", transition: "T2", handle: h0, g: 0 })
+      expect(w.reg.resolve(h0)).toMatchObject({ g: 0, state: "current", local: true })
+      expect(w.reg.resolve(h0)!.generations.map((gen) => gen.local)).toEqual([true])
+    })
+
+    test.each(here)("%s also raises it through a T3 (no fingerprint now), and a first sight through it starts local (T1)", (_name, hereVisit) => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 1, 100, A))
+      expect(hereVisit(w, 2, 100, null)).toMatchObject({ transition: "T3", handle: h0 })
+      expect(localOf(w, h0)).toBe(true)
+      const fresh = handleOf(hereVisit(w, 3, 100, A, { id: "ses_other" }))
+      expect(w.reg.resolve(fresh)).toMatchObject({ g: 0, local: true })
+    })
+
+    test("a first sight is local exactly when its read is readable-here, whatever the evidence", () => {
+      const w = world()
+      for (const [id, scope] of [["ses_a", HERE], ["ses_b", ELSEWHERE]] as const) {
+        for (const [cur, tag] of [[A, "slug"], [null, "no fingerprint"]] as const) {
+          const named = `${id}_${tag}`
+          const handle = handleOf(visit(w, scope, 1, 100, cur, { id: named }))
+          expect([named, localOf(w, handle)]).toEqual([named, scope === HERE])
+        }
+      }
+    })
+
+    test("an eligible-elsewhere read never lowers it: T2 and T3 keep a local generation local", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, HERE, 1, 100, A))
+      expect(visit(w, ELSEWHERE, 2, 100, A)).toMatchObject({ transition: "T2", handle: h0 })
+      expect(visit(w, ELSEWHERE, 3, 100, null)).toMatchObject({ transition: "T3", handle: h0 })
+      expect(localOf(w, h0)).toBe(true)
+    })
+
+    test("ANY readable-here read of the ID in the answer sets it, not only the representative one", () => {
+      // The newest read with a known fingerprint is the representative (I3b). The readable-here read is the older one, with none.
+      for (const existing of [false, true]) {
+        const w = world()
+        const id = "ses_any"
+        const evidence = ev("A", 100, K1, id)
+        const h0 = existing ? handleOf(visit(w, ELSEWHERE, 1, 100, evidence, { id })) : undefined
+        const older = scoped(w, HERE, w.take(2), 100, null, { id })
+        const newer = scoped(w, ELSEWHERE, w.take(3), 100, evidence, { id })
+        const out = issuedOnly(w.answerScoped([older, newer]), id)
+        expect(out).toMatchObject({ kind: "issued", transition: existing ? "T2" : "T1" })
+        const handle = handleOf(out)
+        if (h0 !== undefined) expect(handle).toBe(h0)
+        expect([existing, localOf(w, handle)]).toEqual([existing, true])
+      }
+      // And with no readable-here read among them, none is raised.
+      const w = world()
+      const first = scoped(w, ELSEWHERE, w.take(1), 100, null)
+      const second = scoped(w, ELSEWHERE, w.take(2), 100, A)
+      expect(localOf(w, handleOf(issuedOnly(w.answerScoped([first, second]))))).toBe(false)
+    })
+
+    test("the set flag is a fact about one generation: it reaches no other ID", () => {
+      const w = world()
+      const hA = handleOf(visit(w, ELSEWHERE, 1, 100, A))
+      const hB = handleOf(visit(w, HERE, 2, 100, A, { id: "ses_b" }))
+      expect([localOf(w, hA), localOf(w, hB)]).toEqual([false, true])
+    })
+  })
+
+  describe("V45: on a local G0, an eligible-elsewhere read of a replacement (T4) creates G1 with local false; G0 stays true", () => {
+    test("G1 does not inherit, and G0 keeps its flag while superseded", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, HERE, 10, 100, A))
+      const out = visit(w, ELSEWHERE, 20, 200, B, {})
+      expect(out).toMatchObject({ kind: "issued", transition: "T4", g: 1 })
+      const h1 = handleOf(out)
+      expect(w.reg.resolve(h0)).toMatchObject({ g: 0, state: "superseded", local: true })
+      expect(w.reg.resolve(h1)).toMatchObject({ g: 1, state: "current", local: false })
+      expect(w.reg.resolve(h1)!.generations.map((gen) => gen.local)).toEqual([true, false])
+      expect(w.reg.current(h0)).toBe(false)
+    })
+
+    test("and a readable-here replacement creates a local G1, so a local reference keeps its meaning across today's own T4", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, HERE, 10, 100, A))
+      const h1 = handleOf(visitToday(w, 20, 200, B))
+      expect([localOf(w, h0), localOf(w, h1)]).toEqual([true, true])
+    })
+  })
+
+  describe("V46: T6, T7 and a conflict leave local unchanged", () => {
+    test("T6 (a stale answer) from a readable-here read raises nothing, on the current generation or an earlier one", () => {
+      const w = world()
+      const early = w.take(1) // an answer begins before G1 exists
+      const h0 = handleOf(visit(w, ELSEWHERE, 2, 100, A))
+      const h1 = handleOf(visit(w, ELSEWHERE, 3, 200, B))
+      const stale = w.answerScoped([scoped(w, HERE, early, 100, A)])
+      expect(issuedOnly(stale)).toEqual({ kind: "stale", transition: "T6" })
+      expect([localOf(w, h0), localOf(w, h1)]).toEqual([false, false])
+      expect(w.reg.size()).toEqual({ ids: 1, generations: 2 })
+    })
+
+    test("T6 does not change a local generation either", () => {
+      const w = world()
+      const early = w.take(1)
+      const h0 = handleOf(visit(w, HERE, 2, 100, A))
+      const h1 = handleOf(visit(w, ELSEWHERE, 3, 200, B))
+      expect(issuedOnly(w.answerScoped([scoped(w, ELSEWHERE, early, 100, A)]))).toEqual({ kind: "stale", transition: "T6" })
+      expect([localOf(w, h0), localOf(w, h1)]).toEqual([true, false])
+    })
+
+    test("T7 (the native record is stale against the snapshot) from a readable-here read raises nothing and creates nothing", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 1, 100, A))
+      expect(visit(w, HERE, 2, 100, null, { lookup: "mismatch" })).toEqual({ kind: "stale", transition: "T7" })
+      expect(localOf(w, h0)).toBe(false)
+      // A T7 first sight issues nothing at all, so there is no generation to carry a flag.
+      expect(visit(w, HERE, 3, 100, null, { id: "ses_new", lookup: "mismatch" })).toEqual({ kind: "stale", transition: "T7" })
+      expect(w.reg.size()).toEqual({ ids: 1, generations: 1 })
+    })
+
+    test("a mismatch beside a readable-here read in the same answer is still T7: nothing is raised", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 1, 100, A))
+      const mismatch = scoped(w, ELSEWHERE, w.take(2), 100, null, { lookup: "mismatch" })
+      const plain = scoped(w, HERE, w.take(3), 100, A)
+      expect(issuedOnly(w.answerScoped([mismatch, plain]))).toEqual({ kind: "stale", transition: "T7" })
+      expect(localOf(w, h0)).toBe(false)
+    })
+
+    test("a conflicting answer changes nothing for any ID, including a readable-here read of another ID in it", () => {
+      const w = world()
+      const hX = handleOf(visit(w, ELSEWHERE, 1, 100, A))
+      const hZ = handleOf(visit(w, ELSEWHERE, 2, 100, A, { id: "ses_z" }))
+      const before = w.reg.resolve(hX)!.generations
+      const conflict = [scoped(w, HERE, w.take(3), 100, A), scoped(w, ELSEWHERE, w.take(4), 101, A)] // one ID, two creation times
+      const other = scoped(w, HERE, w.take(5), 100, A, { id: "ses_z" })
+      const fresh = scoped(w, HERE, w.take(6), 100, A, { id: "ses_fresh" })
+      expect(w.answerScoped([...conflict, other, fresh])).toEqual({ kind: "unavailable", reason: "native-records-conflict" })
+      expect([localOf(w, hX), localOf(w, hZ)]).toEqual([false, false])
+      expect(w.reg.resolve(hX)!.generations).toEqual(before)
+      expect(w.reg.size()).toEqual({ ids: 2, generations: 2 })
+    })
+  })
+
+  describe("V47 (parity, unchanged generation only): a local G0 whose Session leaves and returns, with no replacement observed", () => {
+    /**
+     * `refused` models the away reads being refused: the observation is still taken before the native read, but nothing is issued from it.
+     * Everything the owner would report about G0 and its handle must then equal the run where the away reads are issued eligible-elsewhere.
+     */
+    function run(refused: boolean) {
+      const w = world()
+      const present: IssueOutcome[] = []
+      const h0 = handleOf(visit(w, HERE, 10, 100, A))
+      const away = (at: number, created: number, cur: Evidence, lookup?: LookupState) => {
+        const observation = w.take(at)
+        if (!refused) issuedOnly(w.answerScoped([scoped(w, ELSEWHERE, observation, created, cur, lookup === undefined ? {} : { lookup })]))
+      }
+      present.push(visit(w, HERE, 11, 100, A))
+      away(12, 100, A) // away: T2 shape
+      away(13, 100, null) // away: T3 shape
+      away(14, 100, A_UNDER_K2) // away under another key: T3 shape
+      away(15, 100, null, "mismatch") // away and stale: T7 shape
+      const midway = { local: localOf(w, h0), state: w.reg.resolve(h0)!.state, current: w.reg.current(h0) }
+      const midwayLastObs = w.reg.resolve(h0)!.generations[0]!.lastObs
+      present.push(visit(w, HERE, 16, 100, A)) // returns
+      present.push(visit(w, HERE, 17, 100, null))
+      return {
+        present, midway, final: withoutLastObs(w, h0), current: w.reg.current(h0), handle: w.reg.handleOf({ id: ID, g: 0 }), size: w.reg.size(),
+        midwayLastObs,
+      }
+    }
+
+    test("every outcome for G0's handle equals what the same sequence gives when the away reads are refused", () => {
+      const issued = run(false)
+      const refused = run(true)
+      expect(issued.present.map((o) => o.kind === "issued" && [o.transition, o.handle, o.g])).toEqual([["T2", expect.any(String), 0], ["T2", expect.any(String), 0], ["T3", expect.any(String), 0]])
+      expect(issued.present).toEqual(refused.present)
+      expect(issued.midway).toEqual({ local: true, state: "current", current: true })
+      expect(issued.midway).toEqual(refused.midway)
+      expect(issued.final).toEqual(refused.final)
+      expect([issued.current, issued.handle, issued.size]).toEqual([refused.current, refused.handle, refused.size])
+      expect(issued.final[0]).toMatchObject({ local: true, closeHw: null })
+      // Not claimed, and not hidden: an away read that was issued moves lastObs while the Session is away; nothing else differs.
+      expect(issued.midwayLastObs).toBeGreaterThan(refused.midwayLastObs)
+    })
+
+    test("parity stops at a replacement: with one, the away read may be the one that gives T4", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, HERE, 10, 100, A))
+      const away = visit(w, ELSEWHERE, 20, 200, B)
+      expect(away).toMatchObject({ transition: "T4", superseded: { handle: h0, g: 0 } })
+      expect(w.reg.resolve(h0)).toMatchObject({ state: "superseded", local: true })
+      // With the away read refused, G0 would still be current: that is the difference the specification names.
+      const refused = world()
+      const r0 = handleOf(visit(refused, HERE, 10, 100, A))
+      refused.take(20)
+      expect(refused.reg.current(r0)).toBe(true)
+    })
+  })
+
+  describe("V48 (replacement precedence, A to B to A, V42's shape): a new generation never inherits local", () => {
+    test.each([[HERE, true], [ELSEWHERE, false]] as const)("with the third read %s, G2's local is %p although its fingerprint equals G0's", (scope, expected) => {
+      const w = world()
+      const h0 = handleOf(visit(w, HERE, 10, 100, A)) // G0 = (100, A), local
+      const second = visit(w, ELSEWHERE, 20, 200, B)
+      expect(second).toMatchObject({ transition: "T4", g: 1 })
+      const h1 = handleOf(second)
+      expect(w.reg.resolve(h1)).toMatchObject({ local: false, state: "current" })
+
+      const third = visit(w, scope, 30, 100, A) // back to A: created differs from G1, so a T4
+      expect(third).toMatchObject({ transition: "T4", g: 2, superseded: { handle: h1, g: 1 } })
+      const h2 = handleOf(third)
+      const generations = w.reg.resolve(h2)!.generations
+      expect(hex(generations[2]!.fp)).toBe(hex(generations[0]!.fp)) // the equal fingerprints are what tempts a copy
+      expect(generations.map((gen) => gen.local)).toEqual([true, false, expected])
+      expect(w.reg.resolve(h2)).toMatchObject({ g: 2, state: "current", local: expected })
+    })
+
+    test("G0 and G1 are both superseded from the registry's view, with their own flags, in either scope of X", () => {
+      for (const scope of [HERE, ELSEWHERE]) {
+        const w = world()
+        const h0 = handleOf(visit(w, HERE, 10, 100, A))
+        const h1 = handleOf(visit(w, ELSEWHERE, 20, 200, B))
+        visit(w, scope, 30, 100, A)
+        // What a route needs for `changed` (G1, either scope; G0 when X is readable-here) and for the journal rule (G0 when X is not): state and flag.
+        expect([w.reg.resolve(h0)!.state, localOf(w, h0), w.reg.current(h0)]).toEqual(["superseded", true, false])
+        expect([w.reg.resolve(h1)!.state, localOf(w, h1), w.reg.current(h1)]).toEqual(["superseded", false, false])
+      }
+    })
+  })
+
+  describe("V49 (concurrent capture): the final synchronous release turn observes every capture completed before it and nothing after", () => {
+    /** A capture issuance (section 14) is `readable-here`: it goes through `issueAnswer`. */
+    const capture = (w: World, at: number, created: number, cur: Evidence) => visitToday(w, at, created, cur)
+
+    test("a capture between the request's issueAnswer and its final turn sets local once on the request's generation", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 10, 100, A)) // the request's issueAnswer
+      const takenEarlier = w.reg.resolve(h0)! // a value the request took before the capture
+      expect(capture(w, 11, 100, A)).toMatchObject({ transition: "T2", handle: h0 })
+      // The final turn resolves again: it is the only read point.
+      const final = w.reg.resolve(h0)!
+      expect([final.state, final.local]).toEqual(["current", true])
+      expect(takenEarlier.local).toBe(false) // why an earlier value is never the read point
+    })
+
+    test("a capture that supersedes the request's generation is observed, together with an earlier one that set local", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 10, 100, A))
+      capture(w, 11, 100, A) // sets local on G0
+      const replaced = capture(w, 12, 200, B) // supersedes G0 by T4
+      expect(replaced).toMatchObject({ transition: "T4", g: 1 })
+      const final = w.reg.resolve(h0)!
+      expect([final.state, final.local, w.reg.current(h0)]).toEqual(["superseded", true, false])
+      expect(localOf(w, handleOf(replaced))).toBe(true) // the capture's own generation starts local; it is not G0's flag copied
+    })
+
+    test("a capture that supersedes without ever having set local on the request's generation is observed too", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 10, 100, A))
+      capture(w, 11, 200, B)
+      expect([w.reg.resolve(h0)!.state, localOf(w, h0)]).toEqual(["superseded", false])
+    })
+
+    test("a capture that completes after the final turn changes only later requests", () => {
+      const w = world()
+      const h0 = handleOf(visit(w, ELSEWHERE, 10, 100, A))
+      const finalTurn = w.reg.resolve(h0)! // this request's final turn: state and flag together
+      const before = { state: finalTurn.state, local: finalTurn.local, generations: finalTurn.generations.map((gen) => ({ ...gen })) }
+
+      capture(w, 11, 100, A) // sets local, after the turn
+      capture(w, 12, 200, B) // supersedes, after the turn
+      expect({ state: finalTurn.state, local: finalTurn.local, generations: finalTurn.generations }).toEqual(before)
+
+      const later = w.reg.resolve(h0)! // a later request's turn sees both
+      expect([later.state, later.local]).toEqual(["superseded", true])
+    })
+  })
+
+  describe("explicit scope: nothing foreign is admitted by omission or by default", () => {
+    test.each([[undefined], [null], ["local"], [""], ["READABLE-HERE"], ["readable_here"], [5], [{}], [["readable-here"]]])(
+      "issueScopedAnswer refuses a read whose scope is %p, and writes nothing, not even for a valid read beside it",
+      (scope) => {
+        const w = world()
+        const good = scoped(w, HERE, w.take(1), 100, A)
+        const bad = { ...scoped(w, HERE, w.take(2), 100, A, { id: "ses_y" }), scope } as unknown as ScopedRead
+        expect(() => w.reg.issueScopedAnswer({ reads: [good, bad], hPost: 2, marksSince: () => "clear" })).toThrow("session registry: scope must be readable-here or eligible-elsewhere")
+        expect(w.reg.size()).toEqual({ ids: 0, generations: 0 })
+        // The observations were not consumed: the same reads are valid once the caller corrects the input.
+        expect(issuedOnly(w.answerScoped([good]))).toMatchObject({ kind: "issued", transition: "T1" })
+      },
+    )
+
+    test("a missing scope is refused, never read as readable-here", () => {
+      const w = world()
+      const read = w.read(w.take(1), 100, A) as unknown as ScopedRead // a plain AdmittedRead, no scope
+      expect(() => w.reg.issueScopedAnswer({ reads: [read], hPost: 1, marksSince: () => "clear" })).toThrow("scope must be")
+      expect(w.reg.size()).toEqual({ ids: 0, generations: 0 })
+    })
+
+    test.each([["readable-here"], ["eligible-elsewhere"], [undefined]])(
+      "today's issueAnswer refuses a read that carries a scope (%p): it cannot be used to issue, or to localize, a scoped read",
+      (scope) => {
+        const w = world()
+        const observation = w.take(1)
+        const carrying = { ...w.read(observation, 100, A), scope } as unknown as AdmittedRead
+        expect(() => w.reg.issueAnswer({ reads: [carrying], hPost: 1, marksSince: () => "clear" })).toThrow("session registry: a read with a scope is issued through issueScopedAnswer")
+        expect(w.reg.size()).toEqual({ ids: 0, generations: 0 })
+        // A valid scope-less read from the same observation is untouched by the refusal.
+        expect(issuedOnly(w.answer([w.read(observation, 100, A)]))).toMatchObject({ transition: "T1" })
+      },
+    )
+
+    test("every generation today's callers create is local, so their behavior is unchanged: only the new flag is added", () => {
+      const w = world()
+      const h0 = handleOf(w.one(w.take(1), 100, A))
+      w.one(w.take(2), 100, A)
+      w.one(w.take(3), 100, null)
+      const h1 = handleOf(w.one(w.take(4), 200, B, 4))
+      expect([localOf(w, h0), localOf(w, h1)]).toEqual([true, true])
+      expect(w.reg.resolve(h1)!.generations.map((gen) => gen.local)).toEqual([true, true])
+    })
+
+    test("scope is not compared by I3b: reads of one ID that differ only in scope do not conflict", () => {
+      const w = world()
+      const out = w.answerScoped([scoped(w, HERE, w.take(1), 100, A), scoped(w, ELSEWHERE, w.take(2), 100, A)])
+      expect(issuedOnly(out)).toMatchObject({ kind: "issued", transition: "T1" })
+    })
+
+    test("scope never decides a transition: one scripted history gives the same outcomes and generations under every scope, apart from the flag", () => {
+      const script: readonly [number, number, Evidence, LookupState?][] = [
+        [1, 100, A], [2, 100, A], [3, 100, null], [4, 100, A_UNDER_K2], [5, 100, null, "mismatch"], [6, 200, B], [7, 100, A], [8, 100, A],
+      ]
+      const play = (scopeOf: (step: number) => ReadScope) => {
+        const w = world()
+        const early = w.take(0)
+        const outcomes: unknown[] = script.map(([at, created, cur, lookup], step) =>
+          issuedOnly(w.answerScoped([scoped(w, scopeOf(step), w.take(at), created, cur, lookup === undefined ? {} : { lookup })])))
+        outcomes.push(issuedOnly(w.answerScoped([scoped(w, scopeOf(0), early, 100, A)]))) // an answer that began before everything: stale
+        const last = outcomes.filter((o) => (o as IssueOutcome).kind === "issued").at(-1) as Extract<IssueOutcome, { kind: "issued" }>
+        return { outcomes, generations: w.reg.resolve(last.handle)!.generations.map(({ local: _local, ...rest }) => rest) }
+      }
+      const allHere = play(() => HERE)
+      expect(allHere.outcomes.map((o) => (o as { transition: string }).transition)).toEqual(["T1", "T2", "T3", "T3", "T7", "T4", "T4", "T2", "T6"])
+      expect(play(() => ELSEWHERE)).toEqual(allHere)
+      expect(play((step) => (step % 2 === 0 ? HERE : ELSEWHERE))).toEqual(allHere)
+      expect(play((step) => (step % 2 === 0 ? ELSEWHERE : HERE))).toEqual(allHere)
+    })
   })
 })
