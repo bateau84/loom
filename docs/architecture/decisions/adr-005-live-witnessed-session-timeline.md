@@ -639,7 +639,11 @@ Action's other milestones.
      left out without a placeholder or count, in both directions; the requested
      Session's own facts are kept. Choice A (`8ae14312`) still covers native
      lifecycle only, not a changed, removed or classified Loom row.
-  2. *Order.* The projection paged by `seq`. It now verifies the whole Session for
+  2. *Order.* (Historical record of commit `873b188`, kept as written: it says
+     "oldest first" because that was the order then. The governing direction is
+     newest first since the BR-010 amendment at `450a3c77`; see "Private
+     projection" above and ARS-025 section 4.2. The tie rule below is unchanged.)
+     The projection paged by `seq`. It now verifies the whole Session for
      every page, orders facts by recorded time oldest first (then `seq`, a stable
      place inside a tie and not a claim about order), marks facts whose recorded
      time equals another fact's as tied over the whole Session, and pages by a

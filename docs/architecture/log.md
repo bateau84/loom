@@ -26,9 +26,12 @@ timestamp: 2026-12-23T00:00:00Z
   retained rows, tie order, bounds, handles and directory scope are unchanged.
   ARS-025 section 10 needed no edit: its accepted preface already says the
   examples predate newest-first order and that sections 2, 3 and 3.1 govern, so
-  the observed-wire examples stay as recorded. [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
-  (lines 643 and 652, the witness decoder) still says oldest first and is not
-  edited here.
+  the observed-wire examples stay as recorded.
+- [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md): its governing
+  text ("Private projection") already says newest first since `450a3c77`, so
+  nothing there changed. The "Order" item of its first-review correction
+  (commit `873b188`, E2E-001) says oldest first as historical evidence; it is
+  kept as written and gains one labelled note that points to the governing text.
 - Two defects found by independent review of the browser half of newest-first
   order are corrected on the same local, unpushed branch.
   [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) status line

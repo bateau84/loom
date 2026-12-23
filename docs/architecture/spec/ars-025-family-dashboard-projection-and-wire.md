@@ -35,8 +35,8 @@ changed chain's cursor and rows at once. The directory
 half (the admitted `path` on rail groups, with the page's labels and path
 disclosure in section 2) is implemented on a separate local, unreleased
 branch (`016c87e4`, based on `983f817f`). A local integration branch
-combines the three and the follow-up. Neither it nor any part has been reviewed
-independently, and installed-host acceptance is not claimed. Every release
+combines the three and both follow-ups. Neither it nor any part has been
+reviewed independently, and installed-host acceptance is not claimed. Every release
 gate is open.
 
 Proposed contract for parallel page and owner work, revised
