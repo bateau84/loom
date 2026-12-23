@@ -13,8 +13,6 @@ export default Plugin.define({
     const closeCore = await core.setup(ctx)
     const cleanup = await registerResources(ctx, {
       root: shared, prefix: "loomtest" + shared.split("/").pop()!.replace(/[^a-z0-9]/g, ""),
-      policy: { cpu: 2, memory: "512MiB", allowExclusive: true, allowUnlimited: true,
-        defaults: { cpu: 1, memory: "256MiB", duration: "2m" } },
     })
     return async () => { await cleanup?.(); await closeCore?.() }
   },

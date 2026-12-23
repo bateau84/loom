@@ -26,6 +26,15 @@ def probe(label, plugin, permissions=None, *, fixture=None, pool=None):
             env["LOOM_OPENCODE_242_FIXTURE"] = str(root)
         project = root / "project"
         subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
+        if pool:
+            (Path(env["OPENCODE_CONFIG_DIR"]) / ".loom.yaml").write_text("""resources:
+  enabled: true
+  capacity: {cpu: 2, memory: 512MiB}
+  defaults: {cpu: 2, memory: 512MiB, duration: 2m}
+  reservations: {allow-exclusive: true, allow-unlimited: true}
+""")
+            (project / ".loom.yaml").write_text("resources: {defaults: {cpu: 1}}\n")
+            (project / ".loom.local.yaml").write_text("resources: {defaults: {memory: 256MiB}}\n")
         agents = {
             "question-" + role: {
                 "description": role + " resource probe",

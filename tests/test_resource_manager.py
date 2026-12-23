@@ -95,6 +95,15 @@ class Reservations(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pool.operate("release", "memory", [0, "other"], POLICY, {})
 
+    def test_conflicting_global_rules_and_independent_project_defaults(self):
+        self.op("reserve", "first", capacity="auto")
+        for change in (dict(allowExclusive=False), dict(allowUnlimited=False), dict(startGrace="1m")):
+            with self.assertRaisesRegex(ValueError, "policy conflict"):
+                self.pool.operate("reserve", "other", self.owner, dict(POLICY, **change), dict(capacity="auto"))
+        local = dict(POLICY, defaults=dict(cpu=2, memory="512MiB", duration="10m"))
+        result = self.pool.operate("reserve", "second", self.owner, local, dict(capacity="auto"))
+        self.assertEqual((result["cpu"], result["memoryMiB"]), (2, 512))
+
     def active(self, duration):
         self.op("reserve", "a", capacity="all", duration=duration)
         with self.pool.locked() as rows:

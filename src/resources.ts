@@ -2,13 +2,14 @@ import type { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
-import { accessSync, constants, existsSync, readFileSync, watch } from "node:fs"
+import { accessSync, constants, realpathSync, watch } from "node:fs"
 import { userInfo } from "node:os"
-import { join } from "node:path"
+import { configPaths, loadConfig, type ResourcePolicy } from "./config.js"
+import { decodeConfigYaml } from "./config-parser.js"
 import { fileURLToPath } from "node:url"
 
 const helper = fileURLToPath(new URL("./resource_manager.py", import.meta.url))
-type Options = { root: string; prefix: string; policy: Record<string, unknown> }
+type Options = { root: string; prefix: string }
 type Result = { state?: string; [key: string]: unknown }
 type Booking = {
   id: string
@@ -19,14 +20,14 @@ type Booking = {
   closed: boolean
 }
 
-function configured(): Options | undefined {
-  if (process.platform !== "linux") return
-  const { homedir, uid } = userInfo()
-  const path = join(homedir, ".config/loom/resources.json")
-  if (!existsSync(path)) return
-  const policy = JSON.parse(readFileSync(path, "utf8"))
-  if (policy.enabled !== true) return
-  return { policy, prefix: "loomresources", root: "/run/user/" + uid + "/loom-resources" }
+async function readPolicy(paths: string[]) {
+  const snapshot = await loadConfig(paths, decodeConfigYaml)
+  if (snapshot.errors.length) throw new Error(snapshot.errors.join("; "))
+  return snapshot.config.resources
+}
+
+function machine(policy: ResourcePolicy) {
+  return [policy.cpu, policy.memory, policy.allowExclusive, policy.allowUnlimited, policy.startGrace].join("/")
 }
 
 const input = {
@@ -40,9 +41,12 @@ const input = {
   },
 }
 
-export async function registerResources(ctx: Plugin.Context, options = configured()) {
-  if (!options) return
-  const { policy, root, prefix } = options
+export async function registerResources(ctx: Plugin.Context, options?: Options) {
+  if (process.platform !== "linux") return
+  const paths = configPaths(realpathSync(ctx.location.directory))
+  const initial = await readPolicy(paths)
+  if (!initial) return
+  const { root, prefix } = options ?? { root: "/run/user/" + userInfo().uid + "/loom-resources", prefix: "loomresources" }
   accessSync(helper, constants.X_OK)
   const env = { LOOM_RESOURCE_ROOT: root, LOOM_RESOURCE_PREFIX: prefix }
   const bookings = new Map<string, Booking>()
@@ -50,7 +54,12 @@ export async function registerResources(ctx: Plugin.Context, options = configure
   const stop = new AbortController()
   const registrations: { dispose(): Promise<void> }[] = []
 
-  function run(op: string, id = "", args: unknown = {}): Promise<Result> {
+  async function run(op: string, id = "", args: unknown = {}): Promise<Result> {
+    // Invalid or changed policy must not prevent closing an existing booking.
+    const policy = op === "inspect" || op === "reserve" || op === "claim" ? await readPolicy(paths) : initial
+    if (!policy || !initial || machine(policy) !== machine(initial))
+      throw new Error("Loom resource policy changed. Drain bookings and restart the participating hosts.")
+
     return new Promise((resolve, reject) => {
       const child = spawn(helper, [], { env: { ...process.env, ...env,
         LOOM_RESOURCE_SHELL: undefined, LOOM_RESOURCE_INSIDE: undefined } })

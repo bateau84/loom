@@ -14,25 +14,42 @@ timestamp: 2026-12-22T00:00:00Z
 
 Use an executable checkout or installation containing `src/resource_manager.py`, a Linux user systemd manager, cgroup v2 with delegated CPU and memory controllers, `/usr/bin/python3` (3.11+), `busctl`, `systemctl` and `systemd-run` with `--expand-environment=no`. The installed test targets OpenCode 2.5.1. Repeat it on other hosts before relying on the hook behaviour.
 
-Create `~/.config/loom/resources.json` in the operating system account's home. These figures illustrate a pool, not a hardware recommendation.
+Put the following example in the **global** `.loom.yaml`. Loom first uses `$OPENCODE_CONFIG_DIR`, otherwise `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. Choose capacity to leave room for other applications.
 
-```json
-{
-  "enabled": true,
-  "cpu": 6,
-  "memory": "10GiB",
-  "defaults": {"cpu": 2, "memory": "3GiB", "duration": "30m"},
-  "allowExclusive": true,
-  "allowUnlimited": false,
-  "startGrace": "2m"
-}
+```yaml
+resources:
+  enabled: true
+  capacity:
+    cpu: 6
+    memory: 10GiB
+  defaults:
+    cpu: 2
+    memory: 3GiB
+    duration: 30m
+  reservations:
+    allow-exclusive: true
+    allow-unlimited: false
+    start-grace: 2m
 ```
+
+Only this layer can enable reservations, set CPU and memory limits or change reservation rules. Both limits are required when enabled. Exclusive and unlimited bookings default to disabled. Start grace defaults to two minutes. Omitted request defaults use one CPU, the configured memory cap and 30 minutes.
+
+A project `.loom.yaml` can supply only request defaults under `resources`. A developer can override individual defaults again in `.loom.local.yaml`. For example, this project inherits the global duration.
+
+```yaml
+resources:
+  defaults:
+    cpu: 4
+    memory: 6GiB
+```
+
+Each layer must fit the global budget. Use whole CPUs, positive integer MiB or GiB and durations in s, m or h. A default of `unlimited` needs global permission. Project defaults are inert without global enablement. Disallowed keys and invalid values use Loom's normal configuration errors. New reservations and inspection read current defaults. Existing grants and queued amounts stay fixed. A configuration error does not prevent status, release or cancellation.
 
 Restart the participating OpenCode hosts. Ask an agent to call `loom_resource` with `{"operation":"inspect"}`. Check for capacity `[6,10240]` in CPU equivalents and MiB before booking. An absent tool means the feature is unavailable. Inspect startup warnings and check that the helper is executable. Do not assume ordinary commands are capped. Without enabled configuration the adapter registers no hooks or tool.
 
 A session can book with `{"operation":"reserve","capacity":"auto"}`, then use ordinary native shell calls once the result is `granted`. Check `status` when necessary. Finish with `release`. If release reports `draining`, running descendants still own capacity. Repeat release after they exit to clear the local session binding. Use `cancel` to stop owned work. An expired binding prevents accidental unrestricted retries until explicitly released. A waiting call ends with `closed` on timeout or withdrawal. Host cancellation may instead interrupt the pending tool.
 
-The pool uses `/run/user/<uid>/loom-resources` and transient units under `loomresources.slice`. The manager reads policy at startup. To resize or disable, drain bookings and close all participating hosts first. Check `systemctl --user status loomresources.slice`. Stop the empty slice with `systemctl --user stop loomresources.slice` before changing the budget and restarting. Stopping a populated slice terminates its workloads.
+The pool uses `/run/user/<uid>/loom-resources` and transient units under `loomresources.slice`. Hosts sharing the pool must agree on capacity and reservation rules while bookings exist. Restart to change global controls. To resize or disable, drain bookings and close all participating hosts first. Check `systemctl --user status loomresources.slice`. Stop the empty slice with `systemctl --user stop loomresources.slice` before changing the budget and restarting. Stopping a populated slice terminates its workloads.
 
 ### Limits of this increment
 
@@ -69,7 +86,7 @@ Choose exactly one of a positive CPU and memory pair, `"capacity":"auto"` (machi
 
 Store capacity, default allocation and duration, permission for unlimited or exclusive bookings, and a finite start grace period in user-owned machine configuration. Project settings cannot enlarge the pool. Keep the feature opt-in. An enabled but unavailable provider reports a managed execution failure. Never retry an affected command outside the pool.
 
-Use one local coordinator per user with a durable queue independent of any project or plugin lifetime. Reuse the separate-process SQLite transaction pattern in [quota-state.ts](../../../src/quota-state.ts), with separate storage and accounting. Model subscription quotas have different owners and lifetimes. All instances must resolve the same authority, even with different project config roots. Refuse conflicting budgets. Apply a smaller pool ceiling immediately and pause new grants until existing commitments fit. Report affected work.
+Use one local coordinator per user with a durable queue independent of any project or plugin lifetime. Reuse the separate-process SQLite transaction pattern in [quota-state.ts](../../../src/quota-state.ts), with separate storage and accounting. Model subscription quotas have different owners and lifetimes. All instances must resolve the same authority, even with different project config roots. Refuse conflicting budgets. A future live resize must pause new grants until existing commitments fit. This version requires draining before a resize.
 
 - Serialize admission, cancellation, expiry and release. Count every granted, starting, active or draining booking against both dimensions. Admit only when both sums fit. Use a stable arrival order for simultaneous requests.
 - Start with strict FIFO. New arrivals cannot bypass an older exclusive request. This can leave capacity idle. Show the blocking reason and permit cancellation. An unlimited holder can delay the queue indefinitely.

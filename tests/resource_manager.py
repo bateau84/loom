@@ -25,6 +25,7 @@ def competing_host(pool, fixture, granted):
                 "Second host took occupied capacity")
         before = len(target_requests(root, session))
         result = resource(s, session, "reserve", capacity="auto", wait_timeout="20s")
+        require(result["cpu"] == 1 and result["memoryMiB"] == 256, "Project and local defaults missing")
         require(result["state"] == "granted" and granted.is_set(), "Granted too early or timed out")
         require(len(target_requests(root, session)) == before + 2, "Extra model calls while queued")
         require(resource(s, session, "release")["state"] == "released", "Second release failed")
@@ -111,6 +112,10 @@ def main(pool, fixture):
             peer.result()
             require(resource(s, reader, "inspect")["free"] == [2, 512], "Leaked capacity")
             print("PASS: shared pool, busy, FIFO wait, managed shell, release and peer continuation")
+        local = root / "project" / ".loom.local.yaml"
+        local.write_text("resources: {defaults: {memory: 384MiB}}\n")
+        require(resource(s, reader, "inspect")["defaults"]["memory"] == "384MiB", "Stale defaults")
+        local.write_text("resources: {defaults: {memory: 256MiB}}\n")
         timed_run(s, session, root)
         require(resource(s, reader, "inspect")["free"] == [2, 512], "Expired capacity not returned")
 

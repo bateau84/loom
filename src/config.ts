@@ -21,6 +21,7 @@ export type IncrementalInterpretationConfig = { enabled: boolean; method: Evalua
   min_sources: number; max_age_ms: number; min_interval_ms: number }
 export type LearningConfig = { incremental_enabled: boolean; max_sources: number; coalesce_ms: number; interpretation: IncrementalInterpretationConfig }
 export type Config = {
+  resources?: ResourcePolicy
   version: 1
   agents: Record<string, AgentConfig>
   roles: Record<string, RoleConfig>
@@ -108,13 +109,75 @@ function name(value: string, path: string) {
   return value
 }
 
+export type ResourcePolicy = {
+  enabled: boolean
+  cpu: number
+  memory: string
+  defaults: { cpu: number; memory: string; duration: string }
+  allowExclusive: boolean
+  allowUnlimited: boolean
+  startGrace: string
+}
+
+function memoryMiB(value: string): number {
+  const match = /^([1-9][0-9]{0,7})(MiB|GiB)$/.exec(value)
+  if (!match) throw new Error("resources memory must be a positive whole number of MiB or GiB")
+  return Number(match[1]) * (match[2] === "GiB" ? 1024 : 1)
+}
+
+function duration(value: string, path: string) {
+  if (!/^[1-9][0-9]{0,7}[smh]$/.test(value)) throw new Error(path + " requires a positive interval such as 30m")
+}
+
+function mergeResources(previous: ResourcePolicy | undefined, raw: unknown, global: boolean): ResourcePolicy | undefined {
+  const v = object(raw, "resources")
+  keys(v, global ? ["enabled", "capacity", "defaults", "reservations"] : ["defaults"], "resources")
+  const enabled = global ? bool(v.enabled ?? false, "resources.enabled") : previous?.enabled === true
+  const capacity = object(global ? v.capacity ?? {} : {}, "resources.capacity")
+  keys(capacity, ["cpu", "memory"], "resources.capacity")
+  const rules = object(v.reservations ?? {}, "resources.reservations")
+  keys(rules, ["allow-exclusive", "allow-unlimited", "start-grace"], "resources.reservations")
+  const d = object(v.defaults ?? {}, "resources.defaults")
+  keys(d, ["cpu", "memory", "duration"], "resources.defaults")
+  for (const mapping of [v, capacity, rules, d]) {
+    if (Object.values(mapping).some(value => value === null)) throw new Error("resources settings cannot be null")
+  }
+  const base = global ? undefined : previous
+  const policy: ResourcePolicy = {
+    enabled,
+    cpu: integer(capacity.cpu ?? base?.cpu ?? (enabled ? undefined : 1), "resources.capacity.cpu", 1, 100000),
+    memory: text(capacity.memory ?? base?.memory ?? (enabled ? undefined : "1MiB"), "resources.capacity.memory"),
+    allowExclusive: bool(rules["allow-exclusive"] ?? base?.allowExclusive ?? false, "resources.reservations.allow-exclusive"),
+    allowUnlimited: bool(rules["allow-unlimited"] ?? base?.allowUnlimited ?? false, "resources.reservations.allow-unlimited"),
+    startGrace: text(rules["start-grace"] ?? base?.startGrace ?? "2m", "resources.reservations.start-grace"),
+    defaults: {
+      cpu: integer(d.cpu ?? base?.defaults.cpu ?? 1, "resources.defaults.cpu", 1, 100000),
+      memory: text(d.memory ?? base?.defaults.memory ?? capacity.memory ?? "1MiB", "resources.defaults.memory"),
+      duration: text(d.duration ?? base?.defaults.duration ?? "30m", "resources.defaults.duration"),
+    },
+  }
+  duration(policy.startGrace, "resources.reservations.start-grace")
+  if (policy.defaults.duration !== "unlimited") duration(policy.defaults.duration, "resources.defaults.duration")
+  else if (enabled && !policy.allowUnlimited) throw new Error("resources.defaults.duration requires allow-unlimited")
+  const maximum = memoryMiB(policy.memory), requested = memoryMiB(policy.defaults.memory)
+  if (enabled && (policy.defaults.cpu > policy.cpu || requested > maximum))
+    throw new Error("resources.defaults exceeds the global capacity")
+  // A shared project's defaults remain inert on machines without an enabled pool.
+  return enabled ? policy : undefined
+}
+
 /** Merge mappings; replace lists. null removes an inherited agent or custom role. */
-export function mergeConfig(base: Config, input: unknown): Config {
+export function mergeConfig(base: Config, input: unknown, globalLayer = false): Config {
   const out = structuredClone(base)
   if (input === null || input === undefined) return out
   const v = object(input, "loom")
-  keys(v, ["version", "agents", "roles", "instructions", "context", "ledger", "learning", "model-routing", "model-classes", "model-aliases"], "loom")
+  keys(v, ["version", "resources", "agents", "roles", "instructions", "context", "ledger", "learning", "model-routing", "model-classes", "model-aliases"], "loom")
   if (v.version !== undefined && v.version !== 1) throw new Error("Unsupported .loom.yaml version (expected 1)")
+  if (v.resources !== undefined) {
+    const policy = mergeResources(out.resources, v.resources, globalLayer)
+    if (policy) out.resources = policy
+    else delete out.resources
+  }
   if (v.agents !== undefined) {
     const agents = object(v.agents, "agents")
     if (Object.keys(agents).length > 200) throw new Error("At most 200 agents may be configured")
@@ -315,14 +378,14 @@ async function loadConfigNow(paths: string[], decode: Decoder, openFile: ConfigO
   let config = defaults()
   const sources: string[] = [], errors: string[] = []
   if (paths.length > CONFIG_READ_LIMITS.layers) errors.push("At most three configuration layers may be read")
-  else for (const path of paths) {
+  else for (const [layer, path] of paths.entries()) {
     checkConfigCancellation(signal)
     try {
       const source = await readConfigSource(path, openFile, signal)
       checkConfigCancellation(signal)
       if (source === undefined) continue
       sources.push(path)
-      config = mergeConfig(config, decode(source))
+      config = mergeConfig(config, decode(source), layer === 0)
     } catch (error) {
       errors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
     }

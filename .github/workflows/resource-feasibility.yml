@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/resource_manager.py'
       - 'src/resources.ts'
+      - 'src/config.ts'
+      - 'tests/resource-config-native.test.ts'
       - 'server.ts'
       - 'tests/resource_*.py'
       - 'tests/resource-*/server.ts'
@@ -33,6 +35,11 @@ jobs:
       - name: Typecheck resource adapter
         if: matrix.probe == 'manager'
         run: bunx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node --ignoreConfig src/resources.ts
+      - name: Check YAML layers and shared policy
+        if: matrix.probe == 'manager'
+        run: |
+          bun test tests/resource-config-native.test.ts
+          python3 -m unittest discover -s tests -p test_resource_manager.py
       - name: Observe native host with local scripted provider
         run: OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 "tests/resource_${{ matrix.probe }}.py"
       - name: Test native shell placement under user systemd

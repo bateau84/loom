@@ -168,6 +168,7 @@ class Pool:
     def operate(self, op, key, owner, policy, args):
         limit = size(policy)
         grace = interval(policy.get("startGrace", "2m"))
+        rules = [policy.get("allowExclusive") is True, policy.get("allowUnlimited") is True, grace]
         with self.locked() as rows:
             now = clock()
             self.reconcile(rows, now)
@@ -192,7 +193,8 @@ class Pool:
                 else:
                     free = [a - b for a, b in zip(free, row["amount"])]
             if op in ("inspect", "reserve"):
-                require(all(r["limit"] == limit for r in rows), "Pool budget conflict")
+                require(all(r["limit"] == limit and r.get("rules") == rules for r in rows),
+                        "Pool policy conflict across OpenCode hosts")
             if op == "inspect":
                 self.linux.ensure("", limit)
                 return {"capacity": limit, "free": free, "units": ["CPU", "MiB"],
@@ -205,7 +207,7 @@ class Pool:
                 if not args.get("wait", True) and (waiting or any(a > b for a, b in zip(amount, free))):
                     return {"state": "busy"}
                 self.linux.ensure("", limit)
-                current = dict(id=key, owner=owner, state="waiting", limit=limit, amount=amount,
+                current = dict(id=key, owner=owner, state="waiting", limit=limit, rules=rules, amount=amount,
                                duration=duration, until=now + timeout if timeout else None, launchers=[])
                 rows.append(current)
                 waiting.append(current)
