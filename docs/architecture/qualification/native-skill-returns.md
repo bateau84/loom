@@ -32,7 +32,7 @@ The installed candidate passed with the global skill on 2.5.1 and the project sk
 
 ## Registered controls
 
-Run `bun test tests/review-companions-native.test.ts`. Hold a call open across a task switch and require the initial task. Exercise legacy strings, ordered text blocks, UTF-8 boundaries, unsupported or mixed content, failure, missing start, disabled capture, independent paging and current permission refusal. These controls use a simulated registration host. No skill receipt grants permission to read a companion.
+Run `bun test tests/review-companions-native.test.ts`. Hold a call open across a task switch and require the initial task. Exercise legacy strings, ordered text blocks, UTF-8 boundaries, unsupported or mixed content, failure, missing start, disabled capture, independent paging and current permission refusal. For a mixed return, require one capture gap and retrieve its diagnostic through `has_gaps: true`. These controls use a simulated registration host. No skill receipt grants permission to read a companion.
 
 ## References
 

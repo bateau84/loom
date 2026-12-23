@@ -251,7 +251,8 @@ the body or infer an invocation from the outer Code Mode call. A registry
 comparison is optional and cannot replace returned text.
 
 For an invalid ID, unsupported, empty or excessive return, retain a
-`skill-load-gap` reason on the existing observation stream. The paged skill
+`skill-load-gap` reason on the existing observation stream. Mark this record with
+`capture_gap: true` so the history gap filter and count include it. The paged skill
 lookup remains restricted to successful receipts. Its coverage is observational.
 No new role, mandatory workflow or registry is involved.
 See the [installed qualification](../qualification/native-skill-returns.md).

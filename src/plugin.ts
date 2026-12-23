@@ -2659,7 +2659,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               const rendered = skillReturnText(event.result?.content)
               if (typeof skill !== "string" || !skill.trim() || skill.length > 200 || "gap" in rendered) {
                 const reason = "gap" in rendered ? rendered.gap : "invalid-skill-id"
-                store.observe(actor, work, { phase: "skill-load-gap", ...identity, reason }, record.fingerprint)
+                store.observe(actor, work, { phase: "skill-load-gap", capture_gap: true, ...identity, reason }, record.fingerprint)
                 warn(`Native skill return omitted (${reason}). Inspect the producer Session's skill-load-gap observation.`)
                 return
               }
