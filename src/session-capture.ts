@@ -50,6 +50,7 @@ export function createSessionCapture(deps: Readonly<{
   registry: SessionRegistry
   source: RootsSource
   witness: SessionWitness
+  withOrigin?<T>(native: NativeSessionRecord, write: () => T): T
   /** The mark owner now: absent until the placement source's reader has bound it, and never replaced. Read at every call. */
   owner(): SessionMarkOwner | undefined
 }>): SessionCapture {
@@ -101,14 +102,15 @@ export function createSessionCapture(deps: Readonly<{
       return Object.freeze({
         bound<T>(session: string, native: NativeSessionRecord, write: (marks: CaptureMarks) => T): T {
           const owner = trackingOwner()
-          if (!owner) return witness.bound(session, () => write(WITHOUT_TRACKING))
+          const persist = (marks: CaptureMarks) => deps.withOrigin ? deps.withOrigin(native, () => write(marks)) : write(marks)
+          if (!owner) return witness.bound(session, () => persist(WITHOUT_TRACKING))
           const { author, read } = take(session, native)
           let binding: WitnessBinding | null = null
           if (observation !== undefined && !spent) {
             spent = true
             if (read !== undefined) binding = issue({ ...read, observation })
           }
-          return witness.bound(session, () => write(marksOf(owner, author)), binding)
+          return witness.bound(session, () => persist(marksOf(owner, author)), binding)
         },
         direct(session: string, native: NativeSessionRecord): CaptureMarks {
           const owner = trackingOwner()

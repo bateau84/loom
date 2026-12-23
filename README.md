@@ -10,10 +10,10 @@
 > lists the capability that would enable it) and reported dispatch recipients
 > (passed to the Timeline as disabled). See the implementation status in
 > [ARS-025](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md).
-> "Default off" means those two stay off here. The assembled site has one
-> focused installed smoke run, on the earlier commit `d54aba5`. It is not a
-> qualification of this checkout's tip (see "What the evidence above does not
-> cover"). Independent review, integration with
+> Those two capabilities remain off. **[All sessions](#all-sessions)** uses a separate
+> record origin check. Its installed test covers two Linux OpenCode 2.6.6
+> processes, both start orders, restart and listener takeover. The earlier
+> project journal smoke run was at `d54aba5`. Independent review, integration with
 > [ADR-017](docs/architecture/decisions/adr-017-partial-direct-author-mark-index.md),
 > any release decision and any activation are still open.
 >
@@ -35,7 +35,7 @@
 > carries SQLite; SQLite 3.53.4 or later; and, in every read, the migration,
 > `workspace` and `session_v2` shapes of ARS-026 section 2, with no
 > workspace-, placement- or location-named column beside `workspace_id`.
-> The dashboard reports which fact failed: the page names it, `POST
+> The project journal reports which check failed. `POST
 > /dashboard/status` answers the compatibility status, and `loom_agents`
 > carries it as its last field, `dashboard`. This is implemented and tested
 > with fixtures on a local branch; installed acceptance on OpenCode 2.6.4
@@ -44,7 +44,8 @@
 > - **Not supported:** the background service (`--service`), a foreground
 >   `serve` without `--stdio`, any `OPENCODE_DB` or other data-path override,
 >   any other operating system, an owner inside a workspace, and a database or
->   process where a contract element fails. On btrfs subvolumes and overlay
+>   process where a contract element fails. The reader normalizes signed Linux
+>   inode numbers to their unsigned representation. On btrfs subvolumes and overlay
 >   filesystems the device and inode that `/proc` reports can differ from
 >   `stat`; the dashboard then turns itself off with a reason
 >   (`loaded-code-unreadable` or `database-not-held`) and reads nothing, so no
@@ -363,11 +364,58 @@ than adding a second entry, for example:
 { "plugins": [{ "package": "/absolute/path/to/loom", "options": { "dashboardPort": 4320 } }] }
 ```
 
-Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
-There is no pairing step. The site is read-only. Until the host's placement
-check has bound, and for good on a host or launch the check does not support,
-every route answers unavailable and the page says "Catalog unavailable" with
-**Retry**, never an empty list.
+### All sessions
+
+Restart the OpenCode processes with the same Loom checkout and dashboard port.
+Open [All sessions](http://127.0.0.1:4319/) on the machine running OpenCode.
+Stock `opencode --standalone` on Linux supplies the supported launch mode.
+The list covers eligible roots and children across directories in this
+OpenCode profile, including archived sessions. The serving process checks
+workspace placement. Separate profiles, workspace sessions and unsupported
+launches are outside this view. If the list is unavailable, **Project journal**
+reports the host check that failed.
+
+Search by title or directory, or paste the `ses_…` ID from an OpenCode export.
+Pick a session, then narrow the timeline by event, exact tool name (such as
+`subagent`, `bash` or `skill`), agent, recorded Plan revision or UTC end date.
+Open a finish to see its recorded start-to-finish interval when the two
+observations agree. A subagent tool interval measures the call. It does not
+establish when a background child stopped or whether its work succeeded.
+Revision 12 means revision 12 in any Action associated with these records.
+It never relabels earlier work using the current Plan.
+
+The timeline covers the selected session alone. **Older** and **Newer** move
+between bounded pages. A read pins the newest ledger sequence. **Refresh**
+includes later writes. A session can be listed without any verified history.
+Cross-project reading requires the same local Loom state directory and
+records captured by this build with a verified origin. Other local programs
+can read the ordinary site, including titles, paths and authored text.
+
+#### Reading pre-upgrade history
+
+Older stores lack proof of which OpenCode profile and session lifetime wrote
+each record. To inspect their records separately, run this in the Loom checkout
+under the same account and `XDG_STATE_HOME` as OpenCode.
+
+```sh
+bun run history:open
+```
+
+For a different port, append the port number. Open the printed private link,
+select the session, choose **Open older records** and pick a store. The link
+authorizes access to the indexed unverified records for two hours. Keep it
+private. Rerunning the command replaces the index and ends the previous
+authorization. Check the terminal for skipped stores. An ID match alone cannot
+prove these are the same session, so the views remain separate. The command
+copies no ledger text and does not rewrite historical entries.
+
+See the [retrieval contract and qualification](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md#cross-project-history)
+for the boundaries and reproduction commands.
+
+### Project journal
+
+The original [project journal](http://127.0.0.1:4319/journal) retains its own
+family, statistics, Actions and Plans views. Its scope and limits follow.
 
 The **Sessions** list is **roots only**. It says "Top-level only. Find child
 Sessions in the parent's Timeline." and lists the eligible top-level Sessions of
@@ -647,9 +695,9 @@ readable by every program on this computer. See
 [ADR-008](docs/architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
 and [DS-004](docs/design/design-spec/ds-004-loom-ltd-journal.md).
 
-If the port is occupied, Loom does not take it over or try another port, and the
-instance that did not get the port serves nothing. An instance whose Loom failed
-to start does not take the port. Other listener errors are reported as warnings
+If the port is occupied, the other running instances retry that port every
+two seconds. After the listener exits, reload the page to get new handles
+from the successor. An instance whose Loom failed to start does not take the port. Other listener errors are reported as warnings
 without disabling the plugin. Loopback binding does not prevent an independently
 configured proxy. See
 [ADR-004](docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md).

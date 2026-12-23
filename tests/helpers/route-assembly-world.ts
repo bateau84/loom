@@ -101,7 +101,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; /*
     const text = await response.text()
     return { status: response.status, text, json: text ? JSON.parse(text) : undefined }
   }
-  const page = async () => (await fetch(`${origin}/`)).text()
+  const page = async () => (await fetch(`${origin}/journal`)).text()
   /** One tool call through the host's own hooks, as a host drives them. */
   const call = async (sessionID: string, agent: string, id: string, tool = "shell", input: unknown = { command: "TOOL-INPUT-SECRET" }, status: "completed" | "error" = "completed") => {
     const event = { sessionID, agent, messageID: "m", id, tool, input }

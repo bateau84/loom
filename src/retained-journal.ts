@@ -1020,3 +1020,99 @@ export function releasedPlan(plan: SessionPlan, links: ReadonlyMap<string, Journ
     return entry && report ? { ...node, progress: { ...node.progress, last_report: { ...report, entry } } } : node
   }) }
 }
+
+// Only records that did not receive any origin proof are candidates for the
+// operator's older-record index. A stamp from a different profile stays hidden.
+function unstamped(db: SQL) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger_origin'").get()
+    ? "NOT EXISTS (SELECT 1 FROM ledger_origin o WHERE o.seq=ledger.seq)" : "1"
+}
+export function olderSessions(db: SQL) {
+  if (!classificationAdmitted(db)) throw new JournalGap("classified")
+  return db.prepare(`SELECT session_id,MAX(seq) AS through FROM ledger WHERE ${unstamped(db)} AND ${factRule()} GROUP BY session_id`)
+    .all() as { session_id: string; through: number }[]
+}
+
+export type HistoryFilter = Readonly<{ kind?: string; agent?: string; tool?: string; until?: string; revision?: number }>
+
+/**
+ * One seek into a single Session, in the caller's admitted read snapshot.
+ * Bound even a sparse filter by candidate rows. A short or empty page with
+ * a continuation is not the end. The extra candidate is never consumed.
+ */
+export function readHistoryWindow(db: SQL, session: string, through: number, before?: number,
+  filter: HistoryFilter = {}, origin?: string | null): { facts: JournalFact[]; before: number | null } {
+  if (!classificationAdmitted(db) || !integer(through) || (before !== undefined && !integer(before))) throw new JournalGap("classified")
+  const ceiling = before === undefined ? through : Math.min(through, before - 1)
+  const keys = db.prepare("SELECT seq,octet_length(data) AS bytes FROM ledger WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT 513")
+    .all(uid(session, "session_id"), ceiling) as {seq: number; bytes: number}[]
+  if (!keys.length) return { facts: [], before: null }
+  let count = 0, bytes = 0
+  for (const key of keys) {
+    if (count >= 512 || (count && bytes + key.bytes > 2 ** 20)) break
+    count++
+    bytes += key.bytes
+  }
+  const floor = keys[count - 1]!.seq
+  const facts: JournalFact[] = []
+  const source = origin == null ? "ledger" : "ledger JOIN ledger_origin o ON o.seq=ledger.seq AND o.record=ledger.id AND o.origin=?"
+  const rows = db.prepare(`SELECT ledger.seq,id,kind,data,${origin == null ? "NULL" : "o.sha256"} AS proof FROM ${source}
+    WHERE session_id=? AND ledger.seq BETWEEN ? AND ? AND ${origin === null ? unstamped(db) : "1"} AND ${factRule()} ORDER BY ledger.seq DESC LIMIT ${Object.values(filter).some(Boolean) ? 512 : 101}`)
+    .all(...(origin == null ? [] : [origin]), session, floor, ceiling) as
+    { seq: number; id: string; kind: RecordKind; data: string; proof: string | null }[]
+  for (const row of rows) {
+    const record = JSON.parse(row.data), data = record.data
+    if (!integer(row.seq) || !journalTime(record.created_at) || record.id !== row.id || record.session_id !== session ||
+        record.kind !== row.kind || typeof record.agent !== "string" || record.agent === "system") throw new JournalGap("row")
+    const kind = factKind(row.kind, data.phase, data.status), agent = agentLabel(record.agent)
+    const revision = recordedRevision(data)
+    if ((filter.kind && filter.kind !== kind) || (filter.agent && agent !== filter.agent) ||
+        (filter.tool && (row.kind !== "observation" || data.tool !== filter.tool)) ||
+        (filter.until && record.created_at > filter.until) || (filter.revision && filter.revision !== revision)) continue
+    if (facts.length === 100) return { facts, before: facts.at(-1)!.seq }
+    const sha256 = hash(row.data)
+    if (origin != null && sha256 !== row.proof) throw new JournalGap("revised")
+    facts.push({ record_id: row.id, seq: row.seq, sha256, kind, recorded_at: record.created_at, agent,
+      fields: listFields(kind, data) })
+  }
+  return { facts, before: keys.length > count ? floor : null }
+}
+
+function recordedRevision(data: Record<string, unknown>): number | undefined {
+  const ref = object(data.work_scope) && data.work_scope.status === "established" ? data.work_scope.work_ref : data.work_ref
+  const value = object(ref) ? ref.plan_revision : data.plan_revision
+  return integer(value) && value > 0 ? value : undefined
+}
+
+/** Detail of one pinned fact. No joins to unverified questions, references, Actions or other Sessions. */
+export function readHistoryEntry(db: SQL, session: string, seq: number, sha256: string, origin?: string | null) {
+  if (!classificationAdmitted(db) || !integer(seq)) throw new JournalGap("classified")
+  const row = db.prepare(`SELECT id,kind,data FROM ledger WHERE session_id=? AND seq=? AND ${factRule()}
+    ${origin === null ? "AND " + unstamped(db) : origin === undefined ? "" : "AND EXISTS (SELECT 1 FROM ledger_origin o WHERE o.seq=ledger.seq AND o.record=ledger.id AND o.origin=? AND o.sha256=?)"}`)
+    .get(session, seq, ...(origin == null ? [] : [origin, sha256])) as {id:string; kind:RecordKind; data:string} | undefined
+  if (!row || hash(row.data) !== sha256) throw new JournalGap("revised")
+  const record = JSON.parse(row.data), data = record.data
+  const kind = factKind(row.kind, data.phase, data.status)
+  const text = kind === "question" ? data.question : kind === "answer" ? (choiceAnswer(data) ? undefined : data.answer)
+    : row.kind === "observation" ? undefined : data.statement
+  let elapsed_ms: number | undefined
+  if (kind === "tool-finished" && data.attribution === "captured-at-start" && typeof data.start_id === "string") {
+    const start = db.prepare(`SELECT data FROM ledger WHERE id=? AND session_id=? AND seq<? AND ${factRule()}
+      ${origin === null ? "AND " + unstamped(db) : origin === undefined ? "" : "AND EXISTS (SELECT 1 FROM ledger_origin o WHERE o.seq=ledger.seq AND o.record=ledger.id AND o.origin=?)"}`)
+      .get(data.start_id, session, seq, ...(origin == null ? [] : [origin])) as {data: string} | undefined
+    if (start) {
+      const first = JSON.parse(start.data)
+      const verified = origin == null || db.prepare("SELECT 1 FROM ledger_origin WHERE record=? AND origin=? AND sha256=? AND seq=(SELECT seq FROM ledger WHERE id=?)")
+        .get(data.start_id, origin, hash(start.data), data.start_id)
+      const interval = Date.parse(record.created_at) - Date.parse(first.created_at)
+      if (verified && first.kind === "observation" && first.data.phase === "started" && first.data.tool === data.tool &&
+          first.agent === record.agent && first.data.capture_gap !== true && integer(interval) &&
+          PAIRED_FIELDS.every(field => typeof first.data[field] === "string" && first.data[field] === data[field])) elapsed_ms = interval
+    }
+  }
+  const { excerpt, truncated, ...fields } = listFields(kind, data)
+  return { kind, recorded_at: record.created_at, agent: agentLabel(record.agent),
+    body: { ...fields, text, revision: recordedRevision(data), elapsed_ms,
+      ...(kind === "skill-loaded" ? { content_check: data.registered_content_present === true ? "included" :
+        data.registered_content_present === false ? "not-included" : "not-checked" } : {}) } }
+}

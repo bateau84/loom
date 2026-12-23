@@ -147,6 +147,18 @@ export class Store {
   // execution; neither original material nor classification results are cached.
   private appendStatement?: ReturnType<SQL["prepare"]>
   private ledgerObserver?: LedgerInsertObserver
+  private origin?: { session: string; key: string }
+
+  hasCommittedOrigin(key: string): boolean {
+    return this.db.inTransaction === false && !!this.db.prepare("SELECT 1 FROM ledger_origin WHERE origin=? LIMIT 1").get(key)
+  }
+
+  /** The exact event admitted by the plugin. No Session-wide cache and never held across an await. */
+  withLedgerOrigin<T>(session: string, key: string, write: () => T): T {
+    const previous = this.origin
+    this.origin = { session, key }
+    try { return write() } finally { this.origin = previous }
+  }
   /** Mark capture needs a retirable adapter; on any other the caller's marks are ignored and the Store writes as it did before. */
   private readonly captureAvailable: boolean
   private readonly marksInstall: SessionMarkInstall
@@ -168,6 +180,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS plans (action_id TEXT NOT NULL REFERENCES actions(id), revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(action_id, revision));
       CREATE TABLE IF NOT EXISTS focus (session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS ledger_origin (seq INTEGER PRIMARY KEY, record TEXT NOT NULL, origin TEXT NOT NULL, sha256 TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS ledger_origin_key ON ledger_origin(origin,seq);
       CREATE INDEX IF NOT EXISTS ledger_action ON ledger(action_id, seq);
       CREATE INDEX IF NOT EXISTS ledger_session ON ledger(session_id, seq);
       CREATE INDEX IF NOT EXISTS ledger_session_skill_load ON ledger(session_id, seq)
@@ -676,7 +690,15 @@ export class Store {
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
     const insert = this.appendStatement ??= this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
     const encoded = encode(r)
-    const outcome = insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encoded)
+    const origin = this.origin?.session === r.session_id && r.agent !== "system" ? this.origin.key : undefined
+    const persist = () => {
+      const outcome = insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encoded)
+      if (origin) this.db.prepare("INSERT INTO ledger_origin(seq,record,origin,sha256) SELECT seq,id,?,? FROM ledger WHERE id=?")
+        .run(origin, createHash("sha256").update(encoded).digest("hex"), r.id)
+      return outcome
+    }
+    // Standalone receipts normally use autocommit. They and their proof must commit together too.
+    const outcome = origin && !this.db.inTransaction ? this.transaction(persist) : persist()
     this.reportLedgerInsert(r, encoded, outcome)
     return r
   }

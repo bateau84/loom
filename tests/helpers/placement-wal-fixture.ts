@@ -30,7 +30,9 @@ export const PIN = Object.freeze({
    * pinned because its types are shared) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  readerSha256: "cf66e41aae7efe807c00eb923ccc1f622be86feacf7c1bfc9fdcffb0ec616e47",
+  // Cross-project history: only the reader pin moved from cf66e41a… to account
+  // for signed Bun stat inodes. E7 and E17 still compare all 64 inode bits.
+  readerSha256: "dfd1bf3855b4c21a3062a0ab8a22ea66d5e04b19c60d0b441d61ad04e02f7d14",
   /**
    * DELIBERATE REBASELINE (ADR-018 / ARS-026, branch `impl/ars-026-release-independent-dashboard-e3d57090`). All three pins moved:
    *  - `readerSha256` was `a8b6697d…`: the reader binds on the runtime data contract E1-E17 instead of the version profile (no artifact digest, no

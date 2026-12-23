@@ -20,7 +20,7 @@ const sections = (tab: Tab) => {
 const open = async (specs: NativeSpec[]) => {
   const w = await openRouteAssembly(); worlds.push(w)
   for (const spec of specs) w.session(spec)
-  const tab = await openTab(w.origin, undefined, 1280, undefined, { bridge: false })
+  const tab = await openTab(w.origin, undefined, 1280, undefined, { bridge: false, journal: true })
   await until("rows", () => tab.dom.labels().length === specs.length)
   return { w, tab }
 }

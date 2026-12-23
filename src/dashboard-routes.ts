@@ -33,6 +33,7 @@ import type { SQL, Store } from "./store.js"
  */
 
 export interface DashboardRoutes {
+  history?(path: string, body: Record<string, unknown>): Promise<object>
   /** True until the owner lifetime ends. */
   live(): boolean
   /** The rail (`/catalog/sessions`). `send` is called exactly once. */
@@ -84,6 +85,7 @@ export type DashboardOwners = Readonly<{
 }>
 
 export function createDashboardRoutes(deps: Readonly<{
+  history?: DashboardRoutes["history"]
   /** True until the owner lifetime ends. */
   live(): boolean
   /** The lifetime's owners, or undefined while the placement reader has not bound (and for good when it does not). */
@@ -94,6 +96,7 @@ export function createDashboardRoutes(deps: Readonly<{
   const unavailable = (send: (json: string) => void) => { send(UNAVAILABLE_BODY); return Promise.resolve() }
   return {
     live: deps.live,
+    ...(deps.history ? { history: deps.history } : {}),
     status: deps.status,
     rail(continuation, send) {
       const owners = deps.owners()

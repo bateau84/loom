@@ -442,8 +442,8 @@ function bridgePlanWire(data: any, tracked: boolean): any {
 
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean; tracked?: boolean } = {}) {
-  const page = await fetch(`${origin}/`)
+export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean; tracked?: boolean; journal?: boolean } = {}) {
+  const page = await fetch(`${origin}/${options.journal ? "journal" : ""}`)
   expect(page.status).toBe(200)
   const html = await page.text()
   const script = transform(/<script>([\s\S]*)<\/script>/.exec(html)![1]!)

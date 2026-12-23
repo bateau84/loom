@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { injectPlacementFault } from "../src/placement-qualification.js"
 import { HOST_PROFILES, hostCapability, hostProfile } from "../src/host-version.js"
 import {
-  bindPlacementReader, bindPlacementReaderOnHost, candidateFileNames, engineVersionAdmitted, isMemorySql, isPlacementSql, PLACEMENT_SQL, placementRowsSql, scanForSqliteHeader, SQLITE_HEADER,
+  bindPlacementReader, bindPlacementReaderOnHost, candidateFileNames, engineVersionAdmitted, isMemorySql, isPlacementSql, PLACEMENT_SQL, placementRowsSql, scanForSqliteHeader, SQLITE_HEADER, statIdentity,
   type FileFacts, type FileIdentity, type HostLabels, type LoadedFileScan, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementEnvName, type PlacementResult, type PlacementUnavailable, type PlacementUnbound, type SnapshotBinding,
 } from "../src/placement-reader.js"
 
@@ -417,6 +417,12 @@ describe("E6-E7: the database file is the one candidate the host holds (ARS-026 
 
 describe("E17: a single SQLite library is mapped (ARS-026 section 7 item 2)", () => {
   const LIB = "/usr/lib/x86_64-linux-gnu/libc.so.6"
+  test("signed Bun stat inodes match the unsigned Linux /proc identity without losing the high bit", () => {
+    const mapped = { dev: 27n, ino: 9223372036855312047n }
+    expect(statIdentity({ dev: 27n, ino: -9223372036854239569n })).toEqual(mapped)
+    expect(statIdentity(mapped)).toEqual(mapped)
+    expect(statIdentity({ dev: 27n, ino: 536239n })).not.toEqual(mapped)
+  })
   const refuse = async (change: (f: ReturnType<typeof fixture>) => void, reason: PlacementUnbound) => {
     const f = fixture()
     change(f)
@@ -1569,11 +1575,12 @@ describe("static constraints on the module", () => {
     // DELIBERATE PIN UPDATE (Action e3d57090, route assembly, ARS-025 sections 12.1 and 12.3): the dashboard route composition names the reader's TYPE only, for the
     // reader slot it is handed (`Pick<SharedReader, "readRecipients" | "state">`, exactly): no binder, no `read` or `readLookup`, no `dispose`. Its one call, the Timeline
     // owner's `source.recipients`, is reached only through the reported-recipient capability, which that composition passes as `() => false`.
-    expect(importing("placement-reader")).toEqual(["src/dashboard-placement.ts", "src/dashboard-routes.ts", "src/placement-qualification.ts", "src/plugin.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"])
+    // Cross-project history also receives the bound reader. Its type-only import is checked alongside the existing consumers below.
+    expect(importing("placement-reader")).toEqual(["src/cross-project-history.ts", "src/dashboard-placement.ts", "src/dashboard-routes.ts", "src/placement-qualification.ts", "src/plugin.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"])
     expect(readFileSync(root + "src/plugin.ts", "utf8")).toMatch(/^import type \{ SharedReader \} from "\.\/placement-reader\.js"$/m)
     expect(readFileSync(root + "src/plugin.ts", "utf8").match(/import \{[^}]*\} from "\.\/placement-reader\.js"/g)).toBeNull()
     const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
-    for (const file of ["src/dashboard-routes.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"]) {
+    for (const file of ["src/cross-project-history.ts", "src/dashboard-routes.ts", "src/roots-source-bridge.ts", "src/session-timeline-owner.ts"]) {
       const body = withoutComments(readFileSync(root + file, "utf8"))
       // Exactly one statement, a `import type { ... }`, and no other mention of the module: not a value import (also `import { type X }`, which still loads it), `export ... from`, side-effect, dynamic or `require` form.
       expect(body.match(/^import type \{[^}]*\} from "\.\/placement-reader\.js"$/gm), file).toHaveLength(1)

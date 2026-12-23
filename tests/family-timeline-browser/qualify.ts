@@ -718,7 +718,7 @@ async function realOwnerPairCase() {
       JSON.stringify({ pages: [firstBody.occurrences.length, secondBody.occurrences.length, thirdBody.occurrences.length],
         loneRequested: loneSubagent?.requested_subagent, notes: thirdBody.occurrences.filter((item: any) => item.occurrence === "note").length }))
 
-    await page.goto(owner.origin + "/")
+    await page.goto(owner.origin + "/journal")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
     await clickRail(page, "#sessions a:first-of-type .name")
     try { await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden || !document.getElementById("timeline-notice")!.hidden) }
@@ -884,12 +884,12 @@ async function realOwnerPairCase() {
     for (const double of [false, true]) {
       const narrow = await context.newPage()
       await narrow.setViewportSize({ width: 320, height: 800 })
-      if (double) await narrow.route(owner.origin + "/", async (route: any) => {
+      if (double) await narrow.route(owner.origin + "/journal", async (route: any) => {
         const response = await route.fetch()
         const adjusted = doubledPage(await response.text(), response.headers())
         await route.fulfill({ response, headers: adjusted.headers, body: adjusted.body })
       })
-      await narrow.goto(owner.origin + "/")
+      await narrow.goto(owner.origin + "/journal")
       await narrow.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
       await clickRail(narrow, "#sessions a:first-of-type .name")
       await narrow.waitForFunction(() => document.querySelectorAll("#journal .events > li").length > 0 && !document.getElementById("more")!.hidden)

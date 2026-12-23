@@ -37,6 +37,7 @@ import { HistoryContributorRequired, engineeringHistoryScope, type EngineeringHi
 import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import { renderEngineeringHistoryHTML, renderEngineeringHistoryMarkdown, renderRetrospectivePopulationHTML, renderRetrospectivePopulationMarkdown } from "./engineering-history-dashboard.js"
 import { fullThreadMarkdown } from "./response-format.js"
+import { createCrossProjectHistory } from "./cross-project-history.js"
 import { Store, RECORD_FIELDS, RECORD_KINDS, type SQL, type RecordQuery } from "./store.js"
 import { Workspaces } from "./workspaces.js"
 import { Learning } from "./learning.js"
@@ -554,7 +555,14 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       report: sayLatch, contradiction: () => placement.contradiction(),
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
-    const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })
+    const crossProject = createCrossProjectHistory({
+      directory: join(stateHome, "loom"), scope: projectScope, store, signal: lifetime.signal,
+      reader: () => semanticOwner ? undefined : placementReader,
+      list: async query => payload(await ctx.session.list(query)),
+      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
+    })
+    const withOrigin = crossProject.withOrigin
+    const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner, withOrigin })
     // ARS-025 section 12.1: the dashboard routes' owners, built ONCE, when the placement reader binds (`composeOwners`, below). Until then, and for good when it
     // does not bind, every route answers unavailable.
     let dashboardOwners: DashboardOwners | undefined
@@ -2635,7 +2643,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               } catch { /* An unreadable child is an optional miss: the finish is written without the mark. */ }
               if (lifetime.signal.aborted) return
             }
-            const record = witness.bound(event.sessionID, () => observer.after(observed, captureEnabled, markOwner?.finish(reported)),
+            const record = witness.bound(event.sessionID, () => withOrigin(native, () => observer.after(observed, captureEnabled, markOwner?.finish(reported))),
               markOwner?.state().status === "on" ? "from-paired-start" : undefined)
             if (record) learningRuntime?.notify(event.sessionID)
             if (record && record.data.attribution !== "captured-at-start") warn(`Evidence is unpaired (${record.data.attribution}). Inspect loom_record with operation=query, session_only=true.`)
@@ -2651,7 +2659,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 const current = registered.length === 1 ? registered[0] as { content?: unknown } : undefined
                 const registeredText = typeof current?.content === "string" ? current.content : undefined
                 const skillID = input.id
-                witness.bound(record.session_id, () => store.observe({ session_id: record.session_id, agent: record.agent },
+                witness.bound(record.session_id, () => withOrigin(native, () => store.observe({ session_id: record.session_id, agent: record.agent },
                   record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined,
                   { phase: "skill-load-result", skill_id: skillID, call_id: event.id, message_id: event.messageID,
                     work_scope: record.data.work_scope,
@@ -2659,7 +2667,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
                       registered_content_present: rendered.includes(registeredText.trim()) } : {}),
                     observation: "completed native skill tool result; registry sampled afterward; not proof of final model exposure or application" },
-                  record.fingerprint))
+                  record.fingerprint)))
               }
             }
           }
@@ -2755,15 +2763,17 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     learningRuntime?.start()
     const captureCompanion = async (receipt: import("./review-companions.js").CompanionReceipt) => {
       try {
-        if (lifetime.signal.aborted || !await owns(receipt.sessionID)) return
+        if (lifetime.signal.aborted) return
+        const native = await ownedNative(receipt.sessionID)
+        if (!native) return
         const snapshot = await getConfig()
         if (snapshot.errors.length || snapshot.config.ledger.capture !== "automatic") return
-        witness.bound(receipt.sessionID, () => store.observe({ session_id: receipt.sessionID, agent: receipt.agent }, store.selected(receipt.sessionID), {
+        witness.bound(receipt.sessionID, () => withOrigin(native, () => store.observe({ session_id: receipt.sessionID, agent: receipt.agent }, store.selected(receipt.sessionID), {
           phase: "companion-load-result", skill_id: receipt.skillID, lens: receipt.lens,
           message_id: receipt.messageID, call_id: receipt.callID, content_sha256: receipt.contentSha256,
           source: "successful-companion-tool-result",
           observation: "successful permission-checked companion tool result; not proof of final model receipt or application",
-        }))
+        })))
         learningRuntime?.notify(receipt.sessionID)
       } catch (error) { warn(error) }
     }
@@ -2786,7 +2796,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // ARS-025 section 12: the route table the listener serves, over the ONE registry, bridge, reader slot, witness, entry codec and history of this
     // lifetime. Its owners are built together when the placement reader binds, so the tracking presentation is decided once (section 12.3). The legacy
     // Session table, catalog, journal and Actions owners are not built: a handle issued by another table would be unknown to the routes (section 12.2).
-    const dashboardRoutes = createDashboardRoutes({ live: () => !lifetime.signal.aborted && sessionRegistry.live(), owners: () => dashboardOwners,
+    const dashboardRoutes = createDashboardRoutes({ history: crossProject.request, live: () => !lifetime.signal.aborted && sessionRegistry.live(), owners: () => dashboardOwners,
       status: () => JSON.stringify(placement.status()) })
     return Object.assign(async () => {
       startupDispatch = "deny"

@@ -1,24 +1,21 @@
 import { createServer, type Server } from "node:http"
+import { allSessionsPage } from "./all-sessions-page.js"
 import { catalogPage } from "./dashboard-page.js"
 import type { DashboardRoutes } from "./dashboard-routes.js"
 
 // One exclusive IPv4 loopback listener on the configured port (BR-011, ADR-004).
-// It serves one inert page and seven read-only data routes over the plugin
-// instance's one set of route owners (ARS-025 sections 12.1 and 12.2): the Session
-// rail and select, the Timeline, one entry's detail, the Session's recorded activity
-// and its Actions and saved Plans; and the dashboard's compatibility status
-// (ARS-026 section 3.1), which answers in every state, before the owners exist and after they stop.
-// The instance that won the bind serves them.
-// There is no pairing, credential, CORS, redirect or write route; every request
-// that is not a same-origin page script request gets an empty 404.
-
+// The cross-project page at / and the original project journal at /journal
+// share the same host, Origin, JSON, header and request-size checks. Only
+// the optional, explicitly authorized older-store index accepts a grant.
+// No redirects, CORS, writes or filesystem paths from the browser.
 const MAX_BODY = 1024
 export const CATALOG_HEADER = "x-loom-catalog"
 // Marks an optional field that is present but not text. A symbol, never a string: every string a client sends (the word "malformed" included) is a value
 // for the owners to judge, and only a field that is not text is the listener's 400.
 const NOT_TEXT = Symbol("not-text")
 const STATUS_ROUTE = "/dashboard/status"
-const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics", STATUS_ROUTE]
+const HISTORY = ["/catalog/all", "/catalog/older", "/catalog/history", "/catalog/history/entry"]
+const ROUTES = [...HISTORY, "/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics", STATUS_ROUTE]
 
 export async function startDashboardListener(port: number, routes?: DashboardRoutes): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Dashboard port must be an integer from 1 to 65535")
@@ -36,9 +33,10 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === name).length
     const local = request.socket.remoteAddress === "127.0.0.1" && rawValues("host") === 1 &&
       request.headers.host === `127.0.0.1:${port}`
-    if (local && !closed && request.method === "GET" && request.url === "/") {
-      response.writeHead(200, { ...headers, "Content-Security-Policy": catalogPage.contentSecurityPolicy, "Content-Type": "text/html; charset=utf-8" })
-      response.end(catalogPage.html)
+    if (local && !closed && request.method === "GET" && (request.url === "/" || (routes?.history && ["/journal", "/sessions"].includes(request.url ?? "")))) {
+      const page = routes?.history && request.url !== "/journal" ? allSessionsPage : catalogPage
+      response.writeHead(200, { ...headers, "Content-Security-Policy": page.contentSecurityPolicy, "Content-Type": "text/html; charset=utf-8" })
+      response.end(page.html)
       return
     }
     const route = ROUTES.find(candidate => candidate === request.url)
@@ -82,6 +80,12 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       // One answer for every kind of unavailability: no routes, a disposed owner, a stale or forged handle or continuation, a Session that moved away.
       // Each owner hands its answer to `replyJSON` in the synchronous block that guarded it; nothing here may sit between them.
       if (!routes || !routes.live()) { reply(200, { status: "unavailable" }); return }
+      if (HISTORY.includes(route)) {
+        if (!routes.history) { reply(404); return }
+        const result = await routes.history(route, body as Record<string, unknown>)
+        reply(200, routes.live() ? result : { status: "unavailable" })
+        return
+      }
       const optional = (name: string): string | undefined | typeof NOT_TEXT => {
         const value = (body as Record<string, unknown>)[name]
         return value === undefined ? undefined : typeof value === "string" ? value : NOT_TEXT

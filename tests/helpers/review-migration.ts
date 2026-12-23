@@ -5,6 +5,7 @@ import { snapshot, type Snapshot } from "../fixtures/baseline-c9ffcfa/oracle.js"
 // Explicit additive allowances, independent of production DDL. Every pre-existing
 // SQL declaration and stored row must still match the untouched v1 snapshot.
 const columns: Record<string, string[]> = {
+  ledger_origin: ["seq", "record", "origin", "sha256"],
   ledger_semantic_classification: ["seq", "id", "action_id", "session_id"],
   timeline_subagent_request: ["start_seq", "start_id", "requested_subagent"],
   review_store_identity: ["singleton", "store_id"],
@@ -15,6 +16,7 @@ const columns: Record<string, string[]> = {
   review_issue_outcomes: ["sequence", "attempt_id", "status", "source_ref", "reason", "recorded_at"],
 }
 const indexes: Array<{ name: string; table: string; columns: string[]; unique: number }> = [
+  { name: "ledger_origin_key", table: "ledger_origin", columns: ["origin", "seq"], unique: 0 },
   { name: "ledger_session_skill_load", table: "ledger", columns: ["session_id", "seq"], unique: 0 },
   { name: "ledger_semantic_classification_action", table: "ledger_semantic_classification", columns: ["action_id", "seq"], unique: 0 },
   { name: "ledger_semantic_classification_session", table: "ledger_semantic_classification", columns: ["session_id", "seq"], unique: 0 },

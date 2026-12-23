@@ -120,6 +120,9 @@ const forRecipients: Allowed = sql => (isPlacementSql(sql) && !ROWS_SQL.has(sql)
 export const SNAPSHOT_ALLOWLISTS = Object.freeze({ memory: memoryOnly, placement: placementOnly, lookup: withLookup, recipients: forRecipients })
 
 export type FileIdentity = Readonly<{ dev: bigint; ino: bigint }>
+// Linux prints unsigned inode numbers in /proc/{locks,self/maps}. Bun can return
+// the same 64 bits as a signed bigint from stat, including on overlay filesystems.
+export const statIdentity = ({ dev, ino }: FileIdentity): FileIdentity => ({ dev, ino: BigInt.asUintN(64, ino) })
 export type FileFacts = FileIdentity & Readonly<{ regular: boolean; uid: number; mode: number; size: bigint }>
 /** A bound parameter: text, NULL or a safe integer. Nothing else is ever bound: no float, no bigint, no blob, no boolean (the reader checks it before the engine does). */
 export type SnapshotBinding = string | number | null
@@ -170,7 +173,7 @@ export async function scanForSqliteHeader(path: string, expected: FileIdentity):
   try {
     handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
     const stats = await handle.stat({ bigint: true })
-    if (!stats.isFile() || stats.dev !== expected.dev || stats.ino !== expected.ino) return "unreadable"
+    if (!stats.isFile() || !same(statIdentity(stats), expected)) return "unreadable"
     const keep = SQLITE_HEADER.length - 1
     const buffer = Buffer.alloc(keep + SCAN_CHUNK)
     let carried = 0
@@ -202,22 +205,19 @@ export function realPlacementHost(): PlacementHost {
       return parts
     },
     maps: () => readFileSync("/proc/self/maps", "utf8"),
-    executableIdentity: () => {
-      const stats = statSync("/proc/self/exe", { bigint: true })
-      return { dev: stats.dev, ino: stats.ino }
-    },
+    executableIdentity: () => statIdentity(statSync("/proc/self/exe", { bigint: true })),
     scanLoadedFile: scanForSqliteHeader,
     realpath: path => realpathSync(path),
     lstat: path => {
       const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false })
-      return stats && { dev: stats.dev, ino: stats.ino, regular: stats.isFile(), uid: Number(stats.uid), mode: Number(stats.mode), size: stats.size }
+      return stats && { ...statIdentity(stats), regular: stats.isFile(), uid: Number(stats.uid), mode: Number(stats.mode), size: stats.size }
     },
     descriptorTargets: () => {
       const targets: FileIdentity[] = []
       for (const name of readdirSync("/proc/self/fd")) {
         try {
           const stats = statSync(`/proc/self/fd/${name}`, { bigint: true, throwIfNoEntry: false })
-          if (stats) targets.push({ dev: stats.dev, ino: stats.ino })
+          if (stats) targets.push(statIdentity(stats))
         } catch {
           // A descriptor that cannot be stat'ed (closed meanwhile, anonymous inode) cannot be one of the three database files; absence still fails section 3.
         }

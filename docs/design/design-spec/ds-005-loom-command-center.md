@@ -8,7 +8,7 @@ timestamp: 2026-12-23T00:00:00Z
 
 # DS-005 — Loom Command Center
 
-**Proposed replacement for the operator experience.** [Open the interactive study](../prototypes/loom-command-center.html) locally in a browser. It uses fictional data and needs no server. This proposal leaves the [existing journal](ds-004-loom-ltd-journal.md), release settings and installed behavior intact.
+**Proposed replacement for the operator experience.** [Open the interactive study](../prototypes/loom-command-center.html) locally in a browser. It uses fictional data and needs no server. The first implemented slice is [All sessions](../../../README.md#all-sessions). It adds cross-project discovery, a paged single-session timeline, filters and entry details. The [project journal](ds-004-loom-ltd-journal.md) remains at `/journal`. The study’s family-wide charts, dispatch lifecycle summaries and combined work ledger remain design targets.
 
 An operator should be able to answer “Which test failed, what changed, and did the same child retry?” without reading an entire conversation. They should also find work by session, project or Task without knowing which OpenCode process recorded it.
 

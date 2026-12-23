@@ -6,6 +6,8 @@ tags: [architecture, history, dashboard, sessions, admission, placement, stores]
 timestamp: 2026-12-23T00:00:00Z
 ---
 
+**Subsequent implementation.** [ARS-025 cross-project history](../spec/ars-025-family-dashboard-projection-and-wire.md#cross-project-history) implements the per-row approach in section 6 for the All sessions view. It separates unverified records behind an operator grant. The first milestone described below remains the project journal at `/journal`.
+
 **Status:** Proposed, seventh revision. The server side of milestone 1 (catalog,
 history owners and their composition) and the rail wire and page of its browser
 side are implemented on local branches, not released (see "Implementation

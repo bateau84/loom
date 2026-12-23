@@ -3548,3 +3548,101 @@ activates O3.
   notice `ef5387ba`); the user's decision `7a815ba3` on question
   `7b46c5bd` (Option A), from the decision request `964e9505`; critic QA
   `dde20735` and concern `7b9312fb`.
+
+## Cross-project history
+
+This amendment implements the first retrieval slice of [DS-005](../../design/design-spec/ds-005-loom-command-center.md)
+on the integration branch. The earlier root-only and local-reader rules still
+apply to the project journal at `/journal`. The new page at `/` and `/sessions`
+uses four separate read-only POST routes with the same loopback, Origin,
+header, body-size and script restrictions. No additional agent calls are needed.
+
+| Route | Request | Successful response |
+| --- | --- | --- |
+| `/catalog/all` | Empty object, exact `session` ID or opaque `continuation` | A page of up to 50 sessions with opaque handles, titles, directory, creation time, child and archive flags, and `next` |
+| `/catalog/history` | `handle` and optional `kind`, `agent`, `tool`, positive integer `revision`, inclusive ISO UTC `until`, or the same handle and a continuation | A page of up to 100 facts in descending ledger sequence with kind, time, agent, display fields and opaque entry handle |
+| `/catalog/history/entry` | `handle` and `entry` | One rechecked fact with permitted full text, verdict, skill or tool information and recorded revision where available |
+| `/catalog/older` | A verified session handle and the operator's short-lived `grant` | Separate unverified store handles for that ID, only on explicit lookup |
+
+All pages have status `page`. Follow `next` until null, including across empty
+filtered windows. Inventory is a live OpenCode cursor traversal with no
+project, directory, archive or parent restriction. A repeated cursor is an
+error. A missing proof is `unmatched`, an ambiguous location is
+`history-unavailable`, and a detectable change of session generation or
+source is `changed`. Read failures and expired handles are `unavailable`.
+Refresh after a listener change. Standby instances retry the same port
+every two seconds. No handles transfer between processes.
+
+### Source and read boundary
+
+The existing placement reader admits the SDK record against its own project,
+directory and workspace state. The writer derives an origin from the proven
+database device and inode, project, directory, native ID and creation time.
+It writes the sequence, record ID, origin and digest of the stored bytes to
+`ledger_origin` in the transaction that inserts the row. The additive table
+starts empty. No history is backfilled. A successful writer publishes its
+scope and store UUID under `$XDG_STATE_HOME/loom/history-v1/<origin>/`.
+Publication only locates a store. A failed publication can leave committed
+history temporarily undiscoverable until another capture republishes it.
+The original attribution and reported-child gates remain off.
+
+Every page and detail rechecks native identity and placement. The reader opens
+only the named local store read-only, verifies its file and stored identity,
+and admits classification inside the same read snapshot as the journal facts.
+It retains at most eight read connections. A cold connection or schema change
+requires the existing classification equality check across that store.
+Subsequent pages seek into the session index, pin the first page's maximum
+verified sequence, and inspect up to 512 candidate rows and 1 MiB of record
+data per window. The UI replaces each page. An older date or rare filter may
+take multiple cancellable requests. There is no total session-size cutoff in
+this reader. It assumes the ordinary append-only ledger. A copied database
+preserving all identity evidence is indistinguishable by these checks.
+
+The reader uses the retained journal's fact rule. No native tool arguments,
+outputs, error bodies or internal link targets are released. A tool duration
+is the difference between the two recorded timestamps for an explicitly
+linked start and finish with matching agent, origin and invocation fields.
+Missing, reversed or mismatched evidence leaves the duration absent. A
+revision filter selects a recorded numeric reference, across all Actions
+in the selected session. No current Plan or child tree is substituted.
+
+### Earlier records
+
+`bun run history:open` explicitly indexes eligible unstamped records from the
+local account's recognized stores. The operator opens a private loopback URL.
+Its fragment is removed immediately and the grant is used only for explicit
+older-record lookups. The mode-0600 index contains lookup digests, source
+identities, sequence ceilings and expiry metadata. It contains no raw session
+IDs or record text. Each new grant replaces the previous one and expires in
+two hours. Each candidate is displayed independently. Stamped rows do not
+appear in this view. No match is promoted to a verified session or combined
+with verified counts. The selected native session must still be admitted.
+
+### Reproduction
+
+Run from the checkout after `bun install --frozen-lockfile`.
+
+```sh
+bun run typecheck
+bun test tests/cross-project-history-native.test.ts tests/all-sessions-page-native.test.ts
+LOOM_TEST_HISTORY_SCALE=1 bun test tests/command-center-scale-native.test.ts
+python3 qualification/installed_cross_project_history.py
+```
+
+The installed qualification used stock Linux OpenCode 2.6.6, two separate
+Git projects, one isolated profile and a scripted provider. It compared the
+catalog with native IDs and titles, including children and archives beyond
+one page, opened full result text and timed calls, and distinguished sessions
+without records. A then B reached 54 sessions. B still read 54 after A exited
+and again on a cold restart. B then A reached 56 with two new sessions, and
+A still read 56 after B exited. This covers both orders and inactive stores
+on that host. It does not qualify other launches, workspace placement,
+different profiles or a file restored over the original.
+
+The scale fixture uses real SQLite writes and simulated time over 22 days,
+12 Plan revisions and 58,800 observations. It compares all record identities
+across 588 pages while another connection appends, checks 700 revision-10
+skill receipts and includes a different origin with the same session ID.
+Its 25,200 calls are simulated observations of subagent, Bash and skill calls.
+This test measures the reader independently of native process and browser
+latency. Neither fixture includes operator transcripts.

@@ -45,7 +45,7 @@ const active = (page: any) => page.evaluate((selector: string) => {
 }, ROWS)
 const listed = (title: string) => `#sessions a:has-text("${title}")`
 const open = async (page: any, width: number, origin: string, title: string) => {
-  await page.goto(origin + "/")
+  await page.goto(origin + "/journal")
   await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
   await openRailGroups(page)
   await page.click(listed(title))
@@ -196,7 +196,7 @@ try {
         for (let i = 0; i < 120; i++) await claimAt(c, "ses_4", T0 + 50000, `tie-${i}`)
         for (let i = 0; i < 3; i++) await claimAt(c, "ses_4", T0 + 100000 + i * 1000, `new-${i}`)
         await scenario("4 O3 tie", width, async (tag, page) => {
-          await page.goto(c.origin + "/")
+          await page.goto(c.origin + "/journal")
           await page.waitForFunction(() => document.querySelectorAll("#sessions a").length > 0)
           c.session(root("ses_4", "Delta", T0 - 1e6, { moved: true })) // it leaves this instance's scope after the list was read: the owner answers what this instance witnessed
           await openRailGroups(page)

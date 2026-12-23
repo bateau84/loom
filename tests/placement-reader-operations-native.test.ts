@@ -106,7 +106,8 @@ describe("the module graph and the finalize latch, structurally", () => {
     // The one admission predicate: the placement check, the lookup's in-snapshot decision and, after close, the Session roots source bridge (src/roots-source-bridge.ts) that judges the rows the reader returned.
     // The reader itself names only its scope type (`AdmissionScope`), so that `readLookup` takes the same scope its caller's after-close decision uses (R8).
     // The two Session owners are pure LIMIT consumers: each takes the snapshot size `SNAPSHOT_IDS` and nothing else, so a batch limit never needs a private lookup (or the reader) at runtime.
-    expect(importing("placement-admission")).toEqual(["src/dashboard-placement.ts", "src/placement-lookup.ts", "src/placement-reader.ts", "src/roots-source-bridge.ts", "src/session-statistics-owner.ts", "src/session-timeline-owner.ts"])
+    // Cross-project history applies the same whole-database admission predicate before publishing or resolving an origin.
+    expect(importing("placement-admission")).toEqual(["src/cross-project-history.ts", "src/dashboard-placement.ts", "src/placement-lookup.ts", "src/placement-reader.ts", "src/roots-source-bridge.ts", "src/session-statistics-owner.ts", "src/session-timeline-owner.ts"])
     for (const owner of ["src/session-statistics-owner.ts", "src/session-timeline-owner.ts"]) expect(code(owner).match(/^import .* from "\.\/placement-admission\.js"$/gm), owner).toEqual(['import { SNAPSHOT_IDS } from "./placement-admission.js"'])
     for (const module of ["placement-lookup", "dispatch-recipient-lookup", "placement-admission"]) expect(code(`src/${module}.ts`)).not.toMatch(/placement-reader|dashboard-placement/)
   })

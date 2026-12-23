@@ -555,7 +555,7 @@ try {
       page.on("request", (request: any) => { if (request.method() === "POST") asked.push(new URL(request.url()).pathname) })
       page.on("console", (message: any) => problems.push("console " + message.text()))
       page.on("pageerror", (error: any) => problems.push("pageerror " + error.message))
-      await page.goto(w.origin + "/")
+      await page.goto(w.origin + "/journal")
       await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 3)
       const heads = await buttonsText(page)
       check(tag + "the real owner's rail is two directory groups in first-occurrence order, closed, each named by its own directory", heads.length === 2 && ownLabel(heads[0]!, HERE_DIR) && ownLabel(heads[1]!, "/work/another-clone") && JSON.stringify(await expanded(page)) === '["false","false"]', JSON.stringify(heads))
@@ -619,7 +619,7 @@ try {
       const tag = `[C ${width}px] `
       const context = await browser.newContext({ viewport: { width, height: 800 } })
       const page = await context.newPage()
-      await page.goto(c.origin + "/")
+      await page.goto(c.origin + "/journal")
       await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 2)
       await clickRail(page, "#sessions h2:nth-of-type(2) + ul li a")
       await page.waitForFunction(() => !document.getElementById("journal-unavailable")!.hidden)
