@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-007 — Build the Session journal from Loom's retained records and open the evidence behind each entry
 description: "M3 work trail: the journal reads the selected Session's own retained ledger rows (current and past, across restarts), admitted on every read, with the user's occurrence-bound rule kept for facts this instance witnessed; each entry shows who acted, the tool, skill or lens used, the host status and the agent's records, opens its record and typed evidence links, and returns to the same place; task reports link to their exact entry; ADR-008's fixed passage is shown."
 tags: [architecture, history, dashboard, sessions, evidence, journal]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 **Status:** Accepted for implementation on the static contract of the fourth
@@ -68,15 +68,16 @@ which call started a child. None of them is in an eligible source.
 
 **Example: a past Session after a restart.** Yesterday Session 12 fixed a
 cache bug in an OpenCode process that has since stopped. Today the reader opens
-the local site and chooses Session 12. The journal, oldest first, shows:
+the local site and chooses Session 12. The journal, newest first (the two 12:01
+entries share a time, so they keep their recorded order), shows:
 
+- "12:21 · reviewer · Reopened · ttl=0 still fails"
+- "12:20 · reviewer · QA · fail · Boundary case at ttl=0…"
+- "12:15 · reviewer · Review lens loaded · QA · software-engineering"
+- "12:09 · coder · Result · Expiry is computed before the clock skew…"
+- "12:03 · coder · Skill loaded · systematic-debugging"
 - "12:01 · coder · Tool started · bash"
 - "12:01 · coder · Tool finished · bash · Host status: error"
-- "12:03 · coder · Skill loaded · systematic-debugging"
-- "12:09 · coder · Result · Expiry is computed before the clock skew…"
-- "12:15 · reviewer · Review lens loaded · QA · software-engineering"
-- "12:20 · reviewer · QA · fail · Boundary case at ttl=0…"
-- "12:21 · reviewer · Reopened · ttl=0 still fails"
 
 Opening the QA entry shows the reviewer's full text, "Verdict: fail", work "Fix
 cache expiry › repro", and a link to the bash call it cited, which is in this
@@ -269,10 +270,16 @@ runs inside a request.
 
 ### Order, paging and bounds
 
-- Facts are ordered by recorded time (oldest first), then by `seq` (a stable
-  place inside a tie, not an order claim). Ties are judged over the whole
-  Session. A page of 50 never ends inside a tie group unless the group alone is
-  longer than a page. This is ADR-005's rule, unchanged.
+- Facts are ordered by recorded time (newest first, amended: see below), then
+  by `seq` (a stable place inside a tie, not an order claim). Ties are judged
+  over the whole Session. A page of 50 never ends inside a tie group unless the
+  group alone is longer than a page. The tie rule is ADR-005's, unchanged.
+  **Amendment (BR-010 at `450a3c77`, ARS-025 sections 3 and 4.2 at
+  `1836c658`, DS-004 at `4772bec3`):** the direction of recorded time is
+  newest first across pages, below a fixed upper edge set by the first page.
+  Only the direction and that edge change here; admission, the retained rows,
+  the `seq` order inside a tie, the bounds below and the sealed handles are
+  unchanged. ARS-025 owns the wire.
 - Times from earlier processes and other worktrees are wall-clock times of
   different processes. They are labelled "recorded by Loom", never execution
   time or causation.
@@ -772,14 +779,15 @@ The journal's fixed coverage note replaces M1's wording. It is identical for
 every Session and is part of the page, not the answer:
 
 "Shows what Loom recorded for this Session in this project: tool calls, skill
-and review-lens loads, and the agents' own records, oldest first, at the times
+and review-lens loads, and the agents' own records, newest first, at the times
 Loom recorded them. It does not say where each step ran. Loom's records can be
 incomplete: work it did not record, records removed later, records it cannot
 read and some kinds of Loom records are not shown, and tool inputs, results and
 skill text are not kept. Dispatch prompt unavailable. Return unavailable. This
 site does not show which call sent work to a child Session."
 
-The last three sentences are ADR-008's accepted passage, verbatim. With
+The note says "newest first" since the BR-010 amendment named above (it said
+"oldest first" before). The last three sentences are ADR-008's accepted passage, verbatim. With
 `scope: this-instance` the page adds its fixed qualification (above).
 
 An admitted journal with no facts says "Loom has no records it can show for

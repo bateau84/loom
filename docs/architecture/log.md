@@ -8,6 +8,18 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- [ADR-007](decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+  reconciled with the accepted newest-first direction (BR-010 `450a3c77`,
+  [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) `1836c658`,
+  [DS-004](../design/design-spec/ds-004-loom-ltd-journal.md) `4772bec3`). Its
+  fixed coverage note, the order bullet and its worked example now read
+  newest first, with an amendment note on the order bullet. Admission,
+  retained rows, tie order, bounds, handles and directory scope are unchanged.
+  ARS-025 section 10 needed no edit: its accepted preface already says the
+  examples predate newest-first order and that sections 2, 3 and 3.1 govern, so
+  the observed-wire examples stay as recorded. [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+  (lines 643 and 652, the witness decoder) still says oldest first and is not
+  edited here.
 - Two defects found by independent review of the browser half of newest-first
   order are corrected on the same local, unpushed branch.
   [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) status line
