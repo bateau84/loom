@@ -1,9 +1,9 @@
 import {
-  pairedFinishes, pairedRowLocal, selectCandidates,
+  edgeCandidates, pairedFinishes, pairedRowLocal, selectCandidates,
   type CandidateIdentity, type Classification, type DispatchFact, type DispatchItem, type DispatchPosition, type DispatchReads, type FamilyMember, type Modes, type OwnerRead,
 } from "./dispatch-recipient.js"
 import { releaseDispatchPage, type GenerationGuard, type ReleasedAnswer } from "./dispatch-release.js"
-import type { NoteEvidence } from "./occurrence-sequence.js"
+import { compareMergedKeys, factKey, type NoteEvidence } from "./occurrence-sequence.js"
 import { releasedRetainedFact, type JournalFact, type RetainedJournal, type TimelineRow } from "./retained-journal.js"
 import { associateRecordedSkill, type SkillPair, type SkillPhase, type SkillReceipt } from "./retained-skill-association.js"
 import { withOwnerSnapshots } from "./semantic-reader.js"
@@ -279,13 +279,39 @@ export class RetainedTimeline {
       for (const fact of facts) classes.set(fact.seq, tracked ? classify(tracked.snapshot, fact, byId, marks) : "unestablished")
       final = { status: "ok", facts: facts.map(fact => ({ ...fact, author: classes.get(fact.seq)! })) }
     }
+    // The fixed upper edge (ARS-025 3.3). On a later page E is the set of committed facts that are provably added after the first page and strictly newer
+    // than it. Labels, receipts, pairs and requested names are projected over W (the read without E) so that no label or name can rest on a row of E; the
+    // same projection over W plus E is carried as `whole`, and a difference between them is a decision that depends on E, which the dispatch module judges.
+    // E is still read, classified and version-checked above, like every other row.
+    const excluded = final.status === "ok" && input.after
+      ? edgeCandidates(final.facts.filter(fact => fact.author !== "different"), input.after.upper) : new Set<number>()
+    const inW = <T extends { seq: number }>(items: readonly T[]) => excluded.size === 0 ? items : items.filter(item => !excluded.has(item.seq))
     // Requested-name evidence is projected only from the private start metadata and row-local call pairing. It does not use timeline body
     // reads, receipt associations, native lookups or child data. Appending it to the same sealed metadata protects both sequence and C_out.
+    const project = (set: readonly TimelineRow[], facts: readonly DispatchFact[]) => ({
+      requested: projectRequestedSubagents(set, facts, classes),
+      association: projectTimelineAssociations(set, facts, classes, associationVersions),
+    })
+    const decorate = (fact: DispatchFact, projection: ReturnType<typeof project>): DispatchFact => ({
+      ...fact, ...(projection.requested.has(fact.seq) ? { meta: JSON.stringify([fact.meta, projection.requested.get(fact.seq)]) } : {}),
+      ...(projection.association.evidence.has(fact.seq) ? { associationEvidence: projection.association.evidence.get(fact.seq)! } : {}),
+      ...(projection.association.attributions.has(fact.seq) ? { associationAttribution: projection.association.attributions.get(fact.seq)! } : {}),
+    })
     let requestedSubagents: ReadonlyMap<number, string | null> = new Map()
+    let associationProjection: ReturnType<typeof projectTimelineAssociations> = { skills: new Map<number, string>(), evidence: new Map<number, string>(), attributions: new Map<number, string>(), pairs: new Map<number, number>() }
     if (final.status === "ok" && rows.status === "available") {
-      requestedSubagents = projectRequestedSubagents(rows.rows, final.facts, classes)
-      final = { status: "ok", facts: final.facts.map(fact => requestedSubagents.has(fact.seq)
-        ? { ...fact, meta: JSON.stringify([fact.meta, requestedSubagents.get(fact.seq)]) } : fact) }
+      const all = final.facts
+      const kept = project(inW(rows.rows), inW(all))
+      const whole = excluded.size > 0 ? project(rows.rows, all) : undefined
+      requestedSubagents = kept.requested
+      associationProjection = kept.association
+      final = { status: "ok", facts: all.map(fact => {
+        if (excluded.has(fact.seq)) return fact
+        const own = decorate(fact, kept)
+        if (!whole) return own
+        const other = decorate(fact, whole)
+        return { ...own, whole: { meta: other.meta, associationEvidence: other.associationEvidence ?? null, associationAttribution: other.associationAttribution ?? null } }
+      }) }
     }
     // A child's own history is read here, inside the snapshot, when the release first needs it. A failed read throws out of the snapshot, and
     // `page` decides it as a failed L_f with the same release block (X's loss first), exactly as a failed read of X's own marks is.
@@ -298,13 +324,6 @@ export class RetainedTimeline {
       const snapshot = children.get(child)
       return snapshot ? classifyRecipientLifetime(snapshot, mark) : "unestablished"
     }
-    const associationProjection = rows.status === "available" && final.status === "ok"
-      ? projectTimelineAssociations(rows.rows, final.facts, classes, associationVersions)
-      : { skills: new Map<number, string>(), evidence: new Map<number, string>(), attributions: new Map<number, string>(), pairs: new Map<number, number>() }
-    if (final.status === "ok") final = { status: "ok", facts: final.facts.map(fact => ({
-      ...fact, ...(associationProjection.evidence.has(fact.seq) ? { associationEvidence: associationProjection.evidence.get(fact.seq)! } : {}),
-      ...(associationProjection.attributions.has(fact.seq) ? { associationAttribution: associationProjection.attributions.get(fact.seq)! } : {}),
-    })) }
     const released = releaseDispatchPage({ boundary: input.boundary, limit: input.limit, ...(input.after ? { after: input.after } : {}), key: input.key,
       reads: { owner: input.reads.owner, final, family: input.reads.family, lookups: input.reads.lookups }, recipientClass, generations: input.generations,
       noteEvidence: tracked?.note ?? UNREAD_NOTE, associationAttributionsKnown: input.tracking })
@@ -408,8 +427,9 @@ export class RetainedTimeline {
         let pairedEntry: string | null = null
         if (mateSeq !== undefined) {
           const mate = read.associationFacts.get(mateSeq) ?? caller("a paired phase has no verified row")
-          const factTime = Date.parse(fact.recorded_at), mateTime = Date.parse(mate.recorded_at)
-          const isLater = factTime > mateTime || (factTime === mateTime && fact.seq > mate.seq)
+          // "Later" is the later member in the Timeline's own merged order (ARS-025 3.1), which is newest first: usually the start, and inside a tie
+          // the larger `seq`. It is the shared comparator, never a second time or `seq` comparison.
+          const isLater = compareMergedKeys(factKey(Date.parse(fact.recorded_at), fact.seq), factKey(Date.parse(mate.recorded_at), mate.seq)) > 0
           if (isLater) {
             const sealedMate = sealedEntries.get(mateSeq) ?? input.entry(mate)
             if (sealedMate === undefined) return undefined

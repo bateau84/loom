@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto"
 
-// The Timeline's one ordered occurrence sequence and its paging (ADR-013 rules 4 and 5; BR-010; DS-004 "Immediate family boundary").
+// The Timeline's one ordered occurrence sequence and its paging (ADR-013 rules 4 and 5; BR-010 at 450a3c77, newest first; DS-004 "Immediate family boundary").
+//
+// Order is DISPLAY order: dated occurrences newest first, equal times kept together in a fixed internal order (facts before notes, then
+// ascending `seq` or child ID) that claims no precedence, and the undated group last. `compareMergedKeys` is the one comparator: every
+// "before", "after", "consumed" and "later" in this module and in its users is a position in this order.
 //
 // Pure: the caller supplies every input explicitly and this module reads nothing, keeps nothing between calls and infers no identity. It
 // does not decide eligibility, attribution or whether a link is usable; it orders what it is given and compares a continuation with a
@@ -61,7 +65,7 @@ export type OccurrencePage =
   /** The continuation no longer matches this read. The caller starts a fresh first page and never splices. */
   | { readonly status: "changed" }
 
-/** (time class, time, rank, stable key): dated before undated, then oldest first, facts before notes, then seq or child ID. */
+/** (time class, time, rank, stable key): dated before undated, then NEWEST first, facts before notes, then seq or child ID. */
 export type MergedKey = readonly [undated: 0 | 1, time: number, rank: 0 | 1, stable: number | string]
 /** `identity` keeps a fact's target (a return target compares it). `evidence` is what a continuation hashes: the same without the target when asked. */
 type Entry = { readonly key: MergedKey; readonly identity: string; readonly evidence: string; readonly subject: Subject; groupStart: number; groupEnd: number }
@@ -77,13 +81,28 @@ export type OccurrenceEvidence = {
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 /** The merged key of a fact. Notes sort after facts of the same time class and time, so two facts never share a full key. */
 export const factKey = (time: number | null, seq: number): MergedKey => [time === null ? 1 : 0, time ?? 0, 0, seq]
+/** The tie key of a placed occurrence, as the merged order formed it (a note keys on its child's creation time). */
+export const placedTieKey = (item: PlacedOccurrence): TieKey =>
+  item.kind === "fact" ? tieKeyOf(factKey(item.fact.time, item.fact.seq)) : [item.child.created === null ? 1 : 0, item.child.created ?? 0]
 const destination = (target: Destination) => JSON.stringify([target.child, target.lifetime])
 const sameTie = (a: MergedKey, b: MergedKey) => a[0] === b[0] && a[1] === b[1]
 
+/** Negative when `a` is shown before `b`. Only the direction of time is newest first; the time class, rank and stable key keep their order. */
 export function compareMergedKeys(a: MergedKey, b: MergedKey): number {
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return (a[i] as number) < (b[i] as number) ? -1 : 1
+  if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1
+  if (a[1] !== b[1]) return a[1] > b[1] ? -1 : 1
+  if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1
   return a[3] === b[3] ? 0 : a[3] < b[3] ? -1 : 1
 }
+
+/** The tie key of a merged key: the time class and time that occurrences share when they are `tied`. */
+export type TieKey = readonly [undated: 0 | 1, time: number]
+export const tieKeyOf = (key: MergedKey): TieKey => [key[0], key[1]]
+/**
+ * Whether tie key `a` is shown strictly before tie key `b` (a later dated time first; any dated time before the undated group). Equal tie keys are
+ * neither before nor after, which is how a fixed upper edge never splits a tie (ARS-025 section 3.3).
+ */
+export const tieBefore = (a: TieKey, b: TieKey): boolean => compareMergedKeys([a[0], a[1], 0, 0], [b[0], b[1], 0, 0]) < 0
 
 function timeOf(value: number | null, what: string): number | null {
   if (value === null || Number.isFinite(value)) return value
