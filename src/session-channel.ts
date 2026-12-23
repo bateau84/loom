@@ -61,6 +61,7 @@ function peer(pair: Pair, session: string, scope: string) {
 }
 
 export class SessionChannels {
+  private disposed = false
   private store?: ReturnType<typeof openChannels>
   private listeners = new Map<string, Listener>()
   private addresses?: SessionAddresses
@@ -70,6 +71,7 @@ export class SessionChannels {
   constructor(private root: string, private scope: string, private host: Host, private waitMs = RESUME_WAIT_MS) {}
 
   observe(session: string) {
+    if (this.disposed) throw new Error("Loom channels have stopped")
     const { sql } = this.store ??= openChannels(this.root)
     this.addresses ??= new SessionAddresses(sql, this.scope, async (target, sender, origin, request, signal) => {
       if (request.kind === "check" || request.kind === "message" || request.kind === "question") {
@@ -168,6 +170,7 @@ export class SessionChannels {
   }
 
   async dispose() {
+    this.disposed = true
     try { this.addresses?.dispose() } catch (error) { this.host.warn(error) }
     this.addresses = undefined
     this.watcher?.close()
@@ -229,6 +232,7 @@ export class SessionChannels {
   }
 
   async execute(actor: Actor, input: Record<string, unknown>, authorize: (destination: string) => Promise<void>, signal: AbortSignal) {
+    if (this.disposed) throw new Error("Loom channels have stopped")
     const { channel, operation, message, after = 0 } = input
     if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new Error("Invalid channel cursor")
     const session = actor.session_id

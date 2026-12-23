@@ -649,16 +649,28 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
           const id = uid(input.question_id, "question_id")
           await checkChannelSession(sessionID)
           signal.throwIfAborted()
-          peers.owned(id, sessionID, sender, origin)
+          const link = peers.owned(id, sessionID, sender, origin)
           const question = store.collaboration.questionForRouting(id)
           if (question.session_id !== sessionID || actor.session_id !== sender || question.data.expected_session !== sender)
             throw new Error("Question unavailable to this Session")
-          if (request.kind === "thread" && input.operation === "query" && input.view === "thread")
-            return store.collaboration.execute(actor, input)
+          // The ledger commit and inbox update use separate databases.
+          // A later thread read can repair a missed preview update without
+          // repeating the answer or its one-time continuation.
+          const refreshInbox = () => {
+            try {
+              const item = store.collaboration.inboxItem(id)
+              if (item.answer && JSON.stringify(item) !== link.summary) peers.answered(id, item)
+            } catch (error) { warn(error) }
+          }
+          if (request.kind === "thread" && input.operation === "query" && input.view === "thread") {
+            const result = store.collaboration.execute(actor, input)
+            refreshInbox()
+            return result
+          }
           if (request.kind !== "answer" || input.operation !== "answer") throw new Error("Expected an answer")
           const { operation: _operation, ...answer } = input
           const committed = store.collaboration.answer(actor, answer)
-          try { peers.answered(id, store.collaboration.inboxItem(id)) } catch (error) { warn(error) }
+          refreshInbox()
           return resumeAnswer(store, committed, async target => {
             await checkChannelSession(target)
             const current = await getConfig(signal)
@@ -2521,6 +2533,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       disposers.push(await ctx.session.hook("context", async event => {
         try {
           const native = await checkedSession(event.sessionID)
+          if (lifetime.signal.aborted) return
           if (eligiblePeer(native)) {
             try { channels.observe(event.sessionID) } catch (error) { warn(error) }
           }

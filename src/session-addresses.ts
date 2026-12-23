@@ -19,7 +19,7 @@ const lease = 90_000
 // Reserve the upper half of safe nonnegative integer cursors for the latter.
 const external = 2 ** 52
 type Inbox = ReturnType<Collaboration["inbox"]>
-type Link = { asker: string; origin: string; recipient: string; destination: string }
+type Link = { asker: string; origin: string; recipient: string; destination: string; summary: string }
 
 export class SessionAddresses {
   private instance = randomUUID()
@@ -93,7 +93,7 @@ export class SessionAddresses {
   }
 
   link(id: string, recipient: string, scope = this.scope) {
-    return this.sql.prepare("SELECT asker,origin,recipient,destination FROM addressed_questions WHERE id=? AND recipient=? AND destination=?")
+    return this.sql.prepare("SELECT asker,origin,recipient,destination,summary FROM addressed_questions WHERE id=? AND recipient=? AND destination=?")
       .get(id, recipient, scope) as Link | null
   }
 
@@ -101,6 +101,7 @@ export class SessionAddresses {
     const link = this.link(id, recipient, destination)
     if (!link || link.asker !== asker || link.origin !== this.scope)
       throw new Error("Question unavailable to this Session")
+    return link
   }
 
   inbox(local: Inbox, recipient: string, project: string, input: Record<string, unknown>): Inbox {

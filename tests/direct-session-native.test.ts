@@ -223,3 +223,36 @@ test("an owner restart preserves the reply path without replaying the question",
       expect(b.nativeInputs).toHaveLength(1)
     } finally { await resumed.close() }
   }))
+
+test("a context lookup that finishes after plugin disposal cannot register a duplicate address", () =>
+  windows(async (a, b) => {
+    const previous = await registeredLoom([], { directory: b.directory, stateHome: join(a.directory, "state") })
+    const lookup = Promise.withResolvers<unknown>()
+    previous.sessions.set("producer", lookup.promise)
+    const pending = previous.context("producer", "general")
+    await previous.close()
+    lookup.resolve({ id: "producer", projectID: "tool-help", location: { directory: b.directory } })
+    await pending
+
+    const sent = (await a.invoke("channel", send, "consumer")).result
+    expect(sent.state).toBe("stored")
+    await notice(b, "producer", "loom-channel-notice/v1")
+    expect(previous.nativeInputs).toEqual([])
+  }))
+
+test("a peer thread read repairs a missed inbox update without repeating the answer or wake", () =>
+  windows(async (a, b) => {
+    const question = (await a.invoke("record", ask, "consumer")).result
+    const projection = spyOn(SessionAddresses.prototype, "answered").mockImplementationOnce(() => {
+      throw new Error("Simulated temporary inbox write failure")
+    })
+    const input = { operation: "answer", question_id: question.id, answer: "Ready" }
+    const saved = await b.invoke("record", input, "producer").finally(() => projection.mockRestore())
+    expect((await b.invoke("record", inbox, "producer")).result.items).toHaveLength(1)
+    const page = (await b.invoke("record", thread(question.id), "producer")).result
+    expect(page.answers.map((answer: { id: string }) => answer.id)).toEqual([saved.result.id])
+    expect((await b.invoke("record", inbox, "producer")).result.items).toEqual([])
+    const answered = (await b.invoke("record", { ...inbox, question_state: "answered" }, "producer")).result
+    expect(answered.items[0].answer.record_id).toBe(saved.result.id)
+    expect(a.nativeInputs).toHaveLength(1)
+  }))

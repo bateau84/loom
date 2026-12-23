@@ -77,6 +77,9 @@ a channel. Live delivery requires the same native permission as a local peer
 question. The asking plugin keeps the authoritative question, Action or
 Session association and all answers in its project ledger. The shared store
 retains an inbox summary and the identities needed to return to that owner.
+If the answer commits while the shared store is unavailable, the preview
+can lag behind. The recipient's next successful thread read refreshes the
+preview when the store is writable. It cannot repeat the answer or wake.
 Message retention and channel closure never govern these records.
 
 The receiving Session discovers the question through a notice or its inbox.
