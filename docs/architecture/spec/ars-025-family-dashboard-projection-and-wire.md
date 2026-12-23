@@ -1,9 +1,9 @@
 ---
 type: Architectural Specification
 title: "ARS-025 — Family dashboard projection and wire"
-description: "Family dashboard wire for roots, Timeline, Recorded activity, Actions and Plans. Covers owner handles, return, attribution, limits and shared route lifetime. Section 3.1 proposes compact retained calls with phase-specific evidence, receipt-backed skill names and stale-read checks."
+description: "Family dashboard wire for roots, Timeline, Recorded activity, Actions and Plans. Covers owner handles, return, attribution, limits and shared route lifetime. Section 3.1 proposes compact retained calls with phase-specific evidence, receipt-backed skill names and stale-read checks. The BR-010 amendment proposes newest-first Timeline order and the exact admitted directory path on rail groups."
 tags: [loom, dashboard, family, timeline, statistics, wire, specification]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # ARS-025 — Family dashboard projection and wire
@@ -15,6 +15,9 @@ earlier implementation claims below. Only 3.2 extends capture, under
 amendment (the rail's `group`, the `history-unavailable` body) and section
 12.6's order for it are implemented on local, unreleased branches (ARD-022
 "Implementation status"); the rest of this status line is unchanged.
+The BR-010 amendment at `450a3c77` (newest-first Timeline order in
+section 3 and 4.2, and the admitted directory path on rail groups in
+section 2) is a proposed contract, not implemented and not reviewed.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
@@ -58,6 +61,16 @@ against the retired `startDashboardListener(port, { catalog, journal,
 actions })` shape (listed in the Action's handback). Proof:
 `tests/dashboard-routes-assembly-native.test.ts` (the real plugin, listener
 and page), `tests/dashboard-page-native.test.ts` (50 pass on this wire).
+
+**Revision for BR-010 at `450a3c77`** (operator preview feedback on
+`983f817`). It adds no route, request field, stored state, log, capture
+or access, and changes neither Plan order nor statistics.
+
+| Requirement | Change | Where |
+| --- | --- | --- |
+| Newest first across real pages, ties kept together in a stable order, undated items apart, the same for child creation notes | One shared order is reversed for comparable times only. Ties keep their existing internal order, and the undated group stays last. The O3 projection follows the same rule. Continuations, tie cuts and evidence keep their form | 3 "Order and groups", 4.2; ADR-013 rule 4; ADR-005 |
+| A paired call stays at its start, also when the start arrives on a later page | `paired_entry` is still placed on the later member in raw order, and that member is now usually the start. The owner decides "later" with the shared order, not with its own time comparison | 3.1 |
+| Show the working directory of each admitted group, with the full path available | A rail `directory` group gains `path`: the exact directory its token was computed from. The token is still the only group identity. Nothing else is released, and no other route carries a path | 2 |
 
 **Revision for `5f192d30` and `df7d70e8`.**
 
@@ -217,6 +230,22 @@ reads the chain again from the first page and refocuses link 2.
 
 ## Satisfies
 
+- [BR-010, newest-first Session Timeline and directory group display](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+  at `450a3c77`:
+  - "Show comparable Session Timeline events newest first" through "This
+    changes neither Plan order, statistics, evidence eligibility nor
+    capture": section 3 "Order and groups" and section 4.2 (order, ties,
+    undated items, notes, paging, reading order); section 6 (exact links
+    and returns, unchanged); sections 7 and 11 are unchanged.
+  - "A finish shown with its start can be newer than entries above it":
+    section 3.1.
+  - The left menu's working-directory display for known admitted groups:
+    section 2. The wire releases the path; how much of it fits, the
+    abbreviation and the hover, keyboard and touch disclosure are DS-004's
+    (draft `88ce2398`, "Directory disclosures"), within section 2's rules.
+  - The verification paragraph ("Verify starts A, B followed by B's
+    finish and A's error ...", the continuation traversal and the two
+    same-name directories): Confirmation, "BR-010 at `450a3c77`".
 - [BR-010, compact tool calls and call labels](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) (Installed Session timeline increment)
   at `e55f879b`: section 3.1 covers retained pairs and existing eligible
   skill receipts only. Section 3.2 specifies the separate `05bdcade`
@@ -421,11 +450,14 @@ This contract is implemented in two slices, neither released nor accepted as a
 whole product: the server owners, and the roots wire with the page's grouping
 and its **History unavailable here** body. ARD-022 "Implementation status" names
 the branches and what each does and does not claim.
-The rail lists eligible roots from every project of the verified database,
-and each row names its working-directory group by an opaque token.
+The rail lists eligible roots from every project of the verified database.
+Each row names its working-directory group by an opaque token and, for a
+directory group, by that group's exact directory (BR-010 at `450a3c77`).
 Milestone 1 is a partial, discovery-only increment: it does not give the
 same readable history whichever instance serves. The page design is DS-004
-at `3e86bfbf` ("Directory disclosures" and "First milestone").
+at `3e86bfbf` ("Directory disclosures" and "First milestone"). The
+directory display is DS-004 draft `88ce2398` ("Directory disclosures"),
+which is not yet accepted. Its layout choices do not change this wire.
 
 **Wire, exact.**
 
@@ -435,7 +467,7 @@ type RootsPage = {
   rows: Array<{
     handle: string                     // 64 lowercase hex, as today
     title: string | null               // exact native title or null, as today
-    group: { kind: "directory"; token: string } | { kind: "unknown" }
+    group: { kind: "directory"; token: string; path: string } | { kind: "unknown" }
   }>
   continuation: string | null
   coverage: "end-reached" | "more-available" | "scan-incomplete"
@@ -444,25 +476,47 @@ type RootsPage = {
 ```
 
 Example:
-`{"status":"ok","rows":[{"handle":"<64 hex>","title":"Fix cache","group":{"kind":"directory","token":"<64 hex>"}},{"handle":"<64 hex>","title":null,"group":{"kind":"unknown"}}],"continuation":null,"coverage":"end-reached","empty":false}`
+`{"status":"ok","rows":[{"handle":"<64 hex>","title":"Fix cache","group":{"kind":"directory","token":"<64 hex>","path":"/home/ada/src/client/main"}},{"handle":"<64 hex>","title":null,"group":{"kind":"unknown"}}],"continuation":null,"coverage":"end-reached","empty":false}`
 
 - Keys appear in exactly the order of the type, in the page, in each row and
-  in each `group`. `token` matches `^[0-9a-f]{64}$`. The unavailable body,
-  the bounds above, `empty`, `coverage` and the continuation are unchanged.
+  in each `group`. `token` matches `^[0-9a-f]{64}$`. `path` is a string of
+  at least one UTF-16 code unit. The unavailable body, the bounds above,
+  `empty`, `coverage` and the continuation are unchanged.
 - **Owner.** The roots route owner sends each catalog row as
   `{handle, title, group}`. It builds `group` afresh with exactly `kind`,
-  plus `token` for `directory`, and copies nothing else from the catalog.
-  No project, directory, path, scope, `local`, ordinal or count is sent.
+  plus `token` and `path` for `directory`, and copies nothing else from the
+  catalog. No project, scope, `local`, ordinal or count is sent.
+  - `path` is exactly the `location.directory` string of the record that
+    admitted the row: the same string that keyed `token`, from the same
+    record and snapshot (`groupOf`, `src/session-roots-catalog.ts:188–194`
+    at `450a3c77`). It is copied unchanged, with no normalization, real
+    path, home-directory shortening, trimming, case change or derived name.
+  - A directory string that is empty, or that is not well-formed text (a
+    lone surrogate, as today), gives `{"kind":"unknown"}`. Every other
+    `unknown` rule is unchanged. An `unknown` group never carries a path,
+    and no path is guessed for it from titles, other rows or the project.
+  - A path is sent only on rail rows, and only for a group that the rail
+    already shows. An excluded or refused Session contributes no row and so
+    no path. No owner or the listener logs a path or a token. The listener
+    logs only `error.message` of a server error
+    (`src/dashboard-listener.ts:142` at `450a3c77`), and this is unchanged.
 - **Strict decoder (page).** In `parsePage`, a row is accepted only when its
   keys are exactly `handle`, `title`, `group` in that order, `handle` and
   `title` pass today's identity check, and `group` is exactly
-  `{"kind":"unknown"}` or `{"kind":"directory","token":<64 hex>}`. Any
-  other key, order, kind or token makes the whole answer unexpected
-  ("Loom gave an unexpected answer"), as today. A repeated handle in one
+  `{"kind":"unknown"}` or
+  `{"kind":"directory","token":<64 hex>,"path":<non-empty string>}`. Any
+  other key, order, kind, token or path makes the whole answer unexpected
+  ("Loom gave an unexpected answer"), as today. A token keeps one path for
+  as long as the owner lives, because the token is computed from the path
+  and the project. So a token that arrives with a different path from the
+  one this visit already holds for it also makes the answer unexpected. Two
+  tokens may carry the same path, for example the same directory string
+  under two projects. They stay two groups. A repeated handle in one
   answer is skipped, as today, only when its `group` equals the first
-  occurrence's; otherwise the answer is unexpected. The select route
-  (section 2.1) and every other route that names a Session keep
-  `{handle, title}`: `group` appears only on rail rows.
+  occurrence's (the same `kind`, `token` and `path`); otherwise the answer
+  is unexpected. The select route (section 2.1) and every other route that
+  names a Session keep `{handle, title}`: `group` and `path` appear only on
+  rail rows.
 - Native read: the first page `{ parentID: null, limit: 50 }` with no
   project filter; continuations `{ cursor, limit: 50 }` as today. A row of
   another project no longer fails the read. Rows are admitted by ARD-022
@@ -474,7 +528,9 @@ Example:
   record's project and exact Location directory under a secret held for
   the owner's lifetime. No table, no bound, and no answer is refused for the
   number of groups. `unknown` when the execution directory may differ or
-  cannot be checked.
+  cannot be checked. Releasing `path` does not change how the token is
+  computed. The token still discloses nothing, and it is still the only
+  thing that identifies a group.
 
 **Page grouping, per response.**
 
@@ -489,29 +545,71 @@ Example:
 - Nothing is merged across responses, sorted by label, or used to predict
   history availability. No group is marked unreadable (DS-004).
 
-**Numbering and continuity, per visit.**
+**Labels, per response** (BR-010 at `450a3c77`; DS-004 draft `88ce2398`).
+The neutral **Working directory N** headings are replaced. A directory
+group's heading text is derived only from its own `path` and, to tell
+groups apart, from the `path` of the other groups in the same response.
+DS-004 decides when the full path fits, how much parent context
+an abbreviation shows, and how the full path is offered by hover,
+keyboard and touch. So that two implementations shorten a path the same
+way, the page splits it like this:
+- The separator is `/` and nothing else. `\` and every other character
+  are ordinary text. Let `q` be `path` with all trailing `/` removed. If
+  `q` is empty (the path is only `/` characters), the label is `path`
+  unchanged, so a filesystem root stays intact.
+- A suffix of k folders, for k ≥ 1, is the text of `q` after its k-th
+  last `/`, or all of `q` when `q` has fewer than k `/`. The last folder
+  is the suffix with k = 1. Every label is therefore an exact substring of
+  `path`.
+- Folder names and suffixes are compared by exact UTF-16 code units, with
+  no case folding, Unicode normalization or trimming.
+- Assumption: Loom's owners run on POSIX hosts. Every CI workflow runs on
+  `ubuntu-latest`, and no Windows support is claimed in the documents read
+  for this amendment. On a host that uses `\`, a path without `/` has one
+  folder and is shown whole. That is less compact but never wrong. Before
+  Windows support is claimed, the owner must also send its separator.
+  That would be a contract change.
 
-- The page keeps, in memory only, a map from token to the neutral number of
-  **Working directory N**. A token gets the next number the first time any
-  response of this visit shows it. A token seen again, on another page or
-  after **Refresh Sessions**, keeps its number and its open or closed state.
-  The map holds only tokens of rows this visit received.
+**Continuity, per visit.**
+
+- The page keeps, in memory only, a map from token to that token's `path`
+  and its open or closed state. A token seen again, on another page or
+  after **Refresh Sessions**, keeps its open or closed state. The map
+  holds only tokens of rows this visit received. A different abbreviation
+  after paging, refreshing or resizing changes neither the state nor the
+  row order (DS-004 draft).
 - A reload, new tab or fresh visit starts an empty map, with every group
-  closed. An owner restart gives new tokens, so its groups get new numbers
-  and start closed. Group continuity is then not established, and the page
-  never matches groups by label, number or similar spelling.
+  closed. An owner restart gives new tokens, so its groups start closed.
+  Group continuity is then not established. The page never matches groups
+  by path, label or similar spelling, even when a new token carries a path
+  equal to an old one.
 - **Exact return.** On **Back to Sessions**, the group that contains the
   invoking handle in the rechecked page is expanded and that link focused.
   If the handle is gone: "This view changed", focus on **Refresh Sessions**
   (DS-004).
-- **No leak.** Tokens are never shown, spoken, put in the DOM (no `id`,
-  `data-*`, `aria-*`, `title` or text), in addresses, history state,
-  storage, the console or a report. Headings and cues are built from
-  numbers and fixed text only.
+- **No leak of tokens.** Tokens are never shown, spoken, put in the DOM
+  (no `id`, `data-*`, `aria-*`, `title` or text), in addresses, history
+  state, storage, the console or a report.
+- **Path disclosure is limited to the group display.** A `path`, or text
+  derived from it, appears only as text nodes inserted as text, never as
+  markup:
+  - the group's heading;
+  - its full-path preview;
+  - its inline full-path line;
+  - the element that the heading button's accessible description refers
+    to by ID. That ID is generated by the page, never derived from a token
+    or path.
+
+  A path never appears in an attribute value (`id`, `class`, `data-*`,
+  `title`, `aria-label`, `aria-description`, `href`, `style`). It also
+  never appears in addresses, history state, storage, a request body, the
+  console, a report, another view or any other route's body. The
+  **Unknown working directory** group has no path, preview or path
+  description.
 - The pager (**Previous Sessions**, **More Sessions**, the continuation
   trail), selection (handle-based **Current**, "Contains current Session"
   on a closed group) and the title states are unchanged. The page's list
-  model gains `group` per row.
+  model gains `group`, including `path`, per row.
 
 **History for a Session listed from elsewhere (ARD-022 decision 5).** The
 new body:
@@ -690,15 +788,61 @@ recipients, and the return comes from the page's own history (DS-004:
 - With `tracking: false`, every `attribution` is `null`.
 
 **Order and groups** come from `readOccurrencePage`
-(`src/occurrence-sequence.ts:144` at `f2743208`). `dated` and `tied` are
+(`src/occurrence-sequence.ts:154` at `450a3c77`). `dated` and `tied` are
 its `PlacedOccurrence` fields, unchanged.
+- **Newest first** (BR-010 at `450a3c77`). The merged key keeps its four
+  parts: time class, time, rank and stable key. Only the direction of
+  time changes. Among dated occurrences, the later time comes first.
+  - **Ties.** Occurrences with an equal time class and time keep today's
+    internal order: facts before notes, then ascending `seq` or child ID.
+    That order is the same on every request and every page, and it claims
+    no precedence. The tie keeps "Relative order unknown".
+  - **Undated.** Undated occurrences, notes included, stay one final
+    group after every dated occurrence. So the first page starts with
+    the newest dated occurrence, and the undated group is reached by
+    continuing.
+  - **Notes.** Child creation notes follow the same rule by `created_at`.
+- **One comparator.** The direction belongs to `compareMergedKeys` and
+  `factKey` (`src/occurrence-sequence.ts:79–86`). Every user of the merged
+  order takes it from there, and no second ordering is kept:
+  - the sort, the page cut and the tie cut;
+  - `resumes`, and the C_seq prefix and group hashes;
+  - the C_out and C_bind ranges (`compareMergedKeys(...) <= 0`,
+    `src/dispatch-recipient.ts:311–325`);
+  - section 3.1's choice of the later pair member.
+
+  "Consumed" still means "at or before the boundary key in merged order",
+  which is now display order. ADR-013 rule 5's wording ("later means
+  strictly greater than the boundary key in merged order") holds as
+  written.
 - A page holds at most 50 occurrences (`SESSION_TIMELINE_LIMITS.page`) and
   never ends inside a tie group, unless the group alone is longer.
-- The page renders:
-  - a group of `tied` occurrences with "Relative order unknown";
-  - undated occurrences under **Time unknown**. An undated note reads
-    **Child Session · placement unknown**;
-  - a dated note as **Child Session created**, "Family relationship only".
+- **Continuation is unchanged in form.** The position, its hashes, the
+  64-entry table and section 4.1's precedence are as before. Consequence:
+  activity recorded after the first page sorts before the consumed prefix,
+  so the next continuation answers `changed` (ADR-013 rule 5). In a
+  Session that is still active, that is the usual result of **More**. A
+  fact committed late with a time older than the boundary falls in the
+  unconsumed part and appears in its place, with no change. The page's
+  recovery from `changed` is unchanged (DS-004 decides whether to re-read
+  through automatically; that needs no wire change).
+- **Page.** The page renders in wire order and never sorts.
+  - It renders a group of `tied` occurrences with "Relative order
+    unknown".
+  - It renders undated occurrences under **Time unknown**. An undated note
+    reads **Child Session · placement unknown**.
+  - It renders a dated note as **Child Session created**, "Family
+    relationship only".
+  - Day headings follow the occurrences, so they now descend.
+  - Its order checks accept exactly this sequence, within a page
+    (`orderedOccurrences`, `src/dashboard-page.ts:864`) and across pages
+    (`grow`, `:1475`): dated times that never increase, an equal time
+    across neighbours only when both are `tied` (retained scope), then the
+    undated group. Any other sequence makes the chain the changed view, as
+    an out-of-order answer is today.
+  - Reading order, Tab order and the "link n" cues follow the displayed
+    order. Loading an older page appends below, so existing link numbers
+    do not change.
 - The raw chain never moves an occurrence between groups or interleaves
   pages. Section 3.1 permits one presentation exception for paired phases.
 
@@ -734,12 +878,17 @@ its `PlacedOccurrence` fields, unchanged.
 
 ### 3.1 Compact retained calls (proposed amendment)
 
-Page **occurrences**, not cards. For example, page one ends with starts
-A and B. Page two brings B's finish, a family note and A's error. Show
-two calls at A and B, then the note. The note still falls between the
-two finishes in recorded time. Each finish retains its own time, status,
-agent, attribution, evidence and return target. Selecting only A's finish
-shows that finish at its own position.
+Page **occurrences**, not cards. For example, start A, then start B,
+then B's finish, a family note, then A's error were recorded in that
+order. Newest first (section 3), page one holds A's error, the note and
+B's finish, and page two holds starts B and A. Before page two loads,
+the reader sees A's error, the note and B's finish as separate entries.
+When page two loads, B's finish moves into call B and A's error into
+call A, each at its start's position. The result reads: the note, call B,
+call A. Both calls are now below the note, although the note falls
+between the two finishes in recorded time. Each finish keeps its own
+time, status, agent, attribution, evidence and return target. Selecting
+only A's finish shows that finish at its own position.
 
 Pairing inside a page misses competitors and split pairs. Paging synthetic
 calls instead would change tie boundaries and hide the position needed
@@ -799,7 +948,7 @@ shapes, including entry detail and the restricted O3 fallback, are unchanged.
 
 | Key | Value |
 | --- | --- |
-| `paired_entry` | On the later member in **raw merged order**, the earlier member's exact sealed `fact.entry` string, otherwise `null`. This works even when a finish sorts first. Never send a future handle. |
+| `paired_entry` | On the later member in **raw merged order**, the earlier member's exact sealed `fact.entry` string, otherwise `null`. Newest first, the later member is usually the start; inside a tie it is the member with the larger `seq`. The owner decides "later" only with section 3's comparator (`compareMergedKeys` over `factKey`), never with its own time or `seq` comparison. Today's `isLater` in `src/retained-timeline.ts:411–412` at `450a3c77` compares times oldest first and must be replaced by that comparator. Never send a future handle. |
 | `recorded_skill` | The receipt's `skill_id` string (not the receipt record ID) as plain text on both eligible phases, even when only one is loaded; otherwise `null`. It names the requested skill, not application or delivery. |
 
 For a mate on a prior page, reproduce its handle from its verified
@@ -846,9 +995,17 @@ URLs, browser history payloads or persistent labels.
 
 **Presentation and return.** Derive groups after validation and selection.
 Only when both members are present, render once at the start and suppress
-only the finish's standalone rendering. Preserve time-unknown and tie
-qualifications on each phase and its original peers, including across
-pages. A grouped finish does not establish order against following rows.
+only the finish's standalone rendering. Newest first, a finish usually
+loads first and stands alone until the page holding its start is
+appended. Then it moves down into that call, and its old row goes. A day
+heading left empty by the move is not rendered. Preserve time-unknown
+and tie qualifications on each phase and its original peers, including
+across pages. A grouped finish can be newer than the entries above it
+and does not establish order against any neighbouring row.
+If focus was inside a finish's standalone row when it moves, focus
+moves to that finish's **Finish details** control in the call. Otherwise
+the existing rule applies: focus goes to the first newly appended visible
+row. Open details stay open across the move.
 Keep A1's independent outcome on a lone dispatch start. Keep every receipt
 and family-only creation note in place, with unknown placement separate;
 no call supplies a child link or suppresses a note in this slice.
@@ -862,9 +1019,10 @@ chain and fresh entry checks. If absent, use existing changed-view recovery,
 not the other phase. Do not change section 6 child return keys.
 
 **Conformance.** Compare real owner bytes with the closed browser reader
-and keyboard return for the example above, reversed display order, a
-51-member tie, unknown placement, single-phase selection and a page
-containing only finishes of earlier calls. Verify raw traversal and counts
+and keyboard return for the example above, both phases inside one tie,
+a 51-member tie, unknown placement, single-phase selection, a first page
+containing only finishes whose starts are on later pages, and a finish
+that has focus when its start arrives. Verify raw traversal and counts
 against ungrouped sources. Repeat after restart with new handles, delayed
 and duplicate receipts, competing off-page phases, missing work evidence,
 denied contributors, replacement, late replies and family outage together
@@ -1112,6 +1270,23 @@ type WitnessFact = {
   child Session · link n** in supplied order. Empty `parent` and
   `children` on a later O3 page neither retract nor repeat the first
   page's links. Their return keys are in section 6.
+- **Order, newest first** (BR-010 at `450a3c77`; ADR-005 "Order"). The O3
+  projection (`EngineeringHistory.sessionTimeline`,
+  `src/engineering-history.ts:574–584` at `450a3c77`) orders shown facts
+  by `recorded_at` descending. Equal times keep ascending `seq`, a stable
+  place that is not an order claim, and stay together.
+  - A continuation resumes at the first fact that is older than the stored
+    `{ recorded_at, seq }` position, or equal in time with a larger `seq`.
+  - `consumed`, the tie cut and the `revised` rule are unchanged in form.
+    As in section 3, activity newer than the first page revises the
+    consumed range, so the next page answers `changed`.
+  - O3 facts always have a canonical time, so O3 has no undated group.
+  - The page derives O3 ties from neighbours, as before. It applies the
+    same descending order checks as in section 3, without the retained
+    tie flag.
+  - The only other caller of this projection is the legacy
+    `src/session-journal.ts:190`, which is no longer composed (Status). It
+    takes the same order; no ascending option is kept.
 - **O3 continuation.** An O3 body's `continuation` continues the O3 chain
   ordinarily (ADR-005 §B paging), and the page **appends** each later O3
   page. Each later O3 page runs steps 1–5b again:
@@ -1337,6 +1512,16 @@ not-different check.
   stands in for a witness control, or the reverse, even with an equal
   handle (DS-004: "Retained notes, reported links and witness controls
   never substitute for one another").
+
+  **Newest first** (BR-010 at `450a3c77`) changes none of these rules.
+  Returns and entry deep links identify an occurrence by its sealed
+  `entry` and child handle, never by position. So after paging or
+  regrouping, a return reaches that exact occurrence or phase, not
+  whatever now sits in its old place. A repeated link to one child is
+  told apart by its call's `entry`. The search still reads pages in
+  display order, so an older target needs more pages, within the
+  existing 100,000-fact journal ceiling. A grouped finish's return
+  focuses that finish's own control inside its call (section 3.1).
 
   `hint` only decides which loaded page to reveal first while searching.
   It never accepts an occurrence that does not match. A rename alone is not
@@ -1581,7 +1766,10 @@ Each example is the complete response body as the listener sends it,
 shown pretty-printed; the wire has no whitespace. Handles are shortened
 here as `"h_X…"`, and continuations as `"c_1…"`; on the wire each is 64
 lowercase hexadecimal characters. Entry handles are shortened as
-`"e_…"`.
+`"e_…"`. These examples predate section 2's `group` and `path`, section
+3's newest-first order and section 3.1's added keys. Where they differ,
+sections 2, 3 and 3.1 govern; the examples are not an alternative
+encoding.
 
 **Rail, first page.**
 
@@ -2676,6 +2864,82 @@ and owner can then build in isolation against sections 1–8 and 11, and
 the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
 
+**BR-010 at `450a3c77`: newest first and directory paths.** Ready for
+implementation once this amendment is reviewed. Owner and page change
+together, because a page with old order checks would reject every
+newest-first answer as the changed view. Mixed builds follow the existing
+unexpected-answer and changed-view recovery. All continuation tables are
+in memory, so no stored state needs conversion.
+
+*Implementation seams at `450a3c77`.*
+
+| Seam | Change |
+| --- | --- |
+| `compareMergedKeys`, `factKey`, the note key in `order` (`src/occurrence-sequence.ts:64–126`) | Dated time descending; the tie order, rank, stable key and undated-last are unchanged. Update the module's doc comments |
+| `isLater` (`src/retained-timeline.ts:411–412`) | Replace it with the shared comparator (section 3.1) |
+| `sessionTimeline` sort and resume (`src/engineering-history.ts:573–584`) | `recorded_at` descending, `seq` ascending inside a tie; resume at the first older fact, or the first equal-time fact with a larger `seq` |
+| `orderedOccurrences`, `grow` (`src/dashboard-page.ts:864`, `:1475`) | Non-increasing dated times; undated last |
+| `renderSequence` (`src/dashboard-page.ts:1703`) | A finish's focus moves with it into its call (section 3.1) |
+| Copy that says "oldest first" (`src/dashboard-page.ts:249`, `:2665`, `:3730`) and "Loading later activity…" with its interrupted variants (`:3400`, `:3418`, `:3627`) | DS-004 owns the wording; the strings must change with the order |
+| `groupOf` (`src/session-roots-catalog.ts:188–194`), `RootGroup` (`:57`), `groupBody` (`src/roots-route-owner.ts:59–62`) | Add `path` to directory groups; an empty directory gives `unknown` |
+| Group decoder, `sameGroup`, the group maps and the heading (`src/dashboard-page.ts:385–389`, `:740–747`, `:1239–1281`) | Section 2's decoder, labels, continuity and path disclosure; drop the neutral numbers |
+
+`src/dispatch-recipient.ts:311–325` needs no edit: it inherits the
+direction from the comparator. `src/family-statistics.ts` and the Plan
+and Actions routes are not touched.
+
+*Conformance evidence* (owed by implementation, none of it observed
+yet). Use the real owner bytes, the closed page decoder and the browser
+together:
+1. **Order across real pages.** Use a retained chain of more than 100
+   occurrences with a tie that spans a page boundary, an undated fact and
+   an undated note. Compare the first page and the full traversal with
+   every eligible time sorted independently: the newest dated occurrence
+   comes first, nothing is omitted or repeated, the tie stays together in
+   the same internal order on every request, and the undated group comes
+   last. Repeat for O3, and with dated child notes interleaved by
+   `created_at`.
+2. **BR-010's pair case.** Starts A and B, then B's finish and A's error,
+   across a page boundary. Before page two: A's error, then B's finish,
+   each standalone. Fully loaded: call B, then call A. There are four
+   accessible phase records with their original times and two finished
+   calls. Selecting only A's finish shows it at its own position with its
+   own handle. A competing match gives no group. The owner's
+   `paired_entry` is on the start except inside a tie, and the page
+   accepts it.
+3. **Focus and return through regrouping.** Focus a finish, then load the
+   page with its start: focus is on that finish's control inside the call.
+   Follow a repeated child link from the older of two calls to the same
+   child, page and regroup, then return by keyboard: focus lands on that
+   occurrence, not the other call.
+4. **Live activity.** Record a new fact between the first page and
+   **More**: the answer is `changed`, never a page that omits or repeats.
+   A fact committed late with an older time than the boundary appears in
+   its place without `changed`.
+5. **Counts and Plan unchanged.** Statistics bodies, Plan and Actions
+   bodies, rail row cues and link numbering for already loaded pages are
+   byte- or value-identical before and after the change, for the same
+   fixtures.
+6. **Directory paths.** Use two admitted directories that end in the same
+   folder, one directory string under two projects, a root `/` directory,
+   trailing `/`, a `\` inside a folder name, an empty directory, a lone
+   surrogate, an execution-directory (Unknown) row and an excluded Session
+   with a planted canary path.
+   - Each `path` equals its own record's directory exactly.
+   - Unknown, empty and lone-surrogate rows carry no path.
+   - The canary appears nowhere on the wire.
+   - Equal paths under two tokens stay two groups.
+   - A token that changes path within a visit makes the answer unexpected.
+   - Abbreviations follow the split rule.
+   - Hover, keyboard and touch each disclose the group's own full path.
+7. **No new path exposure.** Scan every other route's body, the
+   addresses, `history.state`, Web Storage, request bodies, console
+   output, listener logs and DOM attribute values for the planted paths:
+   none is found. Paths appear only as text nodes of the group display.
+   Tokens appear nowhere in the DOM.
+8. **No increased host requirement.** The same `engines` range and
+   OpenCode compatibility rows apply; no host call or capture is added.
+
 **O3 (critic QA `a4779e9c` findings 1–3, `3df72cb9`; concerns `0c357582`,
 `0696e570`).** Sections 4.2, 12.4 and 12.5 follow ARS-024 sections 7.2
 and 7.4 at `66a0eb2`:
@@ -2834,7 +3098,14 @@ activates O3.
   differs from sections 4.2 and 12.5;
 - a host profile separates `dashboard-placement` from `dashboard-family`
   (12.8);
-- DS-004 changes where the Plan-context label sits.
+- DS-004 changes where the Plan-context label sits;
+- qualification shows that `changed` on **More** in active Sessions keeps
+  readers from reaching older history even with DS-004's recovery. The
+  remedy then is a first-page anchor for continuations, which needs its
+  own decision (ADR-013 rule 4, "Newest-first amendment", records why it
+  was not chosen);
+- Loom claims support for a host whose paths use `\` (section 2, "Labels");
+- BR-010 extends path disclosure beyond the rail's group display.
 
 ## References
 

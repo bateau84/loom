@@ -3,8 +3,32 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
+
+## 2026-12-23
+
+- Amendment for [BR-010](../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) at `450a3c77` (proposed, not implemented, review pending):
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3 and 4.2: the retained and O3 Timelines are newest first.
+    Only the time direction of the one shared comparator changes: ties
+    keep their stable internal order and the undated group stays last.
+    Continuations are unchanged in form, and new activity makes the next
+    page `changed`. Section 3.1: `paired_entry` stays on the later raw
+    member, now usually the start, decided by the shared comparator. A
+    finish loaded first moves into its call when the start arrives, and
+    its focus moves with it. Section 2: rail directory groups carry the
+    exact admitted `path` for the group display only. The page splits it
+    on `/`, keeps groups by token, and puts the path only in text nodes of
+    that display. The Confirmation lists the seams and the evidence owed.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    "Private projection": the newest-first direction. ADR-013 records why
+    a first-page continuation anchor was not chosen.
+  - [ARD-022](design/ard-022-cross-project-session-discovery.md), seventh
+    revision: decision 3 "Path for display". The constraint, the OC-003
+    row, the grouping invariant, proof obligation 7 and the example are
+    narrowed to that display.
 
 ## 2026-12-22
 

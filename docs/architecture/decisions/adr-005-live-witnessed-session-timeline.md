@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-005 — Witness host-bound Session events; release a closed, attributed Session timeline
 description: Occurrence binding and an exact committed-writer witness for a private Session timeline projection; occurrence-bound eligibility after a Session moves or changes; the accepted release contract with configured agent IDs and native Parent/Child Session links.
 tags: [architecture, history, dashboard, sessions, disclosure]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 **Status:** Two parts with different standing.
@@ -195,7 +195,11 @@ that **every** admitted row of the Session, for whatever page is asked (the
 first revision stopped at the page end), still exists with
 the same `seq`, `id` and SHA-256 and is not semantically classified; any failure
 gives `unavailable` for the whole Session. It returns closed owner facts in
-recorded-time order, oldest first: record
+recorded-time order, **newest first** since the BR-010 amendment at
+`450a3c77` (ARS-025 section 4.2, "Order, newest first"; previously oldest
+first). Equal times keep ascending `seq` and stay together, a continuation
+resumes at the first older fact, and `consumed` and "revised" keep their
+meaning. The facts are: record
 ID, `seq`, a fixed kind (`tool-started`, `tool-finished`, `skill-loaded`,
 `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`,
 `completion-reported`, `reopened`, `question`, `answer`), the recorded time

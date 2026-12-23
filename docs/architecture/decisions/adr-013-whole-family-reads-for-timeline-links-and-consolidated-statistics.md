@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
 description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Occurrence identity includes DS-004 outcome terms, tie class and the destination token for facts, and epoch and conflict for notes. Attribution and stateless sealed Session tokens (ARS-022 amendment A1) follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision. W is the chosen realization under the
@@ -257,6 +257,27 @@ product qualification):
      identity, so it gives a changed read.
    - **Pages.** A page does not end inside a tie group unless the group alone
      is longer than a page.
+   - **Newest-first amendment** (BR-010 at `450a3c77`; ARS-025 section 3,
+     "Order and groups"). Among dated occurrences, the later time now comes
+     first. Everything else in the merged key is unchanged: the tie's
+     internal order (facts before notes, then `seq` or child ID), the
+     undated final group, occurrence identity and rule 5. The direction
+     lives in the one shared comparator, so "boundary", "consumed" and
+     "later" in rule 5 keep their wording and are read in display order.
+     - **Consequence.** Activity recorded after a first page sorts before
+       the consumed prefix, so the next page is a changed read. For a
+       Session that is still active, this is the usual result.
+     - **Not chosen: a first-page anchor.** Continuations would record the
+       first page's ledger boundary and head key, and later pages would
+       leave out newer rows. That needs new position state. It also needs a
+       "new versus already there" rule for notes, which carry no ledger
+       sequence. The C_seq, C_out and C_bind ranges and the pairing
+       population would need exceptions, and newer activity would stay
+       hidden until refresh. The BR guarantees order "across the same
+       unchanged selection", which the existing changed read already
+       meets, so this extra machinery is not justified.
+     - **Revisit if** qualification shows that readers cannot reach older
+       history in active Sessions even with DS-004's recovery.
 5. **Continuation binds the prefix and its boundary.** The server-side
    position keeps:
    - the number of consumed occurrences;

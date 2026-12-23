@@ -3,10 +3,10 @@ type: Architectural Design
 title: ARD-022 — Find Sessions from every project in the serving database
 description: "First milestone of scope A with D-1 extended: one read-only listener lists eligible top-level Sessions from every project and directory in the verified OpenCode database, whichever instance serves, grouped page-locally by each Session's own project and Location directory or under Unknown working directory. History reading is unchanged: Sessions the serving instance has always read keep today's path through its own Store; any other eligible Session answers a closed history-unavailable body that never reads as empty. Read parity across launch orders is not claimed. Reading beyond the milestone needs provenance that no committed Store row carries; the design assesses per-row host-database provenance and asks one question about Sessions with older records."
 tags: [architecture, history, dashboard, sessions, admission, placement, stores]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
-**Status:** Proposed, sixth revision. The server side of milestone 1 (catalog,
+**Status:** Proposed, seventh revision. The server side of milestone 1 (catalog,
 history owners and their composition) and the rail wire and page of its browser
 side are implemented on local branches, not released (see "Implementation
 status"). It realizes scope A
@@ -20,6 +20,9 @@ section 2. The fifth and sixth revisions answer critic session
 `ses_d623fb664ffex1OmSMGPZRB2S3` on `7ff3ca32` and `9cbc2a23` (see "Revision history").
 OpenCode facts are cited at `v2.6.6`, the tested reference; no version is
 compared at runtime.
+The seventh revision (BR-010 at `450a3c77`) releases each admitted
+directory group's exact path on rail rows for display. It is proposed, not
+implemented and not reviewed (decision 3, "Path for display").
 
 **Readiness.** Milestone 1 (decisions 1–5) is ready for implementation. It
 is a partial, discovery-only increment of BR-010 and BR-011: it gives the
@@ -46,6 +49,7 @@ specification (`b52c0bc6`). The browser side is a separate slice on the local br
 | Decision 4: families of a readable parent, B1 | Done: `NativeFamilyInventory.family(parentID, project)`. The Timeline and statistics owners pass the project of the parent's own record from the read that admitted it (each descendant's from the family read that admitted it); a row of another project still fails the read. A child that is not readable here has no link. |
 | Decision 5: reading routes (`local`, `history-unavailable`) | Done: the Timeline and statistics send `{"status":"history-unavailable","reason":"not-verified-here"}` whole (`src/dashboard-routes.ts`); Actions and Plan answer it from the registry's `local` before any read; entry cannot name an entry for such a Session and answers unavailable. A replacement answers `changed` first (V48). Native tool paths (`sessionIsLocal`, `src/plugin.ts`) are unchanged. |
 | Rail wire `{handle, title, group}` and the page's directory disclosures | Done on `impl/roots-wire-browser-rail-5c31aa49` (not released): the roots route owner sends each row as exactly `handle`, `title`, `group`; the page decodes it strictly, groups each response page-locally in first-occurrence order with per-visit numbering, and keeps the DS-004 disclosure, return, paging and narrow-width behavior. No token reaches the DOM, history state, requests or storage. |
+| Directory path on rail groups (seventh revision, decision 3) | Not done. At `450a3c77` the wire sends no path and the page shows neutral numbers. ARS-025 section 2 and its Confirmation list the seams. |
 | "History unavailable here" body on the page | Done on the same branch: the page accepts exactly `{"status":"history-unavailable","reason":"not-verified-here"}` and shows the DS-004 text in place of history, with no Retry, counts or status read. The server composition above sends it. This is not a claim of history read parity: only that a listed Session whose history is not verified here is never shown as empty. |
 | Not done | Reading beyond milestone 1 (P1, a separate decision); the pinned evidence fixtures are re-pinned by `c1789ea5` and carry its owner's sealed evidence only for the identical reader, consumer and tests (see "Evidence gate"); installed-host acceptance of the assembled product is not claimed by either slice. |
 
@@ -80,9 +84,12 @@ instance would show the same history.
 instance). Atlas wins the port.
 
 - The rail's first page is supplied as A1, B1, A2, C1. It shows three
-  closed groups in first-seen order, "Working directory 1" (A1, A2),
-  "Working directory 2" (B1) and "Working directory 3" (C1). If Beacon had
-  won, the same Sessions would appear in the same groups.
+  closed groups in first-seen order, each headed by its own directory:
+  `/home/ada/src/atlas` (A1, A2), `/home/ada/src/beacon` (B1) and
+  `/home/ada/src/cairn` (C1). A path that does not fit is shortened to its
+  last folder, and the full path is offered on hover, keyboard focus or
+  tap (DS-004 draft `88ce2398`). If Beacon had won, the same Sessions
+  would appear in the same groups with the same paths.
 - A1 opens to its Timeline and recorded statistics, from Atlas's Store, as
   today.
 - B1 and C1 open to "history unavailable from this instance". Their title
@@ -94,14 +101,15 @@ instance). Atlas wins the port.
 | Obligation | Disposition |
 | --- | --- |
 | [BR-010, installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md): roots across every project of the verified database, including inactive ones; no separate databases, profiles or placed Sessions; membership alone grants nothing | Decisions 1 and 2. |
-| BR-010: grouping by each root's own established working directory, neutral labels, **Unknown working directory**, page-local first-appearance order, groups may recur | Decision 3, with DS-004 `4983ab26` rules 3 and 4 and "Directory disclosures". |
+| BR-010: grouping by each root's own established working directory, **Unknown working directory**, page-local first-appearance order, groups may recur | Decision 3, with DS-004 `4983ab26` rules 3 and 4 and "Directory disclosures". |
+| BR-010 at `450a3c77`: show each known admitted group's working directory, in full when it fits, otherwise shortened with the full path available by hover, keyboard and touch; groups stay distinct when names coincide; no path on unrelated routes, in addresses, storage or logs | Decision 3, "Path for display", realized in ARS-025 section 2. The presentation is DS-004 draft `88ce2398`, "Directory disclosures". |
 | BR-010: children only through the immediate parent; the B1 rule (relationship established, both journals independently eligible) | Decision 4; B1 unchanged. |
 | BR-010: opening a root selects it for Timeline and statistics | Decision 5: Sessions readable today, and every existing local reference, are unchanged; a new selection from elsewhere gets `changed` or the closed `history-unavailable` answer. |
 | [BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md) at `136370cd`: launch order must not change which Sessions can be **found** | Decisions 1–3: no input depends on the serving instance. |
 | BR-011: … or **read**; "do not guess that association or disclose dependent history without verifying it" | **Not met by milestone 1, and not claimed.** History is read only where today's authority holds (the serving instance's own Store, ADR-007), so readability still depends on which instance serves. Decision 6 and the question at the end cover the rest. |
 | BR-011: extended D-1, no version gate, isolated-workspace Sessions excluded; a failed condition never presents the remaining inventory as complete | Decision 1; ADR-018 D-1 guards unchanged. |
 | [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md): missing figures unavailable, not zero | Decision 5: no figure for a Session whose history is unavailable. |
-| [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) | The browser receives only an opaque group token and closed codes. |
+| [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md) | The browser receives an opaque group token and closed codes. Only on rail rows of a directory group does it also receive that group's exact directory, as BR-010 at `450a3c77` permits. |
 | [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) | Rail bounds unchanged (50 per native page, 6 pages, stop at 20, at most 69). |
 
 ## Constraints
@@ -110,8 +118,9 @@ instance). Atlas wins the port.
   stays readable with the same content. No prospective retirement.
 - **No Store is searched, and no new record claims old rows.** Milestone 1
   writes nothing new and opens no Store but the owner's own.
-- **No version gate, one database, one profile, no path disclosure,
-  read-only browsing** (BR-011).
+- **No version gate, one database, one profile, read-only browsing**
+  (BR-011). D-1 grants no path disclosure. The only path released is
+  BR-010's rail group display (decision 3, "Path for display").
 - **Native tool paths are not widened.** Questions, delivery, reminders and
   recording keep `sessionIsLocal` (`src/plugin.ts:518–522`).
 
@@ -187,14 +196,34 @@ another project's Session starts nothing for that project.
     lifetime, across pages and refreshes. A new lifetime has a new secret,
     so every token changes and the page treats group continuity as not
     established (DS-004 "Directory disclosures").
-  - **No path disclosure.** Without the secret, a token cannot be checked
-    against a guessed path. Tokens are not ordered and reveal no count.
+  - **The token discloses nothing.** Without the secret, a token cannot be
+    checked against a guessed path. Tokens are not ordered and reveal no
+    count.
   - **Rejected:** a random token per key in a lifetime table, the fourth
     revision. Its bound would eventually refuse rail pages, and with no
     bound its memory would be unbounded.
 - **Order:** one section per token in order of first appearance in each
   response; wire order inside a section (A1, B1, A2 gives A [A1, A2],
   B [B1]).
+- **Path for display** (seventh revision; BR-010 at `450a3c77`). A
+  directory group also carries `path`: the exact `d` that keyed its
+  token, read from the same admitting record, unchanged and sent only on
+  rail rows. It is for display only, and the token stays the only group
+  identity. Two tokens with one path stay two groups. Nothing is matched
+  by path, label or spelling, including across owner lifetimes.
+  - An empty directory is now `unknown`, like one that is not well-formed
+    text.
+  - `unknown` never carries or guesses a path.
+  - No route other than the rail carries a path, and neither do
+    addresses, storage, requests or logs. No new read, metadata or table
+    is added.
+  - The exact wire and page rules are in ARS-025 section 2.
+  - **Rejected:**
+    - the folder name only, which cannot tell `client/main` from
+      `server/main` and gives no full path to disclose;
+    - a separate route for paths, which would be a new disclosure surface;
+    - sending a name beside the path, which is redundant when the page
+      splits on `/`.
 
 ### 4. Families: the freshly admitted parent's project, B1 unchanged
 
@@ -352,7 +381,7 @@ below):
 | `changed` keeps its precedence for new selections | Reading routes | Issuance runs for every eligible read; step 4c before `history-unavailable` | A replaced Session listed from elsewhere answers `changed`, not `history-unavailable` |
 | Unavailable is never empty or zero | Routes, page | Closed body; DS-004 wording | No "no records", zero figure or empty Timeline for an `eligible-elsewhere` Session |
 | No placed Session is listed | Predicate | `workspace_id` NULL per row; G1, G2, E2 | A placed root of another project never appears |
-| Grouping discloses no path or count and never blocks a page | Roots catalog | Keyed digest under a lifetime secret; page-side numbering; no table | Canary paths absent; tokens stable within a lifetime and different across lifetimes; 10,000 distinct directories on fixture pages all answer |
+| Grouping discloses no count and never blocks a page; a path appears only as its own group's display | Roots catalog, roots route owner, page | Keyed digest under a lifetime secret; `path` copied from the admitting record onto rail rows only; the page renders it as text in the group display only; no table | Canary paths of excluded Sessions absent; each `path` equals its record's directory; no path on other routes, in addresses, storage, requests, logs or DOM attribute values; tokens stable within a lifetime and different across lifetimes; 10,000 distinct directories on fixture pages all answer |
 | B1 holds | Family reads | Parent's project; child `readable-here` and journal eligible | A child in another directory gets no link |
 
 ## Proof obligations (milestone 1)
@@ -397,7 +426,11 @@ operator's live data or state.
    tokens; the same key gives the same token across pages and a different
    one after an owner restart; the execution-directory key gives Unknown;
    `metadata` not `TEXT` gives all Unknown and refuses none; pages with
-   10,000 distinct directories are all answered.
+   10,000 distinct directories are all answered. Seventh revision: each
+   directory group's `path` equals its admitting record's directory; an
+   empty directory and Unknown rows carry none; one directory string under
+   two projects gives two groups with equal paths; ARS-025 Confirmation
+   items 6 and 7 for this amendment hold.
 8. **Families.** Family query carries the parent's freshly read project; a
    row of another project fails the family read; an eligible-elsewhere child
    gets no link.
@@ -449,6 +482,12 @@ does not depend on the answer.
 
 ## Revision history
 
+- **Seventh revision** (this): BR-010 at `450a3c77` (operator preview
+  feedback on `983f817`) replaces neutral group headings with each
+  admitted group's own directory. Decision 3 gains "Path for display".
+  The constraint, the OC-003 row and the grouping invariant are narrowed
+  to that display. Admission, the catalog, tokens, grouping order,
+  families and reading routes are unchanged.
 - **Sixth revision** (this): a route correction after critic session
   `ses_d623fb664ffex1OmSMGPZRB2S3` on `9cbc2a23`.
   - X's provisional candidate selection, which read real journal rows
@@ -500,7 +539,7 @@ does not depend on the answer.
 - [Answer procedure (ARS-023 B2)](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md):
   L₀ reads `b` only; X's candidate selection (L₀′) runs in the issuance transaction for a `readable-here` X.
 - [Rail and route wire (ARS-025 section 2)](../spec/ars-025-family-dashboard-projection-and-wire.md):
-  global roots read, group token, `history-unavailable`, family query.
+  global roots read, group token and path, `history-unavailable`, family query.
 - [Release watch (ARS-026 section 3)](../spec/ars-026-opencode-host-data-contract-and-compatibility-status.md):
   W23–W26.
 - [Single-owner catalog (ADR-004)](../decisions/adr-004-local-host-session-catalog-without-pairing.md):
@@ -508,7 +547,8 @@ does not depend on the answer.
 - [Session Store binding (ARS-027)](../spec/ars-027-session-store-binding.md):
   withdrawn.
 - [Journal design (DS-004)](../../design/design-spec/ds-004-loom-ltd-journal.md):
-  the `history-unavailable` view wording; the design owner's.
+  the `history-unavailable` view wording and the directory display (draft
+  `88ce2398`); the design owner's.
 
 ## Depends on
 
