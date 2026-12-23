@@ -130,7 +130,16 @@ class Pool:
             entry = db.execute("SELECT data FROM pool WHERE id=1").fetchone()
             rows = json.loads(entry[0]) if entry else []
             yield rows
-            db.execute("INSERT OR REPLACE INTO pool VALUES(1, ?)", (json.dumps(rows),))
+            updated = json.dumps(rows)
+            changed = not entry or updated != entry[0]
+            if changed:
+                db.execute("INSERT OR REPLACE INTO pool VALUES(1, ?)", (updated,))
+        if changed:
+            # Only signal after commit. An occasional missed signal is harmless.
+            try:
+                (self.root / "changed").touch()
+            except OSError:
+                pass
 
     def reconcile(self, rows, now):
         for row in rows[:]:
@@ -148,10 +157,12 @@ class Pool:
                 continue
             # A launcher may have claimed admission but not entered systemd yet.
             # The in-scope check rejects a closed booking before running the shell.
-            if row["state"] == "stopping" and self.linux.populated(row):
+            populated = self.linux.populated(row)
+            if row["state"] == "stopping" and populated:
+                self.linux.stop(row["id"])
+            elif not row["launchers"] and not populated:
                 self.linux.stop(row["id"])
             if not row["launchers"] and not self.linux.populated(row):
-                self.linux.stop(row["id"])
                 rows.remove(row)
 
     def operate(self, op, key, owner, policy, args):
@@ -172,7 +183,7 @@ class Pool:
                     self.reconcile(rows, now)
                 return {"state": current["state"] if current in rows else "released"}
             if op == "sweep":
-                return {"state": "ok"}
+                return {"live": [r["id"] for r in rows if r["owner"] == owner]}
             free = limit.copy()
             waiting = []
             for row in rows:
@@ -186,9 +197,10 @@ class Pool:
                         "waiting": len(waiting), "defaults": policy["defaults"],
                         "exclusive": policy.get("allowExclusive") is True,
                         "unlimited": policy.get("allowUnlimited") is True}
+            if op in ("inspect", "reserve"):
+                require(all(r["limit"] == limit for r in rows), "Pool budget conflict")
             if op == "reserve" and not current:
                 amount, duration, timeout = request(policy, args)
-                require(all(r["limit"] == limit for r in rows), "Pool budget conflict")
                 require(owner and alive(owner), "Missing host")
                 if not args.get("wait", True) and (waiting or any(a > b for a, b in zip(amount, free))):
                     return {"state": "busy"}
@@ -206,12 +218,19 @@ class Pool:
                 path = self.linux.ensure(key, current["amount"])
                 require(Path(path).parent == Path(parent), "Booking outside user pool")
                 now = clock()
+                if current["until"] and now >= current["until"]:
+                    self.linux.stop(key)
+                    rows.remove(current)
+                    return {"state": "closed"}
                 current.update(state="granted", path=path, start_by=now + grace,
                                until=now + current["duration"] if current["duration"] else None)
             result = dict(state=current["state"], cpu=current["amount"][0], memoryMiB=current["amount"][1],
                           remaining_seconds=max(0, current["until"] - now) if current["until"] else None)
             if current in waiting and current["state"] == "waiting":
                 result["position"] = waiting.index(current) + 1
+                result["reason"] = "earlier waiter" if result["position"] > 1 else "capacity"
+            if current["state"] in ("active", "draining", "stopping"):
+                result["running"] = bool(current["launchers"]) or self.linux.populated(current)
             if current["state"] == "granted":
                 result["start_within_seconds"] = max(0, current["start_by"] - now)
             return result

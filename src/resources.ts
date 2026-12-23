@@ -2,16 +2,22 @@ import type { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
-import { accessSync, constants, existsSync, readFileSync } from "node:fs"
+import { accessSync, constants, existsSync, readFileSync, watch } from "node:fs"
 import { userInfo } from "node:os"
 import { join } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 
 const helper = fileURLToPath(new URL("./resource_manager.py", import.meta.url))
 type Options = { root: string; prefix: string; policy: Record<string, unknown> }
 type Result = { state?: string; [key: string]: unknown }
-type Booking = { id: string; invocation: string; done: Promise<Result> }
+type Booking = {
+  id: string
+  invocation: string
+  done: Promise<Result>
+  cancel: AbortController
+  settled: boolean
+  closed: boolean
+}
 
 function configured(): Options | undefined {
   if (process.platform !== "linux") return
@@ -61,15 +67,43 @@ export async function registerResources(ctx: Plugin.Context, options = configure
     })
   }
 
+  // Subscribe before the first recheck. Signals hint that committed state
+  // changed. Only the transaction decides which waiter can take capacity.
+  async function waitForGrant(id: string, signal: AbortSignal): Promise<Result> {
+    let dirty = false
+    let wake: (() => void) | undefined
+    function changed() { dirty = true; wake?.() }
+    const watcher = watch(root, (_, file) => { if (!file || file === "changed") changed() })
+    let failure: Error | undefined
+    watcher.on("error", error => { failure = error; changed() })
+    signal.addEventListener("abort", changed, { once: true })
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        if (failure) throw failure
+        dirty = false
+        const result = await run("claim", id)
+        if (result.state !== "waiting") return result
+        if (dirty) continue
+        const remaining = Number(result.remaining_seconds ?? 15)
+        await new Promise<void>(resolve => {
+          // Bound lost notifications and notice orphaned hosts without model turns.
+          const timer = setTimeout(resolve, Math.min(15000, Math.ceil(remaining * 1000)))
+          wake = () => { clearTimeout(timer); resolve() }
+        })
+        wake = undefined
+      }
+    } finally {
+      watcher.close()
+      signal.removeEventListener("abort", changed)
+    }
+  }
+
   async function reserve(session: string, id: string, args: unknown, signal: AbortSignal) {
     try {
       signal.throwIfAborted()
       let result = await run("reserve", id, args)
-      while (result.state === "waiting") {
-        // Only the local adapter checks the queue. The native tool stays pending.
-        await delay(500, undefined, { signal })
-        result = await run("claim", id)
-      }
+      if (result.state === "waiting") result = await waitForGrant(id, signal)
       signal.throwIfAborted()
       if (result.state !== "granted" && bookings.get(session)?.id === id) bookings.delete(session)
       return result
@@ -80,11 +114,25 @@ export async function registerResources(ctx: Plugin.Context, options = configure
     }
   }
 
+  async function finish(booking: Booking, op: "release" | "cancel") {
+    if (!booking.settled) {
+      booking.cancel.abort()
+      await booking.done.catch(() => {})
+    }
+    return run(op, booking.id)
+  }
+
   let sweeping = false
   const sweep = setInterval(async () => {
-    if (!bookings.size || sweeping) return
+    const current = [...bookings.values()].filter(b => b.settled && !b.closed)
+    if (!current.length || sweeping) return
     sweeping = true
-    try { await run("sweep") }
+    try {
+      const { live } = await run("sweep")
+      if (Array.isArray(live)) {
+        for (const booking of current) if (!live.includes(booking.id)) booking.closed = true
+      }
+    }
     catch (error) { console.warn("Loom reservation cleanup:", error) }
     finally { sweeping = false }
   }, 3000)
@@ -94,7 +142,7 @@ export async function registerResources(ctx: Plugin.Context, options = configure
     stop.abort()
     clearInterval(sweep)
     const results = await Promise.allSettled([
-      ...Array.from(bookings.values(), b => run("cancel", b.id)),
+      ...Array.from(bookings.values(), b => finish(b, "cancel")),
       ...registrations.reverse().map(reg => reg.dispose()),
     ])
     local.disable()
@@ -116,6 +164,11 @@ export async function registerResources(ctx: Plugin.Context, options = configure
         LOOM_RESOURCE_INSIDE: "0" })
       event.shell = helper
     }))
+    registrations.push(await ctx.session.hook("context", event => {
+      const text = "Before intensive tests, builds or diagnostics, use loom_resource reserve with capacity auto or explicit CPU and memory. Wait for granted, use ordinary shell calls, then release. Do not retry a managed failure unrestricted."
+      if (!event.system.some(part => part.type === "text" && part.text === text))
+        event.system.push({ type: "text", text })
+    }))
     registrations.push(await ctx.tool.transform(editor => {
       editor.add({
         name: "resource", options: { namespace: "loom", codemode: true },
@@ -132,7 +185,7 @@ export async function registerResources(ctx: Plugin.Context, options = configure
           if (op === "inspect") result = await run("inspect")
           else if (op === "status") result = await run("status", prior?.id)
           else if (op === "release" || op === "cancel") {
-            result = await run(op, prior?.id)
+            result = prior ? await finish(prior, op) : { state: "released" }
             if (prior && result.state === "released" && bookings.get(session) === prior) bookings.delete(session)
           } else if (op === "reserve") {
             const invocation = JSON.stringify([call.messageID, call.id, args])
@@ -143,9 +196,11 @@ export async function registerResources(ctx: Plugin.Context, options = configure
               result = await run("status", prior.id)
             } else {
               const id = randomUUID().replaceAll("-", "")
-              const done = reserve(session, id, args, signal)
-              bookings.set(session, { id, invocation, done })
-              result = await done
+              const cancel = new AbortController()
+              const done = reserve(session, id, args, AbortSignal.any([signal, cancel.signal]))
+              const booking = { id, invocation, done, cancel, settled: false, closed: false }
+              bookings.set(session, booking)
+              try { result = await done } finally { booking.settled = true }
             }
           } else throw new Error("Unknown resource operation")
           return { content: JSON.stringify({ result }) }
