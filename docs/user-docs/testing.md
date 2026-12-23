@@ -414,6 +414,7 @@ consumers' CI profiles; they are not independent CI passes.
 | tests/helpers/registered-loom.ts | N retired-protocol/collaboration/questions/full-thread/review/skill/tool-help and S/get-rejection; real server registration with simulated host/temp config/state; restores environment/removes temp paths. |
 | tests/installed_host_smoke.py | H entrypoint; PrivateHost/environment/require/inventory helpers imported by Q and both harness unit suites. |
 | tests/installed_channel.py | Q-C entrypoint for [two-window coordination](tools.md). |
+| tests/installed_skill_loads.py | Q, installed native skill load, restart, independent Code Mode history and companion checks. Use `python3 tests/installed_skill_loads.py --opencode /ABS/CLI --plugin /ABS/PLUGIN_PREFIX/node_modules/loom-plugin --artifact /ABS/loom-plugin-candidate.tgz` and repeat with `--duplicate`. Defaults to the pinned host. Use `--version 2.6.6` only for a separate compatibility run. Private temporary state is removed on exit. |
 | tests/installed_questions.py | Q entrypoint and oracle support imported by test_installed_questions.py; only external model substituted. |
 | tests/installed_objectives.py | O installed-host acceptance entrypoint: real native edits, runtime checks and production objective SQLite continuity under a local scripted provider; no paid model and no independent reasoning qualification. |
 | tests/question-host/coverage.json | Historical disposition/applicability observations read by test_installed_questions.py. Old observed counts/gaps are not current run results. |

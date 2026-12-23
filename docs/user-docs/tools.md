@@ -472,6 +472,10 @@ explicit missing-companion message. Set `response_format:"json"` to obtain the
 structured result instead. They need no Action or Plan and do not record verdicts
 or dispatch work. See [companion configuration and limits](review-companions.md).
 
+For automated availability checks request `response_format:"json"` and use
+`result.available`. An error is not a missing file. A valid lens may contain
+the word “unavailable”. Empty skill history cannot establish that no skill was used.
+
 ## Recover or define work
 
 Discover the actual roster with `loom_agents {}`; role names are not guaranteed IDs.

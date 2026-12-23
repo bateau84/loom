@@ -707,7 +707,7 @@ export class EngineeringHistory {
           rendered_sha256: load.rendered_sha256 as string, work_ref, source: this.source({ session_id }, record) }
       })
       return { session_id, through, skill_ids: [...new Set(observations.map(load => load.skill_id))], observations,
-        coverage: "Recorded native skill returns in this Session only. Other access paths and application of the guidance are unobserved.",
+        coverage: "Recorded native skill returns in this Session only. Other access paths and application of the guidance are unobserved. Empty results cannot exclude use. Check capture settings and producer Session records for skill-load-gap or unpaired calls.",
         navigation: { next: rows.length > limit ? { operation: "skill-loads", session_id, through, after: selected[selected.length - 1]!.seq, limit } : null } }
     })
   }

@@ -68,6 +68,17 @@ Reviewer uses `loom_assessment` to check conformance and obligations. The Critic
 uses `loom_qa` to challenge plausible failures. Reading the practitioner skill
 is optional when its method would help interpret the work.
 
+### When the list is empty
+
+Confirm the producer Session and work at call start. Check that automatic capture
+was enabled and inspect authorized Session records for the native skill start,
+finish, status and attribution. Search for `skill-load-gap` and open its source
+to distinguish oversized, empty or unsupported content. Failed or denied calls,
+unpaired finishes, opaque inner calls and direct file reads do not establish a
+successful native return. Historical omissions cannot be reconstructed from a
+current registry entry. Keep self-reports separate and choose review domains
+independently when the evidence is incomplete.
+
 ## Load a lens
 
 Call `loom_assessment` with:
@@ -81,6 +92,10 @@ direct tool call already returns Markdown with real newlines. In Code Mode, sear
 for the tool and use the exact callable path returned by search. The default result
 is also Markdown; do not `JSON.parse` it. Request `response_format:"json"` only
 when structured fields are needed (the parsed payload is under `result`).
+
+For programmatic availability checks pass `{"skill":"software-engineering","response_format":"json"}`.
+Read `result.available` only after a successful call. An available lens may mention
+“unavailable”. A missing companion and a rejected permission request have different meanings.
 
 When reading multiple independent lenses in Code Mode, do not return an array of
 Markdown strings: OpenCode JSON-serializes the array, escaping its newlines in the
@@ -148,6 +163,8 @@ to avoid attaching the review to that Action. Use `loom_context` with
 exists. It does not erase prior conversation or prove reviewer independence.
 Read the caller's Session records with `loom_record` operation `query` and
 `session_only:true` (or `full_thread` with an explicit `session_id`).
+
+See the [installed handoff qualification](../architecture/qualification/native-skill-returns.md).
 
 ## Verification
 

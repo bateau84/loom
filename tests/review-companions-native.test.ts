@@ -1,3 +1,4 @@
+import { skillReturnText } from "../src/skill-return.js"
 import { test, expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
@@ -299,5 +300,61 @@ test("a fresh assessor can choose companions from a producer's observed skill lo
       if (request.metadata?.view_sha256 && request.resources.includes("loom:evidence:disclose:session:producer:view:engineering-history:recipient:fresh-assessor")) throw new Error("final read denied")
     }
     await expect(read(request)).rejects.toThrow("final read denied")
+  } finally { await f.close() }
+})
+
+test("skill evidence bounds complete text blocks by UTF-8 bytes and rejects mixed results", () => {
+  const block = (text: string) => ({ type: "text", text })
+  const boundary = "ø".repeat(65536)
+  expect(skillReturnText(boundary)).toEqual({ text: boundary })
+  expect(skillReturnText([block(boundary)])).toEqual({ text: boundary })
+  expect(skillReturnText([block(boundary), block("")])).toEqual({ gap: "content-too-large" })
+  expect(skillReturnText([block("a"), block(" b")])).toEqual({ text: "a\n b" })
+  expect(skillReturnText(Array(129).fill(block("a")))).toEqual({ gap: "too-many-blocks" })
+  for (const value of [[], "", "  ", [block("a"), { type: "image" }], [null], { text: "not a return" }])
+    expect(skillReturnText(value)).toHaveProperty("gap")
+})
+
+test("native blocks retain call-start work across a task switch, with no receipts for gaps or failures", async () => {
+  const f = await fixture()
+  try {
+    await writeFile(join(f.directory, ".loom.yaml"), "ledger: {capture: automatic}\n")
+    const invoke = async (name: string, data: any) => (await f.invoke(name, data, "producer", "maker")).result
+    const action = await invoke("action", { operation: "create", title: "Evidence", goal: "Preserve attribution" })
+    await invoke("plan", { operation: "save", action_id: action.id, expected_revision: 0,
+      nodes: ["first", "second"].map(id => ({ id, title: id, kind: "task" })) })
+    const select = (node_id: string) => invoke("context", { action_id: action.id, node_id })
+    const start = { sessionID: "producer", agent: "maker", messageID: "msg", id: "load", tool: "skill", input: { id: "domain-skill" } }
+    const before = f.hooks.get("execute.before"), after = f.hooks.get("execute.after")
+    await select("first")
+    await before(start)
+    await select("second")
+    const result = { content: [{ type: "text", text: "PRIVATE_RENDER" }], output: { content: "different" } }
+    await after({ ...start, status: "completed", result })
+    await before({ ...start, id: "mixed" })
+    await after({ ...start, id: "mixed", status: "completed", result: { content: [...result.content, { type: "image" }] } })
+    await before({ ...start, id: "failed" })
+    await after({ ...start, id: "failed", status: "error", error: new Error("denied") })
+    await after({ ...start, id: "unpaired", status: "completed", result })
+    const records = (await invoke("record", { operation: "query", session_only: true })).items
+    expect(records.some((r: any) => r.data.phase === "skill-load-gap" && r.data.reason === "unsupported-content")).toBe(true)
+    expect(JSON.stringify(records)).not.toContain("PRIVATE_RENDER")
+    const page = (await f.invoke("history", { operation: "skill-loads", session_id: "producer" }, "consumer", "custom")).result
+    expect(page.observations).toHaveLength(1)
+    expect(page.observations[0]).toMatchObject({ call_id: "load", message_id: "msg", agent: "maker",
+      rendered_sha256: createHash("sha256").update("PRIVATE_RENDER").digest("hex"),
+      work_ref: { action_id: action.id, node_id: "first" } })
+  } finally { await f.close() }
+})
+
+test("capture off does not turn a completed native skill into an observed load", async () => {
+  const f = await fixture()
+  try {
+    const start = { sessionID: "maker", agent: "maker", messageID: "msg", id: "off", tool: "skill", input: { id: "domain-skill" } }
+    await f.hooks.get("execute.before")(start)
+    await f.hooks.get("execute.after")({ ...start, status: "completed", result: { content: [{ type: "text", text: "body" }] } })
+    const page = (await f.invoke("history", { operation: "skill-loads", session_id: "maker" }, "reader", "custom")).result
+    expect(page.observations).toEqual([])
+    expect(page.coverage).toContain("cannot exclude use")
   } finally { await f.close() }
 })
