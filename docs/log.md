@@ -6,7 +6,7 @@ type: Log
 
 ## 2026-12-23
 
-- Added [two-window coordination](/docs/user-docs/tools.md#coordinate-two-opencode-windows) and documented [native prompts, channel ownership and project-local questions](/docs/architecture/design/ard-003-collaboration.md#cross-project-session-channels).
+- Added [two-window coordination](/docs/user-docs/tools.md#coordinate-two-opencode-windows) and documented [direct messages, cross-project Open Questions and native prompts](/docs/architecture/design/ard-003-collaboration.md#cross-project-session-channels).
 
 ## 2026-12-13
 

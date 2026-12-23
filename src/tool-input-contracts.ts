@@ -8,8 +8,8 @@ const sourceFields = ["source_type", "source_id", "source_session_id", "source_m
 const contracts: Readonly<Record<string, Readonly<Record<string, OperationContract>>>> = {
   channel: {
     join: contract(["channel"], ["channel"], "Both Sessions join with the same short name."),
-    send: contract(["channel", "message"], ["channel", "message"], "Send text to the paired Session."),
-    read: contract(["channel"], ["channel", "after"], "Read the pair's messages. Follow next_after with after."),
+    send: contract(["message"], ["channel", "session_id", "message"], "Use a session_id or a joined channel."),
+    read: contract([], ["channel", "session_id", "after"], "Use a session_id or a joined channel. Follow next_after with after."),
     close: contract(["channel"], ["channel"], "End this pair and delete its messages."),
   },
   workspace: {
@@ -87,6 +87,8 @@ const phaseAssessment = (phases: string[], assessments: string[]) => ({
 })
 
 function combinations(name: string, operation: string): Record<string, unknown>[] {
+  if (name === "channel" && (operation === "send" || operation === "read"))
+    return [{ oneOf: [{ required: ["channel"] }, { required: ["session_id"] }] }]
   // Keep conditional checks on the operation envelope, not the nested
   // property shape imported by Effect. Full JSON Schema and the source
   // owners still enforce both dependencies.

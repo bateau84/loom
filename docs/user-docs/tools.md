@@ -56,6 +56,107 @@ this is not an atomic multi-write transaction. Use the exact callable search pat
 
 ## Coordinate two OpenCode windows
 
+When you know the other Session's ID, **neither window needs to join a
+channel**. Use an Open Question if an answer matters to your work. Send a
+direct message to report a change, such as a merged PR.
+
+Both windows need Loom on the same machine and OS account, sharing
+`XDG_STATE_HOME` (default `~/.local/state`). The working directories, Git
+repositories, OpenCode processes and OpenCode databases may differ. Each
+unarchived top-level Session becomes reachable during a normal model turn
+with Loom. Keep both processes running. They can be idle. No Action or Plan
+is required.
+
+### Ask about a dependency
+
+From the client repository, use the verified API Session ID in Code Mode
+after tool discovery. Replace the placeholders with actual IDs.
+
+```js
+return await tools.loom.record({
+  operation: "ask",
+  session_id: "API_SESSION_ID",
+  question: "Which revision of PR #123 should I test? Please include the merge SHA.",
+  blocking: true
+})
+```
+
+The API Session receives a notice with retrieval instructions. It can also
+find pending questions with `{operation:"query",view:"inbox"}` and follow
+`next_after` as `after`. Read the question before answering.
+
+```js
+return await tools.loom.record({operation:"query", view:"thread", question_id:"QUESTION_ID"})
+```
+
+```js
+return await tools.loom.record({
+  operation: "answer",
+  question_id: "QUESTION_ID",
+  answer: "PR #123 merged at abc1234. Test that revision."
+})
+```
+
+Loom saves the answer in the asking project. The first committed answer to
+a blocking question can wake the client Session once. It can then read
+`view:"thread"` with the same question ID and verify the reported revision.
+Nonblocking questions use the same reply path without a wake. Keep the
+asker's Loom process available for cross-project thread reads and answers.
+The inbox retains a preview. The peer gains no general access to the other
+project's history. Include the context needed to answer in the question.
+
+### Send a direct message
+
+For a status update, use `tools.loom.channel` with the **other** Session's ID.
+The API Session can send a PR update as follows.
+
+```js
+return await tools.loom.channel({
+  operation: "send", session_id: "CLIENT_SESSION_ID", message: "PR #123 merged at abc1234."
+})
+```
+
+In the client Session the notice identifies the sender. Read with
+`{operation:"read",session_id:"API_SESSION_ID"}`. Reply with `operation:"send"`
+using that same peer ID. Pass either `session_id` or `channel`, never both.
+
+### Pair by name if the Session ID is unknown
+
+Agree on a distinctive name, such as `api-prs`. Both top-level Sessions
+join that name. The first join returns `waiting` immediately. The second
+returns `paired` and can send the first update. Joining alone never wakes
+a Session.
+
+| Call to `tools.loom.channel` | Result |
+| --- | --- |
+| `{operation:"join",channel:"api-prs"}` | Returns the pair state, latest message sequence and peer Session ID when paired. The first two distinct Sessions occupy the pair. |
+| `{operation:"send",channel:"api-prs",message:"PR #123 merged at abc1234"}` | Stores a message in the named channel and requests a notice. |
+| `{operation:"read",channel:"api-prs",after:0}` | Reads the named channel in both directions. |
+| `{operation:"close",channel:"api-prs"}` | Ends the named pair and deletes its messages for both participants. Direct messages and Open Questions remain separate. |
+
+Names are case-sensitive, 1–64 ASCII letters, digits, dots, underscores or
+hyphens, starting with a letter or digit. After a restart, rejoin named
+channels from the same Session and directory.
+
+### Delivery and retention
+
+Each message and live peer question requires native `loom.question.deliver`
+permission for the exact destination. A stored message confirms storage only.
+The receiving plugin attempts to notify the peer, which can start a model
+turn. Loom does not monitor GitHub or retry missed notices. Check the inbox
+or read the conversation after a missed notice. Verify PR status independently.
+Avoid secrets and acknowledgement loops. Other code running under the same OS
+account can access the shared state.
+
+Direct and named messages accept 1–2,000 Unicode characters with nonblank
+text. Read both directions oldest first, ten at a time. Pass `next_after`
+as `after` until null. `earlier_messages_expired` indicates a gap. Loom keeps
+the last 100 messages per conversation, expiring after seven days without a
+send or join. Open Questions use the asking project's ledger and survive
+message expiry. Native transcripts and exports have their own retention.
+
+### Native prompts on a single server
+
 If the user has requested coordination and both Sessions are visible to one
 local OpenCode 2.6.6 server, a direct prompt may be enough. Find the exact
 Session with `tools.opencode.session.search({scope:"all", directory:"/absolute/path/to/api"})`
@@ -75,46 +176,6 @@ the next step. Delivery alone gives no answer. Native prompts carry the
 origin Session ID as metadata and enter the target as user-role input.
 A peer's text cannot supply human approval. See the
 [OpenCode implementation](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cross-session.ts#L130-L148).
-
-Use **`loom_channel`** for ongoing coordination across projects, including
-two separate OpenCode servers. Both windows need this plugin on the same machine,
-under the same OS account with the same local `XDG_STATE_HOME` (default
-`~/.local/state`). Use a distinctive agreed name. Each top-level Session joins
-once. No Session ID, Action or Plan is needed from the user.
-
-| Window | One-time instruction |
-| --- | --- |
-| API repository | Join Loom channel `api-prs`. Tell the peer when the prerequisite PRs are ready, blocked or merged. Include the PR URL and commit SHA. |
-| Client repository | Join Loom channel `api-prs`. Ask which PRs unblock the client. Verify the reported merge before resuming the dependent work. |
-
-Join the producer first. If the order is unknown, tell whichever Session sees
-`paired` to send the first update. The first join returns `waiting` and does
-not block execution. Joining alone never wakes a Session.
-
-| Call to `tools.loom.channel` | Result |
-| --- | --- |
-| `{operation:"join",channel:"api-prs"}` | Returns `waiting` or `paired`, peer Session ID when paired, and latest message sequence. The first two distinct Sessions occupy the pair. |
-| `{operation:"send",channel:"api-prs",message:"PR #123 merged at abc1234"}` | Stores text after native `loom.question.deliver` permission for the exact peer. The receiver's plugin attempts a notice. `stored` confirms only storage. |
-| `{operation:"read",channel:"api-prs",after:0}` | Reads both directions, oldest first, ten at a time. Omit `after` to start at the beginning. Pass `next_after` until null. `earlier_messages_expired` indicates a gap before this page. |
-| `{operation:"close",channel:"api-prs"}` | Ends the pair and deletes its channel messages for both participants. Native transcripts and exports have their own retention. |
-
-Names are case-sensitive, 1–64 ASCII letters, digits, dots, underscores or
-hyphens, starting with a letter or digit. Messages accept 1–2,000 Unicode
-characters with nonblank text. Keep secrets out. There is no public room
-list, invitation secret or isolation from other programs running as you.
-
-Notices can start a model turn. Send meaningful changes and questions only.
-Avoid acknowledgement loops. Loom does not monitor GitHub or retry a missed
-notice. After a restart, rejoin from the same Session and directory, then read
-missed messages. The channel keeps the last 100 messages and expires seven
-days after the last join or send. Expired rows are removed at the next join.
-
-**Open Questions stay in their project.** Use `loom_record ask` for a stored
-thread in the same project, workspace and canonical directory. Sending a
-question ID to another project cannot give it the thread, respondent binding
-or first-answer callback. For a cross-project dependency, exchange the
-self-contained question and reply. Record any verified decision in the local
-Action when it matters for future work.
 
 ## Managed scratch and work
 
@@ -607,9 +668,9 @@ recipient. For routed questions use `recipient` as described immediately below.
 
 Required: `question`, explicit Boolean `blocking`, and exactly one of
 `recipient`, explicit destination `session_id`, or `to_agent` (legacy/manual).
-An explicit `session_id` names an existing native Session and is verified as a
-local peer in the same project, workspace and canonical directory before storage.
-For other locations see [cross-project coordination](#coordinate-two-opencode-windows).
+An explicit `session_id` names a verified native peer in this location or a
+reachable top-level Session in [another project](#coordinate-two-opencode-windows).
+The asking project's ledger owns the question and any Action association.
 The recipient is one of
 `{kind:"agent",id:"AGENT_ID"}`, `{kind:"role",id:"ROLE_ID"}`,
 `{kind:"dispatcher"}`, `{kind:"user"}`. Optional `context`,
@@ -676,7 +737,8 @@ direct delegation, not an approval gate.
 
 Text answers require `question_id`, `answer`; optional `context_attachments`.
 For a structured `answer_type:"multi-choice"` ask, supply immutable
-`choices:[{id,answer},...]` and a typed `recipient`, never legacy `to_agent`. Reply with `question_id` and `choice_id`, plus an
+`choices:[{id,answer},...]` and a typed `recipient` or verified `session_id`.
+Legacy `to_agent` is text-only. Reply with `question_id` and `choice_id`, plus an
 optional `reason`; or `status:"cannot-select"` and a required `reason` instead.
 Do not also submit `answer`. Omitted answer type remains text. See the
 [structured contract](../architecture/spec/ars-012-structured-questions.md) for validation, bounds, examples

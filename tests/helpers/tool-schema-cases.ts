@@ -213,6 +213,11 @@ try {
   add("trends", false, { ...trends, population: "selected" }, { ...trends, population: "all-linked", objective_ids: [objective.id] })
   add("agents", true, {})
   const channel = "pr-123"
+  await f.context("peer", "author")
+  add("channel", true, { operation: "read", session_id: "peer" })
+  add("channel", false, { operation: "read" }, { operation: "send", message: "missing address" },
+    { operation: "read", channel, session_id: "peer" }, { operation: "join", session_id: "peer" },
+    { operation: "close", session_id: "peer" }, { operation: "send", session_id: "peer" })
   add("channel", true, { operation: "join", channel }, { operation: "read", channel, after: 0 })
   add("channel", false, { operation: "join", channel: "../unsafe" }, { operation: "send", channel, message: "  " },
     { operation: "send", channel, session_id: "forged", message: "test" }, { operation: "join", channel, message: "test" },

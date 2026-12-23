@@ -4,7 +4,8 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, watch,
 import { join } from "node:path"
 import { abortable } from "./learning-runtime.js"
 import { RESUME_WAIT_MS } from "./answer-resume.js"
-import type { Actor } from "./model.js"
+import { digest, uid, type Actor } from "./model.js"
+import { SessionAddresses, type PeerRequest } from "./session-addresses.js"
 import { sqliteConnection } from "./sqlite-connection.js"
 
 export const CHANNEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -13,12 +14,13 @@ type Pair = { id: string; latest: number; first: string; first_scope: string; se
 type Listener = { id: string; channel: string; session: string; since: number; busy: boolean; dirty: boolean }
 type Host = {
   canNotify(session: string): Promise<boolean>
-  notify(session: string, channel: string, after: number): Promise<unknown>
+  notify(session: string, channel: string, after: number, direct?: boolean): Promise<unknown>
+  receive?(session: string, sender: string, origin: string, request: PeerRequest, signal: AbortSignal): Promise<unknown>
   warn(error: unknown): void
 }
 
 // One per-account rendezvous, outside all project ledgers. No path or SQL
-// identifier comes from the channel name. Nothing opens until the first join.
+// identifier comes from the channel name. Only verified Sessions register addresses.
 function openChannels(root: string) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const directory = lstatSync(root)
@@ -61,16 +63,51 @@ function peer(pair: Pair, session: string, scope: string) {
 export class SessionChannels {
   private store?: ReturnType<typeof openChannels>
   private listeners = new Map<string, Listener>()
+  private addresses?: SessionAddresses
   private watcher?: FSWatcher
   private fallback?: ReturnType<typeof setInterval>
 
   constructor(private root: string, private scope: string, private host: Host, private waitMs = RESUME_WAIT_MS) {}
 
+  observe(session: string) {
+    const { sql } = this.store ??= openChannels(this.root)
+    this.addresses ??= new SessionAddresses(sql, this.scope, async (target, sender, origin, request, signal) => {
+      if (request.kind === "check" || request.kind === "message" || request.kind === "question") {
+        if (!await this.host.canNotify(target)) throw new Error("Destination cannot receive peer input")
+        signal.throwIfAborted()
+        if (request.kind === "check") return true
+        if (request.kind === "message") {
+          await this.host.notify(target, sender, request.after, true)
+          return true
+        }
+      }
+      if (!this.host.receive) throw new Error("This host cannot route peer questions")
+      return this.host.receive(target, sender, origin, request, signal)
+    }, this.host.warn)
+    this.addresses.observe(session)
+    this.subscribe()
+    return this.addresses
+  }
+
+  get peers() { return this.addresses }
+
+  async destination(session: string, target: string, authorize: (destination: string) => Promise<void>, signal: AbortSignal) {
+    if (target === session) throw new Error("Select a different destination Session")
+    const addresses = this.observe(session)
+    const endpoint = addresses.resolve(uid(target, "destination session_id"))
+    await authorize(target)
+    // Never retarget an approval if the peer moved or restarted meanwhile.
+    await addresses.call(session, endpoint, { kind: "check" }, signal, this.waitMs)
+    signal.throwIfAborted()
+    addresses.resolve(target, endpoint)
+    return endpoint
+  }
+
   private subscribe() {
     if (this.fallback) return
     // Directory events (including the SQLite journal) are hints. A bounded
     // recheck covers dropped events and hosts without filesystem watching.
-    this.fallback = setInterval(() => this.scan(), 10_000)
+    this.fallback = setInterval(() => this.scan(), 1000)
     this.fallback.unref()
     try {
       this.watcher = watch(this.root, { persistent: false }, () => this.scan())
@@ -79,6 +116,7 @@ export class SessionChannels {
   }
 
   private scan() {
+    try { this.addresses?.scan() } catch (error) { this.host.warn(error) }
     for (const [key, listener] of this.listeners) {
       if (listener.busy) { listener.dirty = true; continue }
       void this.drain(key, listener).catch(this.host.warn)
@@ -122,7 +160,7 @@ export class SessionChannels {
 
   private forget(key: string) {
     this.listeners.delete(key)
-    if (this.listeners.size) return
+    if (this.listeners.size || this.addresses) return
     this.watcher?.close()
     this.watcher = undefined
     clearInterval(this.fallback)
@@ -130,19 +168,81 @@ export class SessionChannels {
   }
 
   async dispose() {
-    for (const key of this.listeners.keys()) this.forget(key)
+    try { this.addresses?.dispose() } catch (error) { this.host.warn(error) }
+    this.addresses = undefined
+    this.watcher?.close()
+    clearInterval(this.fallback)
+    this.listeners.clear()
     this.store?.db.close(true)
     this.store = undefined
   }
 
+  private page(pair: Pair | undefined, target: string | null, after: number) {
+    const rows = pair ? this.store!.sql.prepare(`SELECT seq, sender AS session_id, agent, message, created_at FROM messages
+      WHERE pair=? AND seq>? ORDER BY seq LIMIT 11`).all(pair.id, after) as { seq: number }[] : []
+    return { peer_session_id: target, items: rows.slice(0, 10), earlier_messages_expired: after < (pair?.latest ?? 0) - 100,
+      next_after: rows.length > 10 ? rows[9].seq : null }
+  }
+
+  private append(pair: Pair, actor: Actor, target: string, message: string) {
+    const { sql } = this.store!
+    const now = Date.now(), seq = pair.latest + 1
+    sql.prepare("UPDATE pairs SET touched=?, latest=? WHERE id=?").run(now, seq, pair.id)
+    sql.prepare(`INSERT INTO messages(pair,seq,sender,agent,recipient,message,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(pair.id, seq, actor.session_id, actor.agent, target, message, new Date(now).toISOString())
+    if (seq > 100) sql.prepare("DELETE FROM messages WHERE pair=? AND seq<=?").run(pair.id, seq - 100)
+    return { state: "stored", seq, peer_session_id: target, notice: "best-effort" }
+  }
+
+  private async direct(actor: Actor, target: string, message: string | undefined, after: number,
+      authorize: (destination: string) => Promise<void>, signal: AbortSignal) {
+    const session = actor.session_id
+    if (target === session) throw new Error("Select a different destination Session")
+    const addresses = this.observe(session)
+    const { db, sql } = this.store!
+    // A reserved namespace separates direct conversations from user-chosen
+    // names. Neither peer can join or close this pair via the named API.
+    const name = ":" + digest([session, target].sort())
+    const find = () => sql.prepare("SELECT * FROM pairs WHERE name=? AND touched>?")
+      .get(name, Date.now() - idleLimit) as Pair | undefined
+    if (message === undefined) return db.transaction(() => {
+      const pair = find()
+      if (pair && peer(pair, session, this.scope) !== target) throw new Error("Direct conversation unavailable")
+      return this.page(pair, target, after)
+    })()
+    const endpoint = await this.destination(session, target, authorize, signal)
+    signal.throwIfAborted()
+    const receipt = db.transaction(() => {
+      addresses.resolve(target, endpoint)
+      const now = Date.now()
+      sql.prepare("DELETE FROM pairs WHERE touched<=?").run(now - idleLimit)
+      sql.prepare("INSERT OR IGNORE INTO pairs(name,id,touched,first,first_scope,second,second_scope) VALUES(?,?,?,?,?,?,?)")
+        .run(name, randomUUID(), now, session, this.scope, target, endpoint.scope)
+      const pair = find()!
+      if (peer(pair, session, this.scope) !== target || peer(pair, target, endpoint.scope) !== session)
+        throw new Error("Direct conversation belongs to another location")
+      return this.append(pair, actor, target, message)
+    }).immediate()
+    await addresses.call(session, endpoint, { kind: "message", after: receipt.seq - 1 }, signal, this.waitMs)
+      .catch(error => { this.host.warn(error); receipt.notice = "unconfirmed" })
+    return receipt
+  }
+
   async execute(actor: Actor, input: Record<string, unknown>, authorize: (destination: string) => Promise<void>, signal: AbortSignal) {
     const { channel, operation, message, after = 0 } = input
-    if (typeof channel !== "string" || !CHANNEL_NAME.test(channel))
-      throw new Error("Use a channel name of 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit")
     if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new Error("Invalid channel cursor")
     const session = actor.session_id
     const key = JSON.stringify([session, channel])
     signal.throwIfAborted()
+    if (operation === "send" && (typeof message !== "string" || !message.trim() || [...message].length > 2000))
+      throw new Error("Send a nonblank message of at most 2000 characters")
+    if (input.session_id !== undefined) {
+      if (channel !== undefined || (operation !== "send" && operation !== "read"))
+        throw new Error("Use either session_id or channel for send/read")
+      return this.direct(actor, uid(input.session_id, "session_id"), operation === "send" ? message as string : undefined, after, authorize, signal)
+    }
+    if (typeof channel !== "string" || !CHANNEL_NAME.test(channel))
+      throw new Error("Use a channel name of 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit")
     if (operation === "join") {
       const { db, sql } = this.store ??= openChannels(this.root)
       const joined = db.transaction(() => {
@@ -173,14 +273,11 @@ export class SessionChannels {
     const destination = () => {
       const pair = sql.prepare("SELECT * FROM pairs WHERE id=? AND touched>?").get(id, Date.now() - idleLimit) as Pair | null
       if (!pair) throw new Error("Channel closed or expired. Join again to start a new pair.")
-      return { target: peer(pair, session, this.scope), latest: pair.latest }
+      return { target: peer(pair, session, this.scope), pair }
     }
     if (operation === "read") return db.transaction(() => {
-      const { target, latest } = destination()
-      const rows = sql.prepare(`SELECT seq, sender AS session_id, agent, message, created_at FROM messages
-        WHERE pair=? AND seq>? ORDER BY seq LIMIT 11`).all(id, after) as { seq: number }[]
-      return { channel, peer_session_id: target, items: rows.slice(0, 10), earlier_messages_expired: after < latest - 100,
-        next_after: rows.length > 10 ? rows[9].seq : null }
+      const { target, pair } = destination()
+      return { channel, ...this.page(pair, target, after) }
     })()
     if (operation === "close") {
       db.transaction(() => {
@@ -190,8 +287,7 @@ export class SessionChannels {
       this.forget(key)
       return { channel, state: "closed" }
     }
-    if (operation !== "send" || typeof message !== "string" || !message.trim() || [...message].length > 2000)
-      throw new Error("Send a nonblank message of at most 2000 characters")
+    if (operation !== "send" || typeof message !== "string") throw new Error("Invalid channel operation")
     const { target } = destination()
     if (!target) throw new Error("Waiting for the second Session to join. No message stored.")
     await authorize(target)
@@ -202,12 +298,7 @@ export class SessionChannels {
     return db.transaction(() => {
       const current = destination()
       if (current.target !== target) throw new Error("Channel peer changed during permission check")
-      const now = Date.now(), seq = current.latest + 1
-      sql.prepare("UPDATE pairs SET touched=?, latest=? WHERE id=?").run(now, seq, id)
-      sql.prepare(`INSERT INTO messages(pair,seq,sender,agent,recipient,message,created_at)
-        VALUES(?,?,?,?,?,?,?)`).run(id, seq, session, actor.agent, target, message, new Date(now).toISOString())
-      if (seq > 100) sql.prepare("DELETE FROM messages WHERE pair=? AND seq<=?").run(id, seq - 100)
-      return { channel, state: "stored", seq, peer_session_id: target, notice: "best-effort" }
+      return { channel, ...this.append(current.pair, actor, target, message) }
     }).immediate()
   }
 }

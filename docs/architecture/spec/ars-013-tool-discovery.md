@@ -45,11 +45,11 @@ Descriptions are at most 3,600 characters, except
 this is a tested metadata size convention, not a tokenizer-independent limit or
 control over the host's output budget.
 
-The seventeen-tool Code Mode search fixture measures 92,861 UTF-8 bytes
-for the namespace, 2,857 for `loom_channel` and 7,140 for `loom_workspace`.
+The seventeen-tool Code Mode search fixture measures 92,702 UTF-8 bytes
+for the namespace, 2,777 for `loom_channel` and 7,140 for `loom_workspace`.
 The namespace ceiling is 93,000 bytes. The previous 92,000-byte limit still
 applies to the original tools together. Channel and workspace have separate
-2,900 and 7,500-byte limits. Core help totals 47,771 of 48,000 characters.
+2,900 and 7,500-byte limits. Core help totals 47,654 of 48,000 characters.
 The bundled guide remains under 12,000 characters. These measurements cover
 the pinned 2.0.29 search fixture and current source only.
 
@@ -171,7 +171,10 @@ Pinned sources:
 ## Open Question usage
 
 The namespace and record summary name Open Questions explicitly. Routed examples
-use `recipient`; legacy `to_agent` is manual-only for text, not new choices.
+use `recipient` or an exact `session_id`. Legacy `to_agent` is manual-only for text.
+For [cross-project coordination](../../user-docs/tools.md),
+`loom_record ask` and `loom_channel send` or `read` each show how to address a
+known Session without a join. Named pairing remains available for unknown IDs.
 Each registered ask example labels its primary or child Session context. The
 multiple-choice example uses a primary-capable role; dispatcher examples are
 child-only. Regression tests execute every ask and its attributed answer.

@@ -62,8 +62,7 @@ test("namespace search carries the complete current tool inventory without file 
     const result = await search({ namespace: "loom", limit: f.tools.size })
     expect(result.items).toHaveLength(f.tools.size)
     expect(result.remaining).toBe(0)
-    // Retain the previous ceiling for existing tools. Including channel and
-    // its operation signatures now takes 92,861 UTF-8 bytes across 17 tools.
+    // Retain the previous ceiling for existing tools alongside the full namespace budget.
     const previous = { ...result, items: result.items.filter((item: any) => item.path !== "tools.loom.channel") }
     expect(Buffer.byteLength(JSON.stringify(previous), "utf8")).toBeLessThanOrEqual(92000)
     expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(93000)
@@ -80,11 +79,20 @@ test("cross-project communication is discoverable from working-directory and que
     const found = await search({ namespace: "loom", query: "messages across working directories", limit: 3 })
     const channel = found.items.find((item: any) => item.path === "tools.loom.channel")
     expect(channel).toBeDefined()
-    for (const operation of ["join", "send", "read", "close"]) expect(channel.signature).toContain(operation)
+    for (const field of ["join", "send", "read", "close", "session_id"]) expect(channel.signature).toContain(field)
     expect(channel.description).toContain("loom.question.deliver")
     expect(channel.description).toContain("no automatic retry")
+    expect(channel.description).toContain("session_id without joining")
     const record = await search({ query: "tools.loom.record" })
-    expect(record.items[0].description).toContain("Use loom_channel across projects or directories")
+    expect(record.items[0].description).toContain("session_id without joining")
+    for (const [tool, operations] of [[channel, ["send", "read"]], [record.items[0], ["ask"]]] as const) {
+      const examples = tool.description.split("\n").filter((s: string) => s.startsWith("{")).map((s: string) => JSON.parse(s))
+      for (const operation of operations) {
+        const example = examples.find((e: any) => e.operation === operation && e.session_id)
+        expect(example.session_id).toBe("PEER_SESSION_ID")
+        expect(example).not.toHaveProperty("channel")
+      }
+    }
   })
 })
 

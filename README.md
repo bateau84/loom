@@ -326,15 +326,15 @@ execution is never gated by it. The current implementation intentionally does no
 infer a child's task from its parent's *current* selection, which might have
 changed after dispatch. Fully automatic native handoff remains future work.
 
-For two independent OpenCode windows, use a [Session channel](docs/user-docs/tools.md#coordinate-two-opencode-windows).
-Both top-level Sessions join the same name once, even across repositories and
-separate servers on one account. They can then exchange PR updates and wake
-each other without copying messages or sharing project histories. On one
-OpenCode 2.6.6 server, `opencode.session.prompt` can also carry a direct
-question and an explicitly requested reply.
+For [two independent OpenCode windows](docs/user-docs/tools.md#coordinate-two-opencode-windows),
+pass the peer's `session_id` to `loom_record ask` for an Open Question or
+`loom_channel send` for a direct message. Neither Session has to join a channel.
+This works across repositories and separate processes on one machine when both
+top-level Sessions have run a turn with Loom under the same OS account and
+`XDG_STATE_HOME`. Keep both windows open. Idle Sessions can receive notices.
+If neither side knows the other's ID, both can join the same named channel.
 
-Stored Open Questions require the same project, workspace and canonical
-directory for an explicit peer. Ask uses `question`, explicit Boolean `blocking`, and exactly one of
+Ask uses `question`, explicit Boolean `blocking`, and exactly one of
 `recipient:{kind:"agent"|"role"|"dispatcher"|"user",id?:string}` (preferred)
 or legacy `to_agent` (manual), or a verified existing destination `session_id`.
 Provide `id` for agent/role, not for dispatcher/user. Explicit Session delivery

@@ -16,8 +16,8 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Native evidence | `loom_trace` timeline/children/parts/source. |
 | Goals / Session inventory | `loom_action`. |
 | Intended work / selection | `loom_plan` / `loom_context`. |
-| Findings, pending work, local OQs | `loom_record`. |
-| Across repos/directories | `loom_channel`. Both top-level Sessions join the same name, then send/read. |
+| Findings, pending work, OQs | `loom_record`. |
+| Across repos | `session_id` for OQs or `loom_channel` send/read. No join. Join by name only for unknown IDs. |
 | Scratch / resumable work | `loom_workspace`. |
 | Protected review mandate | `loom_review`; no execution grant. |
 | Evaluations / blockers | `loom_insights`; deterministic, no genuine reasoning. |
@@ -100,7 +100,7 @@ Every agent records results, claims and concerns, distinguishing suspected from 
 
 Investigate facts within your role. Route consequential scope choices to dispatcher, judgment to role/agent, approval to user. Recorded assumptions do not authorize changed goals, behavior or risk.
 
-Ask needs question, blocking, and one typed recipient, session_id or legacy to_agent. Agent/role needs id. action_id conflicts with reference; caller is author. Native peer delivery needs permission; denial stores nothing.
+Ask needs question, blocking and one typed recipient, session_id or legacy to_agent. Agent/role needs id. action_id conflicts with reference; caller is author. Native peer delivery needs permission; denial stores nothing.
 
 Legacy recipient is NOT contacted (`policy-capability-unavailable`). For dispatcher targets, answer directly even after consultation. For agent/role OQs, natively delegate and bind the verified child. For user targets, ask the user and cite their actual decision.
 

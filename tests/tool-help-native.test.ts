@@ -30,7 +30,16 @@ test("published channel examples coordinate two top-level Sessions in different 
   try {
     const api = await registeredLoom([], { stateHome: join(client.directory, "state") })
     try {
-      const [connect, send, read, close] = TOOL_EXAMPLES.channel
+      const [direct, retrieve, connect, send, read, close] = TOOL_EXAMPLES.channel
+      // Ordinary model turns only. Neither Session has joined a channel.
+      await api.context("api", "author")
+      await client.context("client", "author")
+      const directSend = (await api.invoke("channel", { ...direct, session_id: "client" }, "api")).result
+      expect(directSend.state).toBe("stored")
+      const directPage = (await client.invoke("channel", { ...retrieve, session_id: "api" }, "client")).result
+      expect(directPage.items).toMatchObject([{ session_id: "api", message: direct.message }])
+
+      // A named channel between the same endpoints has its own transcript.
       expect((await api.invoke("channel", connect, "api")).result.state).toBe("waiting")
       expect((await client.invoke("channel", connect, "client")).result.state).toBe("paired")
       const sent = (await client.invoke("channel", send, "client")).result
@@ -41,6 +50,7 @@ test("published channel examples coordinate two top-level Sessions in different 
       expect(page.next_after).toBeNull()
       expect((await api.invoke("channel", close, "api")).result.state).toBe("closed")
       await expect(client.invoke("channel", read, "client")).rejects.toThrow()
+      expect((await client.invoke("channel", { ...retrieve, session_id: "api" }, "client")).result).toEqual(directPage)
     } finally { await api.close() }
   } finally { await client.close() }
 })

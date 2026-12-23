@@ -553,6 +553,12 @@ export class Collaboration {
         ...(latest.data.status === "cannot-select" ? { status: "cannot-select" } : {}) } } : {}),
       answers_have_more: answers.length > 1, excerpted: true }
   }
+  inboxItem(questionID: string) {
+    return this.atomic(false, () => {
+      const allowance = { bytes: 0 }
+      return this.briefQuestion(this.record(questionID, "question", allowance), allowance)
+    })
+  }
   questions(query: QuestionQuery) {
     return this.atomic(false, () => {
       this.store.action(query.action_id)

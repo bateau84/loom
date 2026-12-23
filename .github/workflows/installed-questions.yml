@@ -374,7 +374,7 @@ jobs:
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-opencode242-report" > "$RUNNER_TEMP/opencode-compatibility-output.log" 2>&1
 
-      - name: Verify a channel round trip between independent OpenCode processes
+      - name: Verify direct messages, Open Questions and named channels across two OpenCode processes
         run: >-
           python3 tests/installed_channel.py
           --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"

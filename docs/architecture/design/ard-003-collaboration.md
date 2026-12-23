@@ -39,38 +39,62 @@ When only their native data directory was shared, the sender's process ran
 the recipient's turn. The pinned 2.5.1 release lacked the model-facing
 prompt tool. These observations are specific to those tested setups.
 
-For [ongoing coordination](../../user-docs/tools.md#coordinate-two-opencode-windows),
-two independent top-level Sessions explicitly join one name through
-`loom_channel`. The private per-account database under
-`$XDG_STATE_HOME/loom/channels-v1` opens on first join. Each endpoint is
-bound to its verified native Session ID and original project, workspace and
-canonical working directory. Either endpoint can close the pair. A fresh pair
-gets a new identity even when the name is reused. No project ledger paths,
-selected work, thread content or attachments are resolved through this store.
+For [coordination between processes](../../user-docs/tools.md),
+Loom uses the private per-account database under
+`$XDG_STATE_HOME/loom/channels-v1`. On a normal model turn the local plugin
+registers its unarchived top-level Session. Its address binds the native
+Session ID to the plugin instance and the project's identity, workspace and
+canonical directory. While running, the instance renews its addresses even
+when the Sessions are idle. Disposal removes them. Stale addresses expire.
+A missing or ambiguous address cannot route a new cross-project request.
+Each plugin verifies its own native Session. Neither process needs access
+to the other's native database.
 
-The caller's [native peer permission](../decisions/adr-001-cross-session-delivery-authorization.md)
-is evaluated separately for every send, including replies. A send checks
-the sender again after permission, then confirms the same pair inside the
-append transaction. Cancellation or a changed pair before that transaction
-prevents storage. Every send uses the actual caller's Session and agent.
+### Direct messages and named channels
 
-Each receiving plugin watches its own subscriptions. Directory changes
-signal possible commits, with a ten-second fallback while subscribed.
-The receiver checks local ownership and the model guard before attempting
-a synthetic notice. A single atomic claim covers pending updates for that
-recipient up to the sequence seen before that check, even with competing
-listeners. A five-second wait bounds the check and notification together.
-Expiry does not cancel native I/O already started. The notice carries a read request,
-never the message body. Failed or withheld notices leave messages available
-for explicit reading. Restart requires an explicit join and never replays old
-notices. Local checks cannot guarantee that a Session will stay put during
-native admission. An admitted notice can still outlive a channel close.
+`loom_channel send` and `read` use the peer's `session_id` directly. A
+`channel` name is a separate way to pair unknown peers. Only named channels
+require both Sessions to join. Either participant can close a named pair.
+Reusing the name creates a new identity. A close never deletes direct
+messages or question threads.
 
-This transport covers ordinary peer updates. It creates no question records,
-grants no approval and cannot initiate the blocking-answer callback. Tool
-permission and normal model costs still apply. The shared name selects a
-pair among cooperating processes under one OS account. It does not
-authenticate an intended human or defend against other same-account code.
+Each message, including a reply, uses the actual caller's Session and agent
+and requires [native peer permission](../decisions/adr-001-cross-session-delivery-authorization.md)
+for the exact destination. Loom rechecks the parties after permission.
+Changing a peer or cancelling before the append prevents storage.
+A stored message can outlive the receiving process. The plugin attempts
+a synthetic notice with read instructions after checking local ownership
+and the model guard. It never injects the peer's message as user input.
+Notices can consume model turns. A missed notice leaves the message readable
+within the conversation's retention limits. Named subscriptions need a
+fresh join after restart. A notice admitted by the host can outlive a close.
+
+### Open Questions across projects
+
+The same addressing mechanism carries `loom_record ask` for an explicit
+`session_id` when the peer belongs to another project. Neither Session joins
+a channel. Live delivery requires the same native permission as a local peer
+question. The asking plugin keeps the authoritative question, Action or
+Session association and all answers in its project ledger. The shared store
+retains an inbox summary and the identities needed to return to that owner.
+Message retention and channel closure never govern these records.
+
+The receiving Session discovers the question through a notice or its inbox.
+`view:"thread"` and `operation:"answer"` travel back to the asking plugin
+with the exact question ID and actual caller. That plugin checks the
+respondent and handles only the addressed question. It validates choices
+against the original and commits answers with their original attribution.
+The first committed blocking answer is eligible for the existing single
+best-effort resume. A reply to a question gives no general reverse messaging
+authority. The other project cannot browse Actions or resolve attachment
+references through this path. Include the information the peer needs in
+the question or its explicit context.
+
+The asking plugin must be available for remote thread reads and answers.
+An expired request can leave an uncertain outcome if work already began.
+Read the thread before considering a new answer. Loom does not replay
+requests at startup. The shared state serves cooperating processes under
+one OS account. It offers no isolation from other code running as that user.
 
 ## Completing the work actually performed
 
@@ -170,8 +194,10 @@ must cite the actual user response. Removed Plan nodes retain question threads.
 
 An explicit `session_id` addresses an existing native Session, not an agent name.
 The actual calling Session remains the ledger author; it cannot be overridden.
-The target is verified in the same project/workspace/canonical directory before
-storage and again before dispatch, and becomes the exact authorized respondent.
+The destination becomes the exact authorized respondent. The local path
+verifies both Sessions in the same project, workspace and canonical directory.
+For a [cross-project question](#open-questions-across-projects), the peer's
+own plugin verifies it in its original location.
 Live delivery additionally requires native `loom.question.deliver` permission
 for resource `session:<destination ID>`, evaluated for the actual calling Session
 and agent. OpenCode 2.2.6's stock agent policy contains a wildcard allow, so an
@@ -187,9 +213,9 @@ policy, return-notice invitation and native permission configuration.
 Unrelated General Sessions may exchange questions without creating a subagent;
 the recipient receives a qualified native notice with retrieval instructions,
 not an injected answer. The destination may answer even without selecting the
-other Action. `action_id` (when supplied) is validated against the shared local
-Action store but does not change either Session's selection. Omission retains the
-existing focus/reference behavior. Missing, foreign or conflicting destinations
+other Action. `action_id` (when supplied) is validated against the asking
+project's Action store and leaves both selections unchanged. Omission retains
+the existing focus/reference behavior. Missing or conflicting destinations
 fail before writing; lost native notice admission remains recorded as uncertain,
 never as a completed answer.
 
@@ -200,8 +226,9 @@ Session-only records; `question_state` defaults to `open`, with `answered` and
 work. This is durable recovery/discovery, not a delivery retry, permission to
 read private native Session context or evidence that the Session consumed a
 notice. The original `query view=thread` remains authoritative.
-The inbox uses an additive partial destination/sequence index and the existing
-Action/question answer index. Startup adds the inbox index without converting
+The inbox lists local questions first, then cross-project summaries.
+Use the returned `next_after` unchanged. The local portion uses an additive
+partial destination/sequence index and the existing Action/question answer index. Startup adds the inbox index without converting
 tables, rewriting records or changing the database version. Existing historical
 schema and row-preservation checks cover this explicit addition.
 
