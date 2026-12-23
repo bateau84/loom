@@ -1,0 +1,66 @@
+name: Resource reservation experiments
+on:
+  pull_request:
+    paths:
+      - 'src/resource_manager.py'
+      - 'src/resources.ts'
+      - 'src/config.ts'
+      - 'tests/resource-config-native.test.ts'
+      - 'server.ts'
+      - 'tests/resource_*.py'
+      - 'tests/resource-*/server.ts'
+      - '.github/workflows/resource-feasibility.yml'
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [wait, launch, manager]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @opencode/cli@2.5.1
+      - name: Typecheck resource adapter
+        if: matrix.probe == 'manager'
+        run: bunx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node --ignoreConfig src/resources.ts
+      - name: Check YAML layers and shared policy
+        if: matrix.probe == 'manager'
+        run: |
+          bun test tests/resource-config-native.test.ts
+          python3 -m unittest discover -s tests -p test_resource_manager.py
+      - name: Observe native host with local scripted provider
+        run: OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 "tests/resource_${{ matrix.probe }}.py"
+      - name: Test native shell placement under user systemd
+        if: matrix.probe == 'launch'
+        run: |
+          if systemctl --user show -p Version >/dev/null 2>&1; then
+            OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 tests/resource_launch.py --managed
+          else
+            echo '::notice::UNAVAILABLE — run the managed probe on a Linux user session'
+          fi
+  placement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check transient nested scopes when a user manager is present
+        run: |
+          if systemctl --user show -p Version >/dev/null 2>&1; then
+            python3 tests/resource_systemd.py
+          else
+            echo '::notice::UNAVAILABLE — run python3 tests/resource_systemd.py on a Linux user session'
+          fi

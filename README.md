@@ -21,7 +21,7 @@ configuration example, documentation and migration helper.
   relational `full_thread` history with explicit part/cursor continuation.
 - Usage documentation returned directly by tool search.
 - A bundled native `loom` skill, discoverable and loaded on demand.
-- Sixteen tools including `loom_history` for selective engineering history and
+- Sixteen standard tools including `loom_history` for selective engineering history and
   its shared JSON/Markdown/HTML dashboard, `loom_review` for protected review
   mandates, `loom_objective` for source-linked reconstruction, `loom_trends`,
   `loom_insights`, `loom_tweak`, `loom_trace`, `loom_agents`, `loom_action`,
@@ -202,6 +202,11 @@ Precedence, from low to high:
    `${XDG_CONFIG_HOME:-~/.config}/opencode/.loom.yaml`.
 2. `<project-working-directory>/.loom.yaml`.
 3. `<project-working-directory>/.loom.local.yaml`.
+
+On Linux the optional [resource manager](docs/architecture/spec/ars-020-resource-reservations.md)
+adds `loom_resource` for shared CPU and memory reservations. Set `resources.enabled`,
+`resources.capacity` and `resources.reservations` globally. Only `resources.defaults`
+can vary by project or local override. Restart hosts when changing machine controls.
 
 Mappings merge, lists replace. `agents.<name>: null` removes an inherited entry;
 `enabled: false` disables Loom guidance and companion-loader access for that agent. Native agent descriptions
