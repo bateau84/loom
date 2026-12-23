@@ -374,6 +374,14 @@ jobs:
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-opencode242-report" > "$RUNNER_TEMP/opencode-compatibility-output.log" 2>&1
 
+      - name: Verify direct messages, Open Questions and named channels across two OpenCode processes
+        run: >-
+          python3 tests/installed_channel.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --report-directory "$RUNNER_TEMP/loom-channel-report" > "$RUNNER_TEMP/loom-channel.log" 2>&1
+
       - name: Project bounded host compatibility report
         if: always()
         run: |

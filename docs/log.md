@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-12-23
+
+- Added [two-window coordination](/docs/user-docs/tools.md#coordinate-two-opencode-windows) and documented [direct messages, cross-project Open Questions and native prompts](/docs/architecture/design/ard-003-collaboration.md#cross-project-session-channels).
+
 ## 2026-12-13
 
 - Documented [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md), the explicit native-permission boundary for Loom-created directories/worktrees, and the [workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work). Updated current discovery to sixteen packaged tools while preserving historical counts and qualification limits. No automatic deletion or installed-host qualification is claimed.

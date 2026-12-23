@@ -70,11 +70,12 @@ test("every advertised ask executes in its labelled Session context and accepts 
       const parent = `${session}-parent`
       f.sessions.set(session, { id: session, agent: "author", ...(child ? { parentID: parent } : {}),
         projectID: "tool-help", location: { directory: f.directory } })
-      const input = JSON.parse(line.replaceAll("ACTION_ID", action.id))
+      const peer = `${session}-peer`
+      const input = JSON.parse(line.replaceAll("ACTION_ID", action.id).replaceAll("PEER_SESSION_ID", peer))
       const q = (await f.invoke("record", input, session)).result
       expect(q.dispatch.status).toBe("admission-observed")
-      const respondent = child ? parent : q.dispatch.target_session_id
-      const agent = child ? "author" : "investigator"
+      const respondent = child ? parent : input.session_id ?? q.dispatch.target_session_id
+      const agent = child || input.session_id ? "author" : "investigator"
       const response = q.data.answer_type === "multi-choice"
         ? { choice_id: q.data.choices[0].id, reason: "Fixture evidence, not real evaluation." }
         : { answer: "Fixture answer with its limitations." }

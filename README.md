@@ -21,11 +21,11 @@ configuration example, documentation and migration helper.
   relational `full_thread` history with explicit part/cursor continuation.
 - Usage documentation returned directly by tool search.
 - A bundled native `loom` skill, discoverable and loaded on demand.
-- Sixteen standard tools including `loom_history` for selective engineering history and
+- Seventeen standard tools including `loom_history` for selective engineering history and
   its shared JSON/Markdown/HTML dashboard, `loom_review` for protected review
   mandates, `loom_objective` for source-linked reconstruction, `loom_trends`,
   `loom_insights`, `loom_tweak`, `loom_trace`, `loom_agents`, `loom_action`,
-  `loom_plan`, `loom_context`, `loom_record`, `loom_dispatch`, `loom_workspace`,
+  `loom_plan`, `loom_context`, `loom_record`, `loom_channel`, `loom_dispatch`, `loom_workspace`,
   `loom_assessment`, and `loom_qa`.
 - Managed scratch/work directory and linked-worktree lifetimes, with durable
   ownership, active users, explicit cleanup disposition and native permissions.
@@ -325,6 +325,14 @@ This is an explicit task selection, not a permission/attachment gate. Native
 execution is never gated by it. The current implementation intentionally does not
 infer a child's task from its parent's *current* selection, which might have
 changed after dispatch. Fully automatic native handoff remains future work.
+
+For [two independent OpenCode windows](docs/user-docs/tools.md#coordinate-two-opencode-windows),
+pass the peer's `session_id` to `loom_record ask` for an Open Question or
+`loom_channel send` for a direct message. Neither Session has to join a channel.
+This works across repositories and separate processes on one machine when both
+top-level Sessions have run a turn with Loom under the same OS account and
+`XDG_STATE_HOME`. Keep both windows open. Idle Sessions can receive notices.
+If neither side knows the other's ID, both can join the same named channel.
 
 Ask uses `question`, explicit Boolean `blocking`, and exactly one of
 `recipient:{kind:"agent"|"role"|"dispatcher"|"user",id?:string}` (preferred)

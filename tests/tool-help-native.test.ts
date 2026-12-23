@@ -7,7 +7,7 @@ import { registeredLoom } from "./helpers/registered-loom.js"
 for (const name of Object.keys(TOOL_HELP) as LoomToolName[]) test(`registered ${name} tool carries complete search help without role injection`, async () => {
   const fixture = await registeredLoom()
   try {
-    expect([...fixture.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace"])
+    expect([...fixture.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "channel", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace"])
     expect(fixture.namespaces.get("loom").description).toBe(LOOM_NAMESPACE_HELP)
     const tool = fixture.tools.get(name)
     expect(tool.description).toBe(TOOL_HELP[name])
@@ -23,6 +23,36 @@ for (const name of Object.keys(TOOL_HELP) as LoomToolName[]) test(`registered ${
       for (const key of Object.keys(input)) expect(Object.hasOwn(tool.input.properties, key)).toBe(true)
     }
   } finally { await fixture.close() }
+})
+
+test("published channel examples coordinate two top-level Sessions in different projects", async () => {
+  const client = await registeredLoom()
+  try {
+    const api = await registeredLoom([], { stateHome: join(client.directory, "state") })
+    try {
+      const [direct, retrieve, connect, send, read, close] = TOOL_EXAMPLES.channel
+      // Ordinary model turns only. Neither Session has joined a channel.
+      await api.context("api", "author")
+      await client.context("client", "author")
+      const directSend = (await api.invoke("channel", { ...direct, session_id: "client" }, "api")).result
+      expect(directSend.state).toBe("stored")
+      const directPage = (await client.invoke("channel", { ...retrieve, session_id: "api" }, "client")).result
+      expect(directPage.items).toMatchObject([{ session_id: "api", message: direct.message }])
+
+      // A named channel between the same endpoints has its own transcript.
+      expect((await api.invoke("channel", connect, "api")).result.state).toBe("waiting")
+      expect((await client.invoke("channel", connect, "client")).result.state).toBe("paired")
+      const sent = (await client.invoke("channel", send, "client")).result
+      expect(sent.state).toBe("stored")
+      const page = (await api.invoke("channel", read, "api")).result
+      expect(page.items).toHaveLength(1)
+      expect(page.items[0]).toMatchObject({ seq: sent.seq, session_id: "client", message: send.message })
+      expect(page.next_after).toBeNull()
+      expect((await api.invoke("channel", close, "api")).result.state).toBe("closed")
+      await expect(client.invoke("channel", read, "client")).rejects.toThrow()
+      expect((await client.invoke("channel", { ...retrieve, session_id: "api" }, "client")).result).toEqual(directPage)
+    } finally { await api.close() }
+  } finally { await client.close() }
 })
 
 test("registered insights help exposes automatic evaluation readers and truthful limits", async () => {
@@ -262,7 +292,7 @@ test("Plan rejects missing required and invented lifecycle fields without writin
 test("search-visible help explains awaited writes and independent-call failure handling", async () => {
   const f = await registeredLoom()
   try {
-    expect(f.tools.size).toBe(16)
+    expect(f.tools.size).toBe(17)
     for (const tool of f.tools.values()) {
       expect(tool.description).toContain("Await writes before using IDs or ending Code Mode")
       expect(tool.description).toContain("Promise.allSettled and inspect every outcome")

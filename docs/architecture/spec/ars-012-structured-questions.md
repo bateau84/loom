@@ -3,7 +3,7 @@ type: Architectural Specification
 title: "Structured Open Questions"
 description: "Single-choice answers in the existing OQ protocol and evidence limits for question usage."
 tags: [loom, collaboration, questions]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # Structured Open Questions
@@ -23,8 +23,9 @@ Architect's decision authority or replace a genuine user decision.
 This primary-Session example requires a single eligible `research` role discovered
 through `loom_agents`. Alternatively, explicit `session_id` can address a
 verified existing native Session, including another General Session, with an
-optional `action_id` for that Session's Action. The actual asker remains the
-ledger author. In a child Session, `recipient:{kind:"dispatcher"}` can
+optional `action_id` in the asking project. The actual asker remains the
+ledger author. [Cross-project questions](../design/ard-003-collaboration.md)
+use the same choice validation in that project's ledger. In a child Session, `recipient:{kind:"dispatcher"}` can
 instead address its native parent. A primary Session has no dispatcher. User
 questions still need native user interaction; Loom does not fabricate a reply.
 Neither an Action nor a Plan is required.
