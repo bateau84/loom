@@ -8,6 +8,23 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Follow-up for the critic's two findings on `dbe4a363`. It supersedes the
+  entries below where they differ. Proposed, not implemented.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3.3: only committed facts can be left out by the fixed edge.
+    A child's creation time is no longer taken as proof that its note was
+    added; a note above the edge gives `changed`. `newestChild` is
+    removed, and no child inventory is tracked.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 4.2: the O3 position binds its boundary tie group as the
+    retained `resumes` does, so a new equal-time row in or just after a
+    split 51+ group gives `changed`. An O3 restore keeps the last time and
+    the count of rows at it, and reads through that many rows at that
+    time. Confirmation item 4 adds the 51+ tie and equal-time append
+    cases.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    match.
 - Revision for critic QA `2f99f0e6` (concern `d864f2cc`) on `8dbe3b9c`. It
   supersedes the entry below where they differ. Proposed, not
   implemented, review pending.

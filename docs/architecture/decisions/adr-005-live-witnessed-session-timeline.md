@@ -203,6 +203,10 @@ fixed upper edge of its first page (ARS-025 sections 3.3 and 4.2): a later
 page leaves out admitted rows with `seq` above the first page's largest
 admitted `seq` and a time newer than its first fact, after verifying them.
 `consumed` and "revised" keep their meaning over the remaining rows. The
+position also binds its boundary's tie group as the retained chain does,
+because O3 splits a group of 51 or more: inside a split group the whole
+group's digest must match, and after a whole group no kept row may share
+its time. A new equal-time row is therefore "revised". The
 facts are: record
 ID, `seq`, a fixed kind (`tool-started`, `tool-finished`, `skill-loaded`,
 `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`,

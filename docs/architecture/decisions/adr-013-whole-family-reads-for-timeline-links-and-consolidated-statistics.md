@@ -270,10 +270,13 @@ product qualification):
        read on every page. **More** and the search behind an exact return
        could then never reach an older occurrence that BR-010 requires
        (critic QA `2f99f0e6` on `8dbe3b9c`). So each chain stores the edge
-       set by its first page: its ledger boundary, its head tie key and the
-       newest raw child creation time. Later pages leave out only what is
-       strictly newer than the head and provably added after it, and only
-       when no decision for the rest depends on it.
+       set by its first page: its ledger boundary and its head tie key.
+       Later pages leave out only committed facts that are strictly newer
+       than the head and provably added after it (ledger `seq` above the
+       boundary), and only when no decision for the rest depends on them.
+       - Family notes are never left out. A child's native creation time
+         does not prove when it joined the chain, so a note above the edge
+         gives a changed read, as before. No child inventory is tracked.
        - Rule 5 then applies, unchanged in wording, to the remaining
          window W.
        - Everything else is still a changed read: consumed edits, ties at
@@ -285,14 +288,13 @@ product qualification):
        BR-010's exact return, and over a pure ledger cut without the
        relation check. That cut would hide the finish of a call the chain
        covers, or name a mate that is not in it.
-     - **Cost.** Three private values per continuation, one linear
-       decision pass and a creation-time maximum from the family read.
+     - **Cost.** Two private values per continuation and one linear
+       decision pass.
        There is no new read, store or wire key. Newer activity is shown
        only when the Timeline is read again from a first page.
      - **Revisit if** related additions still keep readers of busy
        Sessions from finishing a return within ARS-025 section 6's two
-       restarts, or if native `time.created` is found to change after
-       creation.
+       restarts, including through new children.
 5. **Continuation binds the prefix and its boundary.** The server-side
    position keeps:
    - the number of consumed occurrences;
