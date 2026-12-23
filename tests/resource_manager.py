@@ -9,7 +9,7 @@ import threading
 import time
 
 from installed_host_smoke import require
-from installed_questions import call, idle, request, target_requests
+from installed_questions import call, events, idle, request, target_requests
 from resource_launch import provider, TESTS
 from resource_probe import probe
 
@@ -59,6 +59,10 @@ def main(pool, fixture):
                     if (project / ".starts").exists():
                         break
                     time.sleep(.05)
+                if not (project / ".starts").exists():
+                    trace = [e["data"] for e in events(root) if e["type"] == "tool-after"
+                             and e["data"].get("tool") == "shell"]
+                    raise RuntimeError("No managed shell start: " + json.dumps(trace)[-1800:])
                 group = (project / ".group-missing").read_text().strip()
                 parent = Path("/sys/fs/cgroup" + group.split("::")[1]).parent
                 require(parent.name.startswith("loomtest") and parent.name.endswith(".slice")

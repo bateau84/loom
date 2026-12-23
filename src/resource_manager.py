@@ -70,7 +70,8 @@ def clock():
 
 
 def command(*argv):
-    return subprocess.check_output(argv, text=True, timeout=8).strip()
+    env = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
+    return subprocess.check_output(argv, text=True, timeout=8, env=env).strip()
 
 
 class Linux:
@@ -82,7 +83,8 @@ class Linux:
 
     def ensure(self, key, amount):
         name = self.name(key)
-        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", name], timeout=5).returncode:
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", name], timeout=5,
+                          env=dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")).returncode:
             command("busctl", "--user", "call", "org.freedesktop.systemd1",
                     "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
                     "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "2",
