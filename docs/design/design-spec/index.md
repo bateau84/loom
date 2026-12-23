@@ -18,3 +18,4 @@ and [exact return and recovery](ds-004-loom-ltd-journal.md#open-and-return).
 - [DS-002 — Discover and reuse engineering knowledge (D01)](ds-002-semantic-knowledge-experience.md)
 - [DS-003 — Semantic knowledge interfaces (D02.3 candidate — C02 reconciliation with A02.5)](ds-003-semantic-knowledge-interfaces.md)
 - [DS-004 — Loom Ltd. engineering journal](ds-004-loom-ltd-journal.md) — Top-level Sessions, [dispatch and family navigation](ds-004-loom-ltd-journal.md#dispatch-and-family-navigation) and [consolidated recorded activity](ds-004-loom-ltd-journal.md#recorded-activity-across-the-family). The intended experience and earlier delivery boundaries are distinct.
+- [DS-005 — Loom Command Center](ds-005-loom-command-center.md) proposes an all-session catalog, a dispatch timeline and scoped ledgers. The [interactive study](../prototypes/loom-command-center.html) uses sample data.

@@ -7,6 +7,11 @@ The Session learning specification describes the human evaluation journey. The p
 - [Scenarios](scenarios/index.md)
 - [User stories](user-stories/index.md)
 
+## Proposed operator command center
+
+- [DS-005 — Loom Command Center](design-spec/ds-005-loom-command-center.md) covers cross-project discovery, dispatch timing, review evidence and historical work ledgers.
+- [Interactive command center prototype](prototypes/loom-command-center.html) runs locally with synthetic sessions. Download the HTML and open it in a browser.
+
 ## Loom Ltd. engineering journal
 
 - [Visual language and illustrated employees](../../DESIGN.md)

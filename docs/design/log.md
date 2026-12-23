@@ -8,6 +8,11 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- [DS-005 — Loom Command Center](design-spec/ds-005-loom-command-center.md)
+  proposes separate OpenCode and Loom inventories, direct child discovery,
+  dispatch and tool timing, and work ledgers across sessions. Its
+  [standalone prototype](prototypes/loom-command-center.html) uses synthetic
+  data. DS-004 and the installed dashboard remain unchanged.
 - [DS-004: Reading the journal](design-spec/ds-004-loom-ltd-journal.md#reading-the-journal)
   follows BR-010 at `450a3c77` and ARS-025 at `1836c658`: newest first
   across pages instead of oldest first. **Show older activity** preserves
