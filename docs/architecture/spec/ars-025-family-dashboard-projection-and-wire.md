@@ -68,9 +68,20 @@ or access, and changes neither Plan order nor statistics.
 
 | Requirement | Change | Where |
 | --- | --- | --- |
-| Newest first across real pages, ties kept together in a stable order, undated items apart, the same for child creation notes | One shared order is reversed for comparable times only. Ties keep their existing internal order, and the undated group stays last. The O3 projection follows the same rule. Continuations, tie cuts and evidence keep their form | 3 "Order and groups", 4.2; ADR-013 rule 4; ADR-005 |
+| Newest first across real pages, ties kept together in a stable order, undated items apart, the same for child creation notes | One shared order is reversed for comparable times only. Ties keep their existing internal order, and the undated group stays last. The O3 projection follows the same rule. A chain browses below a fixed upper edge set by its first page | 3 "Order and groups", 3.3, 4.2; ADR-013 rule 4; ADR-005 |
 | A paired call stays at its start, also when the start arrives on a later page | `paired_entry` is still placed on the later member in raw order, and that member is now usually the start. The owner decides "later" with the shared order, not with its own time comparison | 3.1 |
 | Show the working directory of each admitted group, with the full path available | A rail `directory` group gains `path`: the exact directory its token was computed from. The token is still the only group identity. Nothing else is released, and no other route carries a path | 2 |
+
+**Revision for critic QA `2f99f0e6`** (concern `d864f2cc`, on
+`8dbe3b9c`). The wire, privacy rules and the user's decisions are
+unchanged.
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| One unrelated append before each continuation made every later page `changed`, so **More** and an exact return could never reach an older occurrence that is still available | A chain browses below a fixed upper edge set by its first page. Later pages leave out only facts and notes that are provably added after the edge, strictly newer than it and unrelated to the chain. Anything else still gives `changed`: consumed edits, ties at the edge, receipts, mates, bindings and rows that are not provably added. Fresh admission, lifetime and association checks run on every page. A search restarts at most twice on `changed` | 3, 3.1, 3.3, 4.2, 5, 6; ADR-013, ADR-005 |
+| The O3 decoder `parseWitnessed` still required oldest first, and an O3 restore by row count stops short after newer activity | Both are seams. The O3 restore uses the last loaded row's time, kept in memory only | 3 "Page", 4.2 |
+| Focus with no new visible row and in the start-first direction was unspecified | Five ordered focus rules covering both pair directions, continuation and terminal | 3.1 |
+| An undated retained fact was required, but the journal cannot produce one | Undated occurrences are defensive. Neither undated facts nor undated notes can come from the composed owner; they are proven at the module and wire boundaries | 3, Confirmation item 1 |
 
 **Revision for `5f192d30` and `df7d70e8`.**
 
@@ -801,6 +812,21 @@ its `PlacedOccurrence` fields, unchanged.
     group after every dated occurrence. So the first page starts with
     the newest dated occurrence, and the undated group is reached by
     continuing.
+  - **Which undated occurrences can occur.** At `450a3c77` the composed
+    owner produces none:
+    - A retained fact without a journal time fails the read
+      (`src/retained-journal.ts:384`, `JournalGap("row")`).
+    - A native child without a safe-integer `time.created` fails the
+      whole family read (`src/native-family-inventory.ts:128–129`), so the
+      chain has no notes at all.
+
+    The undated rules above are therefore defensive. They hold for any
+    input `readOccurrencePage` accepts (`time: null`, `created: null`), and
+    the page must render such a body. They are proven at the module and
+    wire boundaries (Confirmation item 1), not through the assembled
+    owner. If a future host change makes a child's creation time
+    incomparable without failing the family read, the undated note becomes
+    real and needs its own owner test.
   - **Notes.** Child creation notes follow the same rule by `created_at`.
 - **One comparator.** The direction belongs to `compareMergedKeys` and
   `factKey` (`src/occurrence-sequence.ts:79–86`). Every user of the merged
@@ -817,15 +843,14 @@ its `PlacedOccurrence` fields, unchanged.
   written.
 - A page holds at most 50 occurrences (`SESSION_TIMELINE_LIMITS.page`) and
   never ends inside a tie group, unless the group alone is longer.
-- **Continuation is unchanged in form.** The position, its hashes, the
-  64-entry table and section 4.1's precedence are as before. Consequence:
-  activity recorded after the first page sorts before the consumed prefix,
-  so the next continuation answers `changed` (ADR-013 rule 5). In a
-  Session that is still active, that is the usual result of **More**. A
-  fact committed late with a time older than the boundary falls in the
-  unconsumed part and appears in its place, with no change. The page's
-  recovery from `changed` is unchanged (DS-004 decides whether to re-read
-  through automatically; that needs no wire change).
+- **A chain browses below a fixed upper boundary** (section 3.3). Its
+  first page fixes the chain's upper edge. Later pages leave out only
+  facts and notes that are provably added after that edge, strictly newer
+  than it and unrelated to anything in the chain. So new activity in a
+  running Session does not make **More** or a return search fail.
+  Anything else that changes what the chain covers still gives `changed`,
+  as before. The wire, the 64-entry table and section 4.1's precedence
+  are unchanged.
 - **Page.** The page renders in wire order and never sorts.
   - It renders a group of `tied` occurrences with "Relative order
     unknown".
@@ -834,12 +859,19 @@ its `PlacedOccurrence` fields, unchanged.
   - It renders a dated note as **Child Session created**, "Family
     relationship only".
   - Day headings follow the occurrences, so they now descend.
-  - Its order checks accept exactly this sequence, within a page
-    (`orderedOccurrences`, `src/dashboard-page.ts:864`) and across pages
-    (`grow`, `:1475`): dated times that never increase, an equal time
-    across neighbours only when both are `tied` (retained scope), then the
-    undated group. Any other sequence makes the chain the changed view, as
-    an out-of-order answer is today.
+  - Its order checks accept exactly this sequence: dated times that never
+    increase, an equal time across neighbours only when both are `tied`
+    (retained scope), then the undated group. There are three checks, and
+    all three change together:
+    - within a retained page, `orderedOccurrences`
+      (`src/dashboard-page.ts:864`);
+    - across pages of either scope, `grow` (`:1475`);
+    - within an O3 page, the decoder `parseWitnessed` (`:908`), which today
+      rejects any O3 page whose times go down. It must reject a page whose
+      times go up instead.
+
+    Any other sequence makes the chain the changed view, as an
+    out-of-order answer is today.
   - Reading order, Tab order and the "link n" cues follow the displayed
     order. Loading an older page appends below, so existing link numbers
     do not change.
@@ -971,7 +1003,9 @@ recovery, never local matching.
 
 **Continuation.** Keep the 50-occurrence limit, tie cuts, 64-position
 table, opaque handle binding, family modes and B8 precedence. Recompute
-at each new b. Include in each tool fact's private sequence evidence its
+at each new b, over the chain's window W of section 3.3. Pairs, labels,
+outcomes, bindings and every comparison below use W and never a row
+section 3.3 leaves out. Include in each tool fact's private sequence evidence its
 entry version, exact mate identity and version or null, and label or null
 with supporting receipt identity, version and attribution if present.
 Identity and version here are ledger sequence, record ID and exact row
@@ -995,17 +1029,50 @@ URLs, browser history payloads or persistent labels.
 
 **Presentation and return.** Derive groups after validation and selection.
 Only when both members are present, render once at the start and suppress
-only the finish's standalone rendering. Newest first, a finish usually
-loads first and stands alone until the page holding its start is
-appended. Then it moves down into that call, and its old row goes. A day
-heading left empty by the move is not rendered. Preserve time-unknown
-and tie qualifications on each phase and its original peers, including
-across pages. A grouped finish can be newer than the entries above it
-and does not establish order against any neighbouring row.
-If focus was inside a finish's standalone row when it moves, focus
-moves to that finish's **Finish details** control in the call. Otherwise
-the existing rule applies: focus goes to the first newly appended visible
-row. Open details stay open across the move.
+only the finish's standalone rendering. A day heading left empty by a
+move is not rendered. Preserve time-unknown and tie qualifications on
+each phase and its original peers, including across pages. A grouped
+finish can be newer than the entries above it and does not establish
+order against any neighbouring row. Open details stay open across a
+move. A pair can complete in two directions when a page is appended:
+- **Finish first (the usual case).** The finish was loaded on an earlier
+  page and stood alone. The appended page holds its start. The finish's
+  old row goes, and it moves down into the call at the start's row,
+  which is a new row of this page.
+- **Start first.** The start was loaded earlier, and the appended page
+  holds its finish. This happens when one tie group longer than a page
+  is split, or when a clock set-back records the finish at an earlier
+  time than its start. The start's existing row gains the finish. The
+  finish makes no new row.
+
+**Focus after an appended page.** The page applies the first rule that
+matches:
+1. **A return or deep-link search is running** (section 6). Its own
+   rules decide: the found control, the next page, or the lost-return
+   recovery. Nothing below applies.
+2. **Focus was inside a row this render removed** (a finish that moved,
+   finish first). Focus goes to that finish's **Finish details** control
+   in its call, instead of falling to the document.
+3. **The continuation control still had focus and another page remains.**
+   Focus stays on **More**.
+4. **The page added a new visible row.** Focus goes to the first one, in
+   display order. A call row counts as new when its start is on this
+   page, even if its finish came earlier. A finish absorbed into an
+   earlier start (start first) is not a new row.
+5. **No new visible row** (every occurrence of the page was absorbed
+   into earlier calls, start first):
+   - another page remains (continuation): focus goes to **More**;
+   - the chain has ended (terminal): focus goes to the call that absorbed
+     the page's first finish. If there is none, focus goes to the Session
+     heading, as today.
+
+   `src/dashboard-page.ts:3464–3469` at `450a3c77` implements rules 3 and
+   4 and the Session-heading fallback only.
+
+The announcement counts the page's occurrences as today. Its wording
+("later entries … added") is DS-004's and must say "older" now. The order
+of the rules is architecture. The exact wording, and whether rule 5's
+terminal target suits readers, are for DS-004 to confirm.
 Keep A1's independent outcome on a lone dispatch start. Keep every receipt
 and family-only creation note in place, with unknown placement separate;
 no call supplies a child link or suppresses a note in this slice.
@@ -1153,6 +1220,129 @@ reader, skill capture or lookup, and unchanged eligible activity when
 the name is omitted. Verify host field semantics on supported builds
 before claiming installed coverage.
 
+### 3.3 Fixed upper browsing boundary
+
+Newest first, everything recorded after a first page sorts above it. If
+every later page compared the whole recomputed sequence, one unrelated
+new fact before each request would make every continuation `changed`.
+**More** and the search behind an exact return (section 6) could then
+never reach an older occurrence that is still available (critic QA
+`2f99f0e6` on `8dbe3b9c`). A chain therefore browses below an upper edge
+fixed by its first page. Later pages leave out what is provably newer and
+unrelated, and keep every other protection.
+
+**Example.** The first page shows facts f60 down to f11, recorded
+10:00–09:10. Then the Session records f61 at 10:05, a new call unrelated
+to anything shown. **More** still continues: f61 is left out, and page
+two starts after f11. If instead the new row were B's finish, and B's
+start is in the chain, the chain would answer `changed`. It cannot hide
+the finish of a call it covers.
+
+**Edge state** (private, part of the stored `DispatchPosition` and never
+on the wire). It is fixed by the chain's first page and copied unchanged
+into every later position of the chain:
+- `upperSeq` U: that first page's ledger boundary b, which is
+  `DispatchPageInput.boundary` (`src/dispatch-recipient.ts:132`).
+- `head`: the tie key (time class, time) of the first page's first
+  occurrence. A first page with no occurrence has no continuation and
+  needs no edge.
+- `newestChild`: the largest native `time.created` over **every raw row**
+  of the first page's family read, refused rows included. It is `null`
+  when that read gave no family (mode `no-family-links`); the chain then
+  has no notes. Today `NativeFamilyInventory.family` checks
+  every raw row's `time.created` but returns only the admitted children
+  (`src/native-family-inventory.ts:117–129`). It must also return this
+  maximum, privately, like `raw`.
+
+**Candidates to leave out.** On a later page, at its own fresh boundary
+b, an occurrence is a candidate only if both of these hold:
+- **Strictly newer than the edge.** Its tie key comes strictly before
+  `head` in merged order: a dated time later than `head`'s time, or any
+  dated time when `head` is undated. An occurrence that ties with `head`
+  (equal time class and time) is never a candidate, even if rank would
+  sort it first. So a tie at the edge is never split.
+- **Provably added after the first page.**
+  - A fact: its ledger `seq` is greater than U. Ledger sequences grow on
+    insert, so every row with `seq` ≤ U existed at the first page.
+  - A note: its child's `time.created` is greater than `newestChild`, so
+    that child was not in the first family read. This relies on native
+    `time.created` being set once when the Session is created. ADR-013
+    already relies on that, and it is not verified here beyond ADR-013's
+    sources.
+
+Call the candidates E, and the rest of the fresh population W (W = J(b)
+and this page's eligible notes, minus E).
+
+**Unrelated, or the chain changed.** E is left out only when nothing the
+owner decides for W depends on E. For every fact and note of W, these
+decisions must be identical when computed over W alone and over W ∪ E:
+- its 3.1 pair mate in both directions, or none, including pairing
+  uniqueness: a competing start or finish in E defeats a pair;
+- a start's dispatch outcome;
+- `recorded_skill` and its supporting receipt;
+- `requested_subagent` (3.2);
+- the recipient binding (B6) of each start;
+- whether each note is suppressed by a usable link.
+
+If any decision differs, the chain answers `changed`, with section 4.1's
+precedence, as any other known change to the chain. Bounds: one finish
+for a call in flight at the edge, a receipt for a skill call in the
+chain, or a competing phase all give `changed`. That can happen at most
+once per such relation, not once per new fact. A candidate that cannot
+be judged because a required read failed is not left out by guess: the
+page is `interrupted` or unavailable as 4.1 already says.
+
+**Everything else is unchanged and protected.**
+- Every page re-admits X fresh and checks its lifetime
+  (`owner.lifetime !== after.lifetime` is a loss). Attribution classes,
+  association attribution and evidence, the family read, lookups and the
+  release guard of 12.9 all run fresh at b, over W. The edge never carries
+  an admission, a class or a binding.
+- An occurrence that sorts strictly above the edge but is not provably
+  added is not a candidate. Examples: a fact with `seq` ≤ U that became
+  eligible, or a note of a child that already existed at the first page
+  and has now become visible. It stays in W, sorts before the consumed
+  prefix, and gives `changed`.
+- A row added after U that is not strictly newer stays in W. In the
+  consumed part, a late commit, an edit or a new tie member changes the
+  prefix, tie group or C_out and gives `changed`. Below the boundary it
+  simply appears in its place.
+- A consumed row that is edited, reclassified, withdrawn or moved
+  changes the prefix hash and gives `changed`, whether its new place is
+  above the edge or not.
+- No row of W may name a row of E: no `paired_entry`, label, outcome or
+  link. The decision check above makes such a dangling mate impossible.
+  A malformed page that names one is still rejected by the page (3.1).
+- The sequence, its prefix and group hashes, C_out and C_bind are
+  computed over W. E is never counted as consumed, even though it sorts
+  before the boundary key.
+
+**Bounded.**
+- The edge is three values in a continuation entry. It lives in the
+  existing 64-entry table, dies with its chain and the owner lifetime,
+  and is never stored, logged or sent.
+- E is still read and verified: existing failures still fail closed, and
+  E counts toward the 100,000-fact journal ceiling and the stored-byte
+  bound. So a Session that grows without end while a chain is browsed
+  ends that chain at the existing limit, not with unbounded work.
+- The decision check is one extra linear pass over rows already in
+  memory. It adds no read.
+
+**What the reader sees.** A chain shows activity up to its first page.
+Newer activity appears when the Timeline is read again from a first page:
+Reload, Back, a return, a deep link, opening the Session again or a
+`changed` recovery. Each of those takes a new edge. The wire carries no
+"newer activity exists" signal, which would be new metadata. DS-004 may
+state the rule in fixed text.
+
+**O3.** The instance-only projection uses the same rule with its own
+inputs (section 4.2): `upperSeq` is the largest `seq` of the Session's
+admitted witness rows at the first page, and `head` is that page's first
+`recorded_at`. O3 facts carry no pairs, labels, outcomes or links, so a
+candidate there is left out without the decision check. Shown-row
+classification and the verification of every admitted row stay per row
+and fresh.
+
 ## 4. Timeline: outcomes and their precedence
 
 ### 4.1 One ordered decision per request
@@ -1277,13 +1467,42 @@ type WitnessFact = {
   place that is not an order claim, and stay together.
   - A continuation resumes at the first fact that is older than the stored
     `{ recorded_at, seq }` position, or equal in time with a larger `seq`.
-  - `consumed`, the tie cut and the `revised` rule are unchanged in form.
-    As in section 3, activity newer than the first page revises the
-    consumed range, so the next page answers `changed`.
-  - O3 facts always have a canonical time, so O3 has no undated group.
-  - The page derives O3 ties from neighbours, as before. It applies the
-    same descending order checks as in section 3, without the retained
-    tie flag.
+  - **Fixed upper edge** (section 3.3, "O3"). The stored position becomes
+    `{ recorded_at, seq, consumed, upperSeq, head }`. It is still owner
+    memory in the witness access table (`Position`,
+    `src/session-witness-access.ts:140`), and its first two fields are the
+    resume point, as before.
+    - A first page sets `upperSeq` to the largest admitted `seq` and
+      `head` to its first fact's `recorded_at`.
+    - A later page leaves out admitted rows with `seq` > `upperSeq` and
+      `recorded_at` > `head`. It computes order, ties, `consumed` and the
+      tie cut over the rest.
+    - Every admitted row, left out or not, is still verified first. A
+      failure still makes the Session unavailable (ADR-005 section A).
+    - A row with `seq` ≤ `upperSeq` that is now newer than `head`, or any
+      change inside the consumed range, is `revised` and gives `changed`,
+      as before.
+  - O3 facts always have a canonical time
+    (`src/engineering-history.ts:565`), so O3 has no undated group.
+  - **Page decoder and restore.**
+    - The page derives O3 ties from neighbours, as before. It applies the
+      descending order checks of section 3, without the retained tie flag.
+      That includes the per-page check in `parseWitnessed`
+      (`src/dashboard-page.ts:908`), which today rejects a newest-first O3
+      page.
+    - O3 rows carry no entry handle, so a restore on Back cannot find the
+      reader's last row by identity. Today it reads until the chain holds
+      as many rows as before (`reach` depth, `src/dashboard-page.ts:519`,
+      `:527`, `:3143–3144`). Newest first, a fresh first page with newer
+      activity would stop short of where the reader was. So the page keeps,
+      in the same in-memory `reach` entry, the `recorded_at` of the last
+      loaded O3 row, never in history state or storage.
+    - The restore reads until the last loaded row is at or older than that
+      time, or the chain ends. Pages never end inside a tie group, so a
+      row at exactly that time completes its group. This time replaces the
+      depth, which today is used only when `through` is empty, which means
+      O3. Retained chains restore by `through` (the last occurrence's key)
+      as today.
   - The only other caller of this projection is the legacy
     `src/session-journal.ts:190`, which is no longer composed (Status). It
     takes the same order; no ascending option is kept.
@@ -1424,7 +1643,9 @@ not-different check.
 - The continuation string is an owner table key, never state. Its value is
   the `DispatchPosition`: `sequence` (count, boundary key, C_seq prefix and
   group hash), `out` (C_out), `bind` (C_bind), `lifetime` (X's generation
-  handle) and `modes`.
+  handle), `modes` and, since BR-010 at `450a3c77`, `upper` (section 3.3:
+  `upperSeq`, `head`, `newestChild`). `upper` is set by the first page and
+  copied unchanged, like `lifetime` and `modes`.
 - A later page recomputes the whole sequence in its own snapshot. The
   module decides `page`, `changed` or `interrupted` (ARS-023 B8). The
   release mapping decides the body (section 4).
@@ -1522,6 +1743,22 @@ not-different check.
   display order, so an older target needs more pages, within the
   existing 100,000-fact journal ceiling. A grouped finish's return
   focuses that finish's own control inside its call (section 3.1).
+
+  **Searches and the fixed edge** (section 3.3). Every search starts with
+  a fresh first page, so it takes a new edge, and its continuations stay
+  below that edge. Unrelated activity recorded during the search
+  therefore cannot end it. This covers Back, a named return, an entry
+  deep link (`src/dashboard-page.ts:1440`) and a restore, all through
+  `readThrough` (`:1557–1576`).
+
+  A related addition can still give `changed`, for example the finish of
+  a call in flight at the edge. Returning to a parent whose dispatch is
+  still running is the common case. So a search that meets `changed` (not
+  `interrupted`, unavailable or a scope fallback) starts again from a
+  fresh first page, at most two more times per search. Only then does it end
+  as "no match" with the existing changed-view recovery. Each new attempt
+  is an ordinary fresh read. The retry only reads again and adds no
+  product meaning; the bound keeps a busy Session from looping.
 
   `hint` only decides which loaded page to reveal first while searching.
   It never accepts an occurrence that does not match. A rename alone is not
@@ -2878,27 +3115,52 @@ in memory, so no stored state needs conversion.
 | `compareMergedKeys`, `factKey`, the note key in `order` (`src/occurrence-sequence.ts:64–126`) | Dated time descending; the tie order, rank, stable key and undated-last are unchanged. Update the module's doc comments |
 | `isLater` (`src/retained-timeline.ts:411–412`) | Replace it with the shared comparator (section 3.1) |
 | `sessionTimeline` sort and resume (`src/engineering-history.ts:573–584`) | `recorded_at` descending, `seq` ascending inside a tie; resume at the first older fact, or the first equal-time fact with a larger `seq` |
-| `orderedOccurrences`, `grow` (`src/dashboard-page.ts:864`, `:1475`) | Non-increasing dated times; undated last |
-| `renderSequence` (`src/dashboard-page.ts:1703`) | A finish's focus moves with it into its call (section 3.1) |
+| `DispatchPosition` (`src/dispatch-recipient.ts:101`), `readDispatchPage` (`:279–368`) | Add `upper` (section 3.3). After `population(...)` and the `different` filter, form E and W. Run the decision check over W and W ∪ E, giving `changed` on a difference. Then compute `pairs`, outcomes, digests, bindings and `readOccurrencePage` over W only |
+| `NativeFamilyInventory.family` (`src/native-family-inventory.ts:117–129`) and the Timeline owner's family input (`src/session-timeline-owner.ts:483`) | Return the largest raw `time.created`, privately; the first page stores it as `newestChild`; notes are candidates by it |
+| `projectTimelineAssociations`, `projectRequestedSubagents` (`src/retained-timeline.ts:440–489`) | Run over W, so no label or name can rest on a row of E |
+| `sessionTimeline` (`src/engineering-history.ts:511–595`) and the witness `Position` (`src/session-witness-access.ts:140`, `:271–329`) | O3 edge: `upperSeq` and `head` in the position, E left out after verification and before order, ties and `consumed` |
+| `orderedOccurrences`, `grow`, `parseWitnessed` (`src/dashboard-page.ts:864`, `:1475`, `:908`) | Non-increasing dated times; undated last; all three together |
+| `reach`, `readDone` and the restore (`src/dashboard-page.ts:517–527`, `:3143–3144`, `:3636`) | O3 restore by the last loaded `recorded_at`, kept in memory only |
+| `readThrough` and its callers (`src/dashboard-page.ts:1440`, `:1557–1576`, `:3144`) | At most two fresh restarts of a search on `changed` (section 6) |
+| `renderSequence` and `more` (`src/dashboard-page.ts:1703`, `:3436–3473`) | Section 3.1's focus rules 1–5 for both pair directions, continuation and terminal |
 | Copy that says "oldest first" (`src/dashboard-page.ts:249`, `:2665`, `:3730`) and "Loading later activity…" with its interrupted variants (`:3400`, `:3418`, `:3627`) | DS-004 owns the wording; the strings must change with the order |
 | `groupOf` (`src/session-roots-catalog.ts:188–194`), `RootGroup` (`:57`), `groupBody` (`src/roots-route-owner.ts:59–62`) | Add `path` to directory groups; an empty directory gives `unknown` |
 | Group decoder, `sameGroup`, the group maps and the heading (`src/dashboard-page.ts:385–389`, `:740–747`, `:1239–1281`) | Section 2's decoder, labels, continuity and path disclosure; drop the neutral numbers |
 
-`src/dispatch-recipient.ts:311–325` needs no edit: it inherits the
-direction from the comparator. `src/family-statistics.ts` and the Plan
-and Actions routes are not touched.
+The C_out and C_bind ranges (`src/dispatch-recipient.ts:311–325`) inherit
+the direction from the comparator. Their only change is that they run
+over W. `src/family-statistics.ts` and the Plan and Actions routes are not
+touched. No pin, profile, `engines` range or host compatibility row
+changes.
 
 *Conformance evidence* (owed by implementation, none of it observed
 yet). Use the real owner bytes, the closed page decoder and the browser
 together:
-1. **Order across real pages.** Use a retained chain of more than 100
-   occurrences with a tie that spans a page boundary, an undated fact and
-   an undated note. Compare the first page and the full traversal with
-   every eligible time sorted independently: the newest dated occurrence
-   comes first, nothing is omitted or repeated, the tie stays together in
-   the same internal order on every request, and the undated group comes
-   last. Repeat for O3, and with dated child notes interleaved by
-   `created_at`.
+1. **Order across real pages.**
+   - Through the assembled owner and the browser, use a retained chain of
+     more than 100 occurrences with a tie that spans a page boundary and
+     dated child notes interleaved by `created_at`. Compare the first page
+     and the full traversal with every eligible time sorted independently:
+     - the newest dated occurrence comes first;
+     - nothing is omitted or repeated;
+     - the tie stays together, in the same internal order on every
+       request.
+   - Repeat for O3, including `parseWitnessed` accepting a descending page
+     and rejecting an ascending one.
+   - **Undated occurrences are defensive** (section 3, "Which undated
+     occurrences can occur"):
+     - prove them in `readOccurrencePage` with an undated fact and an
+       undated note;
+     - prove them in `readDispatchPage` with a `FamilyMember` whose
+       `created` is `null`;
+     - prove them in the page with recorded wire bodies that hold an
+       undated note (`dated: false`, `created_at: null`), rendered under
+       **Time unknown** and last, and kept last across pages;
+     - prove that the assembled owner cannot produce either: a retained
+       row without a time fails the read, and a child without
+       `time.created` fails the family read.
+
+     Do not require an undated fact from the real retained journal.
 2. **BR-010's pair case.** Starts A and B, then B's finish and A's error,
    across a page boundary. Before page two: A's error, then B's finish,
    each standalone. Fully loaded: call B, then call A. There are four
@@ -2907,15 +3169,51 @@ together:
    own handle. A competing match gives no group. The owner's
    `paired_entry` is on the start except inside a tie, and the page
    accepts it.
-3. **Focus and return through regrouping.** Focus a finish, then load the
-   page with its start: focus is on that finish's control inside the call.
-   Follow a repeated child link from the older of two calls to the same
-   child, page and regroup, then return by keyboard: focus lands on that
-   occurrence, not the other call.
-4. **Live activity.** Record a new fact between the first page and
-   **More**: the answer is `changed`, never a page that omits or repeats.
-   A fact committed late with an older time than the boundary appears in
-   its place without `changed`.
+3. **Focus and return through regrouping** (section 3.1 rules 1–5).
+   - Finish first: focus a finish, then load the page with its start.
+     Focus is on that finish's control inside the call (rule 2).
+   - With **More** focused and pages left, focus stays on **More**
+     (rule 3).
+   - Otherwise focus goes to the first new row, and a call whose start is
+     new counts as one (rule 4).
+   - Start first: a tie of 51 or more split across pages, and a clock
+     set-back. With a page that holds only absorbed finishes, focus goes
+     to **More** when the chain continues, and to the absorbing call when
+     it is terminal (rule 5).
+   - Follow a repeated child link from the older of two calls to the same
+     child, page and regroup, then return by keyboard. Focus lands on that
+     occurrence, not the other call.
+4. **Fixed upper edge** (section 3.3), owner and browser together.
+   - **Unrelated appends do not starve.** Before every **More**, and
+     between every page of a return search and of an entry deep link,
+     record one new fact unrelated to the chain, and one new child.
+     **More** reaches the end of the chain, and the return and deep link
+     reach their exact older target. Each visits every occurrence of the
+     edge's window once, with nothing repeated, and never shows a row
+     added after the first page.
+   - **Related appends give `changed`.** Each of these gives `changed`,
+     never a page that hides it or names a missing mate: the finish of a
+     call in the chain (consumed and not yet consumed), a competing start
+     or finish, a receipt for a skill call in the chain, a binding that
+     would suppress a note in the chain, and a new tie member at `head`'s
+     time. With an in-flight call at the edge whose finish arrives during
+     a return search, the search succeeds within its two restarts; a third
+     `changed` ends in the changed-view recovery.
+   - **Not provably added gives `changed`.** A fact with `seq` ≤ U that
+     becomes newer than the edge by becoming eligible, and a pre-existing
+     child whose note becomes visible with `time.created` ≤ `newestChild`.
+   - **Consumed edits.** An edited, reclassified or withdrawn consumed row,
+     and a late commit inside the consumed range, give `changed`. A late
+     commit below the boundary appears in its place.
+   - **Fresh checks still apply.** A replacement of X (loss), revoked
+     admission (unavailable), a changed attribution class and a changed
+     association attribution are each decided as before, with E present.
+   - **Bounds.** E rows still count toward the 100,000-fact ceiling, and
+     a failing E row still fails verification. The edge appears in no
+     response, log, address or browser state.
+   - **O3.** The same unrelated-append and consumed-edit cases. A Back
+     restore after newer activity reaches the reader's last row by its
+     saved time.
 5. **Counts and Plan unchanged.** Statistics bodies, Plan and Actions
    bodies, rail row cues and link numbering for already loaded pages are
    byte- or value-identical before and after the change, for the same
@@ -3099,11 +3397,12 @@ activates O3.
 - a host profile separates `dashboard-placement` from `dashboard-family`
   (12.8);
 - DS-004 changes where the Plan-context label sits;
-- qualification shows that `changed` on **More** in active Sessions keeps
-  readers from reaching older history even with DS-004's recovery. The
-  remedy then is a first-page anchor for continuations, which needs its
-  own decision (ADR-013 rule 4, "Newest-first amendment", records why it
-  was not chosen);
+- qualification shows that related additions (section 3.3) still keep
+  readers of busy Sessions from reaching older history or finishing a
+  return within its restarts;
+- OpenCode's native `time.created` can change after creation, or a
+  child's creation time can become incomparable without failing the
+  family read (section 3.3 notes, section 3 undated occurrences);
 - Loom claims support for a host whose paths use `\` (section 2, "Labels");
 - BR-010 extends path disclosure beyond the rail's group display.
 

@@ -197,9 +197,13 @@ the same `seq`, `id` and SHA-256 and is not semantically classified; any failure
 gives `unavailable` for the whole Session. It returns closed owner facts in
 recorded-time order, **newest first** since the BR-010 amendment at
 `450a3c77` (ARS-025 section 4.2, "Order, newest first"; previously oldest
-first). Equal times keep ascending `seq` and stay together, a continuation
-resumes at the first older fact, and `consumed` and "revised" keep their
-meaning. The facts are: record
+first). Equal times keep ascending `seq` and stay together, and a
+continuation resumes at the first older fact. A chain also stays below the
+fixed upper edge of its first page (ARS-025 sections 3.3 and 4.2): a later
+page leaves out admitted rows with `seq` above the first page's largest
+admitted `seq` and a time newer than its first fact, after verifying them.
+`consumed` and "revised" keep their meaning over the remaining rows. The
+facts are: record
 ID, `seq`, a fixed kind (`tool-started`, `tool-finished`, `skill-loaded`,
 `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`,
 `completion-reported`, `reopened`, `question`, `answer`), the recorded time

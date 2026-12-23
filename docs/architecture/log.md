@@ -8,6 +8,31 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Revision for critic QA `2f99f0e6` (concern `d864f2cc`) on `8dbe3b9c`. It
+  supersedes the entry below where they differ. Proposed, not
+  implemented, review pending.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3.3: each retained and O3 chain browses below a fixed upper
+    edge set by its first page: the ledger boundary, the head tie key and
+    the newest raw child creation time.
+    - Later pages leave out only facts and notes that are provably added
+      after it, strictly newer than it and unrelated to every decision for
+      the rest.
+    - Related or unprovable additions, consumed edits and ties at the edge
+      still give `changed`.
+    - Admission, lifetime and association checks stay fresh.
+    - A return or deep-link search restarts at most twice on `changed`
+      (section 6).
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    sections 3, 3.1 and 4.2: `parseWitnessed` joins the order seams; an O3
+    restore uses the last loaded time, kept in memory only; five ordered
+    focus rules cover both pair directions, continuation and terminal
+    pages. Undated occurrences are recorded as defensive, because the
+    composed owner can produce neither undated facts nor undated notes.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 now records the fixed edge as chosen, replacing "not chosen",
+    and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    records the O3 edge.
 - Amendment for [BR-010](../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) at `450a3c77` (proposed, not implemented, review pending):
   - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
     section 3 and 4.2: the retained and O3 Timelines are newest first.
