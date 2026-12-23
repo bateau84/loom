@@ -216,16 +216,28 @@ test("1a hour 24 is not a recorded time: rows stamped with it are left out like 
 
 test("15 a handle has one text: the same sealed bytes in any other base64url spelling are refused like an altered handle", async () => {
   const codec = createEntryHandles(new AbortController().signal)
-  const sealed = codec.seal({ session: "ses_x", seq: 7, record_id: randomUUID(), sha256: "cd".repeat(32) })!
+  // The codec's keys are random, so the sealed text is too. The standard-alphabet negative below needs a text with both "-" and "_" (else
+  // the substitution changes nothing and the "altered" handle would be the genuine one), so seal successive sequence numbers, each a
+  // distinct handle for the same record, until one qualifies: nearly every seal does, and the search is bounded.
+  const record_id = randomUUID()
+  let seq = 7
+  let sealed = codec.seal({ session: "ses_x", seq, record_id, sha256: "cd".repeat(32) })!
+  for (; !(sealed.includes("-") && sealed.includes("_")); seq++) {
+    expect(seq, "no sealed handle with both - and _ in 10000 tries").toBeLessThan(10_007)
+    sealed = codec.seal({ session: "ses_x", seq: seq + 1, record_id, sha256: "cd".repeat(32) })!
+  }
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
   // The last character carries bits that are not part of any byte: 64 spellings, one of them the sealed text.
   const spellings = [...alphabet].map(character => sealed.slice(0, -1) + character)
   const decoded = spellings.filter(spelling => Buffer.from(spelling, "base64url").equals(Buffer.from(sealed, "base64url")))
   expect(decoded.length).toBeGreaterThan(1) // Node alone accepts several spellings of these bytes: the premise.
   expect(spellings.filter(spelling => codec.open(spelling, "ses_x") !== undefined)).toEqual([sealed])
-  for (const altered of [sealed + "=", sealed + "==", sealed.slice(0, 60) + "\n" + sealed.slice(60), " " + sealed, sealed.replace(/-/g, "+").replace(/_/g, "/")])
+  const alternates = [sealed + "=", sealed + "==", sealed.slice(0, 60) + "\n" + sealed.slice(60), " " + sealed, sealed.replace(/-/g, "+").replace(/_/g, "/")]
+  for (const altered of alternates) {
+    expect(altered, "an alternate that equals the sealed text is not a negative").not.toBe(sealed)
     expect(codec.open(altered, "ses_x")).toBeUndefined()
-  expect(codec.open(sealed, "ses_x")).toMatchObject({ seq: 7 })
+  }
+  expect(codec.open(sealed, "ses_x")).toMatchObject({ seq, record_id })
 })
 
 /** A multi-choice question asked by `asker` of `answerer` and answered with the second choice. */
