@@ -1,3 +1,4 @@
+import { investigationScript, investigationStyle, investigationViews } from "./command-center-page.js"
 import { createHash } from "node:crypto"
 
 // The cross-project reader is independent of the project journal's family and Plan routes.
@@ -100,6 +101,7 @@ dd{white-space:pre-wrap;unicode-bidi:plaintext}
  time,.event .summary{grid-column:1/-1;grid-row:auto}
  time{white-space:normal}
 }
+${investigationStyle}
 `
 
 const body = `
@@ -131,6 +133,7 @@ const body = `
     <button type="button" id="return">← All sessions</button>
     <section id="intro">
       <div class="mono eyebrow">Session history</div>
+      <p id="catalog-problem" role="status" hidden></p>
       <h1>Choose a session to inspect its timeline</h1>
       <p>Search by title or working directory, or paste an exact OpenCode session ID. Results include archived sessions and children, even when their parent is on another page.</p>
       <p>Open a record to inspect the evidence Loom retained. A listed session can have no verified Loom history.</p>
@@ -140,6 +143,7 @@ const body = `
       <p id="directory" dir="auto"></p>
       <p id="metadata"></p>
     </div>
+    ${investigationViews}
     <section id="timeline" hidden aria-label="Timeline">
       <div class="controls">
         <div class="bar"><h2>Timeline</h2><small>Newest recorded first · UTC</small>
@@ -325,6 +329,7 @@ function reader(prefix, region, path, key, valid, makeRow, filters, noResults) {
     cancel()
     active = new AbortController()
     const signal = active.signal
+    if (prefix === "catalog") get("catalog-problem").hidden = true
     for (;;) {
       const { page, cursor, scroll } = target
       paused = () => read(target, direction)
@@ -336,10 +341,24 @@ function reader(prefix, region, path, key, valid, makeRow, filters, noResults) {
         if (signal.aborted) return
         if (data.status !== "page" || !Array.isArray(data[key]) || !data[key].every(valid) ||
             !(data.next === null || (string(data.next) && data.next && data.next !== cursor))) {
+          let message = failure(data.status)
+          if (prefix === "catalog" && data.status === "unavailable") {
+            const host = await post("/dashboard/status", {}, signal)
+            if (signal.aborted) return
+            if (string(host.reason) && /^[a-z-]{1,80}$/.test(host.reason)) {
+              const version = string(host.host?.version) ? " " + host.host.version : ""
+              message = "OpenCode" + version + " · " + host.reason
+              const problem = get("catalog-problem")
+              problem.textContent = message + ". " + (host.reason === "unsupported-launch"
+                ? "This launch mode is unavailable. Restart OpenCode with the updated Loom plugin, or use opencode --standalone."
+                : "Open the project journal for compatibility details, then refresh the session list.")
+              problem.hidden = false
+            }
+          }
           active = null
           if (data.status === "changed" || data.status === "unmatched" || data.status === "history-unavailable") clear()
           retry.textContent = "Retry"
-          controls(failure(data.status), true)
+          controls(message, true)
           return
         }
         result = { page, cursor, rows: data[key].filter(query.accept), next: data.next }
@@ -436,6 +455,7 @@ function openSession(session, store = false) {
   if (window.matchMedia("(max-width:760px)").matches) rail(false)
   if (session.handle !== selected?.handle) {
     selected = session
+    investigations.reset()
     const resume = !store && session.handle === nativeSession?.handle && verifiedPlace
     verifiedPlace = store ? timeline.place() : null
     if (!store) nativeSession = session
@@ -552,11 +572,12 @@ async function inspect(fact) {
   const detail = get("detail"), status = get("detail-status")
   detail.replaceChildren()
   get("detail-title").textContent = kinds.get(fact.kind)
-  get("detail-source").hidden = selected === nativeSession
-  get("detail-source").textContent = selected === nativeSession ? "" : get("title").textContent
+  const source = [selected === nativeSession ? null : get("title").textContent, fact.session ? title(fact.session) : null].filter(Boolean)
+  get("detail-source").hidden = !source.length
+  get("detail-source").textContent = source.join(" · ")
   status.textContent = "Reading record…"
   dialog.showModal()
-  const data = await post("/catalog/history/entry", { handle: selected.handle, entry: fact.entry }, signal)
+  const data = await post("/catalog/history/entry", { handle: fact.session?.handle ?? selected.handle, entry: fact.entry }, signal)
   if (signal.aborted) return
   const entry = data.entry
   if (data.status !== "ok" || !recordValid(entry) || !object(entry.body) ||
@@ -585,6 +606,7 @@ async function inspect(fact) {
   if (Number.isSafeInteger(body.revision) && body.revision > 0) field("Plan revision", String(body.revision))
   field("Record", body.text)
 }
+${investigationScript}
 catalog.refresh()
 `
 

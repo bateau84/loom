@@ -5,13 +5,13 @@ run from a checkout after bun install:
 
     python3 qualification/installed_cross_project_history.py
 
-Two servers load this checkout in separate Git projects with a disposable
+Two servers load a snapshot of this checkout in separate Git projects with a disposable
 shared HOME, XDG profile and dashboard port. The private scripted provider
 calls the real Loom tool. The test uses no model inference or database writes
 outside the normal OpenCode and Loom APIs.
 
 Compare every catalog page with the native inventory, open each result and
-timed call, and verify that recordless sessions remain unmatched. Repeat
+timed call, check family coverage, and verify that recordless sessions remain unmatched. Repeat
 after the owner exits and the peer takes its port, then restart both servers
 in reverse order with the same stores. A passing run ends with 56 sessions
 across both projects, including children, archived roots and new writes.
@@ -38,9 +38,18 @@ from installed_questions import Scenario, audit_session, request
 
 
 def prepare(root, env, port):
+    # Keep the same plugin bytes across restarts and ownership transfers,
+    # even when the checkout is being edited during a long qualification.
+    candidate = root / "candidate"
+    candidate.mkdir()
+    for filename in ("server.ts", "package.json"):
+        shutil.copyfile(REPO / filename, candidate / filename)
+    for directory in ("src", "tests/question-host"):
+        shutil.copytree(REPO / directory, candidate / directory)
+    (candidate / "node_modules").symlink_to(REPO / "node_modules", target_is_directory=True)
     config = {
-        "plugins": ["*", {"package": str(REPO), "options": {"dashboardPort": port}},
-                    str(REPO / "tests/question-host")],
+        "plugins": ["*", {"package": str(candidate), "options": {"dashboardPort": port}},
+                    str(candidate / "tests/question-host")],
         "agents": {"question-reader": {"description": "Scripted reader", "mode": "primary",
                                        "model": "question-fixture/reader", "system": "Run the fixture job."}},
         "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
@@ -56,6 +65,7 @@ def prepare(root, env, port):
         (project / ".loom.yaml").write_text(
             "agents:\n  question-reader:\n    roles: [implementation]\nledger:\n  capture: automatic\n")
         (project.parent / "jobs.json").write_text("{}")
+    return candidate
 
 
 @contextmanager
@@ -103,7 +113,8 @@ def publish(host, expected, restarted):
 
 
 def dashboard(host, origin, route, body):
-    require(host.proc.poll() is None, "Dashboard owner exited")
+    # A service-mode owner is managed by the OpenCode CLI, with no child process here.
+    require(host.proc is None or host.proc.poll() is None, "Dashboard owner exited")
     req = Request(origin + route, data=json.dumps(body).encode(), headers={
         "Origin": origin, "Content-Type": "application/json", "x-loom-catalog": "1",
     })
@@ -150,18 +161,21 @@ def pages(host, origin, route, key, **body):
 
 def detail(owner, origin, handle, fact):
     result = dashboard(owner, origin, "/catalog/history/entry", {"handle": handle, "entry": fact["entry"]})
-    require(result["status"] == "ok" and all(result["entry"][k] == fact[k] for k in ("kind", "agent", "recorded_at")),
-            f"Could not open matching {fact['kind']} detail")
+    if result.get("status") != "ok":
+        status = dashboard(owner, origin, "/dashboard/status", {})
+        raise RuntimeError(f"Could not open {fact['kind']} detail: {result.get('status')}, placement {status}")
+    require(all(result["entry"][k] == fact[k] for k in ("kind", "agent", "recorded_at")),
+            f"Detail differs from the selected {fact['kind']} fact")
     return result["entry"]["body"]
 
 
-def verify(owner, origin, expected, stage):
-    native = request(owner, "GET", "/api/session?limit=100")
+def verify(owner, origin, expected, stage, native_request=request):
+    native = native_request(owner, "GET", "/api/session?limit=100")
     require(len(native) == len(expected) and {s["title"]: s["id"] for s in native} ==
             {title: sid for title, (sid, _) in expected.items()}, f"{stage} native inventory mismatch")
     require(len({s["projectID"] for s in native}) == len({s["location"]["directory"] for s in native}),
             "Project identity was shared between the two Git repositories")
-    archived = {s["title"] for s in request(owner, "GET", "/api/session?archived=true")}
+    archived = {s["title"] for s in native_request(owner, "GET", "/api/session?archived=true")}
     require(archived == {title for title in expected if title.endswith(" archived")}, "Archive mismatch")
     children = {s["title"] for s in native if s.get("parentID")}
     rows = list(pages(owner, origin, "/catalog/all", "sessions"))
@@ -175,8 +189,9 @@ def verify(owner, origin, expected, stage):
         marker = expected[title][1]
         if marker is None:
             unmatched = dashboard(owner, origin, "/catalog/history", {"handle": handle})
-            require(unmatched["status"] == "unmatched" and not unmatched.get("facts"),
-                    f"{stage} session without records was linked to history")
+            if unmatched.get("status") != "unmatched" or unmatched.get("facts"):
+                status = dashboard(owner, origin, "/dashboard/status", {})
+                raise RuntimeError(f"{stage} expected unmatched {title}, got {unmatched.get('status')}, placement {status}")
             continue
         facts = list(pages(owner, origin, "/catalog/history", "facts", handle=handle))
         results = [f for f in facts if f["kind"] == "result"]
@@ -184,6 +199,19 @@ def verify(owner, origin, expected, stage):
                 f"{stage} wrong retained history for {title}")
         require(detail(owner, origin, handle, results[0])["text"] == marker,
                 f"{stage} wrong full record for {title}")
+        body = {"handle": handle}
+        for _ in range(100):
+            family = dashboard(owner, origin, "/catalog/family", body)
+            if family.get("status") != "reading":
+                break
+            body["report"] = family["report"]
+        require(family.get("status") == "page" and family["totals"]["records"] > 0,
+                f"{stage} family activity not available for {title}: {family.get('status')}")
+        # The scripted families contain only roots and direct children. A leaf
+        # must never count its parent, siblings or the other Git project.
+        size = 1 + sum(s.get("parentID") == expected[title][0] for s in native)
+        require(family["coverage"] == {"total": size, "counted": size} and family["totals"]["finished"] >= size,
+                f"{stage} incomplete or mixed family for {title}: {family['coverage']}")
         exact = dashboard(owner, origin, "/catalog/all", {"session": expected[title][0]})
         require([r["title"] for r in exact["sessions"]] == [title], f"{stage} direct session lookup failed")
         calls = list(pages(owner, origin, "/catalog/history", "facts", handle=exact["sessions"][0]["handle"],

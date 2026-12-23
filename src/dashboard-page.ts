@@ -1168,7 +1168,7 @@ function explainStatus(data) {
     case "unsupported":
       if (reason === "platform") return said("The dashboard reads OpenCode's database only on Linux.", false)
       if (reason === "owner-placed") return said("This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace.", false)
-      if (reason === "unsupported-launch") return said("The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service.", false)
+      if (reason === "unsupported-launch") return said("This OpenCode launch is unsupported. Use the default OpenCode service or start OpenCode with opencode --standalone.", false)
       if (reason === "unsupported-config") return said("The dashboard reads only OpenCode's default database location, and " + element + " changes it here.", false)
       if (reason === "data-directory") return said("OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses.", false)
       if (reason === "database-not-held" || reason === "database-ambiguous" || reason === "proc-unreadable")

@@ -319,7 +319,9 @@ const ordinaryShape=[rootIdentity,jt("$.data.statement","text"),jt("$.data.verif
   stringArray("$.data.evidence_ids",100,120),stringArray("$.data.artifact_refs",50,2000),"kind IN ('claim','result','concern','assessment','qa')",
   "((kind NOT IN ('assessment','qa') AND json_type(data,'$.data.verdict') IS NULL) OR json_extract(data,'$.data.verdict') IN ('pass','fail','inconclusive'))"
 ].join(" AND ")
-const legacyShape=[ordinaryShape,keys("$.data",[...dataFields,"verdict"],false),"NOT ("+requiredSemanticSQL("data")+")"].join(" AND ")
+const legacyShape=[ordinaryShape,keys("$.data",[...dataFields,"verdict","plan_revision"],false),
+  "(json_type(data,'$.data.plan_revision') IS NULL OR (json_type(data,'$.data.plan_revision')='integer' AND json_extract(data,'$.data.plan_revision') BETWEEN 1 AND 9007199254740991))",
+  "NOT ("+requiredSemanticSQL("data")+")"].join(" AND ")
 const richShape=[ordinaryShape,keys("$.data",[...dataFields,"semantic_v1","verdict"],false),
   jt(normal,"object"),jt(normal+".version","integer"),"json_extract(data,'"+normal+".version')=1"
 ].join(" AND ")

@@ -367,8 +367,12 @@ export class Observer {
   before(e: CaptureEvent, marks?: Parameters<Store["startObservation"]>[2]) {
     try {
       const requestedSubagent = e.tool === "subagent" ? requestedSubagentInput(e.input) : undefined
+      // The owned tool invokes OpenCode directly inside Code Mode. Its approved
+      // agent and operation cannot be recovered from a native tool part.
+      const dispatch = e.tool === "loom.dispatch" && requestedSubagentInput(e.input)
       return this.store.startObservation({ session_id: e.sessionID, agent: e.agent }, {
         phase: "started", tool: e.tool, message_id: e.messageID, call_id: e.id,
+        ...(dispatch ? { dispatch_agent: dispatch, dispatch_mode: Object.hasOwn(e.input as object, "sessionID") ? "resume" : "new" } : {}),
         correlation_key: this.key(e), observer_epoch: this.epoch, input_digest: digest(e.input),
         capture_gap: this.continuity.pairingDegraded || this.continuity.startsAfterGap,
       }, marks, requestedSubagent)
@@ -380,11 +384,17 @@ export class Observer {
     if (!captureEnabled && !this.has(e)) return undefined
     // Compute first. A digest/insert failure leaves all saved starts intact.
     const group = this.key(e), learningWrapper = ["execute", "codemode"].includes(e.tool) && this.continuity.learningGroups?.has(group)
+    const child = e.tool === "loom.dispatch" && e.status === "completed" ? (e.result as { child?: unknown } | null)?.child : undefined
+    const requested = e.tool === "loom.dispatch" ? (e.input as { sessionID?: unknown } | null)?.sessionID : undefined
     const recorded = this.store.finishObservation({ session_id: e.sessionID, agent: e.agent }, {
       phase: "finished", tool: e.tool, message_id: e.messageID, call_id: e.id,
       correlation_key: this.key(e), observer_epoch: this.epoch,
       input_digest: digest(e.input), result_digest: digest(e.status === "completed" ? e.result : e.error),
       status: e.status,
+      // No native child IDs or prompts in the public ledger. The existing
+      // result digest verifies the exact (child, delivered message) receipt.
+      ...(typeof child === "string" && (requested === undefined || child === requested) ? { dispatch_child_digest: digest(child) } : {}),
+      ...(e.tool === "loom.dispatch" && e.status === "error" && e.error === "cancelled" ? { dispatch_cancelled: true } : {}),
       ...(learningWrapper ? { learning_purpose: "contains-evaluation" } : {}),
     }, !this.continuity.pairingDegraded, captureEnabled, marks)
     if (recorded && learningWrapper) this.continuity.learningGroups?.delete(group)

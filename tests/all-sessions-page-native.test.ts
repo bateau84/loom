@@ -232,3 +232,81 @@ test("older records require explicit lookup and keep an unverified store separat
   expect(sent[6]!.body).toEqual({ handle: session.handle, tool: "subagent" })
   expect(JSON.stringify(sent.filter(call => call.path !== "/catalog/older"))).not.toContain(grant)
 })
+
+test("a failed host binding surfaces the specific compatibility diagnosis on All sessions", async () => {
+  const { dom, sent } = tab(path => path === "/dashboard/status"
+    ? { state: "unsupported", reason: "unsupported-launch", host: { version: "2.6.6" } } : { status: "unavailable" })
+  await until("diagnosis", () => dom.text("catalog-status").includes("unsupported-launch"))
+  expect(dom.text("catalog-problem")).toContain("OpenCode 2.6.6")
+  expect(dom.text("catalog-problem")).toContain("opencode --standalone")
+  expect(sent[1]?.body).toEqual({})
+})
+
+const report = { status: "page", report: "opaque-report", coverage: { total: 4, counted: 3 },
+  dispatch: { total: 1, new: 0, resume: 1, aborted: 1, unsuccessful: 0, unknown: 0, confirmed: 1, distinctChildren: 1, timed: 1, succeeded: 0, running: 0 },
+  recipients: [{ name: "reviewer", total: 1, new: 0, resume: 1, aborted: 1, unsuccessful: 0, unknown: 0, succeeded: 0, running: 0 }],
+  totals: { records: 2, started: 1, finished: 1, errors: 0, skills: 0, assessmentLoads: 0, qaLoads: 0, assessments: 0, qa: 0, failedReviews: 0 },
+  agents: [], tools: [], skills: [], initiatives: [{ action: "opaque-action", title: "Review", revisions: [12, 10, 1] }] }
+
+test("the family summary drills into a dispatch, its caller evidence and its child without rescanning", async () => {
+  const call = { agent: "reviewer", caller: "build", mode: "resume", confirmed: true, started_at: fact.recorded_at,
+    elapsed_ms: 8205, call_ms: 0, call_status: "completed", outcome: "aborted", reason: "interrupted",
+    child, session: { ...session, handle: "opaque-caller" }, entry: "opaque-start" }
+  const { dom, list, sent } = tab((path, body) => {
+    if (path === "/catalog/all") return sessions([session])
+    if (path === "/catalog/history") return history([])
+    if (path === "/catalog/members") return { status: "page", total: 1, members: [{ ...child, records: 2 }] }
+    if (path === "/catalog/family") return body.report ? report : { status: "reading", report: report.report, phase: "sessions", sessions: 50, records: 0 }
+    if (path === "/catalog/dispatches") return { status: "page", total: 1, rows: [call] }
+    return { status: "ok", entry: { ...record, kind: "tool-started", body: { tool: "subagent" } } }
+  })
+  const find = (label: string) => dom.get("report-content").descendants().find(x => x.tag === "button" && x.textContent === label)
+  await until("catalog", () => list.children.length === 1)
+  list.children[0]!.click()
+  dom.get("view-family").click()
+  await until("summary", () => !!find("reviewer"))
+  expect(dom.text("report-status")).toContain("3 of 4")
+  expect(dom.text("report-status")).toContain("Partial totals")
+  find("reviewer")!.click()
+  await until("dispatch", () => !!find("Evidence"))
+  expect(sent.at(-1)?.body).toEqual({ handle: session.handle, report: report.report, agent: "reviewer", offset: 0 })
+  for (const value of ["8.205s", "0 ms", "Resumed", "interrupted"]) expect(dom.text("report-content")).toContain(value)
+  find("Evidence")!.click()
+  await until("start", () => dom.text("detail").includes("subagent"))
+  expect(sent.at(-1)?.body).toEqual({ handle: "opaque-caller", entry: "opaque-start" })
+  dom.get("close").click()
+  find("reviewer")!.click()
+  expect(dom.text("metadata")).toContain("Child")
+  dom.get("report-back").click()
+  await until("restored", () => !!find("Evidence"))
+  expect(sent.filter(x => x.path === "/catalog/family")).toHaveLength(2)
+  expect(dom.get("report-content").descendants().flatMap(node => node.strings()).join(" ")).not.toContain("opaque-")
+})
+
+test("initiative narrowing uses the selected revision, walks sparse windows and opens contributor evidence", async () => {
+  const { dom, list, sent } = tab((path, body) => {
+    if (path === "/catalog/all") return sessions([session])
+    if (path === "/catalog/history") return history([])
+    if (path === "/catalog/family") return report
+    if (path === "/catalog/ledger") return { status: "page", nodes: [{ id: "wave", kind: "wave", title: "Twelve" }],
+      ...(body.node ? { withheld: 2, next: "opaque-older", facts: [] } : { withheld: 0, next: null,
+        facts: [{ ...fact, session: child, node: "task", revision: 12 }] }) }
+    return { status: "ok", entry: { ...record, body: fact.fields } }
+  })
+  const content = dom.get("report-content")
+  const selectors = () => content.descendants().filter(x => x.tag === "select")
+  const row = () => content.descendants().find(x => x.tag === "button" && x.textContent.includes("Tool finished"))
+  await until("catalog", () => list.children.length === 1)
+  list.children[0]!.click()
+  dom.get("view-ledger").click()
+  await until("ledger", () => !!row())
+  Object.assign(selectors()[1]!, { value: "12" }).dispatch("change")
+  await until("nodes", () => selectors().length === 3)
+  Object.assign(selectors()[2]!, { value: "wave" }).dispatch("change")
+  await until("narrowed", () => !!row() && content.textContent.includes("2 records withheld"))
+  expect(sent.at(-2)?.body).toMatchObject({ action: "opaque-action", revision: 12, node: "wave" })
+  expect(sent.at(-1)?.body).toMatchObject({ action: "opaque-action", continuation: "opaque-older" })
+  row()!.click()
+  await until("detail", () => dom.text("detail").includes("subagent"))
+  expect(sent.at(-1)?.body).toEqual({ handle: child.handle, entry: fact.entry })
+})

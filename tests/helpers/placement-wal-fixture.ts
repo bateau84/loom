@@ -30,9 +30,11 @@ export const PIN = Object.freeze({
    * pinned because its types are shared) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
    * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  // Cross-project history: only the reader pin moved from cf66e41a… to account
-  // for signed Bun stat inodes. E7 and E17 still compare all 64 inode bits.
-  readerSha256: "dfd1bf3855b4c21a3062a0ab8a22ea66d5e04b19c60d0b441d61ad04e02f7d14",
+  // Service and dispatch history. Reader dfd1bf38… gains a service-only E7
+  // uniqueness check and a separate closed dispatch-history operation.
+  // Consumer bcbc2461… updates its launch description. The prior reader
+  // rebaseline (cf66e41a…) preserved all 64 bits of signed Bun stat inodes.
+  readerSha256: "0b540e2bdeed809509aa4a92761c6e8b20b73b0c867d05443025b8f26d91f10c",
   /**
    * DELIBERATE REBASELINE (ADR-018 / ARS-026, branch `impl/ars-026-release-independent-dashboard-e3d57090`). All three pins moved:
    *  - `readerSha256` was `a8b6697d…`: the reader binds on the runtime data contract E1-E17 instead of the version profile (no artifact digest, no
@@ -52,7 +54,7 @@ export const PIN = Object.freeze({
    * unchanged because their files are byte-identical at `f9fdbba4` and `2b574a2a`.
    */
   hostVersionSha256: "6a27696edbdc96be95ff6cb91bcceff81a099fa313633f616b8c771fe1ce602f",
-  consumerSha256: "bcbc24611802f223488f5011c893c3fd931d3accad6d579c1367d77d41ef3e90",
+  consumerSha256: "5774519f37d18c4a9e0056867b0083a1dc957c915dd25c5a724b0e7a80313965",
 })
 
 /**

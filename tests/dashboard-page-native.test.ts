@@ -1569,7 +1569,7 @@ test("a first-load unavailable catalog explains itself from the compatibility st
     [status("starting"), "Loom is still checking this OpenCode instance. Retry in a moment.", true],
     [status("unsupported", "platform", "platform"), "The dashboard reads OpenCode's database only on Linux.", false],
     [status("unsupported", "owner-placed", "owner-workspace"), "This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace.", false],
-    [status("unsupported", "unsupported-launch", "launch"), "The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service.", false],
+    [status("unsupported", "unsupported-launch", "launch"), "This OpenCode launch is unsupported. Use the default OpenCode service or start OpenCode with opencode --standalone.", false],
     [status("unsupported", "unsupported-config", "XDG_DATA_HOME"), "The dashboard reads only OpenCode's default database location, and XDG_DATA_HOME changes it here.", false],
     [status("unsupported", "data-directory", "data-directory"), "OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses.", false],
     ...(["database-not-held", "database-ambiguous", "proc-unreadable"].map(reason => [status("unsupported", reason, "database-binding"),

@@ -26,8 +26,10 @@
 > in the running process and its database, and binds on any release where they
 > hold. The reported version and channel are shown and logged, never compared,
 > and the executable is not hashed. The facts are: Linux; the owner not inside
-> a workspace; a serving process launched with exactly one `--stdio` and no
-> `--service` (stock `opencode --standalone` starts one); `OPENCODE_DB`,
+> a workspace. The serving process must use either the default `serve --service`
+> launch or a single `--stdio` with no `--service` (stock `opencode --standalone`).
+> Service mode also checks for conflicting database paths among locked files.
+> Both modes require `OPENCODE_DB`,
 > `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` unset and
 > `XDG_DATA_HOME` unset or absolute; exactly one of `opencode.db` and the
 > channel's `opencode-<channel>.db` held open by this process with SQLite's
@@ -41,8 +43,8 @@
 > with fixtures on a local branch; installed acceptance on OpenCode 2.6.4
 > (ARS-026 section 7 item 7) is still open.
 >
-> - **Not supported:** the background service (`--service`), a foreground
->   `serve` without `--stdio`, any `OPENCODE_DB` or other data-path override,
+> - **Unsupported configurations** include a foreground `serve` without
+>   `--stdio`, a nonstandard service command line, any `OPENCODE_DB` or other data-path override,
 >   any other operating system, an owner inside a workspace, and a database or
 >   process where a contract element fails. The reader normalizes signed Linux
 >   inode numbers to their unsigned representation. On btrfs subvolumes and overlay
@@ -67,8 +69,9 @@
 >   is recorded, and route-level cost and non-retention are not shown. The four
 >   owner questions (O1 to O4) are decided; those are permissions, not test
 >   results, and the evidence still outstanding is listed in ADR-011 "Still
->   unproven or open". O1 chose `opencode --standalone`, so the background
->   service stays unsupported.
+>   unproven or open". O1 covered `opencode --standalone`. The later
+>   [cross-project qualification](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md#cross-project-history)
+>   also covers the stock 2.6.6 service.
 > - **2.6.1 evidence so far** (the unreleased dashboard candidate profile;
 >   see [its record](docs/architecture/qualification/opencode-2.6.1.md), each
 >   result for its stated case only). Installed, in isolated runs of the one
@@ -368,12 +371,16 @@ than adding a second entry, for example:
 
 Restart the OpenCode processes with the same Loom checkout and dashboard port.
 Open [All sessions](http://127.0.0.1:4319/) on the machine running OpenCode.
-Stock `opencode --standalone` on Linux supplies the supported launch mode.
+Linux OpenCode 2.6.6 has been tested with both the default service and
+`opencode --standalone`, including mixed launches. After updating Loom, let
+running work finish before restarting the background service. Close the
+clients, run `opencode service stop`, then reopen OpenCode. Reload the page
+after a change of listener.
 The list covers eligible roots and children across directories in this
 OpenCode profile, including archived sessions. The serving process checks
 workspace placement. Separate profiles, workspace sessions and unsupported
-launches are outside this view. If the list is unavailable, **Project journal**
-reports the host check that failed.
+launches are outside this view. If the host check fails, the session list
+shows its reason. **Project journal** provides more detail.
 
 Search by title or directory, or paste the `ses_…` ID from an OpenCode export.
 Pick a session, then narrow the timeline by event, exact tool name (such as
@@ -391,6 +398,27 @@ Cross-project reading requires the same local Loom state directory and
 records captured by this build with a verified origin. Other local programs
 can read the ordinary site, including titles, paths and authored text.
 
+#### Inspecting a session family
+
+Select a root or child. The first report view reads that session and its
+descendants, including archived children. Large reads show progress. **Stop**
+pauses the read and **Refresh report** builds a new snapshot. Sessions without
+eligible records are shown separately in the coverage count.
+
+| View | What to inspect |
+| --- | --- |
+| **Family** | Per-agent activity, tool starts, finishes and errors, skill and review lens loads, assessments and QA verdicts. Select a recipient to see their dispatches. |
+| **Dispatches** | New deliveries, resumes, interruptions, failures and unknown outcomes. Filter by recipient, delivery, outcome or UTC date. Open **Evidence** to check the caller's record or select the recipient to follow the child. **Back to report** restores the filters. |
+| **Initiatives** | Choose an Action to see its ledger across eligible contributing sessions in that store, including sessions outside the family. Choose a Plan revision, then a Wave or Task to include its recorded descendants. **No proven revision** keeps records with missing historical links visible. |
+
+One attempt is one recorded dispatch start. A failed call is unsuccessful even
+if no child received it. New dispatches and resumes count confirmed deliveries.
+**Dispatch time** runs from the observed start to the matched child stop.
+**Tool call** measures the invocation alone. A normal stop says nothing about
+the quality of the work. Missing or ambiguous stops leave dispatch time unknown.
+The report uses recorded facts and omits private evaluation records and raw
+tool inputs and outputs.
+
 #### Reading pre-upgrade history
 
 Older stores lack proof of which OpenCode profile and session lifetime wrote
@@ -407,7 +435,11 @@ authorizes access to the indexed unverified records for two hours. Keep it
 private. Rerunning the command replaces the index and ends the previous
 authorization. Check the terminal for skipped stores. An ID match alone cannot
 prove these are the same session, so the views remain separate. The command
-copies no ledger text and does not rewrite historical entries.
+copies no ledger text and does not rewrite historical entries. Run it again
+after upgrading to this index format. **Family**, **Dispatches** and
+**Initiatives** then read the selected older store separately. Native
+subagent calls can be matched to surviving OpenCode history. Older explicit
+Loom dispatches without a captured receipt cannot be reconstructed.
 
 See the [retrieval contract and qualification](docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md#cross-project-history)
 for the boundaries and reproduction commands.

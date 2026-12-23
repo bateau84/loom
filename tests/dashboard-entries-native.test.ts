@@ -1317,7 +1317,7 @@ type Kind = keyof typeof STATUS
 const KINDS = Object.keys(STATUS) as Kind[]
 const TEXT: Record<Exclude<Kind, "available">, string> = {
   degraded: "Loom couldn't read OpenCode's database just now (busy). Retry. OpenCode 2.6.4",
-  unsupported: "The dashboard works when OpenCode is started with opencode --standalone. This OpenCode process was started another way, for example as a background service. OpenCode 2.6.4",
+  unsupported: "This OpenCode launch is unsupported. Use the default OpenCode service or start OpenCode with opencode --standalone. OpenCode 2.6.4",
   network: "Loom isn't answering. Retry.",
   "status 500": "Loom couldn't say why this isn't available right now. Retry.",
   malformed: "Loom couldn't say why this isn't available right now. Retry.",

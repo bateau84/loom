@@ -771,7 +771,8 @@ export class Store {
         recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims,semantic.work)
         for(const ref of semantic.workRefs)this.collaboration.resolveWork(ref)
       }
-      const fingerprint = applied ? subject(this.action(applied.action_id), this.plan(applied.action_id), applied.node_id) : undefined
+      const plan = applied ? this.plan(applied.action_id) : undefined
+      const fingerprint = applied && plan ? subject(this.action(applied.action_id), plan, applied.node_id) : undefined
       if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()
       for (const id of ids) {
         const r=blocked ? this.validatedUnscopedObservation(actor,id) : this.validatedObservation(actor,applied,id)
@@ -779,7 +780,9 @@ export class Store {
           throw new SemanticReaderUnavailable()
       }
       const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(applied ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
-        kind: input.kind, data: { statement, evidence_ids: ids, ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } }
+        kind: input.kind, data: { statement, evidence_ids: ids,
+          ...(plan && plan.revision > 0 && !semantic && this.origin?.session === actor.session_id ? { plan_revision: plan.revision } : {}),
+          ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } }
       if(!semantic){
         const written = this.append(original)
         if (marks) writeRecordMarks(this.db, written.id, actor.session_id, marks.author, applied ? marks.provenance : "none", marks.provenance === "implicit" && applied ? selection?.mark : undefined)

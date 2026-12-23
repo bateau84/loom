@@ -25,6 +25,8 @@ export default Plugin.define({
     // Core installs the native pre-transport guard before any optional registration.
     const cleanup = await core.setup(ctx)
     let dashboard: Awaited<ReturnType<typeof startDashboardListener>>
+    let stopped = false, retry: ReturnType<typeof setTimeout> | undefined
+    let binding: Promise<void> | undefined
     try {
       const configuredPort = ctx.options?.dashboardPort
       const port = configuredPort === undefined ? 4319 : configuredPort
@@ -37,7 +39,18 @@ export default Plugin.define({
         : undefined
       const routes = owner?.dashboardRoutes
       if (!routes) throw new Error("this instance has no dashboard routes")
-      dashboard = await startDashboardListener(port, routes)
+      // Another local process owns the port. Keep serving when that process exits.
+      const bind = async () => {
+        if (stopped) return
+        dashboard = await startDashboardListener(port, routes)
+        if (!dashboard && !stopped) {
+          retry = setTimeout(() => {
+            binding = bind().catch(error => warnOptional("dashboard listener unavailable", error))
+          }, 2000)
+          retry.unref()
+        }
+      }
+      await bind()
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }
@@ -82,6 +95,9 @@ export default Plugin.define({
       const attempt = async (feature: string, dispose: () => Promise<void> | void) => {
         try { await dispose() } catch (error) { failures.push({ feature, error }) }
       }
+      stopped = true
+      clearTimeout(retry)
+      await binding
       await attempt("resources", () => resources?.())
       await attempt("core", () => cleanup?.())
       await attempt("dashboard listener", () => dashboard?.close())

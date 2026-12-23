@@ -243,10 +243,10 @@ describe("owner setup (ARS-026 phase setup: E1-E8 and E17, P1 only)", () => {
     expect(f.log).toContain("path:/srv/xdg/opencode/opencode.db")
   })
 
-  // E4: exactly one --stdio and no --service among the arguments after element 0; nothing else is compared (ARS-026 section 7 item 2).
+  // E4: stdio or the exact service launch with the extra descriptor proof.
   const refusedLaunches: [string, string[]][] = [
     ["a bare executable", ["/opt/opencode"]], ["foreground serve", ["/opt/opencode", "serve", "--port", "0"]],
-    ["service mode", ["/opt/opencode", "serve", "--service"]], ["stdio and service", ["/opt/opencode", "serve", "--stdio", "--service"]],
+    ["service without descriptor support", ["/opt/opencode", "serve", "--service"]], ["stdio and service", ["/opt/opencode", "serve", "--stdio", "--service"]],
     ["two --stdio", ["/opt/opencode", "serve", "--stdio", "--stdio"]], ["--service before --stdio", ["/opt/opencode", "--service", "serve", "--stdio"]],
     ["no arguments at all", []],
   ]
@@ -272,6 +272,56 @@ describe("owner setup (ARS-026 phase setup: E1-E8 and E17, P1 only)", () => {
   test("E4: an unreadable command line is unsupported-launch", async () => {
     const f = fixture()
     expect(await bindPlacementReaderOnHost(f.owner(), { ...f.host, cmdline: () => { throw new Error("EACCES") } })).toEqual({ bound: false, reason: "unsupported-launch" })
+  })
+
+  const service = ["anything", "serve", "--service"]
+  test("stock service binds only the proven default database and pins its identity across snapshots", async () => {
+    const f = fixture({ cmdline: service })
+    f.world.locks.push(MAIN_LOCK.replace("101", "205"), waiting(MAIN_LOCK.replace("101", "206")))
+    let checked: readonly FileIdentity[] = []
+    const binding = await bindPlacementReaderOnHost(f.owner(), {
+      ...f.host, lockedFilePaths: ids => { checked = ids; return [R, R, "/elsewhere/ledger.sqlite"] },
+    })
+    expect(checked).toEqual([{ dev: DEV, ino: INO.main }, { dev: DEV, ino: 205n }])
+    if (!binding.bound) throw new Error(binding.reason)
+    expect(binding.reader.read(IDS).available).toBe(true)
+    // Even a replacement held with the right locks must not become the service's database.
+    f.world.files.set(R, facts(999n))
+    f.world.fds[1] = { dev: DEV, ino: 999n }
+    f.world.locks[0] = MAIN_LOCK.replace("101", "999")
+    expect(binding.reader.read(IDS)).toMatchObject({ available: false, reason: "file-identity", latched: true })
+    expect(f.log.filter(entry => entry.startsWith("path:"))).toEqual([`path:${R}`])
+  })
+  for (const [name, lockedFilePaths, reason] of [
+    ["a different root", () => ["/other/opencode.db"], "database-not-held"],
+    ["no open database", () => [], "database-not-held"],
+    ["two roots", () => [R, "/prior/opencode.db"], "database-ambiguous"],
+    ["two channels", () => [R, "/prior/opencode-local.db"], "database-ambiguous"],
+    ["lost descriptor", () => { throw new Error("ENOENT") }, "proc-unreadable"],
+  ] as const) {
+    test(`service rejects ${name} before opening even the engine probe`, async () => {
+      const f = fixture({ cmdline: service })
+      expect(await bindPlacementReaderOnHost(f.owner(), { ...f.host, lockedFilePaths })).toEqual({ bound: false, reason })
+      expect(f.log).toEqual([])
+    })
+  }
+  test("service proof cannot extend the allowed launch forms or bypass the default path and live WAL proof", async () => {
+    for (const [options, reason] of [
+      [{ cmdline: [...service, "--port", "0"] }, "unsupported-launch"],
+      [{ cmdline: [...service, "--stdio"] }, "unsupported-launch"],
+      [{ cmdline: ["x", "--service"] }, "unsupported-launch"],
+      [{ cmdline: service, env: { OPENCODE_DB: R } }, "unsupported-config"],
+      [{ cmdline: service, env: { XDG_DATA_HOME: "/after-merge" } }, "database-not-held"],
+      [{ cmdline: service }, "database-not-held"],
+    ] as const) {
+      const f = fixture({ ...options, cmdline: [...options.cmdline] })
+      f.world.locks = [MAIN_LOCK]
+      let consulted = false
+      const result = await bindPlacementReaderOnHost(f.owner(), { ...f.host, lockedFilePaths: () => { consulted = true; return [R] } })
+      expect(result).toMatchObject({ bound: false, reason })
+      expect(consulted).toBe(false)
+      expect(f.log).toEqual([])
+    }
   })
 
   // E5: the first failing name, in the order OPENCODE_DB, OPENCODE_DISABLE_CHANNEL_DB, OPENCODE_TEST_HOME, XDG_DATA_HOME, HOME.
@@ -1495,14 +1545,14 @@ describe("static constraints on the module", () => {
 
   test("every statement is prepared in one place, through the allowlist, and nothing else can run SQL, write, delete or open files", () => {
     expect(code.match(/\.prepare\(/g)).toHaveLength(1)
-    // The one prepare site checks the operation's closed list FIRST (and nothing is tracked or prepared when it refuses); every list is ADR-011's own or one of the two extensions.
+    // The one prepare site checks the operation's closed list FIRST (and nothing is tracked or prepared when it refuses); every list is ADR-011's own or one of the three extensions.
     expect(code).toContain("if (!allowed(sql)) throw")
     expect(code.indexOf("if (!allowed(sql)) throw")).toBeLessThan(code.indexOf("db.prepare(sql)"))
     expect(code).toContain("const placementOnly: Allowed = isPlacementSql")
     expect([...code.matchAll(/withConnection\(([^,]+), (\w+),/g)].map(match => match[2])).toEqual(["memoryOnly", "allowed"]) // the engine-version probe on :memory: only, and the one snapshot on the file
     expect(code).toContain("const memoryOnly: Allowed = isMemorySql")
     expect(code).toMatch(/withConnection\(host\.sqlite\.openMemory, memoryOnly,/)
-    expect([...code.matchAll(/snapshot(?:<RecipientBatch>)?\(([^,]+), ([^,]+),/g)].map(match => `${match[1]} / ${match[2]}`)).toEqual(["ids / placementOnly", "[] / placementOnly", "lookup.ids / withLookup(request.kind)", "undefined / forRecipients"])
+    expect([...code.matchAll(/snapshot(?:<RecipientBatch>)?\(([^,]+), ([^,]+),/g)].map(match => `${match[1]} / ${match[2]}`)).toEqual(["ids / placementOnly", "[] / placementOnly", "lookup.ids / withLookup(request.kind)", "undefined / forRecipients", "undefined / forHistory"])
     for (const forbidden of [/\.query\(/, /\.run\(/, /\.serialize\(/, /Database\.deserialize/, /openSync|readFile\(|\.promises|writeFile|appendFile|unlink|rename|truncate|mkdir|chmod|copyFile|createWriteStream|createReadStream|\bfs\.open|\.write\(/, /immutable|nolock|ATTACH|wal_checkpoint|wal_autocheckpoint/, /environ/]) expect(code).not.toMatch(forbidden)
     expect(code.match(/new Database\(/g)).toHaveLength(2)
     expect(code).toContain('{ readonly: true, create: false }')
@@ -1599,7 +1649,7 @@ describe("static constraints on the module", () => {
 
   test("one thread (ARS-026 section 2): the reader module neither imports nor creates nor posts to a Worker, and imports no thread module", () => {
     expect(code).not.toMatch(/\bWorker\b|worker_threads|node:worker|postMessage|SharedArrayBuffer|MessageChannel|BroadcastChannel|Atomics\./)
-    expect([...source.matchAll(/^import .* from "([^"]+)"$/gm)].map(match => match[1])).toEqual(["bun:sqlite", "node:fs", "node:fs/promises", "node:os", "node:path", "./dispatch-recipient-lookup.js", "./placement-admission.js", "./placement-lookup.js"])
+    expect([...source.matchAll(/^import .* from "([^"]+)"$/gm)].map(match => match[1])).toEqual(["bun:sqlite", "node:fs", "node:fs/promises", "node:os", "node:path", "./dispatch-activity.js", "./dispatch-recipient-lookup.js", "./placement-admission.js", "./placement-lookup.js"])
   })
 })
 

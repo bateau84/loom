@@ -44,7 +44,7 @@ export function authorizeStores(directory: string) {
               const { store_id: storeID } = db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string }
               const source = digest({ scope, storeID, file })
               for (const row of olderSessions(db)) {
-                add.run(digest({ grant, id: row.session_id }), scope, storeID, source, row.through, expires)
+                add.run(digest({ generation: digest({ grant }), id: row.session_id }), scope, storeID, source, row.through, expires)
               }
               if (storeIdentity(path) !== file) throw new Error("Replaced store")
             }))()
@@ -60,15 +60,20 @@ export function authorizeStores(directory: string) {
 
 export type Candidate = { scope: string; storeID: string; source: string; through: number; expires: number }
 export function candidates(directory: string, grant: string, id: string) {
+  return indexedCandidates(directory, digest({ grant }), id)
+}
+
+// Server-only. The generation comes from the selected, authorized store handle.
+// No grant is sent with family, ledger or detail requests.
+export function indexedCandidates(directory: string, generation: string, id: string) {
   const file = join(directory, indexName)
   storeIdentity(file)
-  const generation = digest({ grant })
   const index = new Database(file, { readonly: true, create: false })
   try {
     if (!index.query("SELECT 1 FROM authorization WHERE generation=? AND expires>?").get(generation, Date.now()))
       throw new Error("Authorization expired")
     const rows = index.query("SELECT scope,storeID,source,through,expires FROM candidates WHERE lookup=? AND expires>? ORDER BY scope")
-      .all(digest({ grant, id }), Date.now()) as Candidate[]
+      .all(digest({ generation, id }), Date.now()) as Candidate[]
     return rows.map(row => ({ ...row, generation }))
   } finally { index.close(true) }
 }

@@ -114,10 +114,10 @@ function factsOf(reason: string, detail?: PlacementDetail): Facts {
 }
 
 /**
- * The production source: binds the placement reader for THIS process (ARS-026 phase "setup": Linux, an unplaced owner, exactly one `--stdio` and no
- * `--service`, default path, the database proven held, one SQLite library, SQLite 3.53.4 or later) without delaying plugin setup. Until the binding
+ * The production source: binds the placement reader for THIS process (ARS-026 phase "setup": Linux, an unplaced owner, stdio or stock service with extra
+ * descriptor checks, default path, the database proven held, one SQLite library, SQLite 3.53.4 or later) without delaying plugin setup. Until the binding
  * settles, and for good when it does not bind, every check is unavailable. It takes the owner's facts and the host's own `ctx.app` labels, and no
- * host, path, mode or override: there is nothing to configure, and no service-mode or override variant exists.
+ * host, path, mode or override. The launch is read directly from this process.
  */
 export const startPlacementAdmission: PlacementStarter = owner =>
   placementAdmissionOver(observe => bindPlacementReader({ location: owner.location, lifetime: owner.lifetime, app: owner.app, observe }), owner)

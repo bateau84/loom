@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
+import { FamilyStatistics, StoreDispatches, scanFamilyWindow } from "../src/family-activity.js"
 import { Observer } from "../src/context.js"
 import { olderSessions, readHistoryEntry, readHistoryWindow, type HistoryFilter } from "../src/retained-journal.js"
 import { assertClassification, withOwnerSnapshots } from "../src/semantic-reader.js"
@@ -79,6 +80,23 @@ test("history pages preserve every recorded call over weeks, interleaved session
         cursor = page.before
       }
     }
+    const stats = new FamilyStatistics(), callsByStore = new StoreDispatches()
+    const collecting = performance.now()
+    let after: number | null = 0
+    while (after !== null) {
+      const previous: number = after
+      after = snapshot(() => scanFamilyWindow(sql, session, origin, through, previous, stats, callsByStore))
+      if (after !== null) expect(after).toBeGreaterThan(previous)
+    }
+    const attempts = callsByStore.history.rows()
+    const count = rounds * revisions
+    expect(stats.totals).toMatchObject({ records: ids.length, started: count * 3, finished: count * 3, skills: count })
+    expect(stats.agents.get(author.agent)).toEqual(stats.totals)
+    expect(stats.tools.get("bash")).toEqual({ started: count, finished: count, errors: 0 })
+    expect(stats.skills.get("typescript-testing")?.skills).toBe(count)
+    expect(attempts.length).toBe(count)
+    expect(attempts.every(row => row.call_ms === 5000 && row.elapsed_ms === null && row.outcome === "unknown")).toBe(true)
+    if (full) console.log("Family statistics and " + count + " paired attempts in " + Math.round(performance.now() - collecting) + "ms")
     const seen: string[] = []
     let pages = 0, loads = 0, dispatches = 0, commands = 0, newest = 0, oldest = 0
     const reading = performance.now()

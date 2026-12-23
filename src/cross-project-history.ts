@@ -1,3 +1,4 @@
+import { createInvestigations, type Member } from "./command-center.js"
 import { Database } from "bun:sqlite"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync } from "node:fs"
@@ -19,7 +20,7 @@ type Deps = {
   list(query: { limit: number; cursor?: string }): Promise<NativeRecord>
   get(id: string): Promise<NativeRecord>
 }
-type Session = { id: string; origin: string; older?: ReturnType<typeof candidates>[number] }
+export type Session = { id: string; origin: string; older?: ReturnType<typeof candidates>[number] }
 type Page = { handle: string; source: string; through: number; before: number; filter: HistoryFilter }
 type Inventory = { cursor: string; main: string; anchor: string; remaining: number; period: number }
 type Body = Record<string, unknown>
@@ -38,7 +39,12 @@ function tokens<T>(limit: number) {
       held.set(token, value)
       return token
     },
-    get(key: unknown) { return typeof key === "string" ? held.get(key) : undefined },
+    get(key: unknown) {
+      if (typeof key !== "string") return
+      const value = held.get(key)
+      if (value) { held.delete(key); held.set(key, value) }
+      return value
+    },
     clear() { held.clear() },
   }
 }
@@ -116,25 +122,36 @@ export function createCrossProjectHistory(deps: Deps) {
     }
     const after = cursors.get(body.continuation)
     check(exact || (Object.keys(body).every(k => k === "continuation") && (after || body.continuation === undefined)))
-    const answer: NativeRecord = exact ? { data: [exact], cursor: {} } : await deps.list(after ? { cursor: after.cursor, limit: 50 } : { limit: 50 })
-    deps.signal.throwIfAborted()
-    if (!Array.isArray(answer.data) || answer.data.length > 50 || !answer.data.every(object) || !object(answer.cursor))
-      return unavailable
-    const { main, sessions } = answer.data.length ? snapshot(deps.reader(), answer.data) : { main: after?.main ?? "", sessions: [] }
-    if (after?.main && after.main !== main) return changed
-    const cursor = answer.cursor.next
+    const { main, sessions, cursor } = await inventory(after?.cursor, exact)
+    if (after?.main && main && after.main !== main) return changed
     let next: string | null = null
     if (cursor != null) {
       // Detect provider cursor loops in constant space, including multi-page cycles.
       if (typeof cursor !== "string" || !cursor || cursor.length > 8192 || cursor === after?.cursor || cursor === after?.anchor) return unavailable
       const reset = !after || after.remaining === 1
       const period = reset ? (after?.period ?? 1) * 2 : after.period
-      next = cursors.issue({ main, cursor, anchor: reset ? cursor : after.anchor, period, remaining: reset ? period : after.remaining - 1 })
+      next = cursors.issue({ main: main || after?.main || "", cursor, anchor: reset ? cursor : after.anchor, period, remaining: reset ? period : after.remaining - 1 })
     }
-    return { status: "page", next, sessions: sessions.map(({ record, id, origin, directory, created }) => ({
-      handle: handles.issue({ id, origin }), title: releasedTitle(record), directory: releasedTitle({ title: directory }),
-      child: record.parentID != null, archived: object(record.time) && record.time.archived != null, created,
+    return { status: "page", next, sessions: sessions.map(issue) }
+  }
+
+  async function inventory(after?: string, exact?: NativeRecord) {
+    const answer: NativeRecord = exact ? { data: [exact], cursor: {} } : await deps.list(after ? { cursor: after, limit: 50 } : { limit: 50 })
+    deps.signal.throwIfAborted()
+    if (!Array.isArray(answer.data) || answer.data.length > 50 || !answer.data.every(object) || !object(answer.cursor))
+      throw new Error("Invalid inventory")
+    const { main, sessions } = answer.data.length ? snapshot(deps.reader(), answer.data) : { main: "", sessions: [] }
+    const cursor = answer.cursor.next ?? null
+    if (cursor !== null && (typeof cursor !== "string" || !cursor || cursor.length > 8192)) throw new Error("Invalid cursor")
+    return { main, cursor, sessions: sessions.map(({ record, id, origin, created, directory }): Member => ({
+      id, origin, created, title: releasedTitle(record), directory: releasedTitle({ title: directory }),
+      parent: typeof record.parentID === "string" ? record.parentID : null,
+      archived: object(record.time) && record.time.archived != null,
     })) }
+  }
+
+  function issue({ id, origin, older, title, directory, parent, archived, created }: Member) {
+    return { handle: handles.issue({ id, origin, older }), title, directory, child: parent !== null, archived, created }
   }
 
   function withSource(session: Session, read: (db: SQL, source: string) => object) {
@@ -220,10 +237,24 @@ export function createCrossProjectHistory(deps: Deps) {
     })
   }
 
+  const investigations = createInvestigations({
+    ...deps, inventory, resolve: handles.get, issue, seal: entries.seal,
+    async current(id) {
+      const native = await deps.get(id)
+      if (native.id !== id) return
+      return (await inventory(undefined, native)).sessions[0]
+    },
+    read<T>(session: Session, fn: (db: SQL, source: string) => T) {
+      const result = withSource(session, (db, source) => ({ value: fn(db, source) }))
+      return "value" in result ? result.value as T : undefined
+    },
+  })
   return { withOrigin, async request(path: string, body: Body) {
     try {
       deps.signal.throwIfAborted()
-      const result = path === "/catalog/all" ? await all(body) : await history(body, path)
+      const result = path === "/catalog/all" ? await all(body)
+        : ["/catalog/older", "/catalog/history", "/catalog/history/entry"].includes(path) ? await history(body, path)
+        : await investigations(path, body)
       return deps.signal.aborted ? unavailable : result
     } catch { return unavailable }
   } }

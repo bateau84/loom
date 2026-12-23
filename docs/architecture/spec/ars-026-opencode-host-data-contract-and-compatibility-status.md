@@ -65,10 +65,10 @@ controls), E10, E15, E11, E16, E12, E13, E9 (step 8 checks). Phase
 | E1 | setup | `process.platform === "linux"` | `platform` | `platform` |
 | E2 | setup | `ctx.location` is an object; `ctx.location.workspaceID` is absent or `undefined`; and no other own key of `ctx.location` has a name containing `workspace` or `placement` (any case) with a value other than `undefined` | `owner-placed` | `owner-workspace` |
 | E3 | setup | Labels only, never a refusal: `ctx.app.version` and `ctx.app.channel` are read once and kept for the status (section 3) and for E6 | — | — |
-| E4 | setup | Among the elements of `/proc/self/cmdline` after element 0, `--stdio` appears exactly once and `--service` does not appear. Nothing else is compared. | `unsupported-launch` | `launch` |
+| E4 | setup | Ignore element 0 of `/proc/self/cmdline`. The remaining arguments include exactly one `--stdio` and no `--service`, or are exactly `serve --service` with support for resolving locked descriptors. | `unsupported-launch` | `launch` |
 | E5 | setup | ADR-011 section 1 item 5, P1 only, unchanged (including section 8's empty-value refusals) | `unsupported-config` | the first failing name of `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`, `OPENCODE_TEST_HOME`, `XDG_DATA_HOME`, `HOME` |
 | E6 | setup | The candidates are `join(data, "opencode.db")` and, when the channel is a non-empty string, `join(data, "opencode-" + channel with every character outside [a-zA-Z0-9._-] replaced by "-" + ".db")`, where `data` is ADR-011 section 2's data directory. `realpath(data) === data` | `data-directory` | `data-directory` |
-| E7 | setup, then proof | **At setup:** ADR-011 section 3 is evaluated on each candidate. Exactly one must pass; it becomes R for the lifetime. **Per read:** section 3 on R, unchanged. | setup: `database-not-held` (none passes), `database-ambiguous` (both pass), `proc-unreadable`; per read: `file-identity`, `descriptors`, `locks`, `proc-unreadable` | `database-binding` |
+| E7 | setup, then proof | **At setup:** ADR-011 section 3 is evaluated on each candidate. Exactly one must pass. It becomes R for the lifetime. Service mode also requires the uniqueness and identity checks below. **Per read** apply section 3 on R. | setup: `database-not-held` (none passes), `database-ambiguous` (both pass), `proc-unreadable`; per read: `file-identity`, `descriptors`, `locks`, `proc-unreadable` | `database-binding` |
 | E17 | setup | **Single SQLite library.** Read `/proc/self/maps`. For every mapping with `x` permission that names a file, take its identity from the line's own device and inode fields. Ignore the mapping when that identity equals `stat("/proc/self/exe")`, which resolves to the running file even when it was replaced on disk. Every other such file must open by its path as a regular file whose `fstat` identity equals the line's identity, and must not contain the 16 bytes `SQLite format 3\0` (SQLite's database header string, which any native SQLite implementation carries), streamed once. Each identity is scanned at most once. Mappings named `[vdso]`, `[vsyscall]`, `[anon:…]` or with no name are not files and are ignored. A mapping whose name ends in ` (deleted)` or starts with `/memfd:` fails. | `sqlite-library` (a file contains the string), `loaded-code-unreadable` (cannot stat, open or read, deleted, memfd) | `loaded-code` |
 | E8 | setup | On a separate `:memory:` connection, `SELECT sqlite_version()` matches `^3\.(\d+)\.(\d+)$` and (minor, patch) ≥ (53, 4). A failure binds an already latched reader, as today. | `engine-version` | `sqlite_version`; `found` = the returned string if it is at most 32 characters of `[0-9.]`, else `null` |
 | E9 | snapshot | ADR-011 section 4 step 2 controls and step 8 release and lock checks, unchanged, with their latches | `persist-wal`, `journal-size-limit`, `close-residue`, `release-unverifiable`, `post-close-locks`, `post-close-identity`, `close-failed`, `lifecycle-failure` | `engine-controls` |
@@ -80,10 +80,26 @@ controls), E10, E15, E11, E16, E12, E13, E9 (step 8 checks). Phase
 | E13 | snapshot | `PRAGMA journal_mode` returns `wal` | `journal-mode` | `journal-mode` |
 | E14 | row | ADR-011 section 6, unchanged: project, directory, `typeof(workspace_id) = 'null'`, update time against the native record; a binding contradiction makes the snapshot unavailable | row refused, or `contradiction` for the snapshot | `session_v2-agreement` |
 
+**Service mode (E4, E7).** The stock Linux service can merge environment
+configuration after fixing its data root (ADR-011 section 2). The default
+path computed by Loom still has to pass every E5–E7 check. At setup, also
+account for every SQLite main-file shared lock held by this PID (POSIX
+READ, bytes 1073741826–1073742335, excluding waiters). Match each device
+and inode to the process's own open descriptors, resolve the matching
+descriptor paths, and check each resolved identity. A missing or changed
+descriptor fails with `proc-unreadable`. Exactly one distinct path named
+`opencode.db` or `opencode-<sanitized channel>.db` across all roots must
+remain, and it must be R. A mismatch refuses with `database-not-held` and
+a second path with `database-ambiguous`. These paths are discarded. They
+cannot supply additional candidates. The main-file device and inode proven
+at setup must still agree before each snapshot. A replacement latches
+`file-identity` before any SQLite open. The check uses neither service
+configuration nor the original process environment.
+
 **Removed.** The profile lookup (`unsupported-host`), the executable
 digest and channel-to-build match (`artifact`), the inventory comparison
 (`migration-inventory`), the release-channel list, and the requirement
-that the first argument is `serve`. `src/host-version.ts` stops being an
+that the first argument of a stdio launch is `serve`. `src/host-version.ts` stops being an
 input of the placement reader and of `familyQualified`.
 
 **Rules.**
@@ -308,7 +324,7 @@ the status values.
 | `starting` | Loom is still checking this OpenCode instance. Retry in a moment. | yes |
 | `unsupported`, `platform` | The dashboard reads OpenCode's database only on Linux. | no |
 | `unsupported`, `owner-placed` | This OpenCode instance is running inside a workspace. The dashboard serves only instances outside a workspace. | no |
-| `unsupported`, `unsupported-launch` | The dashboard works when OpenCode is started with `opencode --standalone`. This OpenCode process was started another way, for example as a background service. | no |
+| `unsupported`, `unsupported-launch` | This OpenCode launch is unsupported. Use the default OpenCode service or start OpenCode with `opencode --standalone`. | no |
 | `unsupported`, `unsupported-config` | The dashboard reads only OpenCode's default database location, and <element> changes it here. | no |
 | `unsupported`, `data-directory` | OpenCode's data directory is reached through a symbolic link, so Loom can't confirm which database file OpenCode uses. | no |
 | `unsupported`, `database-not-held`, `database-ambiguous`, `proc-unreadable` | Loom couldn't confirm which database file OpenCode <v> is using (<reason>). The dashboard stays off for this OpenCode process. Restarting OpenCode may help if the database was moved or replaced. | no |
@@ -423,8 +439,12 @@ Implementation tests (owner: coder; review: reviewer):
    - E2: `workspaceID` set; a key `workspaceRef` with a value; a key
      `placement` with a value (all refuse); a key `workspaceRef` set to
      `undefined` (admits).
-   - E4: `serve --stdio --port 0`, `x serve --stdio` (admit); two
-     `--stdio`; `serve --service` (refuse).
+   - E4 admits `serve --stdio --port 0`, `x serve --stdio` and the stock
+     `serve --service` with descriptor proof. It refuses two `--stdio`
+     flags, mixed launches and other service argument combinations.
+     Exercise both service startup orders with
+     `python3 qualification/installed_service_history.py` on Linux. Add
+     `--mixed` for service and standalone ownership handover in both orders.
    - E6–E7: channel `latest` with only `opencode.db` held; channel
      `local` with only `opencode-local.db` held (both admit); both held
      (`database-ambiguous`); neither held (`database-not-held`); a channel

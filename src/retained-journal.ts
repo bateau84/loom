@@ -150,7 +150,7 @@ const canonicalSQL = `strftime('%Y-%m-%dT%H:%M:%fZ', ${recordedAt})=${recordedAt
  * only entered for valid JSON: SQLite does not promise to evaluate separate AND terms in order, and a malformed stored row must not
  * raise. A classified row fails here, in SQL, so its body never crosses the driver.
  */
-const factRule = (extra = "1") => `kind IN (${KINDS_SQL})
+export const factRule = (extra = "1") => `kind IN (${KINDS_SQL})
   AND typeof(data)='text' AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} AND octet_length(id)<=${ENTRY_RECORD_ID_BYTES}
   AND NOT ${classifiedLedgerSQL("ledger")}
   AND CASE WHEN json_valid(data) THEN (
@@ -193,7 +193,7 @@ const failure = (error: unknown): { status: "unavailable"; reason: JournalUnavai
   reason: error instanceof JournalGap ? error.reason : error instanceof SemanticReaderUnavailable ? "classified"
     : error instanceof ProcessingLimitError ? "limit" : "read-error" })
 
-function factKind(kind: RecordKind, phase: unknown, status: unknown): SessionTimelineKind {
+export function factKind(kind: RecordKind, phase: unknown, status: unknown): SessionTimelineKind {
   if (kind === "observation") {
     if (phase === "started") return "tool-started"
     if (phase === "finished" && (status === "completed" || status === "error")) return "tool-finished"
@@ -222,7 +222,7 @@ export function excerptOf(value: string): { excerpt: string; truncated: boolean 
 /** An answer that carries a copied choice, or a "cannot select": its list entry never carries text, so the list cannot depend on its question. */
 const choiceAnswer = (data: Record<string, unknown>) => typeof data.choice_id === "string" || data.status !== undefined
 
-function listFields(kind: SessionTimelineKind, data: Record<string, unknown>): JournalFields {
+export function listFields(kind: SessionTimelineKind, data: Record<string, unknown>): JournalFields {
   switch (kind) {
     case "tool-started": return { tool: data.tool as string }
     case "tool-finished": return { tool: data.tool as string, status: data.status as string }
@@ -1023,7 +1023,7 @@ export function releasedPlan(plan: SessionPlan, links: ReadonlyMap<string, Journ
 
 // Only records that did not receive any origin proof are candidates for the
 // operator's older-record index. A stamp from a different profile stays hidden.
-function unstamped(db: SQL) {
+export function unstamped(db: SQL) {
   return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger_origin'").get()
     ? "NOT EXISTS (SELECT 1 FROM ledger_origin o WHERE o.seq=ledger.seq)" : "1"
 }

@@ -8,11 +8,18 @@ timestamp: 2026-12-23T00:00:00Z
 
 # DS-005 — Loom Command Center
 
-**Proposed replacement for the operator experience.** [Open the interactive study](../prototypes/loom-command-center.html) locally in a browser. It uses fictional data and needs no server. The first implemented slice is [All sessions](../../../README.md#all-sessions). It adds cross-project discovery, a paged single-session timeline, filters and entry details. The [project journal](ds-004-loom-ltd-journal.md) remains at `/journal`. The study’s family-wide charts, dispatch lifecycle summaries and combined work ledger remain design targets.
+[All sessions](../../../README.md#all-sessions) implements cross-project discovery, single-session history and the three investigation views below. The [project journal](ds-004-loom-ltd-journal.md) remains at `/journal`. The [interactive study](../prototypes/loom-command-center.html) uses fictional data. Its zoom controls, exports and evidence graph are design proposals.
+
+## Investigation views in Loom
+
+1. Select the session where the investigation starts. **Timeline** lists its records. **Family** shows the selected session and descendants with retained activity. It separates skill and lens loads from assessment and QA verdicts. The coverage line names how many sessions contributed.
+2. Select an agent in **Family** or open **Dispatches**. Compare attempt count, confirmed deliveries, resumes and outcomes. Each page places its intervals on one UTC axis. Times are also available as text. Filter by date to jump back weeks. Open the caller's evidence or the linked child. **Back to report** restores the selection.
+3. In **Initiatives**, select the Action and, optionally, a historical plan revision and node. The ledger can include contributors from outside this session family. Wave selection includes its Tasks in that revision. The operator can inspect an unversioned record without guessing a revision.
+4. Use **Refresh report** to pick up later work. The three views share one report. The [read contract](../../architecture/spec/ars-025-family-dashboard-projection-and-wire.md#cross-project-history) describes coverage, timing and missing evidence.
 
 An operator should be able to answer “Which test failed, what changed, and did the same child retry?” without reading an entire conversation. They should also find work by session, project or Task without knowing which OpenCode process recorded it.
 
-## Try the investigation
+## Try the investigation in the fictional study
 
 1. In **Cross-project messaging**, select the failed Tester bar. It ran for seven minutes. Open **Cross-project test failed**. Follow its cited tool error or the later correction and passing QA retest. The original failure stays visible.
 2. Open **All sessions**, search for Tester and select the child. Both dispatches belong to it. Open its ledger and switch between that child, the root alone and the whole family.

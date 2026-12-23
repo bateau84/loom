@@ -3551,10 +3551,10 @@ activates O3.
 
 ## Cross-project history
 
-This amendment implements the first retrieval slice of [DS-005](../../design/design-spec/ds-005-loom-command-center.md)
+This amendment implements cross-project investigation in [DS-005](../../design/design-spec/ds-005-loom-command-center.md)
 on the integration branch. The earlier root-only and local-reader rules still
 apply to the project journal at `/journal`. The new page at `/` and `/sessions`
-uses four separate read-only POST routes with the same loopback, Origin,
+uses the following read-only POST routes with the same loopback, Origin,
 header, body-size and script restrictions. No additional agent calls are needed.
 
 | Route | Request | Successful response |
@@ -3563,9 +3563,13 @@ header, body-size and script restrictions. No additional agent calls are needed.
 | `/catalog/history` | `handle` and optional `kind`, `agent`, `tool`, positive integer `revision`, inclusive ISO UTC `until`, or the same handle and a continuation | A page of up to 100 facts in descending ledger sequence with kind, time, agent, display fields and opaque entry handle |
 | `/catalog/history/entry` | `handle` and `entry` | One rechecked fact with permitted full text, verdict, skill or tool information and recorded revision where available |
 | `/catalog/older` | A verified session handle and the operator's short-lived `grant` | Separate unverified store handles for that ID, only on explicit lookup |
+| `/catalog/family` | Session `handle`, then the same handle with the returned `report` until complete | Progress with status `reading`, then coverage, activity, recipient totals and initiative options |
+| `/catalog/members` | `handle`, `report`, optional `offset` | Up to 50 sessions and their eligible record counts, or null where unavailable |
+| `/catalog/dispatches` | `handle`, `report`, optional `offset`, `agent`, `mode`, `outcome` and inclusive UTC date `until` | Up to 50 attempts, total matches, caller evidence and any linked child |
+| `/catalog/ledger` | `handle`, `report`, opaque `action`, optional `revision` and `node`, or that action's opaque continuation | Up to 100 facts with contributor and entry handles, historical plan nodes, withheld count and `next` |
 
-All pages have status `page`. Follow `next` until null, including across empty
-filtered windows. Inventory is a live OpenCode cursor traversal with no
+Completed pages have status `page`. Follow `next` until null for session,
+timeline and ledger cursors, including across empty filtered windows. Inventory is a live OpenCode cursor traversal with no
 project, directory, archive or parent restriction. A repeated cursor is an
 error. A missing proof is `unmatched`, an ambiguous location is
 `history-unavailable`, and a detectable change of session generation or
@@ -3606,6 +3610,56 @@ Missing, reversed or mismatched evidence leaves the duration absent. A
 revision filter selects a recorded numeric reference, across all Actions
 in the selected session. No current Plan or child tree is substituted.
 
+### Family report and initiative ledger
+
+A report follows the profile cursor to the end before walking parent links
+from the selected Session. A child may precede its parent or have an archived
+ancestor. Each member contributes once. A missing ledger does not remove
+descendants. Coverage counts members with eligible records. A partial family
+reports subtotals. It never assumes an unseen member recorded zero activity.
+The native inventory is live. A refresh is needed to pick up new sessions.
+
+For each admitted store, capture its maximum ledger sequence on the first read.
+Walk members in windows of at most 256 candidate records with a 1 MiB target
+and allow a single larger bounded record to advance. The caller can suspend
+between windows or between batches of 128 dispatch attempts. No transaction
+spans requests. At most six in-memory reports survive per listener. Requests
+discard reports inactive for 30 minutes. Cost scales with the inventory,
+dispatch attempts and distinct labels. The server retains counts and evidence
+pins instead of full transcripts. A detail read rechecks its contributor,
+source and stored bytes. An ongoing run can finish between batches. Refresh
+for new outcomes.
+
+A dispatch requires an admitted start and an unambiguous matching finish
+before a host call time can be shown. An unpaired start is still an attempt.
+For the native tool the optional OpenCode read matches the caller lifetime,
+assistant message, tool part, call, reported child and unique delivery.
+Prompt equality is checked inside SQLite. For Loom's own dispatch the
+observer retains the recipient name, operation, child digest and exact
+delivery receipt digest. Neither path exports native messages. A confirmed
+new delivery or resume requires the admitted child of this caller. The
+first subsequent idle record must belong to that input alone. A shared or
+missing stop gives no elapsed time. A rejected call counts as unsuccessful
+without being counted as a delivery. A normal idle reports execution state,
+never an assessment verdict. Each delivery is checked independently, even
+when the same child has been resumed many times.
+
+Initiatives are discovered through a family fact, keyed by store and Action.
+Read the full eligible Action ledger at that store's ceiling. An outside
+contributor must independently match its session and origin. The page counts
+withheld facts and may still advance. The older-store view additionally
+requires each contributor to be present in the grant at its own sequence
+ceiling. A replacement grant invalidates the report. Reuse contributor
+handles across pages. Opening an entry needs its own contributor's handle.
+
+Omitting `revision` selects all eligible records. A positive revision selects
+the saved Plan including its historical node relationships. A selected Wave
+or Task includes its descendants. Null selects records without a proven
+revision. An observation must resolve its saved WorkRef. Ordinary scoped
+reports with a verified origin record the positive Plan revision used by
+their subject fingerprint. No earlier record is rewritten or assigned the
+current Plan by inference.
+
 ### Earlier records
 
 `bun run history:open` explicitly indexes eligible unstamped records from the
@@ -3624,9 +3678,13 @@ Run from the checkout after `bun install --frozen-lockfile`.
 
 ```sh
 bun run typecheck
-bun test tests/cross-project-history-native.test.ts tests/all-sessions-page-native.test.ts
-LOOM_TEST_HISTORY_SCALE=1 bun test tests/command-center-scale-native.test.ts tests/cross-project-history-native.test.ts
+bun test tests/command-center-routes-native.test.ts tests/all-sessions-page-native.test.ts
+LOOM_TEST_HISTORY_SCALE=1 bun test --timeout 600000 tests/command-center-scale-native.test.ts tests/cross-project-history-native.test.ts
+LOOM_TEST_HISTORY_SCALE=1 bun test --timeout 600000 tests/initiative-ledger-native.test.ts tests/dispatch-history-native.test.ts
 python3 qualification/installed_cross_project_history.py
+python3 qualification/installed_service_history.py
+python3 qualification/installed_service_history.py --mixed
+python3 qualification/installed_dispatch_history.py
 ```
 
 The installed qualification used stock Linux OpenCode 2.6.6, two separate
@@ -3636,8 +3694,15 @@ one page, opened full result text and timed calls, and distinguished sessions
 without records. A then B reached 54 sessions. B still read 54 after A exited
 and again on a cold restart. B then A reached 56 with two new sessions, and
 A still read 56 after B exited. This covers both orders and inactive stores
-on that host. It does not qualify other launches, workspace placement,
-different profiles or a file restored over the original.
+on that host. The default service reached 58 sessions after restart in
+reverse project order. A mixed service and standalone run verified all 7,
+then 9 sessions including both listener transfers. Each run used a fixed
+copy of the plugin to avoid reloads during a trial. The dispatch trial
+checked a native dispatch, an interrupted resume, an explicit Loom dispatch
+and a rejected invocation from the original and replacement listeners. It
+compared the three measured execution durations to native idle times.
+Other launches, workspace placement, different profiles and restoration
+over the original file are outside these results.
 
 The scale fixture uses real SQLite writes and simulated time over 22 days,
 12 Plan revisions and 58,800 observations. It compares all record identities
@@ -3647,5 +3712,8 @@ Its 25,200 calls are simulated observations of subagent, Bash and skill calls.
 This test measures the reader independently of native process and browser
 latency. A second scale check uses a simulated native inventory with identical
 titles for two roots and 2,400 children. Each listener opens every record
-from the real SQLite stores, including archived children. These fixtures
-contain no operator transcripts.
+from the real SQLite stores, including archived children. The activity
+check pairs 8,400 calls and leaves child outcomes unknown in the absence
+of native evidence. Separate fixtures exercise 3,000 dispatches with native
+rounds and 49,135 initiative records from 2,400 contributors across 492
+pages. These fixtures contain no operator transcripts.

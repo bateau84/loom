@@ -68,6 +68,8 @@ type Options = {
   hostVersion?: string
   /** Let the starter never settle a binding (the source stays unbound). */
   neverBind?: boolean
+  /** Only the pending-to-bound fixture releases this after setup. */
+  pending?: boolean
 }
 async function build(options: Options = {}) {
   const fixture = createFixture()
@@ -77,23 +79,26 @@ async function build(options: Options = {}) {
   const offered: SharedReader[] = []
   const reports: string[] = []
   const real = { reader: undefined as SharedReader | undefined }
+  let binding: Promise<PlacementBinding> | undefined
   const starter: PlacementStarter = owner => {
     owners.push(owner)
     const wrapped = { ...owner, report: (message: string) => { reports.push(message); owner.report(message) },
       ...(owner.bound ? { bound: (reader: SharedReader) => { offered.push(reader); owner.bound!(reader) } } : {}) }
     if (options.neverBind) return placementAdmissionOver(() => new Promise(() => {}), wrapped)
-    return placementAdmissionOver(async () => {
+    binding = (async () => {
       if (options.bind) return options.bind(fixture)
       const reader = await fixture.bind()
       real.reader = reader
       return { bound: true, reader: options.wrap ? options.wrap(reader) : reader } as PlacementBinding
-    }, wrapped)
+    })()
+    return placementAdmissionOver(() => binding!, wrapped)
   }
   const core = options.gate === false ? createLoomCore(undefined, undefined, starter) : createLoomCore(undefined, undefined, starter, () => true)
   const f = await registeredLoom([], { core, versionedHost: true, hostVersion: options.hostVersion ?? "2.5.1", hostChannel: "latest", directory,
     beforeSetup: async dir => { await writeFile(join(dir, ".loom.yaml"), config) } })
-  // The binder settles on its own, off the setup path.
-  await new Promise<void>(resolve => setTimeout(resolve, 20))
+  // Admission registered its continuation first. Wait for the actual binding
+  // even when a busy host needs more than a timer tick to inspect the WAL.
+  if (!options.pending) await binding
   const ledgerPath = () => {
     const stack = [join(directory, "state")]
     while (stack.length) {
@@ -107,7 +112,7 @@ async function build(options: Options = {}) {
   }
   const open = () => new Database(ledgerPath(), { readonly: true })
   const w = {
-    fixture, directory, f, owners, offered, reports, real, open,
+    fixture, directory, f, owners, offered, reports, real, open, binding,
     rows: (sql: string, ...params: unknown[]) => { const db = open(); try { return db.query(sql).all(...(params as never[])) as Record<string, unknown>[] } finally { db.close() } },
     key: () => { const db = open(); try { const row = db.query("SELECT key FROM session_fingerprint_key").get() as { key: Uint8Array } | null; return row ? Buffer.from(row.key) : undefined } finally { db.close() } },
     /** Native records the simulated host serves, consistent with the fixture rows. */
@@ -802,11 +807,14 @@ suite(`F4 seam through the real core: ONE reader slot filled whatever the gate s
     expect(o.n).toEqual({ read: 1, readLookup: 0 })
     expect(slugStatements(o.rec)).toBe(0) // zero fingerprint SQL
     expect(o.rec.statements.slice(before).filter(sql => sql === placementRowsSql(1))).toHaveLength(1) // exactly one placement snapshot of the one record
-    // Capture parity (7411801): with the gate off the capture never reaches the bridge, so the reader sees nothing more however many writes follow.
+    // The start, finish and report each check their own cross-project
+    // origin. None may invoke the lifetime lookup or acquire a mark.
     w.native()
     await startFinish(w, call("ses_x", "c1"))
     await w.f.invoke("record", { operation: "add", kind: "result", statement: "r" }, "ses_x")
-    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    expect(o.n).toEqual({ read: 4, readLookup: 0 })
+    expect(slugStatements(o.rec)).toBe(0)
+    expect(w.rows("SELECT 1 FROM ledger_origin")).toHaveLength(3)
     expect(w.rows("SELECT name FROM sqlite_schema WHERE name GLOB 'session_*'")).toEqual([])
     expect(observations(w, "finished")).toHaveLength(1)
   })
@@ -836,8 +844,10 @@ suite(`F4 seam through the real core: ONE reader slot filled whatever the gate s
     expect(o.n).toEqual({ read: 1, readLookup: 0 })
     expect(slugStatements(o.rec)).toBe(0)
     w.native()
-    await startFinish(w, call("ses_x", "c1")) // an off owner: capture is off, so the reader is not asked again and no mark is written
-    expect(o.n).toEqual({ read: 1, readLookup: 0 })
+    await startFinish(w, call("ses_x", "c1")) // both writes check only placement for cross-project history
+    expect(o.n).toEqual({ read: 3, readLookup: 0 })
+    expect(slugStatements(o.rec)).toBe(0)
+    expect(w.rows("SELECT 1 FROM ledger_origin")).toHaveLength(2)
     expect(w.rows("SELECT 1 FROM session_lifetime_mark")).toEqual([])
   })
 
@@ -847,13 +857,13 @@ suite(`F4 seam through the real core: ONE reader slot filled whatever the gate s
       let release!: () => void
       const settled = new Promise<void>(resolve => { release = resolve })
       const bind = o.bound()
-      const w = await build({ gate: gateOn, bind: async fixture => { await settled; return bind(fixture) } })
+      const w = await build({ gate: gateOn, pending: true, bind: async fixture => { await settled; return bind(fixture) } })
       expect(w.offered).toHaveLength(0)
       expect(bridgeOf(w).source.snapshot(asked(w))).toEqual(unavailable)
       expect(bridgeOf(w).source.snapshot([])).toEqual(unavailable) // not even "nothing to place" is answered by a source that has not bound
       expect([o.n, o.rec.statements]).toEqual([{ read: 0, readLookup: 0 }, []])
       release()
-      await new Promise<void>(resolve => setTimeout(resolve, 30))
+      await w.binding
       expect(w.offered).toHaveLength(1)
       const snapshot = bridgeOf(w).source.snapshot(asked(w))
       expect(snapshot.placement).toEqual({ available: true, admitted: new Set(["ses_x"]) })
@@ -926,7 +936,7 @@ describe("static constraints", () => {
     // native record read for it. `finish` and `origin` copy from earlier rows and read no author.
     expect(plugin).not.toMatch(/markOwner\??\.(author|record)\(/)
     for (const match of plugin.matchAll(/markOwner\??\.(finish|origin)\(([^)]*)\)/g)) if (match[1] === "origin") expect(match[2], match[0]).toBe("")
-    expect(plugin.match(/entry\.bound\(/g)).toHaveLength(6) // the start and five Loom writes: answer, ask (two sites), execute, record
+    expect(plugin.match(/entry\.bound\(/g)).toHaveLength(7) // native and owned starts, answer, ask (two sites), execute, record
     expect(plugin.match(/entry\.direct\(/g)).toHaveLength(1)
     for (const match of plugin.matchAll(/entry\.(bound|direct)\(([^)]*?)(?:, marks =>|\))/g)) expect(match[2], match[0]).toMatch(/^(actor\.session_id, callerNative|event\.sessionID, native)$/)
     expect(plugin.match(/capture\.enter\(\)/g)).toHaveLength(2) // the start hook and the Loom tool entry, each immediately before its one native read
@@ -936,8 +946,11 @@ describe("static constraints", () => {
     // The capture arguments sit inside the one synchronous call they belong to (they are evaluated as its arguments, with no `await` in between).
     expect(plugin).not.toMatch(/await[^\n]*(markOwner\??\.(finish|origin)|marks\.(author|record))\(/)
     expect(plugin).toMatch(/entry\.bound\(event\.sessionID, native, marks => observer\.before\(event, marks\.author\(\)\)\)/)
-    // A finish takes no observation or snapshot: its binding comes from its paired start (section 14.5), and only while tracking is on.
-    expect(plugin).toMatch(/observer\.after\(observed, captureEnabled, markOwner\?\.finish\(reported\)\),\s*markOwner\?\.state\(\)\.status === "on" \? "from-paired-start" : undefined\)/)
+    expect(plugin).toContain("entry.bound(actor.session_id, callerNative, marks => observer.before(call, marks.author()))")
+    // Both finishes use their caller's native origin. The mark binding comes from the paired start only while tracking is on.
+    expect(plugin).toContain("witness.bound(actor.session_id, () => withOrigin(callerNative, () => observer.after({")
+    expect(plugin).toContain('true, markOwner?.finish(undefined))), markOwner?.state().status === "on" ? "from-paired-start" : undefined)')
+    expect(plugin).toMatch(/withOrigin\(native, \(\) => observer\.after\(observed, captureEnabled, markOwner\?\.finish\(reported\)\)\),\s*markOwner\?\.state\(\)\.status === "on" \? "from-paired-start" : undefined\)/)
   })
 
   test("ARS-024 14.1 one instance: the composition creates ONE registry and ONE bridge, no other module creates either, and the capture module is synchronous and silent", () => {

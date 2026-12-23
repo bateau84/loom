@@ -1380,6 +1380,22 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 const dispatch = learning.automatic.dispatches.begin(actor,
                   { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id }, agent,
                   createHash("sha256").update(text).digest("hex"))
+                // Native execution here bypasses the host's subagent hook. Pair
+                // the receipt with this invocation, including on resume.
+                const call = { sessionID: actor.session_id, agent: actor.agent, messageID: toolContext.messageID,
+                  id: dispatch.dispatch_id, tool: "loom.dispatch", input: { agent, prompt, description: input.description, ...(reused ? { sessionID: reused } : {}) } }
+                let observed = false
+                try { entry.bound(actor.session_id, callerNative, marks => observer.before(call, marks.author())); observed = true }
+                catch (error) { warn(error) }
+                const finish = (receipt?: { child: string; message: string }) => {
+                  if (!observed || lifetime.signal.aborted) return
+                  observed = false
+                  try {
+                    witness.bound(actor.session_id, () => withOrigin(callerNative, () => observer.after({
+                      ...call, status: receipt ? "completed" : "error", result: receipt, error: signal.aborted ? "cancelled" : "unconfirmed",
+                    }, true, markOwner?.finish(undefined))), markOwner?.state().status === "on" ? "from-paired-start" : undefined)
+                  } catch (error) { warn(error) }
+                }
                 let childID: string | undefined
                 try {
                   const nativeResult = await engineeringInvocation.run(dispatch.dispatch_id, () => native.execute({
@@ -1403,6 +1419,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   const output = payload(nativeResult.output), bound = learning.automatic.dispatches.read(dispatch.dispatch_id)
                   if (output.sessionID !== childID || !bound.input_message_id || bound.state === "uncertain")
                     throw new Error("Native dispatch did not confirm the bound input invocation")
+                  finish({ child: childID!, message: bound.input_message_id })
                   result = { dispatch_id: dispatch.dispatch_id, child_session_id: childID, native: output,
                     state: bound.state, purpose: "engineering", qualification: "owned-dispatch; completion-and-goal-success-not-inferred",
                     workspace_cleanup: { status: "inspection-requested", owner_session_id: childID,
@@ -1410,6 +1427,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   learningRuntime?.notify(actor.session_id)
                   if (childID) learningRuntime?.notify(childID)
                 } catch (error) {
+                  finish()
                   learning.automatic.dispatches.uncertain(dispatch.dispatch_id, signal.aborted ? "dispatch-cancelled" : "native-dispatch-unconfirmed")
                   throw error
                 } finally { if (childID) awaitingEngineeringPrompt.delete(childID) }

@@ -457,6 +457,22 @@ suite(`K8-K12 section 3 refusals on real files, descriptors and lock rows (W2, f
 // SUPPLEMENTARY component cases. NOT K1-K12; same evidence class (fixture) and the same gate. None of them satisfies W3, W3.8 or any native item.
 
 suite(`SUPPLEMENTARY (not a K case): consistency of one snapshot, effects on the files, limits${TAG}`, () => {
+  test("service rejects a second live OpenCode root even when each candidate would qualify on its own", async () => {
+    const host = { cmdline: () => ["opencode", "serve", "--service"] }
+    const first = createFixture()
+    const one = await bind(first, host)
+    await expectPositive(undefined, { fixture: first, reader: one.reader })
+    one.reader.dispose()
+    const second = createFixture()
+    for (const fixture of [first, second]) {
+      const rec = recorder(gate)
+      expect(await fixture.binding({ host, sqlite: rec.sqlite })).toEqual({ bound: false, reason: "database-ambiguous" })
+    }
+    first.dispose()
+    const remaining = await bind(second, host)
+    await expectPositive(undefined, { fixture: second, reader: remaining.reader })
+  })
+
   test(`S1 a change committed after acquisition is not in that answer and is in the next one, in both directions (section 6 table; W5's consequence, not W5)${TAG}`, async () => {
     const fixture = createFixture()
     const { reader, rec } = await bind(fixture)

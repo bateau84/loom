@@ -1,11 +1,11 @@
 /**
  * ADR-011 sections 3-5 under ADR-018 / ARS-026: one read-only placement snapshot of the OpenCode database that THIS process's own host connection holds
- * open (Linux, an unplaced owner, exactly one `--stdio` and no `--service`, default data path = "P1"). No OpenCode release, version or executable digest is
+ * open (Linux, an unplaced owner, stdio or the stock `serve --service` launch, default data path = "P1"). No OpenCode release, version or executable digest is
  * compared: `ctx.app.version` is not an input of this module, and the channel only names the second candidate file (ARS-026 E6).
  *
  * Importing this module performs no I/O (every effect sits behind `PlacementHost`, built only by `realPlacementHost()`). It must run INSIDE the host
- * process: section 3 proves a live WAL connection through this process's own `/proc/self/fd` and the `/proc/locks` rows owned by `process.pid`. Not
- * service mode, not P2. The first `/proc/self/cmdline` element (the program's own path and name) is ignored; the executable's location, name, launcher,
+ * process: section 3 proves a live WAL connection through this process's own `/proc/self/fd` and the `/proc/locks` rows owned by `process.pid`. The
+ * first `/proc/self/cmdline` element (the program's own path and name) is ignored. The executable's location, name, launcher,
  * package manager and `PATH` order are never compared.
  *
  * ONE thread (ARS-026 section 2, "Loom's connection stays on one thread"): the placement connection, the `:memory:` probe connection and every statement
@@ -13,15 +13,15 @@
  *
  * Exercise: `const b = await bindPlacementReader({ location: ctx.location, lifetime, app: ctx.app, observe })`, then `b.bound && b.reader.read(ids)`
  * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for qualification lives in
- * `placement-qualification.ts`, which production code must not import. The repository modules this one imports are the two fixed-statement lookups it
- * runs inside its snapshot (`placement-lookup.ts`, `dispatch-recipient-lookup.ts`); those import nothing that imports this module.
+ * `placement-qualification.ts`, which production code must not import. The repository modules this one imports are the three fixed-statement lookups it
+ * runs inside its snapshot (`placement-lookup.ts`, `dispatch-recipient-lookup.ts`, `dispatch-activity.ts`); those import nothing that imports this module.
  *
  * Owner setup (ARS-026 phase "setup", once, in this order; a failure leaves the reader unbound for the lifetime): E1 platform, E2 unplaced owner, E3
  * labels, E4 launch, E5 P1 configuration, E6 data directory and the two candidate names, E7 the section 3 proof on each candidate (exactly one must pass:
  * it becomes R), E17 no second SQLite library mapped, E8 the engine probe on `:memory:`. Nothing opens a SQLite connection before E8, and nothing opens R
  * before the first snapshot. A probe failure binds a reader that is already latched.
  *
- * ONE reader, three snapshot operations, one lifecycle (ADR-011 section 4, ARS-023 B3-B5, ARS-024 section 8). Every operation runs the same steps in the
+ * ONE reader, four snapshot operations, one lifecycle (ADR-011 section 4, ARS-023 B3-B5, ARS-024 section 8). Every operation runs the same steps in the
  * same synchronous turn, with the same section 3 proof before the open and again after the close, the same statement tracking, finalization, ROLLBACK,
  * `close(true)`, release check and complete latch set:
  *   - `read(ids)`: the placement rows of up to 50 Sessions.
@@ -29,6 +29,7 @@
  *     `PRAGMA journal_mode`) on this connection. Its results are provisional and are released only after the whole read is available.
  *   - `readRecipients(session, candidates)`: a SEPARATE snapshot (ARS-023 N_B) with its own request: no step 6 rows, the reported-recipient lookup R1-R4
  *     at step 7. Its authority is the recipient batch, not placement admission.
+ *   - `readDispatches(calls, family, main)`: match native dispatch outcomes within that family and database identity.
  * Inside every snapshot (ARS-026 phase "snapshot"): E9 step 2 controls, E10 the migration table is readable (no list), E15 guard G1 (a `workspace` table
  * with `id`), E11 the five `session_v2` columns, E16 guard G2 (no other placement-like `session_v2` column), E12 row shape, E13 journal mode, E9 step 8.
  * Every statement of every operation is prepared in ONE place, checked against that operation's own closed list, tracked for the close recovery, and
@@ -36,6 +37,7 @@
  *
  * What an external observer can see (this module never opens R, R-wal or R-shm itself, only SQLite does):
  *   - `bindPlacementReader`: reads `/proc/self/cmdline`; `lstat` of each candidate and its sidecars, `/proc/self/fd` and `/proc/locks` (E7);
+ *     in service mode, resolve own SQLite shared-lock descriptor paths to reject another possible root. Then
  *     `/proc/self/maps`, a `stat` of `/proc/self/exe` (identity only, never read) and one streamed read of each other mapped executable file, searched
  *     only for SQLite's 16-byte header string and not kept (E17); then `SELECT sqlite_version()` once on a `:memory:` connection. Never `/proc/self/environ`.
  *   - each `read`: gate, then `lstat` of R, R-wal, R-shm, R-journal; `/proc/self/fd`; `/proc/locks`; only then one bun:sqlite connection on R
@@ -51,6 +53,7 @@ import { constants as fsConstants, lstatSync, readdirSync, readFileSync, realpat
 import { open } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
+import { dispatchActivity, isDispatchActivitySql, type DispatchReader } from "./dispatch-activity.js"
 import { isDispatchSql, readReportedRecipients, type DispatchBatchResult, type DispatchCandidate, type DispatchFailure } from "./dispatch-recipient-lookup.js"
 import type { AdmissionScope } from "./placement-admission.js"
 import { CHILD_SQL, LOOKUP_SQL, placementLookup, type LookupRequest, type LookupResult, type SnapshotView } from "./placement-lookup.js"
@@ -106,7 +109,7 @@ export const isMemorySql = (sql: string) => sql === PLACEMENT_SQL.engineVersion
 /**
  * The closed statement list of each operation (ADR-011 section 8). The placement operation admits ADR-011's own statements. `readLookup` adds exactly ONE of the two F2
  * statements, by request kind: the ordinary statement is not a way to read a reported child, and the guarded one is not a way to read ordinary Sessions. `readRecipients` is a
- * separate snapshot: it adds exactly R1-R4 and removes the placement rows statement, which it never runs. Nothing else reaches SQLite through any operation.
+ * separate snapshot: it adds exactly R1-R4 and removes the placement rows statement, which it never runs. The dispatch history snapshot adds only three fixed probes for matched calls, deliveries and idle outcomes.
  */
 type Allowed = (sql: string) => boolean
 const memoryOnly: Allowed = isMemorySql
@@ -116,8 +119,9 @@ const withLookup = (kind: LookupRequest["kind"]): Allowed => {
   return sql => isPlacementSql(sql) || sql === lookup
 }
 const forRecipients: Allowed = sql => (isPlacementSql(sql) && !ROWS_SQL.has(sql)) || isDispatchSql(sql)
-/** The four closed lists (the `:memory:` connection's and the three file operations'), exported so a test can state each one exactly. The reader applies them at its one prepare; nothing else uses them. */
-export const SNAPSHOT_ALLOWLISTS = Object.freeze({ memory: memoryOnly, placement: placementOnly, lookup: withLookup, recipients: forRecipients })
+const forHistory: Allowed = sql => (isPlacementSql(sql) && !ROWS_SQL.has(sql)) || isDispatchActivitySql(sql)
+/** The closed lists (the `:memory:` connection's and the file operations'), exported so a test can state each one exactly. The reader applies them at its one prepare; nothing else uses them. */
+export const SNAPSHOT_ALLOWLISTS = Object.freeze({ memory: memoryOnly, placement: placementOnly, lookup: withLookup, recipients: forRecipients, history: forHistory })
 
 export type FileIdentity = Readonly<{ dev: bigint; ino: bigint }>
 // Linux prints unsigned inode numbers in /proc/{locks,self/maps}. Bun can return
@@ -158,6 +162,8 @@ export type PlacementHost = Readonly<{
   lstat(path: string): FileFacts | undefined
   /** Device and inode of every open descriptor of this process. */
   descriptorTargets(): readonly FileIdentity[]
+  /** Service only. Resolve every supplied locked identity from this process's descriptors or throw. */
+  lockedFilePaths?(identities: readonly FileIdentity[]): readonly string[]
   /** Raw `/proc/locks`. */
   locks(): string
   sqlite: PlacementSqlite
@@ -224,6 +230,24 @@ export function realPlacementHost(): PlacementHost {
       }
       return targets
     },
+    lockedFilePaths: identities => {
+      const wanted = new Set(identities.map(identityText))
+      const found = new Set<string>()
+      const paths = new Set<string>()
+      for (const name of readdirSync("/proc/self/fd")) {
+        const fd = `/proc/self/fd/${name}`
+        const stats = statSync(fd, { bigint: true, throwIfNoEntry: false })
+        if (!stats?.isFile()) continue
+        const id = statIdentity(stats)
+        if (!wanted.has(identityText(id))) continue
+        const path = realpathSync.native(fd)
+        if (!same(id, statIdentity(lstatSync(path, { bigint: true })))) throw new Error("descriptor changed")
+        found.add(identityText(id))
+        paths.add(path)
+      }
+      if (found.size !== wanted.size) throw new Error("missing locked descriptor")
+      return [...paths]
+    },
     locks: () => readFileSync("/proc/locks", "utf8"),
     sqlite: {
       persistWalOp: constants.SQLITE_FCNTL_PERSIST_WAL,
@@ -272,7 +296,7 @@ export type PlacementResult =
   | Readonly<{ available: false; reason: PlacementUnavailable; latched: boolean; evidence: PlacementEvidence; detail?: PlacementDetail }>
 /** The owner-setup engine probe (ADR-011 section 1 item 3): the executed `sqlite_version()`, or why the source latched at birth. */
 export type PlacementEngine = Readonly<{ sqliteVersion?: string; failure?: PlacementUnavailable }>
-export type PlacementReader = Readonly<{
+export type PlacementReader = Readonly<DispatchReader & {
   engine: PlacementEngine
   /** One synchronous snapshot of at most 50 Session IDs. Never throws. */
   read(ids: readonly string[]): PlacementResult
@@ -334,10 +358,11 @@ function ownerIsUnplaced(location: unknown): boolean {
   }
 }
 
-/** E4: among the arguments after element 0, `--stdio` exactly once and `--service` not at all. Nothing else is compared. */
-function isStdioLaunch(cmdline: readonly string[]): boolean {
+/** E4: ignore the executable. Only the stock service launch may use the extra service proof. */
+function launchMode(cmdline: readonly string[]): "stdio" | "service" | undefined {
   const args = cmdline.slice(1)
-  return args.filter(arg => arg === "--stdio").length === 1 && !args.includes("--service")
+  if (args.length === 2 && args[0] === "serve" && args[1] === "--service") return "service"
+  if (args.filter(arg => arg === "--stdio").length === 1 && !args.includes("--service")) return "stdio"
 }
 
 /**
@@ -404,11 +429,14 @@ function readFacts(host: PlacementHost, path: string): readonly [FileFacts | und
 function descriptorCounts(targets: readonly FileIdentity[], files: Files): Counts {
   return { wal: targets.filter(target => same(target, files.wal)).length, shm: targets.filter(target => same(target, files.shm)).length }
 }
+function sharedDatabaseLock(row: LockRow): boolean {
+  return row.kind === "POSIX" && row.mode === "READ" && row.start === SHARED_FIRST && row.end === SHARED_LAST
+}
 /** This process's held (not waiting) lock rows on R and R-shm, as stable text, or `undefined` when either required row is missing. */
 function ownLockRows(lockText: string, host: PlacementHost, files: Files): readonly string[] | undefined {
   const own = parseLocks(lockText).filter(row => row.pid === host.pid && !row.waiting)
   const onMain = own.filter(row => same(row.id, files.main)), onShm = own.filter(row => same(row.id, files.shm))
-  if (!onMain.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHARED_FIRST && row.end === SHARED_LAST)) return undefined
+  if (!onMain.some(sharedDatabaseLock)) return undefined
   if (!onShm.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHM_DMS_BYTE && row.end === SHM_DMS_BYTE)) return undefined
   return [...onMain, ...onShm].map(row => `${row.kind} ${row.mode} ${row.start}-${row.end} ${identityText(row.id)}`).sort()
 }
@@ -431,13 +459,28 @@ function prove(host: PlacementHost, path: string): Proof | ProofRefusal {
  * E7 at setup: ADR-011 section 3 on each candidate, with no Loom connection open. Exactly one must pass, and it is R for the lifetime. Unreadable
  * `/proc` on any candidate refuses (it cannot be shown that only one is held).
  */
-function bindDatabase(host: PlacementHost, candidates: readonly string[]): Readonly<{ path: string }> | Readonly<{ refusal: "database-not-held" | "database-ambiguous" | "proc-unreadable" }> {
+function bindDatabase(host: PlacementHost, candidates: readonly string[], service: boolean): Readonly<{ path: string; main: FileIdentity }> | Readonly<{ refusal: "database-not-held" | "database-ambiguous" | "proc-unreadable" }> {
   const outcomes = candidates.map(path => ({ path, proof: prove(host, path) }))
   if (outcomes.some(outcome => outcome.proof === "proc-unreadable")) return { refusal: "proc-unreadable" }
-  const held = outcomes.filter(outcome => typeof outcome.proof !== "string")
+  const held = outcomes.filter((outcome): outcome is { path: string; proof: Proof } => typeof outcome.proof !== "string")
   if (held.length === 0) return { refusal: "database-not-held" }
   if (held.length > 1) return { refusal: "database-ambiguous" }
-  return { path: held[0]!.path }
+  const { path, proof: { files: { main } } } = held[0]!
+  if (service) {
+    // The service can merge HOME/XDG_DATA_HOME *after* picking its data root. A
+    // second connection at that new root must never stand in for the original.
+    // Use descriptor paths only to veto an ambiguous or mismatched E7 result.
+    // They can never add a candidate, and are discarded before the first open.
+    try {
+      const own = parseLocks(host.locks()).filter(row => row.pid === host.pid && !row.waiting && sharedDatabaseLock(row))
+      if (!own.some(row => same(row.id, main))) return { refusal: "database-not-held" }
+      const paths = host.lockedFilePaths!(own.map(row => row.id))
+      const databases = new Set(paths.filter(p => /\/opencode(?:-[a-zA-Z0-9._-]+)?\.db$/.test(p)))
+      if (databases.size > 1) return { refusal: "database-ambiguous" }
+      if (!databases.has(path)) return { refusal: "database-not-held" }
+    } catch { return { refusal: "proc-unreadable" } }
+  }
+  return { path, main }
 }
 
 /** `address perms offset dev inode [name]`, as `/proc/<pid>/maps` prints each mapping; the name may contain spaces. */
@@ -719,16 +762,17 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
   if (host.platform !== "linux") return unbound("platform") // E1
   if (!ownerIsUnplaced(owner.location)) return unbound("owner-placed") // E2
   const channel = owner.app.channel // E3: read once
-  let launch: readonly string[]
-  try { launch = host.cmdline() } catch { return unbound("unsupported-launch") }
-  if (!isStdioLaunch(launch)) return unbound("unsupported-launch") // E4
+  let launch: ReturnType<typeof launchMode>
+  try { launch = launchMode(host.cmdline()) } catch { return unbound("unsupported-launch") }
+  const service = launch === "service"
+  if (!launch || (service && !host.lockedFilePaths)) return unbound("unsupported-launch") // E4
   const directory = dataDirectory(host) // E5
   if ("failing" in directory) return { bound: false, reason: "unsupported-config", element: directory.failing }
   const data = directory.data
   if (!canonicalDirectory(host, data)) return unbound("data-directory") // E6
-  const database = bindDatabase(host, candidateFileNames(channel).map(name => join(data, name))) // E7
+  const database = bindDatabase(host, candidateFileNames(channel).map(name => join(data, name)), service) // E7
   if ("refusal" in database) return unbound(database.refusal)
-  const path = database.path
+  const { path, main } = database
   const loaded = await loadedCodeHasOneSqlite(host) // E17
   if (loaded !== undefined) return unbound(loaded)
   if (owner.lifetime.aborted) return unbound("stopped")
@@ -781,6 +825,7 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
       if (!canonicalDirectory(host, data)) return refuse("data-directory")
       const before = prove(host, path)
       if (typeof before === "string") return refuse(before)
+      if (service && !same(before.files.main, main)) return refuse("file-identity", true)
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
       const used = withConnection(() => host.sqlite.openReadOnly(path), allowed, connection => readSnapshot(host, connection, ids, evidence, step7))
@@ -841,6 +886,10 @@ export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: Pla
 
   const reader: PlacementReader = {
     engine,
+    readDispatches(calls, family, main) {
+      const taken = snapshot(undefined, forHistory, (_view, participant) => dispatchActivity(participant.prepare, calls, family))
+      if (taken.available && main && taken.result.evidence.files?.main === main) return taken.pending
+    },
     read,
     dispose: () => { disposed = true },
     state: () => (stopped() ? "disposed" : latched ? "latched" : "ready"),
