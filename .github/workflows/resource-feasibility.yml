@@ -2,6 +2,9 @@ name: Resource reservation experiments
 on:
   pull_request:
     paths:
+      - 'src/resource_manager.py'
+      - 'src/resources.ts'
+      - 'server.ts'
       - 'tests/resource_*.py'
       - 'tests/resource-*/server.ts'
       - '.github/workflows/resource-feasibility.yml'
@@ -14,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        probe: [wait, launch]
+        probe: [wait, launch, manager]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +30,9 @@ jobs:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: npm install --prefix "$RUNNER_TEMP/host" --no-audit --no-fund @opencode/cli@2.5.1
+      - name: Typecheck resource adapter
+        if: matrix.probe == 'manager'
+        run: bunx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node --ignoreConfig src/resources.ts
       - name: Observe native host with local scripted provider
         run: OPENCODE="$RUNNER_TEMP/host/node_modules/.bin/opencode" python3 "tests/resource_${{ matrix.probe }}.py"
       - name: Test native shell placement under user systemd

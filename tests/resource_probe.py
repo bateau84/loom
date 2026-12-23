@@ -12,7 +12,7 @@ from installed_questions import Scenario, audit_session
 
 
 @contextmanager
-def probe(label, plugin, permissions=None, *, fixture=None):
+def probe(label, plugin, permissions=None, *, fixture=None, pool=None):
     executable = shutil.which(os.environ.get("OPENCODE", "opencode"))
     require(bool(executable), "Install OpenCode or set OPENCODE to its executable path")
     tests = Path(__file__).resolve().parent
@@ -20,7 +20,9 @@ def probe(label, plugin, permissions=None, *, fixture=None):
         root = Path(temp).resolve()
         env = isolated_environment(root)
         env["LOOM_QUESTION_FIXTURE"] = str(root)
-        if label == "launch":
+        if pool:
+            env["LOOM_TEST_POOL"] = str(pool)
+        if label in ("launch", "manager"):
             env["LOOM_OPENCODE_242_FIXTURE"] = str(root)
         project = root / "project"
         subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
