@@ -34,7 +34,6 @@ def request(policy, args):
     capacity = args.get("capacity")
     require(not (capacity and ("cpu" in args or "memory" in args)), "Choose one allocation mode")
     if capacity == "all":
-        require(policy.get("allowExclusive") is True, "Exclusive use disabled")
         amount = size(policy)
     elif capacity == "auto":
         amount = size(policy["defaults"])
@@ -42,6 +41,8 @@ def request(policy, args):
         require(capacity is None, "Unknown capacity")
         amount = size(args)
     require(all(a <= b for a, b in zip(amount, size(policy))), f"Exceeds pool {size(policy)} (CPU, MiB)")
+    if amount == size(policy):
+        require(policy.get("allowExclusive") is True, "Exclusive use disabled")
     duration = args.get("duration", policy["defaults"]["duration"])
     if duration == "unlimited":
         require(policy.get("allowUnlimited") is True, "Unlimited use disabled")

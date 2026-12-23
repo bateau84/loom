@@ -95,6 +95,12 @@ class Reservations(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pool.operate("release", "memory", [0, "other"], POLICY, {})
 
+    def test_exclusive_rule_covers_equivalent_quantities(self):
+        policy = dict(POLICY, allowExclusive=False, defaults=dict(cpu=4, memory="4096MiB", duration="30m"))
+        for mode in (dict(capacity="all"), dict(capacity="auto"), dict(cpu=4, memory="4096MiB")):
+            with self.assertRaisesRegex(ValueError, "Exclusive use disabled"):
+                manager.request(policy, mode)
+
     def test_conflicting_global_rules_and_independent_project_defaults(self):
         self.op("reserve", "first", capacity="auto")
         for change in (dict(allowExclusive=False), dict(allowUnlimited=False), dict(startGrace="1m")):

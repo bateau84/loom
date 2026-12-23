@@ -143,27 +143,36 @@ function mergeResources(previous: ResourcePolicy | undefined, raw: unknown, glob
     if (Object.values(mapping).some(value => value === null)) throw new Error("resources settings cannot be null")
   }
   const base = global ? undefined : previous
-  const policy: ResourcePolicy = {
-    enabled,
-    cpu: integer(capacity.cpu ?? base?.cpu ?? (enabled ? undefined : 1), "resources.capacity.cpu", 1, 100000),
-    memory: text(capacity.memory ?? base?.memory ?? (enabled ? undefined : "1MiB"), "resources.capacity.memory"),
-    allowExclusive: bool(rules["allow-exclusive"] ?? base?.allowExclusive ?? false, "resources.reservations.allow-exclusive"),
-    allowUnlimited: bool(rules["allow-unlimited"] ?? base?.allowUnlimited ?? false, "resources.reservations.allow-unlimited"),
-    startGrace: text(rules["start-grace"] ?? base?.startGrace ?? "2m", "resources.reservations.start-grace"),
-    defaults: {
-      cpu: integer(d.cpu ?? base?.defaults.cpu ?? 1, "resources.defaults.cpu", 1, 100000),
-      memory: text(d.memory ?? base?.defaults.memory ?? capacity.memory ?? "1MiB", "resources.defaults.memory"),
-      duration: text(d.duration ?? base?.defaults.duration ?? "30m", "resources.defaults.duration"),
-    },
-  }
-  duration(policy.startGrace, "resources.reservations.start-grace")
-  if (policy.defaults.duration !== "unlimited") duration(policy.defaults.duration, "resources.defaults.duration")
-  else if (enabled && !policy.allowUnlimited) throw new Error("resources.defaults.duration requires allow-unlimited")
-  const maximum = memoryMiB(policy.memory), requested = memoryMiB(policy.defaults.memory)
-  if (enabled && (policy.defaults.cpu > policy.cpu || requested > maximum))
-    throw new Error("resources.defaults exceeds the global capacity")
+  const cpu = capacity.cpu ?? base?.cpu
+  const memory = capacity.memory ?? base?.memory
+  if (enabled && (cpu === undefined || memory === undefined))
+    throw new Error("Enabled resources require global resources.capacity.cpu and resources.capacity.memory")
+  const maxCpu = cpu === undefined ? undefined : integer(cpu, "resources.capacity.cpu", 1, 100000)
+  const cap = memory === undefined ? undefined : text(memory, "resources.capacity.memory")
+  const maximum = cap === undefined ? undefined : memoryMiB(cap)
+  const allowExclusive = bool(rules["allow-exclusive"] ?? base?.allowExclusive ?? false, "resources.reservations.allow-exclusive")
+  const allowUnlimited = bool(rules["allow-unlimited"] ?? base?.allowUnlimited ?? false, "resources.reservations.allow-unlimited")
+  const startGrace = text(rules["start-grace"] ?? base?.startGrace ?? "2m", "resources.reservations.start-grace")
+  const requestCpu = integer(d.cpu ?? base?.defaults.cpu ?? 1, "resources.defaults.cpu", 1, 100000)
+  const requestDuration = text(d.duration ?? base?.defaults.duration ?? "30m", "resources.defaults.duration")
+  const requestMemory = d.memory ?? base?.defaults.memory
+  const requested = requestMemory === undefined ? undefined : text(requestMemory, "resources.defaults.memory")
+  if (requested !== undefined) memoryMiB(requested)
+  duration(startGrace, "resources.reservations.start-grace")
+  if (requestDuration !== "unlimited") duration(requestDuration, "resources.defaults.duration")
+  else if (enabled && !allowUnlimited) throw new Error("resources.defaults.duration requires allow-unlimited")
   // A shared project's defaults remain inert on machines without an enabled pool.
-  return enabled ? policy : undefined
+  if (!enabled || maxCpu === undefined || cap === undefined || maximum === undefined) return
+  const defaultMemory = requested ?? Math.max(1, Math.floor(maximum / 2)) + "MiB"
+  const amount = memoryMiB(defaultMemory)
+  if (requestCpu > maxCpu || amount > maximum)
+    throw new Error("resources.defaults exceeds the global capacity")
+  if (!allowExclusive && requestCpu === maxCpu && amount === maximum)
+    throw new Error("Full-pool defaults require resources.reservations.allow-exclusive")
+  return {
+    enabled, cpu: maxCpu, memory: cap, allowExclusive, allowUnlimited, startGrace,
+    defaults: { cpu: requestCpu, memory: defaultMemory, duration: requestDuration },
+  }
 }
 
 /** Merge mappings; replace lists. null removes an inherited agent or custom role. */

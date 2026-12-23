@@ -68,3 +68,11 @@ test("invalid defaults, global overrides and bad units discard the entire snapsh
     expect((await loadConfig(files, decodeConfigYaml)).errors[0]).toContain(files[0])
   }
 }))
+
+test("full pool defaults need global consent even when quantities use different units", () => layers(async files => {
+  await writeFile(files[0], "resources: {enabled: true, capacity: {cpu: 1, memory: 2GiB}}")
+  const initial = await loadConfig(files, decodeConfigYaml)
+  expect(initial.config.resources?.defaults).toEqual({cpu: 1, memory: "1024MiB", duration: "30m"})
+  await writeFile(files[2], "resources: {defaults: {memory: 2048MiB}}")
+  expect((await loadConfig(files, decodeConfigYaml)).errors[0]).toContain("allow-exclusive")
+}))

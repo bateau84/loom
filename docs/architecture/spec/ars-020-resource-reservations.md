@@ -32,7 +32,7 @@ resources:
     start-grace: 2m
 ```
 
-Only this layer can enable reservations, set CPU and memory limits or change reservation rules. Both limits are required when enabled. Exclusive and unlimited bookings default to disabled. Start grace defaults to two minutes. Omitted request defaults use one CPU, the configured memory cap and 30 minutes.
+Only this layer can enable reservations, set CPU and memory limits or change reservation rules. Both limits are required when enabled. Exclusive and unlimited bookings default to disabled. Start grace defaults to two minutes. Omitted request defaults use one CPU, half the configured memory (rounded down to whole MiB, minimum 1 MiB) and 30 minutes. A request for both full limits requires exclusive permission, including numeric requests and defaults. A request can still exhaust a single dimension.
 
 A project `.loom.yaml` can supply only request defaults under `resources`. A developer can override individual defaults again in `.loom.local.yaml`. For example, this project inherits the global duration.
 
