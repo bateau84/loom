@@ -1353,6 +1353,8 @@ function paintGroup(section) {
   const peek = !!section.shortened && !section.open && (section.hover || section.focused) && !section.dismissed
   section.pathLine.hidden = !(peek || (section.shortened && section.open))
   section.pathLine.className = peek ? "path peek" : "path"
+  // What placePreview sets belongs to the preview alone: the open group's line, and a hidden one, are plain text that scrolls with the rail.
+  if (!peek) { section.pathLine.style.maxHeight = ""; section.pathLine.style.overflowY = "" }
   section.peeking = peek
   if (peek) {
     placePreview(section)
@@ -1438,6 +1440,8 @@ function renderRows() {
       const line = make("span", "path")
       line.setAttribute("id", "rail-path-" + index)
       line.setAttribute("aria-hidden", "true")
+      // A preview that scrolls inside itself would otherwise be a keyboard stop in the middle of the rail, and its hiding would drop focus to the page.
+      line.setAttribute("tabindex", "-1")
       line.hidden = true
       line.appendChild(make("bdi", "", visibly(section.path)))
       section.pathLine = line

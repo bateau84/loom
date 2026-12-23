@@ -213,6 +213,8 @@ test("a path that fits on one line is shown whole; one that does not shows its l
     expect(buttons(tab).map(button => button.getAttribute("aria-describedby"))).toEqual(["rail-path-1", "rail-path-2", null, "rail-path-4", null])
     expect([0, 1, 3].map(index => PATH_LINE(tab, index).textContent)).toEqual([CLIENT, SERVER, LONE])
     expect([0, 1, 3].map(index => PATH_LINE(tab, index).getAttribute("id"))).toEqual(["rail-path-1", "rail-path-2", "rail-path-4"])
+    // The line is never a keyboard stop (a preview that scrolls inside itself would be one) and is hidden from reading, and no preview style is set on a line that is not showing one.
+    for (const index of [0, 1, 3]) { const line = PATH_LINE(tab, index); expect(line.getAttribute("tabindex")).toBe("-1"); expect(line.getAttribute("aria-hidden")).toBe("true"); expect(line.style.maxHeight ?? "").toBe(""); expect(line.style.overflowY ?? "").toBe("") }
     expect(PATH_LINE(tab, 2).getAttribute("id")).toBe("rail-path-3")                      // a whole heading keeps its line unused and hidden
     expect(tab.dom.rendered(PATH_LINE(tab, 2))).toBe(false)
     expect(buttons(tab)[2]!.getAttribute("aria-describedby")).toBeNull()

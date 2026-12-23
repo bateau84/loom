@@ -552,7 +552,10 @@ way, the page splits it like this:
   room below is too short it opens above the heading instead. Where neither
   side holds the whole path, it takes the larger side and scrolls inside
   itself, and the whole path is still the button's description and, on
-  opening the group, the inline line. It is never over its own heading.
+  opening the group, the inline line. It is never over its own heading. The
+path line is never a keyboard stop (`tabindex="-1"`), so a preview that
+scrolls inside itself does not take Tab, and its limits belong to the preview
+alone: the open group's inline line has none and scrolls with the rail.
   DS-004 draft `88ce2398` says "beside" the button. A rail that scrolls
   has no room beside it at narrow widths, so this placement is a
   deviation that the design owner must accept or amend.

@@ -420,6 +420,42 @@ try {
         await page.evaluate(() => (document.querySelectorAll("#sessions h2 button")[7] as HTMLElement).click())
         const inline = await page.evaluate(() => document.querySelectorAll("#sessions h2")[7]!.querySelector(".path")!.textContent)
         check(tag + "a path no side can hold whole is shown inside the visible area, scrolls within itself, and opening the group still shows the whole path", capped.shown && capped.whole && capped.scrolls && !capped.overHeading && inline === LONGNAME, JSON.stringify({ capped, inline }))
+        // The keyboard path through that capped group: Enter opens and closes it, and Tab goes to the next tab stop in the page's own order, never into the scrolling preview or to the page.
+        const stops = () => page.evaluate(() => {
+          const tabbable = [...document.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea,[tabindex]")].filter(node => !(node as HTMLButtonElement).disabled && (node.tabIndex >= 0) && node.getClientRects().length > 0 && !node.closest("[hidden]"))
+          const active = document.activeElement as HTMLElement | null
+          const at = tabbable.indexOf(active!)
+          const describe = (node: Element | null | undefined) => !node ? "none" : node.tagName + (node.classList.contains("path") ? ".path" : "") + (node.id ? "#" + node.id : "") + (node.textContent ? ":" + node.textContent.slice(0, 20) : "")
+          return { active: describe(active), activeIsBody: active === document.body || active === null, inPath: !!active?.closest(".path"), next: describe(tabbable[at + 1]), previous: describe(tabbable[at - 1]), nextIsLink: tabbable[at + 1]?.tagName === "A" && !!tabbable[at + 1]!.closest("ul.members") }
+        })
+        const line7 = () => page.evaluate(() => { const node = document.querySelectorAll("#sessions h2")[7]!.querySelector(".path") as HTMLElement, style = getComputedStyle(node)
+          return { hidden: node.hidden, peek: node.classList.contains("peek"), maxHeight: node.style.maxHeight, overflowY: node.style.overflowY, position: style.position, fits: node.scrollHeight <= node.clientHeight + 1, text: node.textContent, tabindex: node.getAttribute("tabindex") } })
+        await page.evaluate(() => { (document.querySelectorAll("#sessions h2 button")[7] as HTMLElement).click(); (document.activeElement as HTMLElement | null)?.blur() })     // closed again, nothing focused
+        await place(7, 12)
+        await page.evaluate(() => (document.querySelectorAll("#sessions h2 button")[7] as HTMLElement).focus({ preventScroll: true }))
+        const closedFirst = await line7(), closedSight = await sight(7), closedStops = await stops()
+        check(tag + "closed, focused: the capped preview scrolls inside itself and is not a keyboard stop (tabindex -1); the button is where focus is", closedFirst.peek && closedSight.scrolls && closedFirst.tabindex === "-1" && closedStops.active.startsWith("BUTTON"), JSON.stringify({ closedFirst, closedStops }))
+        await page.keyboard.press("Enter")
+        const opened = await line7(), openSight = await sight(7), openStops = await stops()
+        check(tag + "Enter opens it: the capped preview's maxHeight and overflow are gone, the inline path is whole, unclipped and scrolls with the rail (not positioned out of flow), and focus stays on the button", (await stateOf(page)).expanded[7] === "true" && !opened.hidden && !opened.peek && opened.maxHeight === "" && opened.overflowY === "" && opened.fits && opened.position === "static" && opened.text === LONGNAME && !openSight.scrolls && openStops.active.startsWith("BUTTON"), JSON.stringify({ opened, openSight }))
+        await page.keyboard.press("Tab")
+        const afterOpen = await stops()
+        check(tag + "open, Tab goes to the group's first link, not into the path line and not to the page", openStops.nextIsLink && afterOpen.active === openStops.next && !afterOpen.inPath && !afterOpen.activeIsBody, JSON.stringify({ openStops, afterOpen }))
+        check(tag + "…and the focused link is in the open group, inside the rail's visible area", await page.evaluate(() => { const link = document.activeElement as HTMLElement, rail = document.querySelector(".rail")!.getBoundingClientRect(), box = link.getBoundingClientRect(); return link.tagName === "A" && !!link.closest("ul.members") && box.top >= Math.max(rail.top, 0) - 1 && box.bottom <= Math.min(rail.bottom, window.innerHeight) + 1 }))
+        await page.keyboard.press("Shift+Tab")
+        const back = await stops()
+        check(tag + "Shift+Tab returns to the button", back.active.startsWith("BUTTON") && !back.inPath && !back.activeIsBody, JSON.stringify(back))
+        await page.keyboard.press("Space")
+        const closedAgain = await line7(), closedStops2 = await stops()
+        check(tag + "Space closes it: the inline line is the preview again, capped by the room, and focus stays on the button", (await stateOf(page)).expanded[7] === "false" && closedAgain.peek && closedAgain.maxHeight !== "" && closedAgain.tabindex === "-1" && closedStops2.active.startsWith("BUTTON"), JSON.stringify({ closedAgain, closedStops2 }))
+        await page.keyboard.press("Tab")
+        const afterClosed = await stops()
+        check(tag + "closed, Tab goes on to the next tab stop in the page: not into the scrolling preview and not to the page", afterClosed.active === closedStops2.next && !afterClosed.activeIsBody && !afterClosed.inPath, JSON.stringify({ closedStops2, afterClosed }))
+        // Leaving removes the preview and its styles; nothing of it stays on the hidden line.
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+        await page.mouse.move(1100, height - 5)
+        const left = await line7()
+        check(tag + "with focus and pointer gone, the line is hidden and holds no preview style", left.hidden && left.maxHeight === "" && left.overflowY === "", JSON.stringify(left))
       }
       // Negative control: the same page with the placement undone (always below, no scrolling) fails this very check, so the check discriminates.
       if (!mode.endsWith("230")) {
