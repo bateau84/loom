@@ -21,8 +21,13 @@ section 2) is a proposed contract and not reviewed. Its server half for the
 retained and O3 Timelines (newest-first order, the fixed upper edge of
 section 3.3, `paired_entry` on the later member, the O3 `upperSeq`, `head`
 and split-tie `group`) is implemented on a local, unpushed branch whose wire
-is not compatible with the current page; the browser decoder and focus work,
-the rail directory path and every release gate are not implemented.
+is not compatible with a page that reads oldest first. The browser half for
+the Timeline (newest-first decoding of both chains, the O3 time-and-count
+restore, at most two fresh restarts on `changed`, and focus rules 1–5) is
+implemented on the same local branch (`86f06430`, tests `c18eee5a`) and
+qualified in Chrome against the real owners; it is not integrated with the
+current preview and not independently reviewed. The rail directory path and
+every release gate are not implemented.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended

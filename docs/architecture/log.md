@@ -8,6 +8,20 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Browser half of newest-first Timeline order implemented locally and not
+  pushed, on top of the server commits. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+  status line updated; the contract text is unchanged. The page accepts only
+  descending retained and O3 chains, restores an O3 reading by the time and
+  count of its last row, restarts a `changed` search from a fresh first page
+  at most twice, and applies section 3.1's focus rules. Two wording items
+  the page now shows are for their owners to confirm and are not edited
+  here: [DS-004](../design/design-spec/ds-004-loom-ltd-journal.md) still
+  says "oldest first" and "later activity" in its coverage note, reading
+  note and paging copy, and
+  [ADR-007](decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+  quotes the fixed coverage note with "oldest first". The page says "newest
+  first" and "older activity" as ARS-025 section 3.1 directs. ARS-025
+  section 10's examples are still oldest first.
 - Server half of newest-first Timeline order implemented locally and not
   pushed. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
   status line updated; the contract text is unchanged. The retained path
