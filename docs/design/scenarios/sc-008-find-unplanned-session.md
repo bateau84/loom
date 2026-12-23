@@ -3,7 +3,7 @@ type: Scenario
 title: "SC-008 — Return to an unplanned Session"
 description: "Find eligible work across projects regardless of launch order, follow a child and recover the exact list position after paging or resizing."
 tags: [loom, engineering-history, sessions, web]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # SC-008 — Return to an unplanned Session
@@ -20,9 +20,18 @@ listener's project. On an unchecked release meeting BR-011 D-1, repeat
 with otherwise eligible unplaced roots. Known isolated-workspace Sessions
 and separate profiles or databases contribute no rows or hints.
 
-**Compare without paths.** On a fresh visit no Session is selected. The
-two `main` directories have distinct neutral headings, both closed. A1,
-B1, A2 are test references, not displayed names. Given that supplied order,
+**Compare worktrees.** On a fresh visit no Session is selected. Both
+groups are closed. With long paths ending in `client/main` and `server/main`,
+distinguish those endings in sight and speech. Tab to the first heading:
+read its complete path without opening it. Dismiss with Escape and keep
+focus there. Repeat by hovering and moving onto the preview. On touch,
+tap once to read the full path before the links. Close and start again.
+Check a short path shown in full and a lone long path shortened to its
+last folder. On another page where only one `main` remains, recognize it
+by its full path and recover its own disclosure choice when paging back.
+No path appears or is spoken for **Unknown working directory**.
+
+A1, B1, A2 are test references, not displayed names. Given that supplied order,
 open both groups by keyboard. Find A1 then A2 under the first and B1 under
 the second. A2 and B1 have identical titles but distinct spoken and visible
 row cues. Close the first group; Tab skips its links and B1 keeps its cue.
@@ -81,7 +90,10 @@ the results with a known inventory at the same scope, accounting for live change
 **Resize mid-task.** With focus on a root, narrow from desktop to 320 CSS
 px and double text size with adjusted spacing. The rail stays open. Read
 an unbroken maximum-length title, mixed-direction text, group cues and
-pager without clipping or sideways scrolling. Open the root, read a deep
+pager without clipping or sideways scrolling. Check a long folder with
+spaces, `<` and `&` as literal text and a directional override as a visible
+escape. Read the entire wrapped path without obscuring keyboard focus.
+Open the root, read a deep
 entry, browse and close the rail without selecting: recover the entry and
 focus. Return to Sessions at this width and verify the originating link
 is visible and focused. Widen with focus on Browse Sessions: focus remains

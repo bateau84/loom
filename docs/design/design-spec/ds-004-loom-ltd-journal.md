@@ -3,7 +3,7 @@ type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
 description: "Browse Sessions by working directory across eligible projects on one local site, read the Timeline, inspect evidence and compare Action Plans."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
@@ -164,14 +164,10 @@ previous view.
    directory evidence; it implies no common location. Never insert excluded
    Sessions, placeholder groups or counts of hidden work. Preserve every
    distinct admitted root, even when titles and group labels look alike.
-4. Use distinguishable neutral headings such as **Working directory 1** and
-   **Working directory 2**. Assign neutral numbers in first-seen order
-   among admitted groups in this visit, reusing a number only for the
-   same established group. These are browsing cues, not persistent names.
-   Two directories ending in `main` remain distinct in sight and speech.
-   Use path context only if independently permitted; grouping releases no
-   basename, path or tooltip, including to assistive technology. Never match
-   a group by label, ordinal or similar spelling.
+4. In this local Sessions rail only, name each admitted directory group by
+   its own established, permitted path (see “Directory disclosures”). This
+   changes neither which Sessions appear nor which histories can be read.
+   Never match groups by displayed text, ordinal or similar spelling.
 5. Opening a root marks its link current and focuses the main heading.
    In a child, no rail row is current. Keep the named return above the
    heading, not a duplicate parent link or a list of children.
@@ -231,6 +227,42 @@ a right/down chevron and a slightly indented list of links beneath it.
 Keep the journal's existing type and rules; no nested filesystem tree.
 Independent disclosures let the reader compare two groups without exposing
 every title or losing the first group when opening the second.
+
+**Recognize the directory.** Show the full path if it fits on one line in
+the heading's text space. Otherwise show the last folder, ignoring trailing
+separators only when finding that name. Keep a filesystem root intact.
+When the same last folder occurs more than once on this page, extend short
+names with just enough parent context to tell them apart in sight and
+speech, for example `client/main` and `server/main`. Wrap rather than cut
+off the difference. Keep distinct groups separate even if the full paths
+look alike. A literal folder named “Unknown working directory” keeps its
+path context. The actual **Unknown working directory** group has no path,
+preview or path description.
+
+**Check the full path.** For an abbreviated closed heading, pointer hover
+or keyboard focus shows the complete path beside the button without
+moving focus, opening the group or selecting a Session. The reader can
+move the pointer onto the preview. It stays until both hover and focus
+leave, or Escape dismisses it. After Escape, wait for both to leave before
+showing it again. The preview has no controls, timeout or Tab stop.
+On expansion by any input, including a single tap, show that path once
+below the button before the links, instead of the preview. Collapse hides
+the inline text. Keep the full path available as the button's accessible
+description when abbreviated, separate from its visible name, expanded
+state and current Session cue. Do not repeat an already complete heading.
+
+Treat names and paths as literal text, never markup or links. Preserve
+spaces, case, separators and Unicode; isolate text direction from nearby
+cues and show control characters, including directional overrides, as
+visible escapes. Keep paths out of addresses, history, saved preferences
+and reports. Discard obsolete previews on page replacement. A different
+abbreviation after paging, refresh or resizing does not reset group
+choices, reorder rows or move focus.
+
+Check WCAG 2.2 AA (1.4.10, 1.4.13, 2.1.1, 2.4.7, 2.4.11, 2.5.8, 4.1.2):
+at 320 CSS px with doubled text, wrap even unbroken names and full paths
+within the rail without clipping, sideways scrolling or covering focus.
+Keep the heading target at least 24 by 24 CSS px and its focus ring visible.
 
 Click, tap, Enter or Space toggles just that group. Keep focus on its button.
 Expose the visible name and expanded state; the chevron adds no spoken

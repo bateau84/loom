@@ -3,8 +3,16 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
+
+## 2026-12-23
+
+- [DS-004 directory disclosures](design-spec/ds-004-loom-ltd-journal.md#directory-disclosures)
+  replace visit numbers with recognizable names and full paths only for
+  admitted groups with established, permitted directories in the local rail.
+  [SC-008](scenarios/sc-008-find-unplanned-session.md) compares worktrees
+  by keyboard, pointer and touch without widening discovery or history access.
 
 ## 2026-12-22
 
