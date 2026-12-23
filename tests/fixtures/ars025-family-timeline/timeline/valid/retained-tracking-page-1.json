@@ -13,22 +13,28 @@
       "tied": false,
       "attribution": "best-effort",
       "fact": {
-        "kind": "tool-started",
-        "recorded_at": "2026-12-18T10:00:00.000Z",
+        "kind": "tool-finished",
+        "recorded_at": "2026-12-18T10:05:00.000Z",
         "agent": "coder",
-        "entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "entry": "e4_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "tool": "subagent",
-        "dispatch": {
-          "outcome": "completed",
-          "reported_recipient": {
-            "handle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "title": "Run tests"
-          }
-        }
+        "status": "completed",
+        "dispatch": null
       },
       "paired_entry": null,
       "recorded_skill": null,
       "requested_subagent": null
+    },
+    {
+      "occurrence": "note",
+      "dated": true,
+      "tied": false,
+      "attribution": null,
+      "created_at": "2026-12-18T10:02:00.000Z",
+      "child": {
+        "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "title": "Run tests"
+      }
     },
     {
       "occurrence": "fact",

@@ -246,7 +246,7 @@ button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summar
 // state, in every view: initial, loaded, empty and witnessed. The recipient-capable passage is not offered while that capability is disabled.
 const coverageFor = (tracking: boolean) =>
   (tracking ? "Shows available Loom records in this project: " : "Shows what Loom recorded for this Session in this project: ") +
-  "tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. " +
+  "tool calls, skill and review-lens loads, and the agents' own records, newest first, at the times Loom recorded them. It does not say where each step ran. " +
   "Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, " +
   "and tool inputs, results and skill text are not kept. Dispatch prompt unavailable. Return unavailable." +
   (tracking ? " Loom tracks Session identity only in supported standalone runs. Matches are best effort: a replacement Session can have the same identifying details. " +
@@ -512,11 +512,27 @@ const throughOf = chain => {
   const last = chain.occurrences && chain.occurrences[chain.occurrences.length - 1]
   return last ? keyOf(last) : ""
 }
-// What a history entry had loaded when it was left, kept in memory for this page's life and keyed by the entry's own id, never in history: how many occurrences of a
-// witnessed chain (whose rows have no handle to name) and how many Related Actions. A page that was reloaded has none and reads a first page.
+// What a history entry had loaded when it was left, kept in memory for this page's life and keyed by the entry's own id, never in history: how many Related Actions, and for a
+// witnessed chain (whose rows have no handle to name) how far it was read. Newest first, a fresh first page with newer activity would stop short of a count of rows, so that reach is the
+// recorded time "at" of the last row loaded and "rows", how many loaded rows have exactly that time (ARS-025 section 4.2); "depth" is the plain count, used only when no time was kept.
+// A page that was reloaded has none and reads a first page.
 const reach = new Map()
-// Whether a chain has been read far enough: to the occurrence "through" names (a witnessed chain: as many as it had), and for a return to the control the return key names.
-const readDone = (through, depth, rk) => chain => (through ? chain.occurrences.some(occurrence => keyOf(occurrence) === through) : chain.occurrences.length >= depth) && (!rk || locate(chain, rk) >= 0)
+function reachOf(chain, actions) {
+  const rows = chain ? chain.occurrences : []
+  const kept = { depth: rows.length, actions }
+  if (chain && chain.scope === "this-instance" && rows.length) {
+    kept.at = rows[rows.length - 1].at
+    kept.rows = rows.filter(occurrence => occurrence.at === kept.at).length
+  }
+  return kept
+}
+// Whether a witnessed chain holds what its reach says: at least "rows" rows at the kept time, or a row strictly older than it (the end of the chain also ends the read).
+// A reach with no time, or a chain of the other scope, falls back to the plain count.
+const holdsReach = (chain, had) => had && had.at !== undefined && chain.scope === "this-instance"
+  ? chain.occurrences.filter(occurrence => occurrence.at === had.at).length >= had.rows || chain.occurrences.some(occurrence => occurrence.at < had.at)
+  : chain.occurrences.length >= (had ? had.depth : 0)
+// Whether a chain has been read far enough: to the occurrence "through" names (a witnessed chain: as far as its kept reach), and for a return to the control the return key names.
+const readDone = (through, had, rk) => chain => (through ? chain.occurrences.some(occurrence => keyOf(occurrence) === through) : holdsReach(chain, had)) && (!rk || locate(chain, rk) >= 0)
 
 // Where the reader was in a journal when a history entry was left: the entry at the top of the viewport (its place in
 // the list, its recorded time and its offset), kept in memory for this page's life and keyed by the entry's own id.
@@ -524,7 +540,7 @@ const readDone = (through, depth, rk) => chain => (through ? chain.occurrences.s
 const positions = new Map()
 function savePosition() {
   if (!current || current.view !== "session" || !current.id || !screen || views.session[0].hidden) return
-  reach.set(current.id, { depth: reading ? reading.occurrences.length : 0, actions: screen.related.actions.length })
+  reach.set(current.id, reachOf(reading, screen.related.actions.length))
   const related = !el.related.hidden && el.related.open === true
   // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
   // destination, so what each entry had open is kept here and put back (or reset) on arrival.
@@ -548,14 +564,18 @@ function savePosition() {
   // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
   screen.saved = place
 }
-// After the journal is on screen again: bring the same entry back to the same place; if it is gone, the nearest later one.
+// After the journal is on screen again: bring the same entry back to the same place; if it is gone, the nearest one below it.
 function restoreReading(saved) {
   if (!saved || !reading) return
   const items = reading.items || []
   if (!items.length || saved.index === undefined) { window.scrollTo(0, saved.y || 0); return }
   let index = saved.key ? reading.occurrences.findIndex(occurrence => keyOf(occurrence) === saved.key) : -1
-  // The occurrence is gone: the nearest later one in time, else the one now at its old place.
-  if (index < 0 && saved.time) index = reading.occurrences.findIndex(occurrence => occurrence.dated && occurrence.at >= saved.time)
+  // The occurrence is gone: the first one below its place in the displayed (newest first) order that is no newer. When every dated one is newer, the nearest in time is the last
+  // dated one shown. Without a time, the one now at its old place.
+  if (index < 0 && saved.time) {
+    index = reading.occurrences.findIndex(occurrence => occurrence.dated && occurrence.at <= saved.time)
+    if (index < 0) for (let i = reading.occurrences.length - 1; i >= 0 && index < 0; i--) if (reading.occurrences[i].dated) index = i
+  }
   if (index < 0) index = Math.min(saved.index, items.length - 1)
   window.scrollTo(0, Math.max(0, items[index].getBoundingClientRect().top + window.scrollY - saved.offset))
 }
@@ -860,14 +880,14 @@ function readOccurrence(raw, page) {
   return { type: "note", dated: raw.dated, tied: raw.tied, attribution: raw.attribution, at: raw.created_at, child: { handle: raw.child.handle, title: raw.child.title } }
 }
 
-// Comparable times oldest first, then the undated group; occurrences that share a time say so (and are never split but by a group longer than a page).
+// Comparable times newest first (ARS-025 section 3), then the undated group; occurrences that share a time say so (and are never split but by a group longer than a page).
 function orderedOccurrences(list) {
   for (let i = 0; i < list.length; i++) {
     const at = list[i], before = list[i - 1]
     if (!before) continue
     if (!at.dated && before.dated === false) continue
     if (at.dated && !before.dated) return false
-    if (at.dated && (before.at > at.at || (before.at === at.at && !(before.tied && at.tied)))) return false
+    if (at.dated && (before.at < at.at || (before.at === at.at && !(before.tied && at.tied)))) return false
   }
   return true
 }
@@ -904,8 +924,8 @@ function parseWitnessed(data) {
   for (const raw of data.facts) {
     const fact = readFact(raw, "this-instance")
     if (!fact || (fact.attribution === null) === data.tracking) return null
-    // Oldest recorded time first: a list that goes backwards would split dates and contradict the tie notes.
-    if (occurrences.length && occurrences[occurrences.length - 1].at > fact.at) return null
+    // Newest recorded time first (ARS-025 section 4.2): a list whose times go up would split dates and contradict the tie notes.
+    if (occurrences.length && occurrences[occurrences.length - 1].at < fact.at) return null
     occurrences.push({ type: "fact", dated: true, tied: false, attribution: fact.attribution, at: fact.at, fact })
   }
   return { session: data.session, scope: "this-instance", tracking: data.tracking, family: "links", occurrences, parent: data.parent, children: data.children, continuation: data.continuation }
@@ -1465,8 +1485,8 @@ async function openJournal(target, via, key, entry, rk) {
 
 // The loaded sequence of one Session's Timeline: the pages read so far, as one list. "grow" adds the next page only if it continues this one
 // exactly (ARS-025 sections 3 and 4, ADR-013 rule 6): the same Session and scope, the same tracking and family mode (decided once per chain), the
-// comparable times oldest first and then the undated group, no fact row, family note or reported child already shown, and a tie group that is
-// never split. Anything else is the changed view; a later page is never spliced onto an earlier one that it does not continue.
+// comparable times newest first and then the undated group (a page adds OLDER activity below what is shown), no fact row, family note or reported child already
+// shown, and a tie group that is never split. Anything else is the changed view; a later page is never spliced onto an earlier one that it does not continue.
 function chainOf(page) {
   if (page.loaded) return page
   const chain = { ...page, loaded: true, occurrences: [], facts: [], entries: new Set(), noted: new Set(), reported: new Set(), lastDated: null, undated: false }
@@ -1477,7 +1497,7 @@ function grow(chain, page) {
   const last = chain.occurrences[chain.occurrences.length - 1], first = page.occurrences[0]
   if (first && last) {
     if (first.dated && !last.dated) return false
-    if (first.dated && last.dated && (first.at < last.at || (first.at === last.at && chain.scope === "retained" && !(first.tied && last.tied)))) return false
+    if (first.dated && last.dated && (first.at > last.at || (first.at === last.at && chain.scope === "retained" && !(first.tied && last.tied)))) return false
   }
   for (const occurrence of page.occurrences) {
     if (occurrence.type === "note") { if (chain.noted.has(occurrence.child.handle) || chain.reported.has(occurrence.child.handle)) return false }
@@ -1554,25 +1574,40 @@ const keyOf = occurrence => occurrence.type === "note" ? "n:" + occurrence.child
 // repeats an entry or gives an empty page that is not the last; { interrupted, chain } when the owner interrupted it, with every page read so far and the same
 // continuation still to ask (ARS-023 B8: progress is kept, Retry asks again); { fallback } with the answer when the Session now answers in the other scope (a
 // fresh chain of its own, never a continuation of this one); "gone" when the reader has moved on meanwhile.
+// The owner's own "changed" for a continuation (a related row was added to the chain, such as the finish of a call still running at its edge) starts the search again
+// from a fresh first page, which takes a new upper edge, at most SEARCH_RESTARTS more times (ARS-025 section 6); only then is it "changed". Every other end stays as it was:
+// a page that does not continue the chain, an answer that is not the closed wire, a chain that ends without the point, an unavailable or interrupted answer or another scope.
+const SEARCH_RESTARTS = 2
 async function readThrough(target, first, done, mine, lenient) {
-  const chain = chainOf(first)
-  if (!chain) return "changed"
-  let added = first.occurrences
-  while (!done(chain, added)) {
-    if (chain.continuation === null) return lenient ? chain : "changed"
-    if (chain.facts.length >= MAX_JOURNAL) return "changed"
-    // A continuation is answered by whichever scope the Session has now, and a valid answer of either is an observation of its titles (ARS-025 section 1, P3).
-    const accepts = journalFor(target.handle)
-    const next = await withAccess(readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: chain.continuation }, accepts)))
+  const accepts = journalFor(target.handle)
+  for (let restarts = 0; ; restarts++) {
+    const chain = chainOf(first)
+    if (!chain) return "changed"
+    let added = first.occurrences, again = false
+    while (!done(chain, added)) {
+      if (chain.continuation === null) return lenient ? chain : "changed"
+      if (chain.facts.length >= MAX_JOURNAL) return "changed"
+      // A continuation is answered by whichever scope the Session has now, and a valid answer of either is an observation of its titles (ARS-025 section 1, P3).
+      const next = await withAccess(readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: chain.continuation }, accepts)))
+      if (mine !== nav) return "gone"
+      if (next && next.unavailable && next.access) return { access: next.access }
+      if (!next) return "changed"
+      if (next.interrupted) return { interrupted: true, chain }
+      if (next.superseded) { again = true; break }
+      if (!next.unavailable && accepts(next) && next.scope !== chain.scope) return { fallback: next }
+      if (next.unavailable || !accepts(next) || (next.occurrences.length === 0 && next.continuation !== null) || !grow(chain, next)) return "changed"
+      added = next.occurrences
+    }
+    if (!again) return chain
+    if (restarts === SEARCH_RESTARTS) return "changed"
+    // A fresh first page is an ordinary read: it is read again whole, and nothing of the chain that changed is kept.
+    const fresh = await withAccess(readJournal(await post("/catalog/session/timeline", { handle: target.handle }, accepts)))
     if (mine !== nav) return "gone"
-    if (next && next.unavailable && next.access) return { access: next.access }
-    if (!next) return "changed"
-    if (next.interrupted) return { interrupted: true, chain }
-    if (!next.unavailable && !next.superseded && accepts(next) && next.scope !== chain.scope) return { fallback: next }
-    if (next.unavailable || next.superseded || !accepts(next) || (next.occurrences.length === 0 && next.continuation !== null) || !grow(chain, next)) return "changed"
-    added = next.occurrences
+    if (fresh && fresh.unavailable && fresh.access) return { access: fresh.access }
+    if (!fresh || fresh.interrupted || fresh.unavailable || fresh.superseded || !accepts(fresh)) return "changed"
+    if (fresh.scope !== chain.scope) return { fallback: fresh }
+    first = fresh
   }
-  return chain
 }
 
 function familyLink(link, key, via, cue, rk) {
@@ -1722,6 +1757,8 @@ function renderSequence(from) {
       pairedFinishes.add(finish.fact.entry)
     }
   }
+  // The finishes shown inside their call rather than as a row of their own; "more" compares it before and after a page to see which finish moved (ARS-025 section 3.1, focus).
+  reading.absorbed = pairedFinishes
   for (const key of [...familyLinks.keys()]) if (key.startsWith("note:") || key.startsWith("recipient:")) familyLinks.delete(key)
   let list = null, last = "", undated = false, focus = null, number = 0
   reading.occurrences.forEach((occurrence, index) => {
@@ -2662,9 +2699,9 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.familyNote.hidden = page.family !== "unavailable"
     // A Session no longer in this site's scope keeps only what this instance itself recorded, and says so without saying why.
     el.scopeNote.hidden = page.scope !== "this-instance"
-    el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
+    el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), newest first. They are not when the work ran. " +
       "Entries and Child Session notes with the same time are marked: their relative order is unknown. Anything Loom could not place in time is listed last, under Time unknown. " +
-      "Paired calls appear at their start. A call may finish after entries shown below it. " +
+      "Paired calls appear at their start. A call may finish after entries shown above it. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
     // DS-004 "Instance-only family navigation (O3)": a witnessed answer's links are one compact list after the loaded entries and their paging control, in the Timeline,
     // the parent first unless the named return already goes to that same parent, then the children in the order supplied. A retained answer has none. The key a return
@@ -3141,7 +3178,8 @@ async function rereadSession(target, state, mine, noJournal, rk) {
     else {
       // A return finds its own control, by identity, as far as the chain goes (the hint does not choose it); every other restore reads on to the occurrence the reader had reached.
       const had = reach.get(state.id)
-      page = await readThrough(target, first, readDone(state.through || "", had ? had.depth : 0, rk), mine, !!rk)
+      // A witnessed chain is read to the time it had reached, and the end of the chain also ends that read (ARS-025 section 4.2), so it is lenient like a return.
+      page = await readThrough(target, first, readDone(state.through || "", had, rk), mine, !!rk || first.scope === "this-instance")
       if (page === "gone") return { gone: true }
       if (page.access) return { changed: true, access: page.access }
       // A search that meets a changed lifetime or a page that does not continue the chain ends as "no match", not as a catalog failure (ARS-025 section 6).
@@ -3388,16 +3426,26 @@ function endChain() {
   if (validState(current) && current.view === "session") { current = { ...current, through: "", open: [], arrived: "" }; history.replaceState(current, "") }
 }
 
+// The entry handle of the finish that stands in a row of its own and holds focus (the focus is anywhere inside that row), or "".
+function finishWithFocus(owner) {
+  const active = document.activeElement
+  const index = active && owner.items ? owner.items.findIndex(item => item && item.contains(active)) : -1
+  const occurrence = index >= 0 ? owner.occurrences[index] : undefined
+  return occurrence && occurrence.type === "fact" && occurrence.fact.kind === "tool-finished" && !(owner.absorbed && owner.absorbed.has(occurrence.fact.entry)) ? occurrence.fact.entry : ""
+}
+
 async function more() {
   if (!reading || reading.loading || reading.continuation === null || !validState(current)) return
   const owner = reading, target = reading.target, requested = reading.continuation
   const continuationFocused = document.activeElement === el.more
+  // The finish whose own row holds focus now, and the finishes already inside their call: a finish that moves into a call when its start arrives keeps the reader's place (ARS-025 section 3.1).
+  const heldFinish = finishWithFocus(owner), absorbedBefore = new Set(owner.absorbed)
   const input = inputs   // the press that asked for this page; anything after it is the reader going elsewhere
   const mine = ++nav
   owner.loading = true
   el.more.setAttribute("aria-disabled", "true")
   el.noticeBox.hidden = true
-  say("Loading later activity…")
+  say("Loading older activity…")
   // Any scope's answer for this Session is an answer to this request: a retained chain can be replaced by a witnessed first page (ARS-025 section 4.1).
   const accepts = journalFor(target.handle)
   const result = await post("/catalog/session/timeline", { handle: target.handle, continuation: requested }, accepts)
@@ -3405,7 +3453,7 @@ async function more() {
   owner.loading = false
   el.more.setAttribute("aria-disabled", "false")
   if (result.status === 0) {
-    el.openStatus.textContent = "Couldn't load later activity. " + noAnswer(result); el.openStatus.hidden = false
+    el.openStatus.textContent = "Couldn't load older activity. " + noAnswer(result); el.openStatus.hidden = false
     say(el.openStatus.textContent)
     el.more.focus()
     return
@@ -3415,7 +3463,7 @@ async function more() {
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   el.openStatus.hidden = true
   // The owner could not decide just now (ARS-023 B8, transient): the rows shown are still what they were, and Retry asks for the same continuation.
-  if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
+  if (page.interrupted) { timelineNotice("Loading older activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
   if (page.unavailable) { endChain(); paintNoHistory(page); el.noHistory.hidden = false; say(noHistorySaid(page)); el.timelineHeading.focus(); return }
   const sameScope = !page.superseded && page.scope === owner.scope
@@ -3461,14 +3509,23 @@ async function more() {
     else { owner.seeking = undefined; if (inputs === seeking.input) lostReturn(seeking.rk); else keepSight(); say("This view changed.") }
     return
   }
+  // Focus after an appended page (ARS-025 section 3.1), the first rule that matches (rule 1, a search, returned above):
+  // 2. focus was in a finish's own row and this page moved that finish into its call: its Finish details control, in the call;
+  // 3. the continuation control had focus and another page remains: it stays there;
+  // 4. the page added a new visible row (a call whose start is on this page counts, even if its finish came earlier): the first one, in display order;
+  // 5. no new row, because every occurrence of the page went into calls shown earlier: More while the chain continues, and when it has ended the call that took the page's first finish, else the heading.
   const keepContinuationFocus = continuationFocused || document.activeElement === el.more
-  // Keep focus on an active continuation while further pages remain. A last page
-  // hides that control, so move focus to its new row (or the Timeline when empty).
-  if (first && (!keepContinuationFocus || owner.continuation === null)) first.focus()
-  else if (!first && owner.continuation !== null && !keepContinuationFocus) el.more.focus()
-  else if (!first && owner.continuation === null) el.sessionHeading.focus()
+  const movedFinish = heldFinish && owner.absorbed.has(heldFinish) && !absorbedBefore.has(heldFinish) ? owner.nodes.get(heldFinish) : undefined
+  if (movedFinish) movedFinish.button.focus()
+  else if (keepContinuationFocus && owner.continuation !== null) el.more.focus()
+  else if (first) first.focus()
+  else if (owner.continuation !== null) el.more.focus()
+  else {
+    const taken = owner.occurrences.findIndex((occurrence, index) => index >= start && occurrence.type === "fact" && owner.absorbed.has(occurrence.fact.entry))
+    if (taken >= 0 && owner.items[taken]) owner.items[taken].focus(); else el.sessionHeading.focus()
+  }
   const facts = page.occurrences.filter(occurrence => occurrence.type === "fact").length, notes = page.occurrences.length - facts
-  say((facts === 1 ? "1 later entry" : facts + " later entries") + (notes ? " and " + (notes === 1 ? "1 Child Session note" : notes + " Child Session notes") : "") + " added." + (owner.continuation ? " More activity is available." : ""))
+  say((facts === 1 ? "1 older entry" : facts + " older entries") + (notes ? " and " + (notes === 1 ? "1 Child Session note" : notes + " Child Session notes") : "") + " added." + (owner.continuation ? " More activity is available." : ""))
 }
 
 // "Reload the current version": the Timeline of this Session read again from its first page, nothing kept of the chain that changed. The answer is a first page
@@ -3624,7 +3681,7 @@ async function restore(state) {
   // An interrupted reread keeps what it read, the Timeline says so, and Retry asks for the same continuation (ARS-023 B8); a return resumes its search with the page that follows.
   if (interrupted && reading) {
     if (rk) reading.seeking = { rk, input }
-    timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more)
+    timelineNotice("Loading older activity was interrupted. The activity already shown is unchanged.", "Retry", more)
     return
   }
   // The answer to a continuation carries no family links (they come on a first read only), and "no links" is not "no children": a fresh first read is offered.
@@ -3633,7 +3690,7 @@ async function restore(state) {
   if (mine === nav && (reading || page.unavailable || page.superseded)) {
     current = { ...current, through: reading ? throughOf(reading) : "", ...(fresh ? { open: [], arrived: "" } : {}) }
     history.replaceState(current, "")
-    reach.set(current.id, { depth: reading ? reading.occurrences.length : 0, actions: related.actions.length })
+    reach.set(current.id, reachOf(reading, related.actions.length))
   }
 }
 
@@ -3727,7 +3784,7 @@ const fallback = "Showing only what this OpenCode instance itself recorded for t
 // ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.
 const actionsNote = "Actions Loom's records tie directly to this Session. An Action's state is a label recorded for it, not proof of delivery."
 // The visible qualification beside the Coverage and limitations disclosure; the disclosure holds the one fixed ADR-007 section 5 note.
-const qualification = "Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete."
+const qualification = "Loom's own records, newest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete."
 const planNote = "Intended work, as saved. Completion reports are not independent verification."
 // ARS-020 "What a reader may be told": the fixed words of the skill-load records, shown unchanged and always visible. The sentence
 // about work-less groups is this page's own and follows the work sentence.
@@ -3848,7 +3905,7 @@ ${sprite}
 </details>
 <div id="journal"></div>
 <div class="paper" id="journal-empty" hidden><h2 class="doc">No records to show</h2><p>Loom has no records it can show for this Session. That is not a statement that nothing happened here.</p></div>
-<p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
+<p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show older activity</button></p>
 <section id="family" class="family" aria-labelledby="h-family" hidden>
 <h2 class="day" id="h-family">Family links · time unknown</h2>
 <p class="note">Family relationship only. These links don't identify a dispatch.</p>

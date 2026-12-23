@@ -10,6 +10,22 @@
     {
       "occurrence": "fact",
       "dated": true,
+      "tied": false,
+      "attribution": "best-effort",
+      "fact": {
+        "kind": "tool-started",
+        "recorded_at": "2026-12-17T23:00:00.000Z",
+        "agent": "reviewer",
+        "entry": "e2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "tool": "skill",
+        "dispatch": null
+      },
+      "paired_entry": null,
+      "recorded_skill": "review-skill"
+    },
+    {
+      "occurrence": "fact",
+      "dated": true,
       "tied": true,
       "attribution": "best-effort",
       "fact": {
@@ -21,7 +37,7 @@
         "status": "completed",
         "dispatch": null
       },
-      "paired_entry": null,
+      "paired_entry": "e2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "recorded_skill": "review-skill"
     },
     {
@@ -34,22 +50,6 @@
         "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "title": "Run tests"
       }
-    },
-    {
-      "occurrence": "fact",
-      "dated": true,
-      "tied": false,
-      "attribution": "best-effort",
-      "fact": {
-        "kind": "tool-started",
-        "recorded_at": "2026-12-17T23:00:00.000Z",
-        "agent": "reviewer",
-        "entry": "e2_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "tool": "skill",
-        "dispatch": null
-      },
-      "paired_entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "recorded_skill": "review-skill"
     }
   ],
   "continuation": null

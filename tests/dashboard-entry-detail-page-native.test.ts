@@ -236,7 +236,7 @@ test("an unavailable answer keeps the page's existing handling of an entry that 
 test("a changed answer in a child reached from its parent leaves the named return, which leads to the parent read again", async () => {
   await inEntry("valid/claim-best-effort.json", async (tab, asked) => {
     tab.open(RAIL_TITLE); await until("parent", () => tab.dom.views()[0] === "session" && tab.dom.get("journal").textContent.includes("Reported recipient"))
-    const control = tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+    const control = tab.dom.get("journal").descendants().filter(node => node.tag === "a" && node.textContent.includes("Open child Session"))[1]! // the reported recipient: newest first, the dated note for d comes before it
     control.focus(); control.click()
     await until("child", () => titleOf(tab.dom.get("h-session")) !== RAIL_TITLE && entriesOf(tab).length === 1)
     expect(tab.dom.visible("return")).toBe(true)
@@ -318,7 +318,7 @@ async function inChild<T>(body: (tab: Tab, asked: Array<{ handle: string; entry:
 }
 async function openChildWithEntry(tab: Tab) {
   tab.open(RAIL_TITLE); await until("parent", () => tab.dom.views()[0] === "session" && tab.dom.get("journal").textContent.includes("Reported recipient"))
-  const control = tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+  const control = tab.dom.get("journal").descendants().filter(node => node.tag === "a" && node.textContent.includes("Open child Session"))[1]! // the reported recipient: newest first, the dated note for d comes before it
   control.focus(); control.click()
   await until("child", () => titleOf(tab.dom.get("h-session")) !== RAIL_TITLE && entriesOf(tab).length === 1)
   await openEntry(tab)
@@ -573,7 +573,7 @@ test("once an entry has said changed, Actions, Plan and a redisplay by Back or F
 test("a superseded child opened again from its parent is the changed view with the same named return, from no request about the child; the parent is read as ever", async () => {
   await inChild(async (tab, asked, mode) => {
     tab.open(RAIL_TITLE); await until("parent", () => tab.dom.views()[0] === "session" && tab.dom.get("journal").textContent.includes("Reported recipient"))
-    const control = () => tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+    const control = () => tab.dom.get("journal").descendants().filter(node => node.tag === "a" && node.textContent.includes("Open child Session"))[1]! // the reported recipient: newest first, the dated note for d comes before it
     control().focus(); control().click()
     await until("child", () => titleOf(tab.dom.get("h-session")) !== RAIL_TITLE && entriesOf(tab).length === 1)
     const child = titleOf(tab.dom.get("h-session"))

@@ -520,7 +520,7 @@ const dayOf = (iso: string) => new Intl.DateTimeFormat(undefined, { weekday: "lo
 // ADR-007 section 5's fixed coverage note, whose last four sentences are the fixed Dispatch passage of DS-004 "Isolated Part A".
 const DISPATCH_START = "Tool call · Dispatch started"
 const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
-  "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
+  "newest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
   "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
   "Dispatch prompt unavailable. Return unavailable. Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
 
@@ -558,7 +558,8 @@ test("a Session's journal lists entries in recorded order with the configured ag
     expect(tab.active()).toBe("h-session")
     expect([tab.dom.visible("journal-view"), tab.dom.visible("journal-empty"), tab.dom.visible("journal-unavailable"), tab.dom.visible("family")]).toEqual([true, false, false, false])
     const items = entriesOf(tab)
-    expect(items.map(item => within(item, "span", "kind")!.textContent)).toEqual(["Claim", "Result", "Concern"])
+    // Newest first: each fact was recorded a second after the one before, so the last one recorded is the first one shown.
+    expect(items.map(item => within(item, "span", "kind")!.textContent)).toEqual(["Concern", "Result", "Claim"])
     expect(items.map(item => /(reviewer|coder\.2)(Claim|Result|Concern)FACT-TEXT-SECRETReported by the agent, not independently checkedEntry details$/.test(item.textContent))).toEqual([true, true, true])
     expect(items.map(item => item.textContent.includes("coder.2"))).toEqual([false, true, false])
     for (const item of items) {
@@ -601,15 +602,16 @@ test("who is in the journal: the five study portraits only for exactly those nam
     await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 6 && tab.dom.visible("team-body"))
     const faces = entriesOf(tab).map(faceOf)
     expect(faces.map(face => face.getAttribute("aria-hidden"))).toEqual(Array(6).fill("true")) // Decorative: the name is always written beside it.
-    expect(faces.map(face => face.className)).toEqual(["face", "face", "face", "face mono", "face mono", "face"])
-    expect(faces.map(face => face.className === "face" ? within(face, "use")!.getAttribute("href") : face.textContent)).toEqual(["#p-general", "#p-coder", "#p-reviewer", "C", "C", "#p-reviewer"])
+    // Newest first: the reviewer's concern was recorded last, so it is shown first, and the first agent recorded is shown last.
+    expect(faces.map(face => face.className)).toEqual(["face", "face mono", "face mono", "face", "face", "face"])
+    expect(faces.map(face => face.className === "face" ? within(face, "use")!.getAttribute("href") : face.textContent)).toEqual(["#p-reviewer", "C", "C", "#p-reviewer", "#p-coder", "#p-general"])
     expect(tab.dom.visible("desk")).toBe(true)
     expect(tab.dom.get("columns").classList.contains("solo")).toBe(false)
     // (A monogram's letter is the first text of its item; a portrait has none.) Most entries first; equal counts in the order the answer gave.
     expect(tab.dom.get("team").descendants().filter(item => item.tag === "li").map(item => item.textContent)).toEqual(["reviewer2 entries", "Ccritic2 entries", "general1 entry", "Coder1 entry"])
     expect(tab.dom.text("team-block")).toContain("A portrait is not proof of a role or authority.")
     // A concern the agent reported is set apart, and says what it is in text; nothing else is.
-    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, false, false, false, false, true])
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([true, false, false, false, false, false])
     // A Session with no loaded entries has no Related Actions, but its supporting column holds the team and the records as Loom answered them (here
     // the answer could not be read, so each says so and no number), never an empty column.
     tab.click("back")
@@ -639,7 +641,7 @@ test("the coverage note is one closed disclosure directly after a concise visibl
     // Order: the visible qualification, then the disclosure, then the entries. The qualification does not need opening.
     const order = tab.dom.root.descendants()
     const lead = order.find(item => item.className === "lead")!
-    expect(lead.textContent).toBe("Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete.")
+    expect(lead.textContent).toBe("Loom's own records, newest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete.")
     expect(tab.dom.visible("coverage-limits")).toBe(true)
     expect([lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))).toEqual([...[lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))].sort((a, b) => a - b))
     expect(order.indexOf(disclosure) - order.indexOf(lead)).toBeLessThan(3)
@@ -697,11 +699,11 @@ test("Coverage and limitations is each history entry's own: a fresh Session star
   })
 })
 
-test("the page shows the owner's recorded order oldest first, keeps one date together after a clock set-back, and marks every tied entry, also across a page", async () => {
+test("the page shows the owner's recorded order newest first, keeps one date together after a clock set-back, and marks every tied entry, also across a page", async () => {
   await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
-    // 70 facts written newest-first (so insertion order is the reverse of time order). Entries 46 to 53 share one
-    // time: that group straddles the 50-entry boundary, so the owner ends the first page before it.
-    const stamp = (n: number) => new Date(Date.UTC(2026, 11, 10, 22, 0, 0) + (n < 46 ? n : n < 54 ? 46 : n - 7) * 1000 * 60 * 20).toISOString()
+    // 70 facts written newest-first (so insertion order is the reverse of time order). Entries 16 to 23 share one
+    // time: shown newest first, the 46 newer entries come first and that group then straddles the 50-entry boundary, so the owner ends the first page before it.
+    const stamp = (n: number) => new Date(Date.UTC(2026, 11, 10, 22, 0, 0) + (n < 16 ? n : n < 24 ? 16 : n - 7) * 1000 * 60 * 20).toISOString()
     for (let n = 69; n >= 0; n--) site.record("ses_0", "reviewer", "claim", stamp(n))
     const programmatic = () => {
       const events: Array<{ recorded_at: string; tied: boolean }> = []
@@ -716,7 +718,7 @@ test("the page shows the owner's recorded order oldest first, keeps one date tog
       throw new Error("did not end")
     }
     const owned = programmatic()
-    expect(owned.map(event => event.recorded_at)).toEqual([...owned.map(event => event.recorded_at)].sort())
+    expect(owned.map(event => event.recorded_at)).toEqual([...owned.map(event => event.recorded_at)].sort().reverse())
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
@@ -736,11 +738,11 @@ test("the page shows the owner's recorded order oldest first, keeps one date tog
     const marked = entriesOf(tab).filter(item => item.className === "tie")
     for (const item of marked) expect(item.textContent).toContain("Relative order unknown")
     expect(entriesOf(tab).filter(item => item.className !== "tie").every(item => !item.textContent.includes("Relative order unknown"))).toBe(true)
-    // A date is never split: headings are in strictly increasing local-date order, one per distinct date.
+    // A date is never split: headings are in strictly decreasing local-date order, one per distinct date.
     const heading = (iso: string) => dayOf(iso)
     const expected = [...new Set(owned.map(event => heading(event.recorded_at)))]
     expect(headingsOf(tab)).toEqual(expected)
-    expect(tab.dom.text("reading-note")).toContain("oldest first")
+    expect(tab.dom.text("reading-note")).toContain("newest first")
     expect(tab.dom.text("reading-note")).not.toContain("in the order it recorded them")
   })
 })
@@ -748,14 +750,14 @@ test("the page shows the owner's recorded order oldest first, keeps one date tog
 // DS-004 "Recovery and continuity": on Back or a named return the prior eligible reading range comes back, re-read and
 // rechecked, with the invoking control focused; when it cannot be safely restored the view is the changed one.
 const secs = (n: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + n * 1000).toISOString()
-/** 120 facts for ses_0 with a tie group of four that would straddle the first page: three pages of 48, 50 and 22. */
+/** 120 facts for ses_0 with a tie group of four that would straddle the first page (newest first, the 48 newest are shown before it): three pages of 48, 50 and 22. */
 const longJournal = (site: RouteSite) => {
-  for (let i = 0; i < 120; i++) site.record("ses_0", i % 2 ? "reviewer" : "coder", "claim", secs(i < 48 ? i : i < 52 ? 48 : i - 3))
+  for (let i = 0; i < 120; i++) site.record("ses_0", i % 2 ? "reviewer" : "coder", "claim", secs(i < 68 ? i : i < 72 ? 68 : i - 3))
 }
-// A child Session is a dated family note of its parent's Timeline (ARS-025 section 3), sorted by its native creation time among the facts: these children are created
-// after every fact the tests record (2026-12-10), so a page of the Timeline counts only facts and the note ends it.
-const AFTER_FACTS = Date.UTC(2026, 11, 11)
-const familyRows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: AFTER_FACTS }]
+// A child Session is a dated family note of its parent's Timeline (ARS-025 section 3), sorted by its native creation time among the facts. Newest first, these children
+// are created before every fact the tests record (2026-12-10), so a page of the Timeline counts only facts and the note ends the chain, as it did when the order was oldest first.
+const BEFORE_FACTS = Date.UTC(2026, 11, 9)
+const familyRows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: BEFORE_FACTS }]
 const loadAll = async (tab: Tab) => {
   await until("first page", () => entriesOf(tab).length === 48)
   tab.click("more"); await until("second page", () => entriesOf(tab).length === 98)
@@ -806,13 +808,13 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await loadAll(tab)
-    // 1. Work committed later than everything read is simply more of the same journal.
+    // 1. Work committed newer than everything read is simply more of the same journal: the return is a fresh read, so it takes a new upper edge and the newest activity is on top.
     linksIn(tab, "children")[0]!.click()
     await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.record("ses_0", "late", "claim", secs(1000))
     tab.click("return")
-    await until("restored with the later work", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 121)
-    expect(entriesOf(tab).at(-1)!.textContent).toContain("late")
+    await until("restored with the newer work", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 121)
+    expect(entriesOf(tab)[0]!.textContent).toContain("late")
     // 2. The owner's clock was set back and work committed inside the range already read. The return is a fresh read of
     //    that range: everything read before is back, the new work sits in place with the tie it creates marked, and
     //    nothing is skipped.
@@ -823,7 +825,7 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     tab.click("return")
     await until("restored with the new work in place", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 122)
     const restored = entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))
-    expect(restored).toEqual([...readBefore, secs(20)].sort())
+    expect(restored).toEqual([...readBefore, secs(20)].sort().reverse())
     const architect = entriesOf(tab).filter(item => item.textContent.includes("architect"))
     expect(architect).toHaveLength(1)
     expect(architect[0]!.className).toBe("tie")
@@ -850,11 +852,13 @@ test("a continuation over a range that changed while reading is the changed view
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 50)
-    // Healthy: later work is just on the next page.
+    // Healthy: newer, unrelated work committed after the first page is above the chain's upper edge (ARS-025 section 3.3). It is left out, never shown and never a
+    // reason for the changed view, so More still reaches the older rows that remain.
     site.record("ses_0", "coder", "result", secs(900))
     tab.click("more")
-    await until("rest", () => entriesOf(tab).length === 61)
-    expect(entriesOf(tab).at(-1)!.textContent).toContain("coder")
+    await until("rest", () => entriesOf(tab).length === 60)
+    expect(entriesOf(tab).some(item => item.textContent.includes("coder"))).toBe(false)
+    expect(tab.dom.visible("more")).toBe(false)
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 1")
@@ -996,7 +1000,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
   })
 }
 
-test("the reading anchor is an entry, so it survives a different layout, and falls back to the nearest later entry when that entry is gone", async () => {
+test("the reading anchor is an entry, so it survives a different layout, and falls back to the nearest entry in time when that entry is gone", async () => {
   await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
     for (let i = 0; i < 40; i++) site.record("ses_0", "reviewer")
     const tab = await openTab(origin)
@@ -1013,11 +1017,12 @@ test("the reading anchor is an entry, so it survives a different layout, and fal
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 40)
     expect(topEntry()).toBe(anchor)
   })
-  // The entry the reader was at is no longer there (a crafted answer with different times): the nearest later entry.
+  // The entry the reader was at is no longer there (a crafted answer with different times). Newest first: the first entry below its place that is no newer, and when
+  // every entry is newer than the reader's anchor, the one nearest to it in time, which is the last one shown.
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const fact = (n: number) => ({ kind: "claim", recorded_at: secs(n), agent: "reviewer" })
     let later = false
-    const tab = await openTab(origin, crafted("Session 1", () => ({ facts: Array.from({ length: 30 }, (_, i) => fact((later ? 1000 : 0) + i)) })))
+    const tab = await openTab(origin, crafted("Session 1", () => ({ facts: Array.from({ length: 30 }, (_, i) => fact((later ? 1000 : 0) + 29 - i)) })))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("journal", () => entriesOf(tab).length === 30)
@@ -1027,8 +1032,8 @@ test("the reading anchor is an entry, so it survives a different layout, and fal
     later = true
     tab.history.forward()
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 30)
-    // Everything is later than the anchor, so the nearest later entry is the first one: near the top of the journal.
-    expect(tab.dom.scrollY).toBeLessThanOrEqual(400)
+    // Everything is newer than the anchor, so the entry nearest to it in time is the last one shown: near the end of the journal, not at its top.
+    expect(tab.dom.scrollY).toBeGreaterThan(400 + 15 * 80)
   })
 })
 
@@ -1124,12 +1129,13 @@ test("the page takes over scroll restoration so the saved reading position is th
 })
 
 test("when the range read before cannot be reached again the view is the changed one, not a shorter journal", async () => {
-  // A Session whose first page no longer has a continuation where the reader had loaded more is the changed view.
+  // A retained Session whose first page no longer has a continuation where the reader had loaded more is the changed view (a witnessed chain is restored to the time it had
+  // reached, and its end also ends that read: ARS-025 section 4.2, tests/dashboard-newest-first-native.test.ts).
   await withSite(nativeInventory(rowsOf(1)), async origin => {
-    const fact = (n: number) => ({ kind: "claim", recorded_at: secs(n), agent: "reviewer" })
+    const fact = (n: number) => occurrenceOf({ kind: "claim", recorded_at: secs(n), agent: "reviewer", entry: String.fromCharCode(96 + n).repeat(40), excerpt: "x", truncated: false })
     let single = false
-    const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
-      ? { facts: [fact(1), fact(2)], continuation: single ? null : hex("d") } : { facts: [fact(3)], continuation: null }))
+    const tab = await openTab(origin, craftedRetained(request => request.continuation === undefined
+      ? { occurrences: [fact(3), fact(2)], continuation: single ? null : hex("d") } : { occurrences: [fact(1)], continuation: null }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 2)
@@ -1144,9 +1150,9 @@ test("when the range read before cannot be reached again the view is the changed
   })
 })
 
-test("the page rejects an answer that is not oldest first, so a date cannot be split or a tie hidden", async () => {
+test("the page rejects an answer that is not newest first, so a date cannot be split or a tie hidden", async () => {
   const fact = (at: string) => ({ kind: "claim", recorded_at: at, agent: "reviewer", attribution: null })
-  const backwards = [fact("2026-12-10T12:00:05.000Z"), fact("2026-12-10T12:00:00.000Z")]
+  const backwards = [fact("2026-12-10T12:00:00.000Z"), fact("2026-12-10T12:00:05.000Z")]
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, crafted("Session 1", { facts: backwards }))
     await until("list", () => tab.dom.labels().length === 1)
@@ -1155,10 +1161,10 @@ test("the page rejects an answer that is not oldest first, so a date cannot be s
     expect(tab.dom.text("down-text")).toStartWith("Loom gave an unexpected answer (status ")
     expect(entriesOf(tab)).toEqual([])
   })
-  // A later page that starts before what is already shown is a changed view, never spliced in.
+  // A later page that starts newer than what is already shown (the old order) is a changed view, never spliced in.
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
-      ? { facts: [fact("2026-12-10T12:00:05.000Z")], continuation: hex("d") } : { facts: [fact("2026-12-10T12:00:01.000Z")] }))
+      ? { facts: [fact("2026-12-10T12:00:01.000Z")], continuation: hex("d") } : { facts: [fact("2026-12-10T12:00:05.000Z")] }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 1)
@@ -1173,7 +1179,7 @@ test("the page rejects an answer that is not oldest first, so a date cannot be s
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const same = "2026-12-10T12:00:05.000Z"
     const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
-      ? { facts: [fact("2026-12-10T12:00:00.000Z"), fact(same), fact(same)], continuation: hex("d") } : { facts: [fact(same), fact("2026-12-10T12:00:09.000Z")] }))
+      ? { facts: [fact("2026-12-10T12:00:09.000Z"), fact(same), fact(same)], continuation: hex("d") } : { facts: [fact(same), fact("2026-12-10T12:00:00.000Z")] }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 3)
@@ -1202,27 +1208,28 @@ test("entries group under one heading per local date and distinguish what Loom o
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const kinds = ["tool-started", "tool-finished", "skill-loaded", "review-lens-loaded", "claim", "result", "concern", "assessment", "qa", "completion-reported", "reopened", "question", "answer"]
     const stamps = ["2026-12-10T12:00:00.000Z", "2026-12-10T12:05:00.000Z", "2026-12-12T12:00:00.000Z"]
-    const facts = kinds.map((kind, index) => ({ kind, recorded_at: stamps[index < 2 ? index : 2]!, agent: index === 3 ? "Agent" : "x".repeat(64) }))
+    // Newest first: the owner's answer lists the 11 entries of the later date first, then the 2 of the earlier one.
+    const facts = kinds.map((kind, index) => ({ kind, recorded_at: stamps[index < 2 ? index : 2]!, agent: index === 3 ? "Agent" : "x".repeat(64) })).reverse()
     const tab = await openTab(origin, crafted("Session 1", { facts }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("entries", () => entriesOf(tab).length === kinds.length)
-    expect(headingsOf(tab)).toEqual([dayOf(stamps[0]!), dayOf(stamps[2]!)])
+    expect(headingsOf(tab)).toEqual([dayOf(stamps[2]!), dayOf(stamps[0]!)])
     const items = entriesOf(tab)
     expect(items.map(item => within(item, "span", "kind")!.textContent)).toEqual(["Tool started", "Tool finished", "Skill loaded", "Review lens loaded",
-      "Claim", "Result", "Concern", "Assessment", "QA", "Completion reported", "Reopened", "Question", "Answer"])
-    expect(items.map(item => within(item, "span", "qual")!.textContent)).toEqual([...Array(4).fill("Observed by Loom"), ...Array(9).fill("Reported by the agent, not independently checked")])
+      "Claim", "Result", "Concern", "Assessment", "QA", "Completion reported", "Reopened", "Question", "Answer"].reverse())
+    expect(items.map(item => within(item, "span", "qual")!.textContent)).toEqual([...Array(9).fill("Reported by the agent, not independently checked"), ...Array(4).fill("Observed by Loom")])
     // The fixed label is shown as is, and a 64-character configured ID is shown in full.
-    expect(items[3]!.textContent).toContain("AgentReview lens loaded")
-    expect(items[0]!.textContent).toContain("x".repeat(64) + "Tool started")
-    // Each date group is its own ordered list under its heading, in the order the Loom instance recorded them.
+    expect(items[9]!.textContent).toContain("AgentReview lens loaded")
+    expect(items[12]!.textContent).toContain("x".repeat(64) + "Tool started")
+    // Each date group is its own ordered list under its heading, in the order the owner gave them.
     expect(tab.dom.get("journal").children.map(node => node.tag)).toEqual(["h2", "ol", "h2", "ol"])
-    expect(tab.dom.get("journal").children.filter(node => node.tag === "ol").map(list => list.children.length)).toEqual([2, 11])
+    expect(tab.dom.get("journal").children.filter(node => node.tag === "ol").map(list => list.children.length)).toEqual([11, 2])
   })
 })
 
 test("a Child Session control opens that Session's own journal with a named return that restores the originating control", async () => {
-  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: AFTER_FACTS }, { id: "ses_2", fork: true }, { id: "ses_3" }]
+  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: BEFORE_FACTS }, { id: "ses_2", fork: true }, { id: "ses_3" }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     for (const id of ["ses_0", "ses_1", "ses_2", "ses_3"]) site.record(id, "agent-" + id.slice(-1))
     const tab = await openTab(origin)
@@ -1299,7 +1306,7 @@ test("a Child Session control may open a Session the list does not show, which t
 })
 
 test("every control in the journal is a native link or button in reading order, with no positive tab stops", async () => {
-  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: AFTER_FACTS }, { id: "ses_2", parentID: "ses_0", created: AFTER_FACTS }]
+  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: BEFORE_FACTS }, { id: "ses_2", parentID: "ses_0", created: BEFORE_FACTS }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     for (let i = 0; i < 60; i++) site.record("ses_0")
     site.record("ses_1"); site.record("ses_2")
@@ -1327,9 +1334,10 @@ test("every control in the journal is a native link or button in reading order, 
   })
 })
 
-test("later activity is appended with focus on its first entry, and a failure or a changed view is named without losing what was read", async () => {
+test("older activity is appended with focus on its first entry, and a failure or a changed view is named without losing what was read", async () => {
   await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
-    for (let i = 0; i < 120; i++) site.record("ses_0", i < 50 ? "first-agent" : "later-agent")
+    // The 50 shown first are the newest ones, which are the last 50 recorded.
+    for (let i = 0; i < 120; i++) site.record("ses_0", i < 70 ? "older-agent" : "newer-agent")
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
@@ -1339,7 +1347,7 @@ test("later activity is appended with focus on its first entry, and a failure or
     tab.setNetwork(false)
     tab.click("more")
     await until("failure", () => tab.dom.visible("open-status"))
-    expect(tab.dom.text("open-status")).toContain("Couldn't load later activity.")
+    expect(tab.dom.text("open-status")).toContain("Couldn't load older activity.")
     expect(entriesOf(tab)).toHaveLength(50)
     expect(tab.dom.active).toBe(tab.dom.get("more"))
     tab.setNetwork(true)
@@ -1347,14 +1355,14 @@ test("later activity is appended with focus on its first entry, and a failure or
     await until("second page", () => entriesOf(tab).length === 100)
     expect(tab.dom.visible("open-status")).toBe(false)
     expect(tab.dom.active).toBe(tab.dom.get("more"))
-    expect(entriesOf(tab)[49]!.textContent).toContain("first-agent")
-    expect(entriesOf(tab)[50]!.textContent).toContain("later-agent")
-    expect(tab.dom.text("announce")).toBe("50 later entries added. More activity is available.")
+    expect(entriesOf(tab)[49]!.textContent).toContain("newer-agent")
+    expect(entriesOf(tab)[50]!.textContent).toContain("older-agent")
+    expect(tab.dom.text("announce")).toBe("50 older entries added. More activity is available.")
     tab.click("more")
     await until("last page", () => entriesOf(tab).length === 120)
     expect(tab.dom.visible("more")).toBe(false)
     expect(tab.dom.active).toBe(entriesOf(tab)[100])
-    expect(tab.dom.text("announce")).toBe("20 later entries added.")
+    expect(tab.dom.text("announce")).toBe("20 older entries added.")
     // Leaving and coming back re-reads the whole range that was read (all three pages), not just the first.
     tab.click("back")
     await until("list again", () => tab.dom.views()[0] === "list")
@@ -1456,10 +1464,11 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
   })
   // The accepted forms: every outcome of a dispatch start, a null outcome as "unknown", and a finish or another tool's start with `dispatch: null`.
   for (const [outcome, line] of [["completed", "completed"], ["error", "error"], [null, "unknown"]] as const) {
-    const read = await answer(retained({ ...start, dispatch: { outcome, reported_recipient: null } }, finished, { ...start, entry: entry("c"), recorded_at: "2026-12-10T12:00:02.000Z", tool: "bash", dispatch: null }))
+    // Newest first: the other tool's start (12:00:02), the finish (12:00:01) and then the dispatch start (12:00:00).
+    const read = await answer(retained({ ...start, entry: entry("c"), recorded_at: "2026-12-10T12:00:02.000Z", tool: "bash", dispatch: null }, finished, { ...start, dispatch: { outcome, reported_recipient: null } }))
     expect(read.views, String(outcome)).toBe("session")
-    expect(read.kinds, String(outcome)).toEqual([DISPATCH_START, "Tool finished", "Tool started"])
-    expect(read.lines, String(outcome)).toEqual(["Tool: subagentHost outcome: " + line, "Tool: subagent · Host outcome: completed", "Tool: bash"])
+    expect(read.kinds, String(outcome)).toEqual(["Tool started", "Tool finished", DISPATCH_START])
+    expect(read.lines, String(outcome)).toEqual(["Tool: bash", "Tool: subagent · Host outcome: completed", "Tool: subagentHost outcome: " + line])
   }
   const recipient = { handle: hex("b"), title: "Session 2" }
   const bad: Array<[string, unknown[]]> = [
@@ -1502,7 +1511,7 @@ test("the page accepts only the exact dispatch wire of a retained tool call, and
 })
 
 test("a failed read of a link's destination keeps the reader on the journal with the link focused", async () => {
-  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: AFTER_FACTS }]
+  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: BEFORE_FACTS }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     site.record("ses_0"); site.record("ses_1")
     const tab = await openTab(origin)
@@ -1524,7 +1533,7 @@ test("a failed read of a link's destination keeps the reader on the journal with
 })
 
 test("at 320 px the journal, its family links and long agent names stay in the one column, and the way back reopens the list", async () => {
-  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: AFTER_FACTS }]
+  const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: BEFORE_FACTS }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     site.record("ses_0", "x".repeat(64)); site.record("ses_1", "a-configured-agent")
     const tab = await openTab(origin, undefined, 320)

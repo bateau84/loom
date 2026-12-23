@@ -10,7 +10,8 @@ the same files so both sides check the same bytes.
 - **Continuations** are an owner key of exactly 64 lowercase hexadecimal characters (ARS-025 section 1), here two digits repeated: `f1…` and `f2…` for the rail,
   `a1…` and `a2…` for retained Timeline pages and `b1…` for a witnessed one. The page posts it back unchanged and never reads it; any other shape is the
   malformed answer.
-- **Times** are `2026-12-18T10:MM:00.000Z`. The first occurrence is `10:00`.
+- **Times** are `2026-12-18T10:MM:00.000Z`. Every `timeline/` body is **newest first** (ARS-025 section 3): the first occurrence is the latest, an equal-time group keeps its
+  owner order, and the Time unknown group is last. A later page holds older occurrences. `invalid/retained-dated-out-of-order.json` is the oldest-first order the page refuses.
 - `valid/` bodies are accepted and shown. `invalid/` bodies are refused as an unexpected answer: nothing of them is shown and no title is taken
   from them. The three `status-*` bodies are valid answers that show no Timeline.
 

@@ -169,7 +169,7 @@ for (const [older, newer] of pairs) {
 // opens it from the note, and left in flight when the reader goes back to the list) and the parent's Timeline read again (sent when the reader opens the parent anew):
 // the pair that still names the same child at two different times.
 test("a child's name follows the request sent last on its family note, whichever answer arrives last", async () => {
-  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s", created: Date.UTC(2026, 11, 11) }]
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s", created: Date.UTC(2026, 11, 9) }]
   for (const completion of ["newer first", "older first"] as const) {
     await withSite(nativeInventory(rows), async (origin, site) => {
       site.record("ses_s", "reviewer")
@@ -234,7 +234,7 @@ test("a catalog page is a title observation of every Session it lists, ordered l
 
 test("every mounted name of a Session updates in place from another route, without navigation or a change of focus: rail, heading and named return", async () => {
   // The child is a family note of its parent (ARS-025 sections 2 and 3), not a rail row: the rail lists the parent alone.
-  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_h", title: "Old", parentID: "ses_s", created: Date.UTC(2026, 11, 11) }]
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_h", title: "Old", parentID: "ses_s", created: Date.UTC(2026, 11, 9) }]
   const inventory = nativeInventory(rows)
   await withSite(inventory, async (origin, site) => {
     for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
@@ -273,7 +273,7 @@ test("every mounted name of a Session updates in place from another route, witho
 
 test("a failed or malformed answer is neutral: no title is taken from it, and the names it could have changed stay as they were", async () => {
   // The child is a family note of the parent (ARS-025 sections 2 and 3): the rail lists the parent alone.
-  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s", created: Date.UTC(2026, 11, 11) }]
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s", created: Date.UTC(2026, 11, 9) }]
   // Each answer is about the Session on screen (the parent): recorded activity names no other Session. An answer that is not accepted is neutral, so the
   // title it carries (none) is not taken and the heading stays.
   const trials: Array<[string, (control: Gates, request: Held) => Promise<void>]> = [
@@ -595,14 +595,14 @@ test("with the bound reached, the state with the lowest request number is droppe
 test("two Sessions with one title are two Sessions: both listed, both openable, told apart by position, each one's destination and return its own, and neither is 'This view changed'", async () => {
   // The two children are family notes of their parent (ARS-025 sections 2 and 3), created one after the other, after every fact; the rail lists the roots only. They share a
   // title and differ in what they recorded: the first one claim, the second a result and a concern.
-  const rows: NativeRow[] = [{ id: "ses_p", title: "Fix cache" }, { id: "ses_1", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 11) },
-    { id: "ses_2", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 11, 0, 0, 1) }, { id: "ses_x", title: "Session 1" }, { id: "ses_y", title: "Session 1" }]
+  const rows: NativeRow[] = [{ id: "ses_p", title: "Fix cache" }, { id: "ses_1", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 9) },
+    { id: "ses_2", title: "Run tests", parentID: "ses_p", created: Date.UTC(2026, 11, 9, 0, 0, 1) }, { id: "ses_x", title: "Session 1" }, { id: "ses_y", title: "Session 1" }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     site.record("ses_p", "coder")
     site.record("ses_1", "coder", "claim")
     site.record("ses_2", "reviewer", "result")
     site.record("ses_2", "reviewer", "concern")
-    const evidence = [["Claim"], ["Result", "Concern"]]
+    const evidence = [["Concern", "Result"], ["Claim"]] // Newest first: the second child's note comes first, and its own journal lists its later concern before its result.
     const kindsOf = (tab: Tab) => entriesOf(tab).map(item => withinNode(item, "span", "kind")!.textContent)
     // The children's handles as the owner issued them, in the order of their notes, read outside the tab: the destination of each link must be exactly its own.
     const [parent] = await handlesOf(origin) as [string]
@@ -646,7 +646,7 @@ test("two Sessions with one title are two Sessions: both listed, both openable, 
 // (its child link); the owner sends such links only for a Session outside this site's scope (section 12.5), so this is page evidence, not owner evidence. The competing answer is the
 // real retained Timeline of R, which observes R (its Session) and C (its family note). Both requests are sent from the list, before either completes.
 test("the missing titles of an instance-only answer's parent and child links compete with a retained answer by the request sent last, whichever completes last", async () => {
-  const rows: NativeRow[] = [{ id: "ses_r", title: "Root" }, { id: "ses_c", title: "Kid", parentID: "ses_r", created: Date.UTC(2026, 11, 11) }, { id: "ses_x", title: "Ex" }]
+  const rows: NativeRow[] = [{ id: "ses_r", title: "Root" }, { id: "ses_c", title: "Kid", parentID: "ses_r", created: Date.UTC(2026, 11, 9) }, { id: "ses_x", title: "Ex" }]
   for (const sentLast of ["the instance-only answer", "the retained answer"] as const) {
     for (const completion of ["newer first", "older first"] as const) {
       await withSite(nativeInventory(rows), async (origin, site) => {
@@ -697,7 +697,7 @@ test("a title is only text: markup makes no element, bidirectional controls stay
   const rlo = "left \u202eright\u202c \u2066mixed\u2069 end"
   const long = "€".repeat(512)
   // The child is a family note of its parent (ARS-025 sections 2 and 3), so the rail lists the three roots and the child's title is first shown on its note.
-  const rows: NativeRow[] = [{ id: "ses_p", title: markup }, { id: "ses_h", title: rlo, parentID: "ses_p", created: Date.UTC(2026, 11, 11) }, { id: "ses_l", title: long }, { id: "ses_sp", title: "  Two  Spaces, Case " }]
+  const rows: NativeRow[] = [{ id: "ses_p", title: markup }, { id: "ses_h", title: rlo, parentID: "ses_p", created: Date.UTC(2026, 11, 9) }, { id: "ses_l", title: long }, { id: "ses_sp", title: "  Two  Spaces, Case " }]
   await withSite(nativeInventory(rows), async (origin, site) => {
     for (const id of ["ses_p", "ses_h"]) site.record(id, "coder")
     const control = gates(origin)
