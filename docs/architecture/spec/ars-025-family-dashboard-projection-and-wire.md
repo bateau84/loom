@@ -3625,7 +3625,7 @@ Run from the checkout after `bun install --frozen-lockfile`.
 ```sh
 bun run typecheck
 bun test tests/cross-project-history-native.test.ts tests/all-sessions-page-native.test.ts
-LOOM_TEST_HISTORY_SCALE=1 bun test tests/command-center-scale-native.test.ts
+LOOM_TEST_HISTORY_SCALE=1 bun test tests/command-center-scale-native.test.ts tests/cross-project-history-native.test.ts
 python3 qualification/installed_cross_project_history.py
 ```
 
@@ -3645,4 +3645,7 @@ across 588 pages while another connection appends, checks 700 revision-10
 skill receipts and includes a different origin with the same session ID.
 Its 25,200 calls are simulated observations of subagent, Bash and skill calls.
 This test measures the reader independently of native process and browser
-latency. Neither fixture includes operator transcripts.
+latency. A second scale check uses a simulated native inventory with identical
+titles for two roots and 2,400 children. Each listener opens every record
+from the real SQLite stores, including archived children. These fixtures
+contain no operator transcripts.
