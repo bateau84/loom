@@ -61,11 +61,16 @@ const descending = (times: string[]) => times.every((time, index) => index === 0
 // sequence: "pass" asks it as it is; "interrupt" answers the one closed wire body the owner sends when it could not decide ({"status":"interrupted"}, the only injected answer);
 // { finish } first records, through the host's own hooks, the finish of a call that is still running inside what the search has read, so the real owner answers "changed".
 type Step = "pass" | "interrupt" | { finish: string }
-async function armSearch(page: any, c: RouteAssembly, session: string, steps: Step[]) {
+// "fresh" counts the first-page requests made after the search was armed and may hold one of them (by its place in that count) until its promise settles.
+type Fresh = { count: number; holdAt?: number; held?: Promise<void> }
+async function armSearch(page: any, c: RouteAssembly, session: string, steps: Step[], fresh?: Fresh) {
   const tokens: string[] = []
   await page.route("**/catalog/session/timeline", async (route: any) => {
     const body = route.request().postDataJSON()
-    if (body?.continuation === undefined) return route.continue()
+    if (body?.continuation === undefined) {
+      if (fresh) { const n = fresh.count++; if (n === fresh.holdAt) await fresh.held }
+      return route.continue()
+    }
     const n = tokens.push(body.continuation) - 1
     const step = steps[n] ?? "pass"
     if (step === "interrupt") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "interrupted" }) })
@@ -84,7 +89,7 @@ async function scenario(name: string, width: number, body: (tag: string, page: a
   const problems: string[] = []
   page.on("console", (message: any) => { if (message.type() === "error" || message.type() === "warning") problems.push("console " + message.text()) })
   page.on("pageerror", (error: any) => problems.push("pageerror " + error.message))
-  try { await body(tag, page, problems) } catch (error) { check(tag + "ran to the end", false, String(error)) }
+  try { await body(tag, page, problems) } catch (error) { check(tag + "ran to the end", false, String(error) + (process.env.QUAL_STACK ? " " + String((error as Error).stack).split("\n").filter(line => line.includes("qualify.ts")).join(" | ") : "")) }
   check(tag + "no console error, page error or Content Security Policy violation", problems.length === 0, problems.join(" | ").slice(0, 200))
   await context.close()
 }
@@ -394,6 +399,57 @@ try {
           })
         } finally { await c.close() }
       }
+    }
+
+    // ---- 9. A restart is one request in flight, charged when it is issued, and nothing of the changed chain can ask again ----
+    // A named return is interrupted, Retry asks the same cursor, the owner answers changed (a real finish was recorded), and the fresh first page is held on its way.
+    // The reviewer's failure: More stayed enabled with the 50 superseded rows on screen, and each press started another fresh read from the same obsolete cursor.
+    for (const control of ["two activations", "cancelled by Back"] as const) {
+      const c = await openRouteAssembly()
+      try {
+        c.session(root("ses_x", "Exact", T0 - 5e6))
+        c.session({ id: "ses_kid", created: T0 - 4e6, parentID: "ses_x", title: "Kid" })
+        await claimAt(c, "ses_kid", T0 + 1000, "kid claim")
+        for (let i = 0; i < 120; i++) await claimAt(c, "ses_x", T0 + 10000 + i * 1000, `X-${i}`)
+        for (const id of ["s1", "s2"]) await begin(c, "ses_x", id, T0 + 310000 + Number(id[1]) * 1000)
+        await scenario(`9 pending restart, ${control}`, width, async (tag, page) => {
+          await open(page, width, c.origin, "Exact")
+          await waitRows(page, 50)
+          await clickMore(page); await waitRows(page, 100)
+          await clickMore(page); await waitRows(page, 122)
+          await page.locator("#journal a", { hasText: "Open child Session" }).first().focus(); await press(page)
+          await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+          let release!: () => void
+          const fresh: Fresh = { count: 0, holdAt: 2, held: new Promise<void>(resolve => { release = resolve }) }
+          const tokens = await armSearch(page, c, "ses_x", [{ finish: "s1" }, "interrupt", { finish: "s2" }], fresh)
+          await page.focus("#return"); await press(page)
+          await noticeVisible(page)                       // interrupted: the first restart was used by the first changed answer
+          await retry(page)                               // the same cursor; the owner answers changed; the second restart's first page is held
+          await page.waitForFunction(() => document.getElementById("journal-view")!.hidden && document.querySelectorAll("#journal .events > li:not(.note)").length === 0)
+          // "More" is reachable only inside the journal view, which is not shown while there is no chain.
+          const pending = { fresh: fresh.count, tokens: tokens.length, rows: await count(page), more: await page.evaluate(() => !document.getElementById("journal-view")!.hidden && !document.getElementById("more")!.hidden) }
+          check(tag + "while the restart is pending the changed chain is gone: no rows, no continuation control, one fresh first page asked for, and the obsolete cursor was asked for once", pending.rows === 0 && !pending.more && pending.fresh === 3 && pending.tokens === 3 && tokens[2] === tokens[1], JSON.stringify(pending))
+          if (control === "two activations") {
+            // Whatever the reader can still do to the page's continuation, nothing reaches the owner.
+            await page.evaluate(() => { const more = document.getElementById("more")!; more.click(); more.click() })
+            await page.focus("#more", { timeout: 300 }).catch(() => undefined); await page.keyboard.press("Enter"); await page.keyboard.press("Enter")
+            await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)))
+            check(tag + "two activations of More while the restart is pending start nothing: still one fresh first page and the obsolete cursor asked for once", fresh.count === 3 && tokens.length === 3, `fresh=${fresh.count} tokens=${tokens.length}`)
+            release()
+            // The reader pressed keys meanwhile, so the page keeps their place and does not move focus to the found note (ARS-025 section 3.1 rule 1).
+            await waitRows(page, 122)
+            const found = await page.evaluate(() => !!document.querySelector("#journal a[href], #journal button") && [...document.querySelectorAll("#journal a")].some(a => /Open child Session/.test(a.textContent ?? "")))
+            check(tag + "the held first page arrives: the search finds the note through the one continuation chain it has left, the obsolete cursor is not asked again, and no notice remains", found && fresh.count === 3 && tokens.length > 3 && tokens.slice(3).every(token => token !== tokens[1]) && (await noticeText(page)) === "", `found=${found} fresh=${fresh.count} tokens=${tokens.length}`)
+          } else {
+            // The return was a step Back to Exact; one more Back leaves it for the list while the restart is pending: its answer is dropped, and nothing more is asked.
+            await page.goBack()
+            await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+            release()
+            await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)))
+            check(tag + "Back while the restart is pending shows the list, and the released first page changes nothing: no Session view, no notice, no further request", (await view(page)) === "list" && (await page.evaluate(() => document.getElementById("journal-view")!.hidden)) && fresh.count === 3 && tokens.length === 3 && (await noticeText(page)) === "", `view=${await view(page)} fresh=${fresh.count} tokens=${tokens.length}`)
+          }
+        })
+      } finally { await c.close() }
     }
   }
 } finally {

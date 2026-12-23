@@ -8,6 +8,15 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- A third defect found by independent review is corrected on the same local,
+  unpushed branch: a resumed search that met `changed` kept the superseded
+  rows and the obsolete cursor on screen until its fresh first page arrived, so
+  repeated More activations started further fresh pages from that cursor.
+  [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) status line
+  updated; the contract text is unchanged. The changed chain now leaves the
+  page when the owner answers, the restart is charged to the bound when it is
+  issued and is the only one in flight, and Back or Forward during it drops the
+  answer. Covered by a gated real-owner Chrome case and a native test.
 - Two defects found by independent review of the browser half of newest-first
   order are corrected on the same local, unpushed branch.
   [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) status line

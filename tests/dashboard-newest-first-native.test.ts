@@ -224,17 +224,21 @@ test("a finish the reader moved into while the older page was loading keeps the 
 
 /** The named steps decide how each continuation request is answered, in the order they are asked: it is passed on, answered with the one closed `interrupted` body, or passed on after the finish of a call that is still running was recorded. */
 type Step = "pass" | "interrupt" | { finish: string }
-function scripted(site: RouteSite, steps: Step[]) {
+function scripted(site: RouteSite, steps: Step[], hold?: { at: number; until: Promise<void>; origin: string }) {
   const asked: string[] = []
-  let armed = false
+  let armed = false, fresh = 0
   const intercept: Intercept = (path, body) => {
     const request = JSON.parse(body) as { continuation?: string }
+    if (armed && path === "/catalog/session/timeline" && request.continuation === undefined && fresh++ === hold?.at) {
+      // A first page the search asks for again is held on its way, then answered by the real owner.
+      return hold.until.then(() => fetch(`${hold.origin}${path}`, { method: "POST", headers: { Origin: hold.origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))
+    }
     if (!armed || path !== "/catalog/session/timeline" || request.continuation === undefined) return
     const step = steps[asked.push(request.continuation) - 1] ?? "pass"
     if (step === "interrupt") return json({ status: "interrupted" })
     if (typeof step === "object") finish(site, step.finish, "subagent", 400 + asked.length)
   }
-  return { asked, intercept, arm: () => { armed = true } }
+  return { asked, intercept, arm: () => { armed = true }, fresh: () => fresh }
 }
 
 for (const via of ["entry link", "named return"] as const) {
@@ -290,3 +294,40 @@ for (const via of ["entry link", "named return"] as const) {
     })
   }
 }
+
+test("a restart is one request in flight: while the fresh first page is pending the changed chain is gone and More starts nothing, then the search finds its target", async () => {
+  const inventory = nativeInventory([{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: Date.UTC(2026, 11, 9) }])
+  await withSite(inventory, async (origin, site) => {
+    for (let i = 0; i < 120; i++) claim(site, 10 + i, `Fact ${i}`)
+    for (const id of ["s1", "s2"]) begin(site, id, "subagent", 310 + Number(id[1]))
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    // Place 0 of the first pages asked for once armed is the return's own read, 1 is the restart the first changed answer causes, 2 is the restart after Retry: that one is held.
+    const script = scripted(site, [{ finish: "s1" }, "interrupt", { finish: "s2" }], { at: 2, until: gate, origin })
+    const tab = await openTab(origin, script.intercept)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+    tab.click("more"); await until("last page", () => !tab.dom.visible("more"))
+    const link = tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+    link.focus(); link.click()
+    await until("child", () => tab.dom.visible("return"))
+    script.arm()
+    tab.click("return")
+    await until("interrupted", () => tab.dom.visible("timeline-notice") && /interrupted/.test(tab.dom.text("timeline-notice-text")))
+    tab.dom.get("timeline-notice-action").focus(); tab.click("timeline-notice-action")
+    await until("restart pending", () => script.fresh() === 3)
+    expect(script.asked).toHaveLength(3)
+    expect(entriesOf(tab)).toHaveLength(0)               // the changed chain's rows are gone at once
+    expect(tab.dom.visible("journal-view")).toBe(false)  // and so is the continuation control that belonged to it
+    tab.click("more"); tab.click("more")
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(script.asked).toHaveLength(3)                 // the obsolete cursor was asked for once
+    expect(script.fresh()).toBe(3)                       // and no other first page was started
+    release()
+    await until("found", () => entriesOf(tab).length === 122)
+    expect(script.fresh()).toBe(3)
+    expect(script.asked.slice(3).every(token => token !== script.asked[1])).toBe(true)
+  })
+})

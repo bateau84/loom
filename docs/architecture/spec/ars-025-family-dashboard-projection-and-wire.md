@@ -29,7 +29,9 @@ qualified in Chrome against the real owners. A follow-up on that branch
 reads focus at the render that replaces the rows (rule 2 and 3 no longer use
 the focus held when the page was asked for) and lets an interrupted entry link
 or named return keep its pages, its target, the same continuation on Retry
-and the fresh restarts it had already used (section 6). The result is not
+and the fresh restarts it had already used (section 6); a restart is charged
+when it is issued, is the only one in flight, and retires the changed chain's
+cursor and rows at once. The result is not
 integrated with the current preview and not independently reviewed. The rail directory path and
 every release gate are not implemented.
 
