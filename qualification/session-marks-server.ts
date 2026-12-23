@@ -2,6 +2,7 @@
 // `sessionMarksGate` parameter set to `() => true`, so the Session mark capture is on for a host that no profile lists for it. It is not part of the
 // package (`files` and `exports` do not name it), no module under `src/` imports it, and nothing configures it. A test pins that every other
 // line is `server.ts`'s. Loading it into a stock OpenCode host is the S-C1 / S-C1e / lifecycle proof described in qualification/README.md.
+import { registerResources } from "../src/resources.js"
 import { Plugin, Skill } from "@opencode/plugin"
 import { createLoomCore } from "../src/plugin.js" // qualification-only
 import { loomSkill } from "../src/skill.js"
@@ -40,6 +41,9 @@ export default Plugin.define({
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }
+    let resources: (() => Promise<void>) | undefined
+    try { resources = await registerResources(ctx) }
+    catch (error) { warnOptional("resource reservations unavailable", error) }
     let registration: { dispose(): Promise<void> } | undefined
     let companions: (() => Promise<void>) | undefined
     try {
@@ -72,12 +76,13 @@ export default Plugin.define({
     }
 
     return async () => {
-      // Stop core processing first. Attempt every optional cleanup even if core
+      // Close resource admission before stopping core processing. Attempt every optional cleanup even if core
       // fails; preserve the first error rather than replacing it with a later one.
       const failures: Array<{ feature: string; error: unknown }> = []
       const attempt = async (feature: string, dispose: () => Promise<void> | void) => {
         try { await dispose() } catch (error) { failures.push({ feature, error }) }
       }
+      await attempt("resources", () => resources?.())
       await attempt("core", () => cleanup?.())
       await attempt("dashboard listener", () => dashboard?.close())
       await attempt("review companions", () => companions?.())

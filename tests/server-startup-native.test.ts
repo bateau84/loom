@@ -91,7 +91,11 @@ test("missing native hook-registration capability is not misreported as guarded"
  * A registry rebuild invokes the SAME callbacks that server.setup registered.
  * The installed 2.2.6 host test separately exercises native State.group.
  */
-async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPort?: number | null; brokenState?: boolean } = {}) {
+async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPort?: number | null; brokenState?: boolean
+  /** The user's global `.loom.yaml` text; absent means no global file. */
+  globalConfig?: string
+  /** The project `.loom.yaml` object. Default: routing enabled and unqualified. `null` writes none (routing omitted). */
+  projectConfig?: object | null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "loom-206-replay-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = join(root, "private-state")
@@ -102,7 +106,11 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
     const projectScope = digest({ project: "replay-206", canonical: root })
     await mkdir(join(root, "private-state", "loom", "actions-v1", projectScope, "learning.sqlite"), { recursive: true })
   }
-  await writeFile(join(root, ".loom.yaml"), JSON.stringify({
+  if (options.globalConfig !== undefined) {
+    await mkdir(join(root, "private-config"), { recursive: true })
+    await writeFile(join(root, "private-config", ".loom.yaml"), options.globalConfig)
+  }
+  if (options.projectConfig !== null) await writeFile(join(root, ".loom.yaml"), JSON.stringify(options.projectConfig ?? {
     "model-routing": { enabled: true, "default-class": "strong", "paid-fallback": false },
     "model-classes": { strong: { models: ["example"] } },
     agents: { architect: { roles: ["architecture"] } },
@@ -198,6 +206,9 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
         dispose: async () => { disposed.push("tool-hook:" + name) },
       }),
     },
+    shell: { hook: async (name: string) => ({
+      dispose: async () => { disposed.push("shell-hook:" + name) },
+    }) },
   }
   let cleanup: (() => Promise<void>) | undefined
   try { cleanup = await (server as any).setup(ctx) as () => Promise<void> }
@@ -351,6 +362,50 @@ for (const kind of ["skill", "review"] as const) {
       await f.shutdown()
     }
     expect(f.hooks.has("model.request")).toBe(false)
+  })
+}
+
+// A user's global file may carry the supported `resources` section (global capacity and reservation rules) beside
+// routing that is omitted or explicitly off. That must not read as a configuration error, which would leave the
+// guard in place and refuse every native request. Routing that is on stays refused, and so does an unsupported file.
+const globalResources = "resources:\n  enabled: true\n  capacity: {cpu: 4, memory: 8GiB}\n  defaults: {cpu: 1, memory: 2GiB, duration: 30m}\n"
+for (const [name, projectConfig] of [
+  ["routing omitted", null],
+  ["routing explicitly false", { "model-routing": { enabled: false } }],
+] as const) {
+  test("supported global resources with " + name + " leave native requests unguarded and reservations registered", async () => {
+    const f = await liveCoreFixture({ globalConfig: globalResources, projectConfig })
+    try {
+      expect(f.hooks.has("model.request")).toBe(false)
+      expect(f.tools.has("resource")).toBe(true)
+      expect(f.tools.has("action")).toBe(true)
+    } finally { await f.shutdown() }
+    expect(f.hooks.has("model.request")).toBe(false)
+  })
+}
+
+test("supported global resources do not make enabled routing qualified", async () => {
+  const f = await liveCoreFixture({ globalConfig: globalResources })
+  try {
+    expect(f.tools.has("resource")).toBe(true)
+    expect(() => f.hooks.get("model.request")!()).toThrow(/LOOM_MODEL_ROUTING_HOST_UNQUALIFIED/)
+  } finally { await f.shutdown() }
+})
+
+for (const [name, globalConfig, projectConfig] of [
+  ["an unsupported resources key", "resources: {capacity: {cpu: 4, memory: 8GiB}, bogus: 1}\n", { "model-routing": { enabled: false } }],
+  ["enabled resources without capacity", "resources: {enabled: true}\n", null],
+  ["a project layer that tries to enable resources", globalResources, { resources: { enabled: true }, "model-routing": { enabled: false } }],
+] as const) {
+  test("strict validation still refuses native requests for " + name, async () => {
+    const warnings = spyOn(console, "warn").mockImplementation(() => {})
+    const f = await liveCoreFixture({ globalConfig, projectConfig })
+    try {
+      expect(() => f.hooks.get("model.request")!()).toThrow(/LOOM_MODEL_ROUTING_HOST_UNQUALIFIED/)
+    } finally {
+      warnings.mockRestore()
+      await f.shutdown()
+    }
   })
 }
 

@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-22T00:00:00Z
 ---
 
+## 2026-12-23
+
+- [ARS-028](spec/ars-028-resource-reservations.md): added from `main` (`f0219aa`, where it is numbered ARS-020). The number is ARS-028 here because ARS-020 is already the [skill-load statistics specification](spec/ars-020-session-skill-load-statistics.md). The supported global `resources` section and its optional `loom_resource` runtime are carried so a global `.loom.yaml` that already uses them is not rejected by strict validation, which refused every native request while model routing was omitted or off.
+
 ## 2026-12-22
 
 - [ADR-004](decisions/adr-004-local-host-session-catalog-without-pairing.md): its scope-note quote is marked superseded by ARD-022 milestone 1 / DS-004 "First milestone"; the decision text is otherwise unchanged. The README's Sessions-list paragraph now describes the eligible-Session discovery, neutral expandable groups and the "History unavailable here" limitation. The page keeps "History unavailable here" for an unchanged foreign Session on Back and Forward (only a replacement is "This view changed") and sends Shift+Tab from that heading to Back to Sessions.

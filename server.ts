@@ -1,3 +1,4 @@
+import { registerResources } from "./src/resources.js"
 import { Plugin, Skill } from "@opencode/plugin"
 import core from "./src/plugin.js"
 import { loomSkill } from "./src/skill.js"
@@ -35,6 +36,9 @@ export default Plugin.define({
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }
+    let resources: (() => Promise<void>) | undefined
+    try { resources = await registerResources(ctx) }
+    catch (error) { warnOptional("resource reservations unavailable", error) }
     let registration: { dispose(): Promise<void> } | undefined
     let companions: (() => Promise<void>) | undefined
     try {
@@ -67,12 +71,13 @@ export default Plugin.define({
     }
 
     return async () => {
-      // Stop core processing first. Attempt every optional cleanup even if core
+      // Close resource admission before stopping core processing. Attempt every optional cleanup even if core
       // fails; preserve the first error rather than replacing it with a later one.
       const failures: Array<{ feature: string; error: unknown }> = []
       const attempt = async (feature: string, dispose: () => Promise<void> | void) => {
         try { await dispose() } catch (error) { failures.push({ feature, error }) }
       }
+      await attempt("resources", () => resources?.())
       await attempt("core", () => cleanup?.())
       await attempt("dashboard listener", () => dashboard?.close())
       await attempt("review companions", () => companions?.())
