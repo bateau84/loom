@@ -3,12 +3,13 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 ## 2026-12-23
 
 - [ARS-028](spec/ars-028-resource-reservations.md): added from `main` (`f0219aa`, where it is numbered ARS-020). The number is ARS-028 here because ARS-020 is already the [skill-load statistics specification](spec/ars-020-session-skill-load-statistics.md). The supported global `resources` section and its optional `loom_resource` runtime are carried so a global `.loom.yaml` that already uses them is not rejected by strict validation, which refused every native request while model routing was omitted or off.
+- [ARD-022](design/ard-022-cross-project-session-discovery.md) (seventh revision, directory part only) and [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) section 2: each admitted rail directory group carries the exact admitting `path` for the group display only, and the page labels, continuity and path disclosure replace the neutral numbers. The directory part is implemented on a local, unreleased branch based on `983f817f` and is not reviewed. ARS-025's Confirmation items 6 and 7 are the conformance evidence. The newest-first Timeline half of the same BR-010 amendment is a separate revision and is not part of this entry. The README's Sessions-list paragraph describes the new headings.
 
 ## 2026-12-22
 

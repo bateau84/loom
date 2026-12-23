@@ -3,9 +3,17 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 # Change log
+
+## 2026-12-23
+
+**Update**: [Session browsing (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment)
+replaces neutral directory labels with names and authorized full paths only for
+known admitted groups in the left menu, including hover when shortened, and
+equivalent keyboard and touch access. The operator's same-day request for a
+newest-first Timeline is a separate revision and is not recorded here.
 
 ## 2026-12-22
 

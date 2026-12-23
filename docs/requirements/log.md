@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
+
+## 2026-12-23
+
+**Update**: [Limited directory display in the Sessions rail](learning-retrospectives/log.md#2026-12-23).
 
 ## 2026-12-22
 

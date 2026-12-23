@@ -1,9 +1,9 @@
 ---
 type: Architectural Specification
 title: "ARS-025 — Family dashboard projection and wire"
-description: "Family dashboard wire for roots, Timeline, Recorded activity, Actions and Plans. Covers owner handles, return, attribution, limits and shared route lifetime. Section 3.1 proposes compact retained calls with phase-specific evidence, receipt-backed skill names and stale-read checks."
+description: "Family dashboard wire for roots, Timeline, Recorded activity, Actions and Plans. Covers owner handles, return, attribution, limits and shared route lifetime. Section 3.1 proposes compact retained calls with phase-specific evidence, receipt-backed skill names and stale-read checks. The BR-010 amendment specifies the exact admitted directory path on rail groups."
 tags: [loom, dashboard, family, timeline, statistics, wire, specification]
-timestamp: 2026-12-21T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # ARS-025 — Family dashboard projection and wire
@@ -15,6 +15,12 @@ earlier implementation claims below. Only 3.2 extends capture, under
 amendment (the rail's `group`, the `history-unavailable` body) and section
 12.6's order for it are implemented on local, unreleased branches (ARD-022
 "Implementation status"); the rest of this status line is unchanged.
+The directory half of the BR-010 amendment at `450a3c77` (the admitted
+directory `path` on rail groups, with the page's labels and path
+disclosure in section 2) is implemented on a local, unreleased branch
+based on `983f817f`. It has not been reviewed, and installed-host
+acceptance is not claimed. The newest-first Timeline half of that
+amendment is a separate revision and is not implemented here.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
@@ -421,11 +427,14 @@ This contract is implemented in two slices, neither released nor accepted as a
 whole product: the server owners, and the roots wire with the page's grouping
 and its **History unavailable here** body. ARD-022 "Implementation status" names
 the branches and what each does and does not claim.
-The rail lists eligible roots from every project of the verified database,
-and each row names its working-directory group by an opaque token.
+The rail lists eligible roots from every project of the verified database.
+Each row names its working-directory group by an opaque token and, for a
+directory group, by that group's exact directory (BR-010 at `450a3c77`).
 Milestone 1 is a partial, discovery-only increment: it does not give the
 same readable history whichever instance serves. The page design is DS-004
-at `3e86bfbf` ("Directory disclosures" and "First milestone").
+at `3e86bfbf` ("Directory disclosures" and "First milestone"). The
+directory display is DS-004 draft `88ce2398` ("Directory disclosures"),
+which is not yet accepted. Its layout choices do not change this wire.
 
 **Wire, exact.**
 
@@ -435,7 +444,7 @@ type RootsPage = {
   rows: Array<{
     handle: string                     // 64 lowercase hex, as today
     title: string | null               // exact native title or null, as today
-    group: { kind: "directory"; token: string } | { kind: "unknown" }
+    group: { kind: "directory"; token: string; path: string } | { kind: "unknown" }
   }>
   continuation: string | null
   coverage: "end-reached" | "more-available" | "scan-incomplete"
@@ -444,25 +453,47 @@ type RootsPage = {
 ```
 
 Example:
-`{"status":"ok","rows":[{"handle":"<64 hex>","title":"Fix cache","group":{"kind":"directory","token":"<64 hex>"}},{"handle":"<64 hex>","title":null,"group":{"kind":"unknown"}}],"continuation":null,"coverage":"end-reached","empty":false}`
+`{"status":"ok","rows":[{"handle":"<64 hex>","title":"Fix cache","group":{"kind":"directory","token":"<64 hex>","path":"/home/ada/src/client/main"}},{"handle":"<64 hex>","title":null,"group":{"kind":"unknown"}}],"continuation":null,"coverage":"end-reached","empty":false}`
 
 - Keys appear in exactly the order of the type, in the page, in each row and
-  in each `group`. `token` matches `^[0-9a-f]{64}$`. The unavailable body,
-  the bounds above, `empty`, `coverage` and the continuation are unchanged.
+  in each `group`. `token` matches `^[0-9a-f]{64}$`. `path` is a string of
+  at least one UTF-16 code unit. The unavailable body, the bounds above,
+  `empty`, `coverage` and the continuation are unchanged.
 - **Owner.** The roots route owner sends each catalog row as
   `{handle, title, group}`. It builds `group` afresh with exactly `kind`,
-  plus `token` for `directory`, and copies nothing else from the catalog.
-  No project, directory, path, scope, `local`, ordinal or count is sent.
+  plus `token` and `path` for `directory`, and copies nothing else from the
+  catalog. No project, scope, `local`, ordinal or count is sent.
+  - `path` is exactly the `location.directory` string of the record that
+    admitted the row: the same string that keyed `token`, from the same
+    record and snapshot (`groupOf`, `src/session-roots-catalog.ts:188–194`
+    at `450a3c77`). It is copied unchanged, with no normalization, real
+    path, home-directory shortening, trimming, case change or derived name.
+  - A directory string that is empty, or that is not well-formed text (a
+    lone surrogate, as today), gives `{"kind":"unknown"}`. Every other
+    `unknown` rule is unchanged. An `unknown` group never carries a path,
+    and no path is guessed for it from titles, other rows or the project.
+  - A path is sent only on rail rows, and only for a group that the rail
+    already shows. An excluded or refused Session contributes no row and so
+    no path. No owner or the listener logs a path or a token. The listener
+    logs only `error.message` of a server error
+    (`src/dashboard-listener.ts:142` at `450a3c77`), and this is unchanged.
 - **Strict decoder (page).** In `parsePage`, a row is accepted only when its
   keys are exactly `handle`, `title`, `group` in that order, `handle` and
   `title` pass today's identity check, and `group` is exactly
-  `{"kind":"unknown"}` or `{"kind":"directory","token":<64 hex>}`. Any
-  other key, order, kind or token makes the whole answer unexpected
-  ("Loom gave an unexpected answer"), as today. A repeated handle in one
+  `{"kind":"unknown"}` or
+  `{"kind":"directory","token":<64 hex>,"path":<non-empty string>}`. Any
+  other key, order, kind, token or path makes the whole answer unexpected
+  ("Loom gave an unexpected answer"), as today. A token keeps one path for
+  as long as the owner lives, because the token is computed from the path
+  and the project. So a token that arrives with a different path from the
+  one this visit already holds for it also makes the answer unexpected. Two
+  tokens may carry the same path, for example the same directory string
+  under two projects. They stay two groups. A repeated handle in one
   answer is skipped, as today, only when its `group` equals the first
-  occurrence's; otherwise the answer is unexpected. The select route
-  (section 2.1) and every other route that names a Session keep
-  `{handle, title}`: `group` appears only on rail rows.
+  occurrence's (the same `kind`, `token` and `path`); otherwise the answer
+  is unexpected. The select route (section 2.1) and every other route that
+  names a Session keep `{handle, title}`: `group` and `path` appear only on
+  rail rows.
 - Native read: the first page `{ parentID: null, limit: 50 }` with no
   project filter; continuations `{ cursor, limit: 50 }` as today. A row of
   another project no longer fails the read. Rows are admitted by ARD-022
@@ -474,7 +505,9 @@ Example:
   record's project and exact Location directory under a secret held for
   the owner's lifetime. No table, no bound, and no answer is refused for the
   number of groups. `unknown` when the execution directory may differ or
-  cannot be checked.
+  cannot be checked. Releasing `path` does not change how the token is
+  computed. The token still discloses nothing, and it is still the only
+  thing that identifies a group.
 
 **Page grouping, per response.**
 
@@ -489,29 +522,71 @@ Example:
 - Nothing is merged across responses, sorted by label, or used to predict
   history availability. No group is marked unreadable (DS-004).
 
-**Numbering and continuity, per visit.**
+**Labels, per response** (BR-010 at `450a3c77`; DS-004 draft `88ce2398`).
+The neutral **Working directory N** headings are replaced. A directory
+group's heading text is derived only from its own `path` and, to tell
+groups apart, from the `path` of the other groups in the same response.
+DS-004 decides when the full path fits, how much parent context
+an abbreviation shows, and how the full path is offered by hover,
+keyboard and touch. So that two implementations shorten a path the same
+way, the page splits it like this:
+- The separator is `/` and nothing else. `\` and every other character
+  are ordinary text. Let `q` be `path` with all trailing `/` removed. If
+  `q` is empty (the path is only `/` characters), the label is `path`
+  unchanged, so a filesystem root stays intact.
+- A suffix of k folders, for k ≥ 1, is the text of `q` after its k-th
+  last `/`, or all of `q` when `q` has fewer than k `/`. The last folder
+  is the suffix with k = 1. Every label is therefore an exact substring of
+  `path`.
+- Folder names and suffixes are compared by exact UTF-16 code units, with
+  no case folding, Unicode normalization or trimming.
+- Assumption: Loom's owners run on POSIX hosts. Every CI workflow runs on
+  `ubuntu-latest`, and no Windows support is claimed in the documents read
+  for this amendment. On a host that uses `\`, a path without `/` has one
+  folder and is shown whole. That is less compact but never wrong. Before
+  Windows support is claimed, the owner must also send its separator.
+  That would be a contract change.
 
-- The page keeps, in memory only, a map from token to the neutral number of
-  **Working directory N**. A token gets the next number the first time any
-  response of this visit shows it. A token seen again, on another page or
-  after **Refresh Sessions**, keeps its number and its open or closed state.
-  The map holds only tokens of rows this visit received.
+**Continuity, per visit.**
+
+- The page keeps, in memory only, a map from token to that token's `path`
+  and its open or closed state. A token seen again, on another page or
+  after **Refresh Sessions**, keeps its open or closed state. The map
+  holds only tokens of rows this visit received. A different abbreviation
+  after paging, refreshing or resizing changes neither the state nor the
+  row order (DS-004 draft).
 - A reload, new tab or fresh visit starts an empty map, with every group
-  closed. An owner restart gives new tokens, so its groups get new numbers
-  and start closed. Group continuity is then not established, and the page
-  never matches groups by label, number or similar spelling.
+  closed. An owner restart gives new tokens, so its groups start closed.
+  Group continuity is then not established. The page never matches groups
+  by path, label or similar spelling, even when a new token carries a path
+  equal to an old one.
 - **Exact return.** On **Back to Sessions**, the group that contains the
   invoking handle in the rechecked page is expanded and that link focused.
   If the handle is gone: "This view changed", focus on **Refresh Sessions**
   (DS-004).
-- **No leak.** Tokens are never shown, spoken, put in the DOM (no `id`,
-  `data-*`, `aria-*`, `title` or text), in addresses, history state,
-  storage, the console or a report. Headings and cues are built from
-  numbers and fixed text only.
+- **No leak of tokens.** Tokens are never shown, spoken, put in the DOM
+  (no `id`, `data-*`, `aria-*`, `title` or text), in addresses, history
+  state, storage, the console or a report.
+- **Path disclosure is limited to the group display.** A `path`, or text
+  derived from it, appears only as text nodes inserted as text, never as
+  markup:
+  - the group's heading;
+  - its full-path preview;
+  - its inline full-path line;
+  - the element that the heading button's accessible description refers
+    to by ID. That ID is generated by the page, never derived from a token
+    or path.
+
+  A path never appears in an attribute value (`id`, `class`, `data-*`,
+  `title`, `aria-label`, `aria-description`, `href`, `style`). It also
+  never appears in addresses, history state, storage, a request body, the
+  console, a report, another view or any other route's body. The
+  **Unknown working directory** group has no path, preview or path
+  description.
 - The pager (**Previous Sessions**, **More Sessions**, the continuation
   trail), selection (handle-based **Current**, "Contains current Session"
   on a closed group) and the title states are unchanged. The page's list
-  model gains `group` per row.
+  model gains `group`, including `path`, per row.
 
 **History for a Session listed from elsewhere (ARD-022 decision 5).** The
 new body:
@@ -2676,6 +2751,46 @@ and owner can then build in isolation against sections 1–8 and 11, and
 the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
 
+**BR-010 at `450a3c77`: directory paths.** Implemented on a local branch
+based on `983f817f`; not released, not reviewed. Its conformance items
+are items 6 and 7 below. The owner and the page change together, because a
+page that checks for the old `{kind, token}` group rejects every answer
+that carries a `path`. Mixed builds follow the existing unexpected-answer
+recovery. All tables are in memory, so no stored state needs conversion.
+
+*Implementation seams.*
+
+| Seam | Change |
+| --- | --- |
+| `groupOf`, `RootGroup` (`src/session-roots-catalog.ts`), `groupBody` (`src/roots-route-owner.ts`) | Directory groups carry `path`; an empty directory gives `unknown` |
+| Group decoder, `sameGroup`, the token-to-path map and the heading (`src/dashboard-page.ts`) | Section 2's decoder, labels, continuity and path disclosure; the neutral numbers are gone |
+
+*Conformance evidence.*
+6. **Directory paths.** Use two admitted directories that end in the same
+   folder, one directory string under two projects, a root `/` directory,
+   trailing `/`, a `\` inside a folder name, an empty directory, a lone
+   surrogate, an execution-directory (Unknown) row and an excluded Session
+   with a planted canary path.
+   - Each `path` equals its own record's directory exactly.
+   - Unknown, empty and lone-surrogate rows carry no path.
+   - The canary appears nowhere on the wire.
+   - Equal paths under two tokens stay two groups.
+   - A token that changes path within a visit makes the answer unexpected.
+   - Abbreviations follow the split rule.
+   - Hover, keyboard and touch each disclose the group's own full path.
+7. **No new path exposure.** Scan every other route's body, the
+   addresses, `history.state`, Web Storage, request bodies, console
+   output, listener logs and DOM attribute values for the planted paths:
+   none is found. Paths appear only as text nodes of the group display.
+   Tokens appear nowhere in the DOM.
+
+Observed on the implementing branch (not independent review): the
+owner and page native tests, and a real-Chrome qualifier that covers the
+hover, keyboard, touch, 160 and 320 CSS px, doubled-text and in-place
+resize cases above. Evidence for item 6 on the live listener with the real
+owners is in the qualifier's Part B. The cross-project end-to-end suite is
+evidence-gated and was run only as a rehearsal, which is not evidence.
+
 **O3 (critic QA `a4779e9c` findings 1–3, `3df72cb9`; concerns `0c357582`,
 `0696e570`).** Sections 4.2, 12.4 and 12.5 follow ARS-024 sections 7.2
 and 7.4 at `66a0eb2`:
@@ -2834,7 +2949,8 @@ activates O3.
   differs from sections 4.2 and 12.5;
 - a host profile separates `dashboard-placement` from `dashboard-family`
   (12.8);
-- DS-004 changes where the Plan-context label sits.
+- DS-004 changes where the Plan-context label sits;
+- Loom claims support for a host whose paths use `\` (section 2, "Labels").
 
 ## References
 

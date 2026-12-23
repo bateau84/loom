@@ -377,12 +377,17 @@ including **Browse Sessions**: archived, inactive, unplanned and recordless
 roots are included, and a child Session is never a row. A Session whose parent
 is merely unknown is not treated as a root. Which Sessions you can find does not
 depend on which project started first; which histories you can read here may
-differ, and the page says so under the list's heading. Rows are in **neutral,
-expandable groups**, one **Working directory N** button per group (numbered in the
-order each group first appears on the page; the numbers name no path), every group
-closed when the page opens. A Session whose working directory Loom cannot
-establish is in **Unknown working directory**. No path or directory name is shown,
-and each page keeps the order the host gives. **Opening a Session you can find but
+differ, and the page says so under the list's heading. Rows are in **expandable
+groups**, one button per working directory in the order each group first appears
+on the page, every group closed when the page opens. A button shows the group's own
+directory in full when it fits and otherwise its last folder, with parent folders
+added where two groups would read alike (`client/main` and `server/main`). Hover,
+keyboard focus or a tap shows the complete path (Escape hides the hover or focus
+preview), an abbreviated group's full path appears once under its button while the
+group is open, and it is the button's accessible description. Paths are shown as plain text only in these
+group headings: no other route, address, saved setting or log carries one. A
+Session whose working directory Loom cannot establish is in **Unknown working
+directory**, which has no path. Each page keeps the order the host gives. **Opening a Session you can find but
 this OpenCode instance cannot verify** shows "History unavailable here" in place
 of its history, with no Retry: its title and the way back remain, and no other
 instance is claimed to show the same history. Timeline, statistics, family links,

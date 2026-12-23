@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -69,8 +69,14 @@ top-level.
 
 Group these roots in expandable sections in the left menu by each Session's
 own established working directory, not the listener's launch directory,
-project location or parent Session. Use distinguishable neutral labels;
-grouping grants no new path disclosure. Use **Unknown working directory**
+project location or parent Session. In the authorized local site's left
+menu, show each known admitted group's working directory name. The label
+may show the full path when it fits. When shortened, reveal the full path
+in a tooltip on hover and make it equally available by keyboard and touch.
+Keep groups distinct even when names coincide. This exception covers only
+that group display. It grants no wider access or permission to expose paths
+on unrelated routes, in addresses, in storage or in logs.
+Use **Unknown working directory**
 when an admitted root lacks usable directory evidence, never to bypass
 admission. Opening a root selects that Session for the Timeline and
 [recorded statistics](br-012-session-statistics-by-scope.md). Grouping
@@ -302,6 +308,11 @@ match and verify no ambiguous grouping. Compare uniquely linked and
 ambiguous historical skill receipts, a requested role with no reported
 link and a reported child with no recorded request. Check labels, load
 counts, independent family notes and return to each phase after regrouping.
+For two admitted directories
+with the same name, compare full labels where used and shortened labels'
+hover, keyboard and touch disclosures against each group's own path.
+Check that unknowns have no guessed path, excluded groups stay absent
+and no path is newly exposed outside that display.
 Compare a new failed dispatch by General requesting Reviewer before and
 after restart with an older call to the same child lacking a recorded
 request. Only the new call names Reviewer as requested; neither request
@@ -415,6 +426,13 @@ by the site.
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator's 2026-12-23 preview feedback relayed for `983f817`: show the
+  known admitted working directory name and reveal the full path on hover
+  when shortened. This supersedes neutral group labels and the prior ban
+  on that specific display. Full labels where space permits and equivalent
+  keyboard and touch access implement the same limited disclosure. (The
+  same feedback's latest-first Timeline request is a separate revision.)
 
 - Operator's 2026-12-22 dashboard scope choice A, reported in Loom answer
   `17515586-f513-4155-b7f9-fc8cbeb8cff3`: all projects in one verified
