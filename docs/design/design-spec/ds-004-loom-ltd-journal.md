@@ -47,7 +47,9 @@ treatment. Its hash is `10bc56111b35b6abcc547eada672be127177ee5235954b521d16fa8b
 (SHA-256). Keep the fictional-data label on the study. Do not ship its data,
 assume real titles, paths, timestamps or report bodies are available, or copy
 its shortcuts for access, history, focus or URL handling. The experience below
-governs where the illustration is silent or less constrained.
+governs where the illustration is silent or less constrained. Follow
+“Reading the journal” for newest-first order and paging, not the study’s
+example sequence or the historical reviews below.
 
 ## Entry and access
 
@@ -452,7 +454,7 @@ Keep each phase's attribution and time qualifications visible beside its
 time, including **Time unknown** and **Relative order unknown**. Keep
 those qualifications on its original peers too. Beside the Timeline's
 reading note say “Paired calls appear at their start. A call may finish after
-entries shown below it.” Never sort the times within a call to make a
+entries shown above it.” Never sort the times within a call to make a
 range. Leave other calls, receipts, reports and family notes in their
 own order and date or unknown-time groups.
 
@@ -488,8 +490,11 @@ selected in this Session's validated read. Suppress only the standalone
 finish. With one phase, ambiguity, conflicting evidence or a pairing gap,
 keep each visible phase in its own position with its own kind and evidence.
 Keep A1's independent outcome on a lone dispatch start. Never infer
-“running” or match by proximity. A page that only completes earlier rows
-still advances normally. Preserve entry and acting-agent counts for both
+“running” or match by proximity. When a start arrives after its finish,
+move the finish into the new call at the start’s date and position.
+Remove any date heading left empty. When the start was already visible
+(a split tie or clock change), add the finish there without a new row.
+Preserve entry and acting-agent counts for both
 observations, one finished call, and loads from receipts only. Notes and
 labels add no entries.
 
@@ -501,8 +506,8 @@ name after the visible label. Preserve native keyboard behavior below.
 Following a phase link opens and focuses that exact phase, even if it
 was previously standalone. Across regrouping preserve each open state,
 the focused control and the reading anchor by Session and original entry,
-including when a finish appeared first. Do not steal focus from the
-continuation control. Back and Forward recheck both the journal and
+including when a finish appeared first. For focus after loading a page,
+use “Reading the journal” below. Back and Forward recheck both the journal and
 requested evidence before restoration. An older link to either observation
 still targets that observation, not the combined row. A lost target uses changed-view
 recovery, never its partner. Retry an interrupted continuation in place;
@@ -510,10 +515,11 @@ a changed association requires a fresh read, not a splice.
 
 **Scenario checks** (apply the WCAG 2.2 AA checks below):
 
-- Start A then B. Load B's finish, a child note and A's error next.
-  Find two calls at their starts, A's error visible when closed, and the
-  independent note between the two recorded finish times. Neither call
-  links to the child.
+- Start A then B, finish B, record a child creation note, then fail A.
+  First read A’s error, the note and B’s finish, in that order. Load
+  the starts. Now read the note, call B and call A. A’s error is visible
+  when closed. The note keeps its own time between the finishes and
+  neither call links to the child.
 - Open a finish first by keyboard. Load its start across a page cut,
   then follow a citation to that finish and return. Recover its open
   evidence and exact invoking link. Repeat with a split 51-way tie,
@@ -677,7 +683,7 @@ Apply the missing-title observation separately to every supplied identity
 under P3. Keep each cue and title slot in the accessible name. Wrap at
 320 CSS px with doubled text; keep controls at least 44 CSS px high.
 
-Append later witness facts before this group; empty family slots
+Append older witness facts before this group; empty family slots
 on a continuation do not retract or repeat the first page’s links. On
 a switch from retained history to a fresh witness answer, clear the old
 chain and links. If that answer to a continuation supplies no links,
@@ -723,11 +729,55 @@ Keep counts and titles out of browser history. Do not wait for statistics.
 
 ### Reading the journal
 
-- **Order.** Use comparable event times oldest first, grouped by date with
-  a visible time zone. Label recording time as such when it is not execution
-  time. Keep tied events together with “Relative order unknown” where needed;
-  put undated or incomparable material in a reachable labelled group. Ledger
-  order alone does not establish cross-Session sequence or cause.
+- **Order.** Open the retained or instance-only Timeline at the newest
+  eligible activity. Read down through progressively older dates and times
+  across the whole selection, not a reversal within each page. Show the
+  local date once per group and the time zone in the reading note. Use
+  recording time, not execution time, for entries and creation time for
+  dated Child Session notes. Keep ties together in stable order, marked
+  **Relative order unknown** even across a page break. Keep incomparable
+  or undated material reachable last under **Time unknown**. Reading,
+  screen-reader and keyboard order follow the rows as displayed, including
+  after regrouping. Ledger order alone does not establish cross-Session
+  sequence or cause. This changes neither Plan order nor statistics.
+- **Show older activity** sits after the loaded rows while another page
+  is available. Continue without skips or repeats, including through ties
+  and pages of notes. Announce “Loading older activity…” then, for example,
+  “2 older entries and 1 Child Session note added.” Count observations,
+  not visible rows. Add “More activity is available.” only when true.
+  If the request fails, keep the button focused with “Couldn't load older
+  activity.” and the existing explanation. On an interrupted read keep
+  still-eligible progress and offer **Retry** for that same page.
+- **Browsing versus starting again.** Continuing from the first page
+  keeps the same upper time limit. Unrelated activity known to have been
+  added later and strictly newer than that limit waits for a fresh read.
+  Each page still rechecks access. A change affecting
+  what was read, such as a newly recorded finish for a shown start, is
+  not a continuation. Clear superseded material and use the existing
+  changed-view or access recovery. A fresh Timeline read starts again
+  with the latest eligible activity after rechecking access; a return then seeks the saved place
+  in that fresh reading, not the old row number. **Refresh Sessions**
+  refreshes the list only. No automatic Timeline refresh.
+
+**Focus after loading older activity.** Apply the first matching case:
+
+1. During an exact return or linked-entry search, continue that search.
+   Reach the original control or phase, or use its existing recovery.
+2. If the focused standalone finish moved into a call, focus its
+   **Finish details** control there, keeping its open state.
+3. If **Show older activity** held focus and remains available, keep it there.
+4. Otherwise focus the first new visible row in reading order. A newly
+   loaded start counts even when its finish was already visible.
+5. If no new row appeared, focus **Show older activity** when available.
+   On the last page focus the call that received this page’s first finish,
+   or the Session heading if there is no such call.
+
+Check with the keyboard on both a continuing and a final page of finishes
+that all join visible starts. The announcement still counts the finishes,
+and focus stays visible rather than dropping to the document.
+
+**Journal layout**
+
 - **Parallel assignments.** When overlapping intervals are established, show
   a compact collapsible overview above the journal with shared scale, agent
   names and text start/end times. Omit unsupported bars. Do not infer a
@@ -989,6 +1039,8 @@ Approval is not proof that the host can support these distinctions.
 **Historical slices follow.** These describe earlier delivery boundaries,
 not alternate targets. In particular the duplicate links, loaded-only team,
 own-only summary and separate child records below are superseded as design.
+Order, paging copy and focus below reflect “Reading the journal” for current
+use; earlier reviews did not verify the newest-first amendment.
 
 ## Second slice: Session journal (M1; installed review passed; integrated locally, not activated)
 
@@ -1009,7 +1061,7 @@ behavior are otherwise unchanged.
   no longer asks the catalog to re-select it, so a Session that moved, was
   archived, renamed or deleted in OpenCode still shows what this instance
   recorded for it, as the user's occurrence rule requires.
-- **The journal** lists entries by recorded time, oldest first, under one heading
+- **The journal** lists entries by recorded time, newest first, under one heading
   per local date (a clock set-back shows by time and never splits a date).
   Entries that share one recorded time are kept together and marked **Relative
   order unknown**, also across a page. Each entry has
@@ -1032,9 +1084,8 @@ behavior are otherwise unchanged.
   recorded rows changed is left out without a trace).
   A link may open a Session the list does not show; Back to Sessions still lands
   on the list.
-- **Later activity.** Fifty entries load at a time. **Show later activity**
-  appends the next entries and moves focus to the first new one; a failure leaves
-  what was read in place with a named notice and the button focused. If work was
+- **Older activity.** **Show older activity** continues below the loaded
+  entries. See “Reading the journal” for focus and recovery. If work was
   recorded into what has already been read (an owner's clock set back), the next
   page is not a shorter page: the view is "This view changed" and a fresh read
   shows the new work with its ties marked. Back, Forward and a named return bring
@@ -1068,7 +1119,7 @@ behavior are otherwise unchanged.
   certification.
 
 **What a reader can do now (once activated).** Open the local site, choose a
-Session of the serving OpenCode instance, and read a dated, oldest-first journal of
+Session of the serving OpenCode instance, and read a dated, newest-first journal of
 the activity that instance recorded and could verify for it: what kind of step it
 was, when Loom recorded it, which configured agent did it, and whether Loom
 observed it or the agent reported it, with equal recorded times marked as relative
@@ -1297,20 +1348,22 @@ rule given under "Coverage" below, not a blanket rule.
   the records disclosure, which says what it could not count. The view links keep their thick underline for the current view
   and still appear only when a Plan is readable.
 - **Entries.** Time, portrait and text share one row, with the fine vertical
-  thread as a reading guide only. Each entry reads actor, then kind, then a
+  thread as a reading guide only, newest at the top. Each entry reads
+  actor, then kind, then a
   headline where Loom knows a subject (tool, skill, review lens, or a verdict, always
   "as reported by the agent"), then the agent's own excerpt, then the fixed
   qualification ("Observed by Loom" or "Reported by the agent, not independently
   checked") and "Relative order unknown" where it applies. An agent's own text is
   never promoted to a headline, and no headline is written for an entry that has no
-  such subject. **Entry details** is one compact text disclosure per entry with the
+  such subject. For retained calls use the separate phase disclosures in
+  “Compact retained calls”. Otherwise **Entry details** is one compact text disclosure per entry with the
   same native button behavior as before (it keeps focus, adds no history entry).
   A concern the agent reported, a verdict of fail it reported and a call the host
   says ended in error are set apart with the concern treatment and say so in text;
   nothing is tinted as a success.
 - **Agents in loaded entries.** The supporting column lists only the agents the
   loaded entries name, in order of first appearance, with how many loaded entries
-  name each; it grows when later activity is loaded. A portrait is drawn only for a
+  name each; it grows when older activity is loaded. A portrait is drawn only for a
   configured name that is exactly General, Coder, Reviewer, Debugger or Researcher
   (the study's five). Anyone else, and the fixed label "Agent", gets a neutral
   monogram. Both are decorative: the name is always written beside them, and the
@@ -1319,7 +1372,7 @@ rule given under "Coverage" below, not a blanket rule.
   has none of them.
 - **Related Actions.** The disclosure moved into the supporting column unchanged:
   closed until opened, with the same counts, ties, Plan links and notes.
-- **Coverage.** A concise visible line ("Loom's own records, oldest first. Times are
+- **Coverage.** A concise visible line ("Loom's own records, newest first. Times are
   when Loom recorded each entry, not when the work ran. The records can be
   incomplete.") is followed directly by a native **Coverage and limitations**
   disclosure, closed until opened. It holds the one fixed ADR-007 section 5 note,

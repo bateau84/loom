@@ -8,6 +8,12 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- [DS-004: Reading the journal](design-spec/ds-004-loom-ltd-journal.md#reading-the-journal)
+  follows BR-010 at `450a3c77` and ARS-025 at `1836c658`: newest first
+  across pages instead of oldest first. **Show older activity** preserves
+  the browsing range while access is rechecked. Calls stay at their starts;
+  focus follows moved finishes and has a destination even on a final page
+  with no new row.
 - [DS-004 directory disclosures](design-spec/ds-004-loom-ltd-journal.md#directory-disclosures)
   replace visit numbers with recognizable names and full paths only for
   admitted groups with established, permitted directories in the local rail.
