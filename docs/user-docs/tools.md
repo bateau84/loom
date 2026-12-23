@@ -1,12 +1,12 @@
 ---
 type: API Reference
-title: "Sixteen tools, optional structure"
+title: "Seventeen tools, optional structure"
 description: "Documents Loom tools, input contracts, scopes and failure semantics."
 tags: [loom, tools, api]
-timestamp: 2026-12-13T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
-# Sixteen tools, optional structure
+# Seventeen tools, optional structure
 
 Loom retains goals, context and attributed history. OpenCode owns execution,
 native delegation, skills, models and permissions. A conversation needs no Action;
@@ -30,6 +30,7 @@ useful, not simply because work takes multiple steps.
 | `loom_dispatch` | Delegate engineering through a bound native subagent; native permissions and depth apply |
 | `loom_context` | Read selection, explicitly select work or clear selection |
 | `loom_record` | Concerns, results, claims, Assessment/QA, completion/reopen, questions/answers and history |
+| `loom_channel` | Coordinate two top-level Sessions across directories and repositories |
 | `loom_workspace` | Own scratch/work directories and linked worktrees, preserve continuation and explicitly clean up unused data |
 | `loom_review` | Privately freeze, read and relate protected review mandates; unqualified recipient-specific delivery stays withheld |
 | `loom_assessment` | Load an installed skill’s ASSESSMENT.md; requires the enabled caller’s assessment role |
@@ -52,6 +53,68 @@ returning an array (which Code Mode JSON-escapes), and surface each failed call.
 Direct tool calls already return Markdown. Await writes before using IDs or ending the script. Sequence dependent
 calls. Use `Promise.allSettled` for independent calls and inspect every outcome;
 this is not an atomic multi-write transaction. Use the exact callable search path.
+
+## Coordinate two OpenCode windows
+
+If the user has requested coordination and both Sessions are visible to one
+local OpenCode 2.6.6 server, a direct prompt may be enough. Find the exact
+Session with `tools.opencode.session.search({scope:"all", directory:"/absolute/path/to/api"})`
+when available. Check the title and directory and resolve any ambiguity first.
+Ask explicitly for a return message. For example, in Code Mode after discovery,
+
+```js
+return await tools.opencode.session.prompt({
+  sessionID: "VERIFIED_API_SESSION_ID",
+  queue: true,
+  text: "Which PR unblocks the client? When merged, use opencode.session.prompt to reply to the originating session with the PR URL and merge SHA. Report blockers too."
+})
+```
+
+Queueing lets the peer finish its current work. Omitting `queue` steers at
+the next step. Delivery alone gives no answer. Native prompts carry the
+origin Session ID as metadata and enter the target as user-role input.
+A peer's text cannot supply human approval. See the
+[OpenCode implementation](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cross-session.ts#L130-L148).
+
+Use **`loom_channel`** for ongoing coordination across projects, including
+two separate OpenCode servers. Both windows need this plugin on the same machine,
+under the same OS account with the same local `XDG_STATE_HOME` (default
+`~/.local/state`). Use a distinctive agreed name. Each top-level Session joins
+once. No Session ID, Action or Plan is needed from the user.
+
+| Window | One-time instruction |
+| --- | --- |
+| API repository | Join Loom channel `api-prs`. Tell the peer when the prerequisite PRs are ready, blocked or merged. Include the PR URL and commit SHA. |
+| Client repository | Join Loom channel `api-prs`. Ask which PRs unblock the client. Verify the reported merge before resuming the dependent work. |
+
+Join the producer first. If the order is unknown, tell whichever Session sees
+`paired` to send the first update. The first join returns `waiting` and does
+not block execution. Joining alone never wakes a Session.
+
+| Call to `tools.loom.channel` | Result |
+| --- | --- |
+| `{operation:"join",channel:"api-prs"}` | Returns `waiting` or `paired`, peer Session ID when paired, and latest message sequence. The first two distinct Sessions occupy the pair. |
+| `{operation:"send",channel:"api-prs",message:"PR #123 merged at abc1234"}` | Stores text after native `loom.question.deliver` permission for the exact peer. The receiver's plugin attempts a notice. `stored` confirms only storage. |
+| `{operation:"read",channel:"api-prs",after:0}` | Reads both directions, oldest first, ten at a time. Omit `after` to start at the beginning. Pass `next_after` until null. `earlier_messages_expired` indicates a gap before this page. |
+| `{operation:"close",channel:"api-prs"}` | Ends the pair and deletes its channel messages for both participants. Native transcripts and exports have their own retention. |
+
+Names are case-sensitive, 1–64 ASCII letters, digits, dots, underscores or
+hyphens, starting with a letter or digit. Messages accept 1–2,000 Unicode
+characters with nonblank text. Keep secrets out. There is no public room
+list, invitation secret or isolation from other programs running as you.
+
+Notices can start a model turn. Send meaningful changes and questions only.
+Avoid acknowledgement loops. Loom does not monitor GitHub or retry a missed
+notice. After a restart, rejoin from the same Session and directory, then read
+missed messages. The channel keeps the last 100 messages and expires seven
+days after the last join or send. Expired rows are removed at the next join.
+
+**Open Questions stay in their project.** Use `loom_record ask` for a stored
+thread in the same project, workspace and canonical directory. Sending a
+question ID to another project cannot give it the thread, respondent binding
+or first-answer callback. For a cross-project dependency, exchange the
+self-contained question and reply. Record any verified decision in the local
+Action when it matters for future work.
 
 ## Managed scratch and work
 
@@ -545,7 +608,8 @@ recipient. For routed questions use `recipient` as described immediately below.
 Required: `question`, explicit Boolean `blocking`, and exactly one of
 `recipient`, explicit destination `session_id`, or `to_agent` (legacy/manual).
 An explicit `session_id` names an existing native Session and is verified as a
-local peer in the current project/workspace before the question is stored.
+local peer in the same project, workspace and canonical directory before storage.
+For other locations see [cross-project coordination](#coordinate-two-opencode-windows).
 The recipient is one of
 `{kind:"agent",id:"AGENT_ID"}`, `{kind:"role",id:"ROLE_ID"}`,
 `{kind:"dispatcher"}`, `{kind:"user"}`. Optional `context`,

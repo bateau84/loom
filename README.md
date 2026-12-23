@@ -21,11 +21,11 @@ configuration example, documentation and migration helper.
   relational `full_thread` history with explicit part/cursor continuation.
 - Usage documentation returned directly by tool search.
 - A bundled native `loom` skill, discoverable and loaded on demand.
-- Sixteen standard tools including `loom_history` for selective engineering history and
+- Seventeen standard tools including `loom_history` for selective engineering history and
   its shared JSON/Markdown/HTML dashboard, `loom_review` for protected review
   mandates, `loom_objective` for source-linked reconstruction, `loom_trends`,
   `loom_insights`, `loom_tweak`, `loom_trace`, `loom_agents`, `loom_action`,
-  `loom_plan`, `loom_context`, `loom_record`, `loom_dispatch`, `loom_workspace`,
+  `loom_plan`, `loom_context`, `loom_record`, `loom_channel`, `loom_dispatch`, `loom_workspace`,
   `loom_assessment`, and `loom_qa`.
 - Managed scratch/work directory and linked-worktree lifetimes, with durable
   ownership, active users, explicit cleanup disposition and native permissions.
@@ -326,7 +326,15 @@ execution is never gated by it. The current implementation intentionally does no
 infer a child's task from its parent's *current* selection, which might have
 changed after dispatch. Fully automatic native handoff remains future work.
 
-Ask uses `question`, explicit Boolean `blocking`, and exactly one of
+For two independent OpenCode windows, use a [Session channel](docs/user-docs/tools.md#coordinate-two-opencode-windows).
+Both top-level Sessions join the same name once, even across repositories and
+separate servers on one account. They can then exchange PR updates and wake
+each other without copying messages or sharing project histories. On one
+OpenCode 2.6.6 server, `opencode.session.prompt` can also carry a direct
+question and an explicitly requested reply.
+
+Stored Open Questions require the same project, workspace and canonical
+directory for an explicit peer. Ask uses `question`, explicit Boolean `blocking`, and exactly one of
 `recipient:{kind:"agent"|"role"|"dispatcher"|"user",id?:string}` (preferred)
 or legacy `to_agent` (manual), or a verified existing destination `session_id`.
 Provide `id` for agent/role, not for dispatcher/user. Explicit Session delivery

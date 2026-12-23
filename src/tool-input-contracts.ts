@@ -6,6 +6,12 @@ const contract = (required: readonly string[], fields: readonly string[], hint: 
   ({ required, fields: ["operation", ...fields], hint })
 const sourceFields = ["source_type", "source_id", "source_session_id", "source_message_id"]
 const contracts: Readonly<Record<string, Readonly<Record<string, OperationContract>>>> = {
+  channel: {
+    join: contract(["channel"], ["channel"], "Both Sessions join with the same short name."),
+    send: contract(["channel", "message"], ["channel", "message"], "Send text to the paired Session."),
+    read: contract(["channel"], ["channel", "after"], "Read the pair's messages. Follow next_after with after."),
+    close: contract(["channel"], ["channel"], "End this pair and delete its messages."),
+  },
   workspace: {
     create: contract(["request_id", "retention", "purpose"], ["request_id", "retention", "kind", "purpose", "ref"],
       "Choose scratch for one operation or work for resumable state. Reuse request_id only for the same request in this Session. The selected Action/Task is recorded when present."),

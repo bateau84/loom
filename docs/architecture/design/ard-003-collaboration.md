@@ -3,13 +3,13 @@ type: Architectural Design
 title: "Reported progress and contextual questions"
 description: "Explains reported progress, contextual questions and their execution boundaries."
 tags: [loom, coordination, questions]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # Reported progress and contextual questions
 
 The Plan describes intent. The ledger stores completion reports, reopen events,
-questions and answers. The five tool names remain unchanged. The current production
+questions and answers. The current production
 implementation has no scheduler, approval grant or automatic parent completion.
 Blocking is stored collaboration intent, not a workflow gate or forced wait.
 
@@ -24,6 +24,53 @@ Only the first committed answer to a new-format blocking question qualifies for
 one best-effort exact-asker resume. General assignment/delivery/authorization/retry
 operations AND views are retired; their history remains readable and inert.
 Earlier [comparison](../history/handback-comparison.md) results do not qualify this replacement.
+
+## Cross-project Session channels
+
+A native prompt can carry a question between visible Sessions. It cannot
+resolve a Loom record in a different ledger. The [OpenCode 2.6.6 cross-session
+tool](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cross-session.ts#L38-L72)
+adds origin metadata to a user-role prompt. Its
+[delivery path](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/session.ts#L173-L211)
+looks up the target in the caller's native service. A local scripted-provider
+check on 2.6.6 exchanged prompts both ways across two Git roots on one
+server. Two servers with separate native databases failed that lookup.
+When only their native data directory was shared, the sender's process ran
+the recipient's turn. The pinned 2.5.1 release lacked the model-facing
+prompt tool. These observations are specific to those tested setups.
+
+For [ongoing coordination](../../user-docs/tools.md#coordinate-two-opencode-windows),
+two independent top-level Sessions explicitly join one name through
+`loom_channel`. The private per-account database under
+`$XDG_STATE_HOME/loom/channels-v1` opens on first join. Each endpoint is
+bound to its verified native Session ID and original project, workspace and
+canonical working directory. Either endpoint can close the pair. A fresh pair
+gets a new identity even when the name is reused. No project ledger paths,
+selected work, thread content or attachments are resolved through this store.
+
+The caller's [native peer permission](../decisions/adr-001-cross-session-delivery-authorization.md)
+is evaluated separately for every send, including replies. A send checks
+the sender again after permission, then confirms the same pair inside the
+append transaction. Cancellation or a changed pair before that transaction
+prevents storage. Every send uses the actual caller's Session and agent.
+
+Each receiving plugin watches its own subscriptions. Directory changes
+signal possible commits, with a ten-second fallback while subscribed.
+The receiver checks local ownership and the model guard before attempting
+a synthetic notice. A single atomic claim covers pending updates for that
+recipient up to the sequence seen before that check, even with competing
+listeners. A five-second wait bounds the check and notification together.
+Expiry does not cancel native I/O already started. The notice carries a read request,
+never the message body. Failed or withheld notices leave messages available
+for explicit reading. Restart requires an explicit join and never replays old
+notices. Local checks cannot guarantee that a Session will stay put during
+native admission. An admitted notice can still outlive a channel close.
+
+This transport covers ordinary peer updates. It creates no question records,
+grants no approval and cannot initiate the blocking-answer callback. Tool
+permission and normal model costs still apply. The shared name selects a
+pair among cooperating processes under one OS account. It does not
+authenticate an intended human or defend against other same-account code.
 
 ## Completing the work actually performed
 

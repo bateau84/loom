@@ -42,7 +42,7 @@ async function withSearch(run: (search: (input: unknown) => Promise<any>, f: Awa
 test("actual Code Mode search returns each full registered description and callable signature within response budgets", async () => {
   // UTF-8 bytes of the complete serialized search reply, including generated
   // signatures. Description-only ceilings cannot catch schema expansion.
-  const maximumBytes: Record<string, number> = { history: 8000, objective: 7200, review: 18000, record: 16500, workspace: 7500 }
+  const maximumBytes: Record<string, number> = { history: 8000, objective: 7200, review: 18000, record: 16500, workspace: 7500, channel: 2900 }
   await withSearch(async (search, f) => {
     for (const [name, registration] of f.tools) {
       const result = await search({ query: `tools.loom.${name}` })
@@ -62,15 +62,29 @@ test("namespace search carries the complete current tool inventory without file 
     const result = await search({ namespace: "loom", limit: f.tools.size })
     expect(result.items).toHaveLength(f.tools.size)
     expect(result.remaining).toBe(0)
-    // Sixteen tools measure 91,178 UTF-8 bytes; the same registration without
-    // workspace measures 83,975. Keep bounded room for the added capability,
-    // retaining every existing individual ceiling. This is not a token budget.
-    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(92000)
+    // Retain the previous ceiling for existing tools. Including channel and
+    // its operation signatures now takes 92,861 UTF-8 bytes across 17 tools.
+    const previous = { ...result, items: result.items.filter((item: any) => item.path !== "tools.loom.channel") }
+    expect(Buffer.byteLength(JSON.stringify(previous), "utf8")).toBeLessThanOrEqual(92000)
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(93000)
     for (const item of result.items) {
       const name = item.path.split(".").at(-1)
       expect(item.description).toBe(f.tools.get(name).description)
       expect(item.description).toContain("Examples (JSON inputs")
     }
+  })
+})
+
+test("cross-project communication is discoverable from working-directory and question guidance", async () => {
+  await withSearch(async search => {
+    const found = await search({ namespace: "loom", query: "messages across working directories", limit: 3 })
+    const channel = found.items.find((item: any) => item.path === "tools.loom.channel")
+    expect(channel).toBeDefined()
+    for (const operation of ["join", "send", "read", "close"]) expect(channel.signature).toContain(operation)
+    expect(channel.description).toContain("loom.question.deliver")
+    expect(channel.description).toContain("no automatic retry")
+    const record = await search({ query: "tools.loom.record" })
+    expect(record.items[0].description).toContain("Use loom_channel across projects or directories")
   })
 })
 

@@ -3,7 +3,7 @@ type: Architectural Specification
 title: "Tool help is part of discovery"
 description: "Describes how native tool discovery exposes useful Loom instructions."
 tags: [loom, discovery, tooling]
-timestamp: 2026-12-13T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # Tool help is part of discovery
@@ -33,7 +33,7 @@ role's initial instructions.
 On the qualified OpenCode 2.5.1 host the compact catalog lists no unpinned tool
 inline by default: upstream `catalog.ts` sets the inline budget to 0 from v2.5.0,
 so the initial catalog shows only the namespace line with its description and
-count, `loom (16 tools, none shown)` for the current package. No per-tool summary line appears until a
+count, `loom (17 tools, none shown)` for the current package. No per-tool summary line appears until a
 tool is looked up. `search` still returns every Loom tool with its callable path,
 generated signature and full description, so discovery goes through `search`.
 On 2.4.2, an inline budget of 2,000 estimated tokens (using characters divided
@@ -45,15 +45,13 @@ Descriptions are at most 3,600 characters, except
 this is a tested metadata size convention, not a tokenizer-independent limit or
 control over the host's output budget.
 
-The current sixteen-tool Code Mode search fixture measures 91,178 UTF-8 bytes for
-the full namespace and 7,240 for `loom_workspace`; the same registration without
-workspace measures 83,975. Current ceilings are 92,000 aggregate and 7,500 for the
-new workspace reply; existing individual tool ceilings remain unchanged. Core
-help totals 47,340 characters, including workspace's 3,389; its aggregate ceiling
-is 48,000, up from a 43,951-character surface without the added tool. The bundled
-guide remains under its existing 12,000-character ceiling by delegating repeated
-syntax to discovered help. These measurements cover the pinned 2.0.29 search
-fixture and current source, not installed-model context or token usage.
+The seventeen-tool Code Mode search fixture measures 92,861 UTF-8 bytes
+for the namespace, 2,857 for `loom_channel` and 7,140 for `loom_workspace`.
+The namespace ceiling is 93,000 bytes. The previous 92,000-byte limit still
+applies to the original tools together. Channel and workspace have separate
+2,900 and 7,500-byte limits. Core help totals 47,771 of 48,000 characters.
+The bundled guide remains under 12,000 characters. These measurements cover
+the pinned 2.0.29 search fixture and current source only.
 
 Help includes the difference between Action and Plan revisions, full-plan
 replacement, explicit context-selection side effects, full dependency-record
@@ -68,7 +66,7 @@ authority; it does not create an automatic escalation or approval gate.
 and answer (never an `attachments` alias), manual native handling after fail-closed
 question dispatch, first-answer-only best-effort resume and explicit-scope/cursor
 `full_thread`. Retired assignment/delivery operations and views are not advertised.
-The private `loom_review` reader preserves original review mandates and historical membership. Typed `loom_record ask` accepts structured reviews, persists and prepares them, then withholds protected delivery under the current host limits. See the [Stage 2 integration contract](../../user-docs/learning-review-stage2.md). The normal packaged entrypoint registers sixteen tools: `loom_action`, `loom_agents`, `loom_assessment`, `loom_context`, `loom_dispatch`, `loom_history`, `loom_insights`, `loom_objective`, `loom_plan`, `loom_qa`, `loom_record`, `loom_review`, `loom_trace`, `loom_trends`, `loom_tweak` and `loom_workspace`. It registers both companion loaders independently of configured roles (`server.ts`, `src/review-companions.ts`). Their invocation requires the corresponding role on the enabled calling agent and native permission. Registration is not proof of visibility or authorization in every Session. The core-only test entrypoint registers the other fourteen (`tests/native.test.ts`).
+The private `loom_review` reader preserves original review mandates and historical membership. Typed `loom_record ask` accepts structured reviews, persists and prepares them, then withholds protected delivery under the current host limits. See the [Stage 2 integration contract](../../user-docs/learning-review-stage2.md). The normal packaged entrypoint registers seventeen tools: `loom_action`, `loom_agents`, `loom_assessment`, `loom_channel`, `loom_context`, `loom_dispatch`, `loom_history`, `loom_insights`, `loom_objective`, `loom_plan`, `loom_qa`, `loom_record`, `loom_review`, `loom_trace`, `loom_trends`, `loom_tweak` and `loom_workspace`. It registers both companion loaders independently of configured roles (`server.ts`, `src/review-companions.ts`). Their invocation requires the corresponding role on the enabled calling agent and native permission. Registration is not proof of visibility or authorization in every Session. The core-only test entrypoint registers the other fifteen (`tests/native.test.ts`).
 
 `loom_workspace` help defines scratch versus work, operation-specific inputs,
 holder release versus removal, explicit output disposition and the independent

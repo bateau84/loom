@@ -212,6 +212,12 @@ try {
   add("trends", true, { ...trends, population: "all-linked" })
   add("trends", false, { ...trends, population: "selected" }, { ...trends, population: "all-linked", objective_ids: [objective.id] })
   add("agents", true, {})
+  const channel = "pr-123"
+  add("channel", true, { operation: "join", channel }, { operation: "read", channel, after: 0 })
+  add("channel", false, { operation: "join", channel: "../unsafe" }, { operation: "send", channel, message: "  " },
+    { operation: "send", channel, session_id: "forged", message: "test" }, { operation: "join", channel, message: "test" },
+    { operation: "read", channel, after: -1 }, { operation: "close", channel, after: 0 })
+  add("channel", true, { operation: "close", channel })
   const results = []
   for (const c of cases) {
     const input = JSON.parse(JSON.stringify(c.input))

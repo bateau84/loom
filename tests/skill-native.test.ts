@@ -30,7 +30,7 @@ test("public plugin advertises the skill without a role, Action or eager guide i
   try {
     expect([...f.skills.keys()]).toEqual([LOOM_SKILL_ID])
     expect(f.skills.get(LOOM_SKILL_ID)).toEqual(await loomSkill())
-    expect([...f.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace"])
+    expect([...f.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "channel", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace"])
     expect((await f.invoke("action", { operation: "list" })).result.items).toEqual([])
     expect((await f.invoke("context", {})).result.selected).toBeNull()
     const event = { sessionID: "s", agent: "author", system: [] as any[], messages: [], tools: {}, options: {} }
@@ -91,7 +91,7 @@ test("core setup failure never registers optional skills and preserves the origi
 test("skill guidance retains current evidence, coordination and recovery boundaries", async () => {
   const { content } = await loomSkill()
   for (const text of [
-    "loom_agents", "loom_action", "loom_plan", "loom_context", "loom_record", "loom_assessment", "loom_qa",
+    "loom_agents", "loom_action", "loom_plan", "loom_context", "loom_record", "loom_channel", "loom_assessment", "loom_qa",
     "loom_history", "source.query", "Historical WorkRefs", "not a frozen population", "response_format:json",
     "source_session_id", "Raw fields/matching are caller-only",
     "A conversation needs no Action", "An Action needs no Plan", "not a scheduler",

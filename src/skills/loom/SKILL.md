@@ -2,7 +2,7 @@
 
 ## Keep Loom optional
 
-A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom retains intent/history and manages registered working directories; it is not a scheduler or general Git interface. Roles restrict companion loaders.
+A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom tracks work and directories. It is not a scheduler or general Git interface. Roles restrict companion loaders.
 
 ## Choose the shortest route
 
@@ -16,14 +16,15 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Native evidence | `loom_trace` timeline/children/parts/source. |
 | Goals / Session inventory | `loom_action`. |
 | Intended work / selection | `loom_plan` / `loom_context`. |
-| Findings, pending work, OQs | `loom_record`. |
+| Findings, pending work, local OQs | `loom_record`. |
+| Across repos/directories | `loom_channel`. Both top-level Sessions join the same name, then send/read. |
 | Scratch / resumable work | `loom_workspace`. |
 | Protected review mandate | `loom_review`; no execution grant. |
 | Evaluations / blockers | `loom_insights`; deterministic, no genuine reasoning. |
 | Compare / propose | `loom_trends` / `loom_tweak`; no causal proof or activation. |
 | Roster / review lenses | `loom_agents` / `loom_assessment` / `loom_qa`. |
 
-Discover syntax; use verified IDs/hashes and unchanged returned requests. Except agents/context/lenses, supply `operation`.
+Use verified IDs/hashes and returned requests unchanged. Supply `operation` except for agents/context/lenses.
 
 ### Code Mode
 
@@ -35,7 +36,7 @@ Await writes before IDs. Use `Promise.allSettled` and inspect outcomes; sequence
 
 ## Start or resume work
 
-Actions support continuity; Plans support dependencies/resumption. For native delegation, `loom_agents {}` exposes roles and availability. Reuse/list Actions before `create` with title/goal; `result.id` is the ID. Read the Plan before editing.
+Actions preserve continuity. Plans support dependencies/resumption. Check roles via `loom_agents {}`. List Actions before `create` with title/goal. Keep `result.id`. Read Plans before editing.
 
 Save all nodes with `expected_revision` (initially 0); preserve IDs and resolve conflicts. Action revisions are separate. Plans record intent, not scheduling; chat/docs do not save them. Report failed saves.
 
@@ -59,7 +60,7 @@ Read/create/manage/remove permissions are separate; denial/failure permits no ma
 
 ## Read evidence before using conclusions
 
-Read records with `loom_record query`, action_id and record_id, without a node filter.
+Use `loom_record query` with action_id and record_id. Omit node_id.
 
 For Session records use `source_session_id`+`record_id` with native read permission. Use `projection:"fields"`+`fields` for content, `projection:"metadata"` for inventory. Only exact reads give full statements. Empty results prove no absence. `contract_match:null` is unknown; a match is not correctness.
 
