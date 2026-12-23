@@ -17,7 +17,12 @@ amendment (the rail's `group`, the `history-unavailable` body) and section
 "Implementation status"); the rest of this status line is unchanged.
 The BR-010 amendment at `450a3c77` (newest-first Timeline order in
 section 3 and 4.2, and the admitted directory path on rail groups in
-section 2) is a proposed contract, not implemented and not reviewed.
+section 2) is a proposed contract and not reviewed. Its server half for the
+retained and O3 Timelines (newest-first order, the fixed upper edge of
+section 3.3, `paired_entry` on the later member, the O3 `upperSeq`, `head`
+and split-tie `group`) is implemented on a local, unpushed branch whose wire
+is not compatible with the current page; the browser decoder and focus work,
+the rail directory path and every release gate are not implemented.
 
 Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended

@@ -8,6 +8,14 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Server half of newest-first Timeline order implemented locally and not
+  pushed. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+  status line updated; the contract text is unchanged. The retained path
+  computes the fixed upper edge's candidates and binds the whole tie group in
+  its continuation; the O3 position carries `upperSeq`, `head` and `group`.
+  One scope limit: the retained start-binding digest still covers the rows
+  through the boundary key, not a whole split tie group. The legacy
+  `RetainedJournal.page` read, which nothing routes, is still oldest first.
 - Follow-up for the critic's two findings on `dbe4a363`. It supersedes the
   entries below where they differ. Proposed, not implemented.
   - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)

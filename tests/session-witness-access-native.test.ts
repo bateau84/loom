@@ -29,15 +29,18 @@ test("each reference shows only its own lifetime's witnessed rows: bound to it a
     const { f } = w
     const A = lifetime(S, "slug-a", 100), B = lifetime(S, "slug-b", 200)
     const first = bind(f, S, 100, A)
-    w.write(S, A, first.binding)                    // seq 1: bound to g0
-    w.write(S, A, undefined)                        // seq 2: written without a binding (a legacy or T3 write): unbound
-    w.write(S, A, { id: S, g: 1 })                  // seq 3: inside G0's window, but bound to another generation (a bug of the caller)
+    // Each write gets its own recorded time: the Timeline is newest first, and writes in one millisecond would tie.
+    const tick = (n: number) => setSystemTime(new Date(Date.UTC(2026, 11, 18, 8, 0, n)))
+    tick(1); w.write(S, A, first.binding)           // seq 1: bound to g0
+    tick(2); w.write(S, A, undefined)               // seq 2: written without a binding (a legacy or T3 write): unbound
+    tick(3); w.write(S, A, { id: S, g: 1 })         // seq 3: inside G0's window, but bound to another generation (a bug of the caller)
     const second = bind(f, S, 200, B)
     expect(second.binding).toEqual({ id: S, g: 1 })
-    w.write(S, B, second.binding)                   // seq 4: the replacement's, bound to g1
+    tick(4); w.write(S, B, second.binding)          // seq 4: the replacement's, bound to g1
+    setSystemTime()
     expect(f.witness.admittedRows(S).map(row => [row.seq, row.binding])).toEqual([[1, { id: S, g: 0 }], [2, null], [3, { id: S, g: 1 }], [4, { id: S, g: 1 }]])
     // G0: the bound row is best-effort, the unbound row is qualified (G0's fingerprint is known), the mis-bound row is excluded.
-    expect(rowsOf(await w.ask(w.first(first.handle, ref(100))))).toEqual(["claim:best-effort", "claim:provisional"])
+    expect(rowsOf(await w.ask(w.first(first.handle, ref(100))))).toEqual(["claim:provisional", "claim:best-effort"]) // newest first
     // G1: only the row after A's last mark is inside. Row 3 is bound to g1 too, but lies below the window: a binding never moves a row inside.
     expect(rowsOf(await w.ask(w.first(second.handle, ref(200))))).toEqual(["claim:best-effort"])
   } finally { w.close() }
@@ -80,12 +83,15 @@ for (const tracking of [true, false]) {
     try {
       const A = tracking ? lifetime(S, "slug-a", 100) : null
       const first = bind(w.f, S, 100, A)
+      setSystemTime(new Date(Date.UTC(2026, 11, 18, 8, 0, 1)))
       w.write(S, A, tracking ? first.binding : undefined)    // bound to g0 (K on only: with K off capture makes no registry call, so nothing is bound)
+      setSystemTime(new Date(Date.UTC(2026, 11, 18, 8, 0, 2)))
       w.write(S, A, undefined)        // unbound
+      setSystemTime()
       const open = (request: Parameters<typeof w.ask>[0]) => w.ask(request)
       const kinds = (answer: WitnessAnswer) => answer.status === "page" ? rowsOf(answer) : answer.status
       // An equal creation time, or no record at all (a positive absence, a transient failure, an incomplete read): the table applies unchanged.
-      const unchanged = tracking ? ["claim:best-effort", "claim:provisional"] : [`claim:null`, `claim:null`]
+      const unchanged = tracking ? ["claim:provisional", "claim:best-effort"] : [`claim:null`, `claim:null`]
       expect(kinds(await open(w.first(first.handle, ref(100))))).toEqual(unchanged)
       expect(kinds(await open(w.first(first.handle, null)))).toEqual(unchanged)
       // A different creation time: the unbound row is excluded. K on keeps the bound row; K off has no bound row, so no row is left.
@@ -104,8 +110,9 @@ test("the refused evidence rides every continuation: a page whose evidence chang
   try {
     const A = lifetime(S, "slug-a", 100)
     const own = bind(w.f, S, 100, A)
-    for (let n = 1; n <= WITNESS_PAGE_LIMIT; n++) { setSystemTime(new Date(Date.UTC(2026, 11, 18, 9, 0, n))); w.write(S, A, own.binding) }
-    for (let n = 1; n <= 3; n++) { setSystemTime(new Date(Date.UTC(2026, 11, 18, 9, 1, n))); w.write(S, A, undefined) }
+    // Newest first: the three unbound rows are the OLDEST, so the first page is the bound rows and the continuation is the unbound three.
+    for (let n = 1; n <= 3; n++) { setSystemTime(new Date(Date.UTC(2026, 11, 18, 9, 0, n))); w.write(S, A, undefined) }
+    for (let n = 1; n <= WITNESS_PAGE_LIMIT; n++) { setSystemTime(new Date(Date.UTC(2026, 11, 18, 9, 1, n))); w.write(S, A, own.binding) }
     setSystemTime()
     const first = pageOf(await w.ask(w.first(own.handle, ref(100))))
     expect(first.facts).toHaveLength(WITNESS_PAGE_LIMIT)
@@ -125,12 +132,15 @@ test("a witnessed finish takes its START's binding and place, never the binding 
     const { f } = w
     const A = lifetime(S, "slug-a", 100), B = lifetime(S, "slug-b", 200)
     const first = bind(f, S, 100, A)
+    setSystemTime(new Date(Date.UTC(2026, 11, 18, 8, 0, 1))) // distinct recorded times: the Timeline is newest first, and one millisecond would tie
     f.witness.bound(S, () => f.store.startObservation(actor(S), startData("c1"), { author: authorOf(A) }), first.binding)
     const second = bind(f, S, 200, B)
     // The finish of A's start commits after the replacement was observed, in a write bound to the REPLACEMENT's generation.
+    setSystemTime(new Date(Date.UTC(2026, 11, 18, 8, 0, 2)))
     const finished = f.witness.bound(S, () => f.store.finishObservation(actor(S), finishData("c1"), true, true, { copy: true })!, second.binding)
+    setSystemTime()
     expect(finished.data.start_id).toBeDefined()
-    expect(rowsOf(await w.ask(w.first(first.handle, ref(100))))).toEqual(["tool-started:best-effort", "tool-finished:best-effort"])
+    expect(rowsOf(await w.ask(w.first(first.handle, ref(100))))).toEqual(["tool-finished:best-effort", "tool-started:best-effort"]) // newest first
     // Under G1 neither is shown: the start is A's, and the finish follows it (its own binding and position would have put it inside).
     expect(await w.ask(w.first(second.handle, ref(200)))).toEqual({ status: "unavailable" })
   } finally { w.close() }
@@ -376,12 +386,25 @@ test("a later page and a refused chain carry no family, and a revised range unde
     const { own, token } = await chained(w)
     // An unknown, malformed or non-string token is unavailable.
     for (const bad of ["0".repeat(64), "nope", 7, null, { token }]) expect(await w.ask({ entry: "continuation", handle: own.handle, continuation: bad, refused: ref(100) })).toEqual({ status: "unavailable" })
-    // A row committed into the range the continuation already read revises it: the answer is `changed`, never a spliced page.
-    setSystemTime(new Date(Date.UTC(2026, 11, 18, 10, 0, 3, 500)))
+    // A row committed into the range the continuation already read (older than the first page's first row, newer than its boundary) revises it: `changed`, never a spliced page.
+    setSystemTime(new Date(Date.UTC(2026, 11, 18, 10, 0, 30, 500)))
     w.write(S, lifetime(S, "slug-a", 100), { id: S, g: 0 })
     setSystemTime()
     expect(await w.ask({ entry: "continuation", handle: own.handle, continuation: token, refused: ref(100) })).toEqual({ status: "changed" })
     expect(pageOf(await w.ask(w.first(own.handle, ref(100)))).facts).toHaveLength(WITNESS_PAGE_LIMIT)
+  } finally { w.close() }
+})
+
+test("work committed after the first page and newer than its first row is left out of the chain: the continuation still reaches the older rows (ARS-025 section 4.2)", async () => {
+  const w = openO3World()
+  try {
+    const { own, token } = await chained(w)
+    setSystemTime(new Date(Date.UTC(2026, 11, 18, 10, 1, 0)))
+    w.write(S, lifetime(S, "slug-a", 100), { id: S, g: 0 })
+    setSystemTime()
+    const next = await w.ask({ entry: "continuation", handle: own.handle, continuation: token, refused: ref(100) })
+    expect(pageOf(next).facts.map(fact => fact.recorded_at)).toEqual([5, 4, 3, 2, 1].map(n => `2026-12-18T10:00:0${n}.000Z`))
+    expect(pageOf(next).continuation).toBeNull()
   } finally { w.close() }
 })
 

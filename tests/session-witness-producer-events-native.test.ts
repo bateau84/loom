@@ -53,7 +53,8 @@ async function observations(directory: string, session?: string): Promise<Array<
 
 const kinds = (timeline: SessionTimeline) => {
   if (timeline.status !== "available") throw new Error("timeline unavailable: " + timeline.reason)
-  return timeline.events.map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))
+  // The Timeline is newest first and calls recorded in one millisecond tie, so these tests read the order the rows were RECORDED in (ascending seq).
+  return [...timeline.events].sort((a, b) => a.seq - b.seq).map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))
 }
 
 /** What the promise adapter hands the hook beside the typed fields: `info` with a promise-wrapped `execute` and an Effect schema as `input`. */

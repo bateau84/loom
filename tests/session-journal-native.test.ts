@@ -52,7 +52,7 @@ test("a page has exactly the approved keys, the stored agent or the fixed label,
     expect(body).toMatchObject({ parent: null, children: [], continuation: null })
     expect(body.facts.map((fact: object) => Object.keys(fact))).toEqual(Array(4).fill(["kind", "recorded_at", "agent"]))
     expect(body.facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
-      ["claim", "reviewer"], ["result", "Coder.2_x-y"], ["concern", "Agent"], ["claim", "Agent"]])
+      ["claim", "Agent"], ["concern", "Agent"], ["result", "Coder.2_x-y"], ["claim", "reviewer"]]) // newest first
     for (const fact of body.facts) expect(new Date(fact.recorded_at).toISOString()).toBe(fact.recorded_at)
     // The browser's facts are the owner's own projection, field for field: one projection, two readers.
     const owned = s.j.witness.timeline("ses_a")
@@ -96,7 +96,7 @@ test("pages hold at most 50 facts; a continuation is bound to its Session and po
 // DS-004: comparable recorded times oldest first; equal times relative order unknown, also across pages.
 const iso = (offsetSeconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + offsetSeconds * 1000).toISOString()
 
-test("the wire lists facts oldest recorded time first and pages them in that order, exactly as the owner's projection does", async () => {
+test("the wire lists facts newest recorded time first and pages them in that order, exactly as the owner's projection does", async () => {
   const s = await site([{ id: "ses_a" }])
   try {
     // Written newest-first, with the owner's clock set back between writes: insertion order is the reverse of time order.
@@ -112,8 +112,8 @@ test("the wire lists facts oldest recorded time first and pages them in that ord
     }
     const times = pages.flatMap(page => page.facts.map(fact => fact.recorded_at))
     expect(pages.map(page => page.facts.length)).toEqual([JOURNAL_PAGE_LIMIT, JOURNAL_PAGE_LIMIT, 20])
-    expect(times).toEqual([...times].sort())
-    expect(times[0]).toBe(iso(1))
+    expect(times).toEqual([...times].sort().reverse())
+    expect(times[0]).toBe(iso(120))
     expect(new Set(times).size).toBe(120)
     // The same facts come from the owner's own pages, field for field.
     let after: SessionTimelinePosition | undefined
@@ -135,10 +135,10 @@ test("a continuation over a changed range is the one unavailable answer (changed
     for (let i = 0; i < 52; i++) s.j.record("ses_a", "reviewer", "claim", iso(i))
     const first = await s.parse("ses_a")
     expect(first.facts).toHaveLength(JOURNAL_PAGE_LIMIT)
-    // Healthy: work committed after everything read (a later recorded time) neither omits nor disturbs anything.
+    // Healthy: work committed after the first page and newer than its first row is left out of this chain (the fixed upper edge): nothing is omitted or disturbed.
     s.j.record("ses_a", "coder", "result", iso(500))
     const healthy = await s.parse("ses_a", first.continuation)
-    expect(healthy.facts.map((fact: { recorded_at: string }) => fact.recorded_at)).toEqual([iso(50), iso(51), iso(500)])
+    expect(healthy.facts.map((fact: { recorded_at: string }) => fact.recorded_at)).toEqual([iso(1), iso(0)])
     expect(healthy.continuation).toBeNull()
     // The owner's clock is set back and a different actor commits work that sorts INSIDE the range already read.
     s.j.record("ses_a", "architect", "concern", iso(25))
@@ -173,7 +173,7 @@ test("a tie group is never split by a page unless it alone exceeds the page, so 
       throw new Error("did not end")
     }
     const a = await walk("ses_a")
-    expect(a.map(page => page.length)).toEqual([48, 8]) // The group of 5 moved whole to the second page.
+    expect(a.map(page => page.length)).toEqual([50, 6]) // Newest first: the three newest, then the group of 5 whole, then the older rows.
     for (const page of a) {
       const times = page.map(fact => fact.recorded_at)
       // Every entry that shares its time has a neighbour with that time on its own page.
@@ -504,7 +504,7 @@ test("the final check runs after the lookups: rows written, tampered or invalida
     }
     // A fact recorded while the lookups were in flight is in the answer: the projection runs after them.
     const grown = JSON.parse(await held(() => { s.j.record("ses_parent", "late-agent") }))
-    expect(grown.facts.map((fact: { agent: string }) => fact.agent)).toEqual(["reviewer", "late-agent"])
+    expect(grown.facts.map((fact: { agent: string }) => fact.agent)).toEqual(["late-agent", "reviewer"]) // newest first
     expect(grown.children).toEqual([s.link("ses_child")])
     // A row changed during the lookups makes the whole Session unavailable.
     const original = (s.j.db.query("SELECT data FROM ledger WHERE id=?").get(first.id) as { data: string }).data

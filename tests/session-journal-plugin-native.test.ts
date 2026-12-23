@@ -53,10 +53,13 @@ test("the retained Timeline route emits the Session's tool, skill and authored f
   try {
     const rows = await o.list("ses_main")
     const handle = rows.get("ses_main")!
-    await o.call("ses_main", "author", "c1")
-    await o.call("ses_main", "investigator", "c2", "TOOL-NAME-SECRET", { query: "TOOL-INPUT-SECRET" }, "error") // An agent switch in the same Session.
-    await o.call("ses_main", "investigator", "c3", "skill", { id: "alpha" })
-    await o.f.invoke("record", { operation: "add", kind: "claim", statement: "CLAIM-TEXT-SECRET" }, "ses_main", "author")
+    // One second apart, so the Timeline's newest-first order is the reverse of the order these were done in (the clock is frozen inside each step: one call's own rows tie).
+    const base = Date.UTC(2026, 11, 21, 9, 0, 0)
+    setSystemTime(new Date(base)); await o.call("ses_main", "author", "c1")
+    setSystemTime(new Date(base + 1000)); await o.call("ses_main", "investigator", "c2", "TOOL-NAME-SECRET", { query: "TOOL-INPUT-SECRET" }, "error") // An agent switch in the same Session.
+    setSystemTime(new Date(base + 2000)); await o.call("ses_main", "investigator", "c3", "skill", { id: "alpha" })
+    setSystemTime(new Date(base + 3000)); await o.f.invoke("record", { operation: "add", kind: "claim", statement: "CLAIM-TEXT-SECRET" }, "ses_main", "author")
+    setSystemTime()
     const answer = await o.post("/catalog/session/timeline", { handle: handle.handle })
     expect(answer.status).toBe(200)
     const body = JSON.parse(answer.text)
@@ -64,36 +67,34 @@ test("the retained Timeline route emits the Session's tool, skill and authored f
     expect(body).toMatchObject({ scope: "retained", tracking: false, family: "links", continuation: null })
     expect(body.session).toEqual({ handle: handle.handle, title: handle.title }) // the Timeline names a Session by handle and title; only a rail row also carries its group
     // Every occurrence is a dated fact of this Session, with no attribution while Loom tracks no identity.
-    expect(body.occurrences.slice(0, 6).map(Object.keys)).toEqual(Array(6).fill([
-      "occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill",
-    ]))
-    expect(body.occurrences.slice(6).map(Object.keys)).toEqual(Array(2).fill(["occurrence", "dated", "tied", "attribution", "fact"]))
+    // Newest first: the claim, the skill call's three rows (one frozen clock: they tie, ascending seq, so its finish is the later member), the second call, the first.
+    const phase = ["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill"], plain = ["occurrence", "dated", "tied", "attribution", "fact"]
+    expect(body.occurrences.map(Object.keys)).toEqual([plain, phase, phase, plain, phase, phase, phase, phase])
     expect(body.occurrences.every((item: { occurrence: string; dated: boolean; attribution: unknown }) => item.occurrence === "fact" && item.dated && item.attribution === null)).toBe(true)
-    const pairedEntry = body.occurrences[1].paired_entry
+    const pairedEntry = body.occurrences[2].paired_entry
     expect(isHandle(pairedEntry)).toBe(true)
     const facts = o.factsOf(body)
     expect(facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
-      ["tool-started", "author"], ["tool-finished", "author"], ["tool-started", "investigator"], ["tool-finished", "investigator"],
-      ["tool-started", "investigator"], ["tool-finished", "investigator"], ["skill-loaded", "investigator"], ["claim", "author"]])
+      ["claim", "author"], ["tool-started", "investigator"], ["tool-finished", "investigator"], ["skill-loaded", "investigator"],
+      ["tool-started", "investigator"], ["tool-finished", "investigator"], ["tool-started", "author"], ["tool-finished", "author"]])
     // The owner's witness and the retained journal name the same facts, in the same order.
     expect(facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
+    const started = ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], finished = ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"]
     expect(facts.map((fact: object) => Object.keys(fact))).toEqual([
-      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
-      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
-      ["kind", "recorded_at", "agent", "entry", "tool", "dispatch"], ["kind", "recorded_at", "agent", "entry", "tool", "status", "dispatch"],
-      ["kind", "recorded_at", "agent", "entry", "skill"], ["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"]])
-    expect(facts[3]).toMatchObject({ tool: "TOOL-NAME-SECRET", status: "error" })
+      ["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"], started, finished, ["kind", "recorded_at", "agent", "entry", "skill"],
+      started, finished, started, finished])
+    expect(facts[5]).toMatchObject({ tool: "TOOL-NAME-SECRET", status: "error" })
     // None of these tools is exactly `subagent`, so none is a dispatch and none carries an outcome.
     expect(facts.filter((fact: { dispatch?: unknown }) => "dispatch" in fact).map((fact: { dispatch: unknown }) => fact.dispatch)).toEqual(Array(6).fill(null))
-    expect(facts[6]).toMatchObject({ skill: "alpha" })
-    expect(facts[7]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
-    expect(body.occurrences.slice(4, 6).map((item: { recorded_skill: string | null }) => item.recorded_skill)).toEqual(["alpha", "alpha"])
+    expect(facts[3]).toMatchObject({ skill: "alpha" })
+    expect(facts[0]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
+    expect(body.occurrences.slice(1, 3).map((item: { recorded_skill: string | null }) => item.recorded_skill)).toEqual(["alpha", "alpha"])
     // Never a tool input, output or error text, skill text, a digest, a native identifier or a path.
     for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "\"id\"", "digest", "sha256"])
       expect(answer.text).not.toContain(secret)
     expect(withoutHandles(answer.text)).not.toContain("seq")
     const pairedCanary = JSON.parse(answer.text)
-    pairedCanary.occurrences[1].paired_entry = "seq" + pairedEntry.slice(3)
+    pairedCanary.occurrences[2].paired_entry = "seq" + pairedEntry.slice(3)
     expect(withoutHandles(JSON.stringify(pairedCanary))).not.toContain("seq")
     // Programmatic and browser readers also agree after more activity.
     await o.call("ses_main", "author", "c4")
@@ -108,27 +109,30 @@ test("a prior-page paired_entry reproduces the exact existing entry handle", asy
   try {
     const rows = await o.list("ses_main")
     const handle = rows.get("ses_main")!
-    for (let i = 0; i < 49; i++) {
-      setSystemTime(new Date(base + i * 1000))
-      await o.f.invoke("record", { operation: "add", kind: "claim", statement: `before-${i}` }, "ses_main", "author")
-    }
     const event = { sessionID: "ses_main", agent: "author", messageID: "split-message", id: "split-call", tool: "shell", input: { command: "safe" } }
-    setSystemTime(new Date(base + 49_000))
+    setSystemTime(new Date(base))
     await o.f.hooks.get("execute.before")(event)
-    setSystemTime(new Date(base + 50_000))
+    setSystemTime(new Date(base + 1000))
     await o.f.hooks.get("execute.after")({ ...event, status: "completed", result: { content: "done" } })
+    // Newest first: 49 newer claims, then the finish as the 50th row of page one, then the start alone on page two.
+    for (let i = 0; i < 49; i++) {
+      setSystemTime(new Date(base + 2000 + i * 1000))
+      await o.f.invoke("record", { operation: "add", kind: "claim", statement: `after-${i}` }, "ses_main", "author")
+    }
     setSystemTime()
     const first = await o.timeline(handle.handle)
+    expect(first.occurrences).toHaveLength(50)
     expect(first.continuation).toBeString()
-    const start = first.occurrences.at(-1)!
-    expect(start.fact.kind).toBe("tool-started")
+    const finish = first.occurrences.at(-1)!
+    expect(finish.fact.kind).toBe("tool-finished")
+    expect(finish.paired_entry).toBeNull() // the finish is the earlier member in display order
     const second = await o.timeline(handle.handle, first.continuation)
     expect(second.occurrences).toHaveLength(1)
-    expect(second.occurrences[0].fact.kind).toBe("tool-finished")
-    expect(second.occurrences[0].paired_entry).toBe(start.fact.entry)
+    expect(second.occurrences[0].fact.kind).toBe("tool-started")
+    expect(second.occurrences[0].paired_entry).toBe(finish.fact.entry) // the later member names its mate on the prior page, by the exact handle
     const opened = await o.post("/catalog/session/entry", { handle: handle.handle, entry: second.occurrences[0].paired_entry })
     expect(opened.status).toBe(200)
-    expect(opened.json.entry.kind).toBe("tool-started")
+    expect(opened.json.entry.kind).toBe("tool-finished")
   } finally { setSystemTime(); await o.close() }
 })
 
@@ -166,21 +170,24 @@ test("an entry opens through the real plugin: the host's status for the call, it
   try {
     const rows = await o.list("ses_main")
     const session = rows.get("ses_main")!.handle
-    await o.call("ses_main", "investigator", "c1", "TOOL-NAME", { query: "TOOL-INPUT-SECRET" }, "error")
-    await o.call("ses_main", "investigator", "c2", "skill", { id: "alpha" })
-    await o.f.invoke("record", { operation: "add", kind: "claim", statement: "CLAIM-TEXT" }, "ses_main", "author")
+    // One second apart, so newest first is the reverse of this order (a call's own rows share a frozen clock and tie, ascending seq).
+    const base = Date.UTC(2026, 11, 21, 9, 0, 0)
+    setSystemTime(new Date(base)); await o.call("ses_main", "investigator", "c1", "TOOL-NAME", { query: "TOOL-INPUT-SECRET" }, "error")
+    setSystemTime(new Date(base + 1000)); await o.call("ses_main", "investigator", "c2", "skill", { id: "alpha" })
+    setSystemTime(new Date(base + 2000)); await o.f.invoke("record", { operation: "add", kind: "claim", statement: "CLAIM-TEXT" }, "ses_main", "author")
+    setSystemTime()
     const facts = o.factsOf(await o.timeline(session))
     const open = async (index: number) => JSON.parse(await o.text("/catalog/session/entry", { handle: session, entry: facts[index].entry }))
-    const failed = await open(1)
+    const failed = await open(5)
     expect(Object.keys(failed)).toEqual(["session", "entry"])
     expect(failed.entry).toMatchObject({ kind: "tool-finished", agent: "investigator", tool: "TOOL-NAME", status: "error", attribution: null, matched: true, unmatched: null, work: null })
     expect(failed.entry.start).toMatchObject({ session: null, kind: "tool-started" })
-    expect((await open(0)).entry).toMatchObject({ kind: "tool-started", tool: "TOOL-NAME", capture_gap: false, finish: { kind: "tool-finished" } })
+    expect((await open(4)).entry).toMatchObject({ kind: "tool-started", tool: "TOOL-NAME", capture_gap: false, finish: { kind: "tool-finished" } })
     // The skill's own loader call and the receipt Loom recorded for it, including whether the installed text was in the result.
-    expect(facts.map((fact: { kind: string }) => fact.kind)).toEqual(["tool-started", "tool-finished", "tool-started", "tool-finished", "skill-loaded", "claim"])
-    expect((await open(4)).entry).toMatchObject({ kind: "skill-loaded", skill: "alpha", content_check: "included" })
-    expect((await open(5)).entry).toMatchObject({ kind: "claim", agent: "author", text: "CLAIM-TEXT", references: [], links: [] })
-    for (const index of [0, 1, 4, 5]) for (const secret of ["TOOL-INPUT-SECRET", "OUTCOME-SECRET", "TOOL-OUTPUT-SECRET", "Alpha body", "ses_main", o.f.directory, "record_id", "digest"])
+    expect(facts.map((fact: { kind: string }) => fact.kind)).toEqual(["claim", "tool-started", "tool-finished", "skill-loaded", "tool-started", "tool-finished"])
+    expect((await open(3)).entry).toMatchObject({ kind: "skill-loaded", skill: "alpha", content_check: "included" })
+    expect((await open(0)).entry).toMatchObject({ kind: "claim", agent: "author", text: "CLAIM-TEXT", references: [], links: [] })
+    for (const index of [4, 5, 3, 0]) for (const secret of ["TOOL-INPUT-SECRET", "OUTCOME-SECRET", "TOOL-OUTPUT-SECRET", "Alpha body", "ses_main", o.f.directory, "record_id", "digest"])
       expect(JSON.stringify(await open(index))).not.toContain(secret)
     // The entry is accepted only with its own Session's handle, and a forged one is the one unavailable answer.
     const other = (await o.list("ses_main", "ses_other")).get("ses_other")!.handle

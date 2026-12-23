@@ -103,7 +103,7 @@ describe("one handle space across every Session-handle route", () => {
     expect(timeline).toMatchObject({ session: { handle, title: "Alpha" }, scope: "retained", tracking: false, family: "links", continuation: null })
     expect(keys(timeline)).not.toContain("parent") // no legacy header grid
     expect(keys(timeline)).not.toContain("children")
-    const [note, fact] = timeline.occurrences
+    const [fact, note] = timeline.occurrences // newest first: the claim was just recorded, the child was created long ago
     // The child is a family note (ARS-025 section 3), dated by its native creation time, named by its own row in the family read.
     expect(note).toEqual({ occurrence: "note", dated: true, tied: false, attribution: null, created_at: new Date(2000).toISOString(),
       child: { handle: expect.stringMatching(HANDLE), title: "Beta child" } })
@@ -332,18 +332,18 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(retained.scope).toBe("retained")
     expect(retained.occurrences).toHaveLength(50)
     expect(retained.continuation).toMatch(HANDLE)
-    // The seeded split, exactly. The retained page holds 50 OCCURRENCES: the child's family note (dated by its native creation, so it comes first) and the 49 earliest
-    // claims, and the next page holds the last three. Every claim is identified by its text and by its seeded record time, and no two of them tie.
-    const aRow = (n: number) => ({ excerpt: `A-ROW-${n}`, recorded_at: seededAt(2 + n) })
+    // The seeded split, exactly, newest first. The retained page holds 50 OCCURRENCES: the 50 newest claims, and the next page holds the two oldest claims and then the
+    // child's family note (dated by its native creation, so it is the oldest). Every claim is identified by its text and by its seeded record time, and no two of them tie.
+    const aRow = (n: number) => ({ excerpt: `A-ROW-${51 - n}`, recorded_at: seededAt(2 + 51 - n) }) // n is the position in display order
     const claims = (page: any) => page.occurrences.filter((o: any) => o.occurrence === "fact").map((o: any) => ({ excerpt: o.fact.excerpt, recorded_at: o.fact.recorded_at }))
     const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => aRow(from + i))
-    expect(retained.occurrences.map((o: any) => o.occurrence)).toEqual(["note", ...Array(49).fill("fact")])
-    expect(retained.occurrences[0].child.title).toBe("Child")
-    expect(claims(retained)).toEqual(rows(0, 49))
+    expect(retained.occurrences.map((o: any) => o.occurrence)).toEqual(Array(50).fill("fact"))
+    expect(claims(retained)).toEqual(rows(0, 50))
     const retainedNext = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: retained.continuation })).json
     expect(retainedNext).toMatchObject({ scope: "retained", continuation: null })
-    expect(retainedNext.occurrences.map((o: any) => o.occurrence)).toEqual(["fact", "fact", "fact"])
-    expect(claims(retainedNext)).toEqual(rows(49, 52))
+    expect(retainedNext.occurrences.map((o: any) => o.occurrence)).toEqual(["fact", "fact", "note"])
+    expect(retainedNext.occurrences[2].child.title).toBe("Child")
+    expect(claims(retainedNext)).toEqual(rows(50, 52))
     expect([...retained.occurrences, ...retainedNext.occurrences].every((o: any) => o.dated === true && o.tied === false)).toBe(true)
     expect(new Set([...claims(retained), ...claims(retainedNext)].map(claim => claim.recorded_at)).size).toBe(52)
 
@@ -358,7 +358,7 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(keys(first.json)).toEqual(["session", "scope", "tracking", "parent", "children", "facts", "continuation"])
     expect(first.json).toMatchObject({ session: { handle: moving.handle, title: null }, scope: "this-instance", tracking: false })
     expect(first.json.facts).toHaveLength(50)
-    // The O3 page counts FACTS (no family note): the 50 earliest claims, each named by its seeded record time (the O3 rows carry no text), then the last two below.
+    // The O3 page counts FACTS (no family note): the 50 newest claims, each named by its seeded record time (the O3 rows carry no text), then the last two below.
     const recordedAt = (page: any) => page.facts.map((fact: any) => fact.recorded_at)
     const seededTimes = (from: number, to: number) => rows(from, to).map(row => row.recorded_at)
     expect(first.json.facts.map((fact: any) => fact.kind)).toEqual(Array(50).fill("claim"))

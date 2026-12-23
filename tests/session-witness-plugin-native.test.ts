@@ -38,7 +38,8 @@ async function host(skills: any[] = [], yaml = config, hostVersion?: string) {
 }
 const kinds = (timeline: SessionTimeline) => {
   if (timeline.status !== "available") throw new Error("timeline unavailable: " + timeline.reason)
-  return timeline.events.map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))
+  // The Timeline is newest first and calls recorded in one millisecond tie, so these tests read the order the rows were RECORDED in (ascending seq).
+  return [...timeline.events].sort((a, b) => a.seq - b.seq).map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))
 }
 
 test("hooks record tool and skill facts for owned Sessions only, and only while capture is automatic", async () => {
@@ -235,7 +236,7 @@ test("Loom tool writes are witnessed for the caller's Session; system rows and t
     const worker = witness.timeline("worker")
     expect(kinds(worker)).toEqual(["claim", "question", "completion-reported", "reopened", "question"])
     if (worker.status !== "available") throw new Error("unavailable")
-    expect(worker.events.map(event => event.record_id)).toEqual([claim.id, question.id, completion.id, reopened.id, routed.id])
+    expect([...worker.events].sort((a, b) => a.seq - b.seq).map(event => event.record_id)).toEqual([claim.id, question.id, completion.id, reopened.id, routed.id]) // recorded order: the Timeline itself is newest first
     expect(kinds(witness.timeline("research"))).toEqual(["answer"])
     expect((witness.timeline("research") as { events: { record_id: string }[] }).events[0]!.record_id).toBe(answer.id)
     expect(JSON.stringify(worker)).not.toContain("WITNESS-SECRET-CLAIM")

@@ -32,6 +32,8 @@ const available = (timeline: SessionTimeline) => {
   if (timeline.status !== "available") throw new Error("timeline unavailable: " + timeline.reason)
   return timeline
 }
+/** The facts in the order they were RECORDED (ascending seq). The timeline itself is newest first, and a clock may disagree with insertion order. */
+const recorded = (timeline: SessionTimeline) => [...available(timeline).events].sort((a, b) => a.seq - b.seq)
 const claimKind = (f: Fixture, kind: "result" | "concern") =>
   f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind, statement: "s" }))
 const claim = (f: Fixture, session: string, statement = "a claim") =>
@@ -49,9 +51,9 @@ test("committed rows of the bound Session are admitted with the rowid their own 
     expect(f.seqOf(first.id)).toBe(4)
     expect(f.seqOf(second.id)).toBe(6)
     const timeline = available(f.witness.timeline("A"))
-    expect(timeline.events).toEqual([
-      { record_id: first.id, seq: 4, kind: "claim", recorded_at: first.created_at, agent: "fixture-engineer", tied: false },
+    expect(timeline.events).toEqual([ // newest first
       { record_id: second.id, seq: 6, kind: "claim", recorded_at: second.created_at, agent: "fixture-engineer", tied: false },
+      { record_id: first.id, seq: 4, kind: "claim", recorded_at: first.created_at, agent: "fixture-engineer", tied: false },
     ])
     expect(timeline.next_after).toBeNull()
     for (const event of timeline.events) expect(Object.keys(event).sort()).toEqual(["agent", "kind", "record_id", "recorded_at", "seq", "tied"])
@@ -100,7 +102,7 @@ test("the released fact is exactly kind, recorded time and agent, and is the sam
     const call = { sessionID: "A", agent: "reviewer", messageID: "m", id: "c1", tool: "TOOL-NAME-SECRET", input: { command: "x" } }
     f.witness.bound("A", () => observer.before(call))
     f.witness.bound("A", () => observer.after({ ...call, status: "error", error: { format: "loom-tool-error/v1", message: "OUTCOME-SECRET" } } as never))
-    const events = available(f.witness.timeline("A")).events
+    const events = recorded(f.witness.timeline("A"))
     expect(events.map(event => event.host_status)).toEqual([undefined, "error"]) // The owner keeps the status; it is never released.
     const released = events.map(releasedFact)
     expect(released.map(fact => Object.keys(fact))).toEqual([["kind", "recorded_at", "agent"], ["kind", "recorded_at", "agent"]])
@@ -130,7 +132,7 @@ test("observer-recorded tool, skill and lens rows and authored kinds become fixe
     f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind: "assessment", statement: "s", verdict: "pass" }))
     f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind: "qa", statement: "s", verdict: "fail" }))
     expect(f.witness.state).toBe("active")
-    const events = available(f.witness.timeline("A")).events
+    const events = recorded(f.witness.timeline("A"))
     expect(events.map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))).toEqual([
       "tool-started", "tool-finished:completed", "tool-started", "tool-finished:error", "skill-loaded", "review-lens-loaded",
       "completion-reported", "reopened", "question", "answer", "result", "concern", "assessment", "qa",
@@ -276,7 +278,7 @@ test("any changed, moved, deleted or classified admitted row makes the whole Ses
     const f = open()
     try {
       const target = claim(f, "A", "original"), untouched = claim(f, "A", "untouched")
-      expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual([target.id, untouched.id])
+      expect(recorded(f.witness.timeline("A")).map(event => event.record_id)).toEqual([target.id, untouched.id])
       f.db.query(statement).run(target.id)
       expect(f.witness.timeline("A"), name).toEqual({ status: "unavailable", reason })
       expect(f.witness.state, name).toBe("active") // Reads fail; the witness itself is not guessed invalid.
@@ -289,12 +291,14 @@ test("verification covers every admitted row for every page, including rows befo
   try {
     const rows = recordAt(f, "A", Array.from({ length: 7 }, (_, i) => T(i)))
     const first = available(f.witness.timeline("A", { limit: 3 }))
-    expect(first.events.map(event => event.record_id)).toEqual(rows.slice(0, 3))
-    expect(first.next_after).toEqual({ recorded_at: T(2), seq: f.seqOf(rows[2]!), consumed: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(first.events.map(event => event.record_id)).toEqual([rows[6], rows[5], rows[4]]) // newest first
+    // The position names the last row shown, the range read, and the chain's fixed upper edge (its largest admitted seq and its first row's time).
+    expect(first.next_after).toEqual({ recorded_at: T(4), seq: f.seqOf(rows[4]!), consumed: expect.stringMatching(/^[a-f0-9]{64}$/), upperSeq: f.seqOf(rows[6]!), head: T(6) })
     const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 3 }))
-    expect(second.events.map(event => event.record_id)).toEqual(rows.slice(3, 6))
+    expect(second.events.map(event => event.record_id)).toEqual([rows[3], rows[2], rows[1]])
+    expect(second.next_after).toMatchObject({ upperSeq: f.seqOf(rows[6]!), head: T(6) }) // copied unchanged
     const last = available(f.witness.timeline("A", { after: second.next_after!, limit: 3 }))
-    expect(last.events.map(event => event.record_id)).toEqual([rows[6]])
+    expect(last.events.map(event => event.record_id)).toEqual([rows[0]])
     expect(last.next_after).toBeNull()
     f.db.query("UPDATE ledger SET data=replace(data,'at ','AT ') WHERE id=?").run(rows[0]!)
     expect(f.witness.timeline("A", { after: second.next_after!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
@@ -316,7 +320,7 @@ test("a changed stored kind on an earlier page makes every later page unavailabl
     expect(f.witness.timeline("A", { after: second.next_after!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
     // Positive control: restoring the original kind restores every page.
     f.db.query("UPDATE ledger SET kind='claim' WHERE id=?").run(rows[0]!)
-    expect(available(f.witness.timeline("A", { after: second.next_after!, limit: 3 })).events.map(event => event.record_id)).toEqual([rows[6]])
+    expect(available(f.witness.timeline("A", { after: second.next_after!, limit: 3 })).events.map(event => event.record_id)).toEqual([rows[0]])
   } finally { setSystemTime(); f.close() }
 })
 
@@ -452,19 +456,25 @@ test("the admitted-row bound stops admission without evicting or recording anyth
     const admitted = (f.witness as unknown as { admitted: Map<string, Array<{ seq: number }>> }).admitted.get("A")!
     expect([admitted.length, admitted[0]!.seq, admitted.at(-1)!.seq]).toEqual([WITNESS_LIMITS.admittedRows, 1, WITNESS_LIMITS.admittedRows])
     // Thousands of rows share a few milliseconds, yet the whole Session is one verified, bounded read. The first page
-    // is the oldest rows (it may end early at a tie-group boundary) and has a continuation.
+    // is the newest tie group (or the first 50 of one longer than a page, in ascending seq) and has a continuation bound to the edge.
     const first = available(f.witness.timeline("A", { limit: 50 }))
     expect(first.events.length).toBeGreaterThan(0)
     expect(first.events.length).toBeLessThanOrEqual(50)
-    expect(first.events.map(event => event.seq)).toEqual(Array.from({ length: first.events.length }, (_, i) => i + 1))
-    expect(first.next_after?.seq).toBe(first.events.length)
+    const seqs = first.events.map(event => event.seq)
+    // Newest first: recorded times never increase down the page, and inside one time the seq ascends.
+    first.events.forEach((event, i) => {
+      const before = first.events[i - 1]
+      if (before) expect(before.recorded_at > event.recorded_at || (before.recorded_at === event.recorded_at && before.seq < event.seq)).toBe(true)
+    })
+    expect(first.next_after?.seq).toBe(seqs.at(-1))
+    expect(first.next_after?.upperSeq).toBe(WITNESS_LIMITS.admittedRows)
     const stillBound = claim(f, "B")
     expect(available(f.witness.timeline("B")).events).toEqual([])
     expect(stillBound.session_id).toBe("B")
   } finally { f.close() }
 }, 60000)
 
-// DS-004 / Plan r2 t1-2: comparable recorded times, oldest first; equal times are "relative order unknown", on both sides of a page boundary.
+// DS-004 / Plan r2 t1-2: comparable recorded times, NEWEST first (BR-010 at 450a3c77); equal times are "relative order unknown", on both sides of a page boundary.
 const clock = (iso: string) => setSystemTime(new Date(iso))
 const T = (second: number, ms = 0) => `2026-12-10T12:00:${String(second).padStart(2, "0")}.${String(ms).padStart(3, "0")}Z`
 /** Records one claim per entry at that recorded time, in the order given (insertion order), returning ids in that order. */
@@ -483,20 +493,20 @@ const walk = (f: Fixture, session: string, limit: number) => {
   throw new Error("pages did not end")
 }
 
-test("a Session's facts are ordered by recorded time oldest first, not by insertion order, with equal times marked as tied", () => {
+test("a Session's facts are ordered by recorded time newest first, not by insertion order, with equal times marked as tied", () => {
   const f = open()
   try {
     // The owner's clock was set back after the first write, and two writes share one millisecond.
     const [late, early, mid1, mid2, last] = recordAt(f, "A", [T(10), T(0), T(5), T(5), T(20)])
     const events = available(f.witness.timeline("A")).events
-    expect(events.map(event => event.record_id)).toEqual([early, mid1, mid2, late, last])
-    expect(events.map(event => event.recorded_at)).toEqual([T(0), T(5), T(5), T(10), T(20)])
-    expect((events as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, true, true, false, false])
-    // Ties keep a stable, repeatable position (insertion order) that is not a claim about which came first.
+    expect(events.map(event => event.record_id)).toEqual([last, late, mid1, mid2, early])
+    expect(events.map(event => event.recorded_at)).toEqual([T(20), T(10), T(5), T(5), T(0)])
+    expect((events as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, false, true, true, false])
+    // Ties keep a stable, repeatable position (ascending insertion order) that is not a claim about which came first.
     expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual(events.map(event => event.record_id))
     // Rows of other Sessions and unlisted phases never break or join a tie.
     f.witness.bound("A", () => quiet(f, "A", { phase: "agent-context-snapshot" }))
-    expect((available(f.witness.timeline("A")).events as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, true, true, false, false])
+    expect((available(f.witness.timeline("A")).events as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, false, true, true, false])
   } finally { setSystemTime(); f.close() }
 })
 
@@ -507,50 +517,74 @@ test("pages follow recorded time and never separate a tie group unless the group
     const ids = recordAt(f, "A", [T(3), T(1), T(1), T(0), T(1), T(2)])
     const [t3, t1a, t1b, t0, t1c, t2] = ids
     const pages = walk(f, "A", 2)
-    // [t0] then the whole group no longer fits after it, so the page ends early; the group then fills a page and continues.
-    expect(pages.map(page => page.events.map(event => event.record_id))).toEqual([[t0!], [t1a!, t1b!], [t1c!, t2!], [t3!]])
+    // Newest first: t3 and t2, then the group of three, which is longer than the page and so split in ascending seq, then t0 below it.
+    expect(pages.map(page => page.events.map(event => event.record_id))).toEqual([[t3!, t2!], [t1a!, t1b!], [t1c!, t0!]])
     const flat = pages.flatMap(page => page.events)
-    expect(flat.map(event => event.recorded_at)).toEqual([T(0), T(1), T(1), T(1), T(2), T(3)])
+    expect(flat.map(event => event.recorded_at)).toEqual([T(3), T(2), T(1), T(1), T(1), T(0)])
     expect(new Set(flat.map(event => event.record_id)).size).toBe(6)
     // Tie qualification does not depend on the page: the first member of the group on a later page is still tied.
-    expect((flat as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, true, true, true, false, false])
-    // A group that fits inside a page stays whole.
-    expect(walk(f, "A", 4).map(page => page.events.length)).toEqual([4, 2])
+    expect((flat as unknown as Array<{ tied: boolean }>).map(event => event.tied)).toEqual([false, false, true, true, true, false])
+    // A group that fits inside a page stays whole: the page ends before it, and it opens the next one.
+    expect(walk(f, "A", 4).map(page => page.events.length)).toEqual([2, 4])
     expect(walk(f, "A", 50).map(page => page.events.length)).toEqual([6])
   } finally { setSystemTime(); f.close() }
 })
 
-test("a continuation resumes strictly after the last returned position in recorded order and still verifies every row", () => {
+test("a continuation resumes strictly after the last returned position in display order and still verifies every row", () => {
   const f = open()
   try {
-    const rows = recordAt(f, "A", Array.from({ length: 7 }, (_, i) => T(40 - i * 5))) // Recorded newest-first: reverse of time order.
+    const rows = recordAt(f, "A", Array.from({ length: 7 }, (_, i) => T(40 - i * 5))) // Recorded newest first: insertion order is display order.
     const pages = walk(f, "A", 3)
-    expect(pages.flatMap(page => page.events.map(event => event.record_id))).toEqual([...rows].reverse())
+    expect(pages.flatMap(page => page.events.map(event => event.record_id))).toEqual(rows)
     const second = (pages[0] as unknown as { next_after: SessionTimelinePosition }).next_after
-    // A change to the row that is OLDEST by time but newest by insertion, on a page already returned, still voids later pages.
+    // A change to the row that is OLDEST by time and newest by insertion, on a page not yet returned, still voids later pages.
     f.db.query("UPDATE ledger SET data=replace(data,'at ','AT ') WHERE id=?").run(rows[6]!)
     expect(f.witness.timeline("A", { after: second, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
     expect(() => f.witness.timeline("A", { after: { ...second, recorded_at: "yesterday" }, limit: 3 })).toThrow()
     expect(() => f.witness.timeline("A", { after: { ...second, seq: -1 }, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...second, upperSeq: -1 }, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...second, head: "yesterday" }, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...second, group: "not-a-digest" }, limit: 3 })).toThrow()
   } finally { setSystemTime(); f.close() }
 })
 
-// A continuation names the range already read (its recorded-order prefix, with each entry's tie qualification). It
+// A continuation names the range already read (its display-order prefix, with each entry's tie qualification). It
 // continues only while that range is unchanged; otherwise the read is "revised" and the reader starts again.
-test("a continuation continues without omission while the range already read is unchanged, including work committed after it", () => {
+test("a continuation continues without omission while the range already read is unchanged; newer work committed after the first page is left out", () => {
   const f = open()
   try {
     recordAt(f, "A", Array.from({ length: 6 }, (_, i) => T(i * 10)))
     const first = available(f.witness.timeline("A", { limit: 3 }))
-    expect(first.events.map(event => event.recorded_at)).toEqual([T(0), T(10), T(20)])
-    // New work recorded later than everything read (and other Sessions' work) does not disturb the range.
+    expect(first.events.map(event => event.recorded_at)).toEqual([T(50), T(40), T(30)])
+    // New work recorded after the first page and newer than everything read (and other Sessions' work) does not disturb the chain: the fixed upper
+    // edge leaves it out, so More reaches the older rows that are still there instead of reading `revised` once per new fact.
     const [later] = recordAt(f, "A", [T(100)])
     recordAt(f, "B", [T(5)])
     const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 3 }))
-    expect(second.events.map(event => event.recorded_at)).toEqual([T(30), T(40), T(50)])
-    const third = available(f.witness.timeline("A", { after: second.next_after!, limit: 3 }))
-    expect(third.events.map(event => event.record_id)).toEqual([later])
-    expect(third.next_after).toBeNull()
+    expect(second.events.map(event => event.recorded_at)).toEqual([T(20), T(10), T(0)])
+    expect(second.events.map(event => event.record_id)).not.toContain(later)
+    expect(second.next_after).toBeNull()
+    // A new first page takes a new edge and shows it, first.
+    const fresh = available(f.witness.timeline("A", { limit: 3 }))
+    expect(fresh.events.map(event => event.record_id)[0]).toBe(later)
+  } finally { setSystemTime(); f.close() }
+})
+
+test("repeated unrelated appends before every More: a 120-row Session is reached to its end, each row once, and nothing newer is shown", () => {
+  const f = open()
+  try {
+    const rows = recordAt(f, "A", Array.from({ length: 120 }, (_, i) => T(i % 60, Math.floor(i / 60) * 100 + 1)))
+    const seen: string[] = []
+    let after: SessionTimelinePosition | undefined
+    for (let step = 0; step < 6; step++) {
+      const page = available(f.witness.timeline("A", { ...(after ? { after } : {}), limit: 50 }))
+      seen.push(...page.events.map(event => event.record_id))
+      if (!page.next_after) break
+      after = page.next_after
+      recordAt(f, "A", [T(59, 900 + step)]) // one new committed fact: newer than the first page's head, added after it
+    }
+    expect(seen).toHaveLength(120)
+    expect(new Set(seen)).toEqual(new Set(rows))
   } finally { setSystemTime(); f.close() }
 })
 
@@ -559,13 +593,14 @@ test("a continuation is revised, never silently short, when work is committed be
     // [name, recorded time of the new commit, whether it falls inside the range already read]
     ["before the cursor after a clock set-back", T(25), true],
     ["equal to an entry already read (its tie qualification changes)", T(20), true],
-    ["equal to the cursor entry", T(40), true],
-    ["after the cursor (not part of the range read)", T(45), false],
+    ["equal to the cursor entry", T(10), true],
+    ["newer than the first page's first row but not provably added after it is impossible here; one at its time is a tie member", T(50), true],
+    ["after the cursor (not part of the range read)", T(5), false],
   ]
   for (const [name, time, inside] of cases) {
     const f = open()
     try {
-      recordAt(f, "A", Array.from({ length: 6 }, (_, i) => T(i * 10))) // T(0) .. T(50); page of 5 reads T(0)..T(40)
+      recordAt(f, "A", Array.from({ length: 6 }, (_, i) => T(i * 10))) // T(0) .. T(50); page of 5 reads T(50)..T(10)
       const first = available(f.witness.timeline("A", { limit: 5 }))
       expect(first.events).toHaveLength(5)
       recordAt(f, "A", [time])
@@ -577,10 +612,77 @@ test("a continuation is revised, never silently short, when work is committed be
         expect(fresh.events.map(event => event.recorded_at), name).toContain(time)
         expect(fresh.events.length, name).toBe(7)
       } else {
-        expect(available(second).events.map(event => event.recorded_at), name).toEqual([T(45), T(50)])
+        expect(available(second).events.map(event => event.recorded_at), name).toEqual([T(5), T(0)])
       }
     } finally { setSystemTime(); f.close() }
   }
+})
+
+// ARS-025 section 4.2: the boundary's tie group is bound whole, so a new equal-time member is a revision whether the group is split or ended at the page.
+test("a tie group of 51 rows is served once each in ascending seq across pages, and a new equal-time member inside it, or just after a whole group, is revised", () => {
+  const f = open()
+  try {
+    const rows = recordAt(f, "A", [...Array.from({ length: 120 }, () => T(5)), T(1)]) // 120 rows at one time, one older row
+    const pages = walk(f, "A", 50)
+    expect(pages.map(page => page.events.length)).toEqual([50, 50, 21])
+    expect(pages.flatMap(page => page.events.map(event => event.record_id))).toEqual([...rows.slice(0, 120), rows[120]!]) // each once, ascending seq, then the older row
+    expect(pages.flatMap(page => page.events).slice(0, 120).every(event => event.tied)).toBe(true)
+    const first = available(f.witness.timeline("A", { limit: 50 }))
+    expect(first.next_after?.group).toMatch(/^[a-f0-9]{64}$/) // ended INSIDE the group
+    const afterFirst = first.next_after!
+    // A new member at the group's time, added while the group is split: a larger seq sorts just after the position, but it is bound, so the chain is revised.
+    const [joiner] = recordAt(f, "A", [T(5)])
+    expect(f.witness.timeline("A", { after: afterFirst, limit: 50 })).toEqual({ status: "unavailable", reason: "revised" })
+    expect(joiner).toBeDefined()
+    // The group digest cannot be dropped or forged.
+    const { group: _dropped, ...withoutGroup } = afterFirst
+    expect(f.witness.timeline("A", { after: withoutGroup, limit: 50 })).toEqual({ status: "unavailable", reason: "revised" })
+    expect(f.witness.timeline("A", { after: { ...afterFirst, group: "0".repeat(64) }, limit: 50 })).toEqual({ status: "unavailable", reason: "revised" })
+  } finally { setSystemTime(); f.close() }
+})
+
+test("an unrelated newer row appended while a tie group is split is left out and does not revise; the split group is still served exactly as first bound", () => {
+  const f = open()
+  try {
+    const rows = recordAt(f, "A", [...Array.from({ length: 60 }, () => T(5)), T(1)])
+    const first = available(f.witness.timeline("A", { limit: 50 }))
+    expect(typeof first.next_after?.group).toBe("string") // ended inside the group
+    const [newer] = recordAt(f, "A", [T(30)]) // seq above the edge and a later time than the head
+    const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 50 }))
+    expect(second.events.map(event => event.record_id)).toEqual([...rows.slice(50, 60), rows[60]!])
+    expect(second.events.map(event => event.record_id)).not.toContain(newer)
+  } finally { setSystemTime(); f.close() }
+})
+
+test("a page that ends at a whole tie group binds that its end has no later equal-time member: a new one is revised, an older one is not", () => {
+  const f = open()
+  try {
+    const rows = recordAt(f, "A", [T(5), T(5), T(1), T(0)])
+    const first = available(f.witness.timeline("A", { limit: 2 }))
+    expect(first.events.map(event => event.record_id)).toEqual([rows[0]!, rows[1]!])
+    expect(first.next_after!.group).toBeUndefined() // the page ended at the group's end
+    const afterFirst = first.next_after!
+    recordAt(f, "A", [T(1)]) // older than the group: appears in its place
+    expect(available(f.witness.timeline("A", { after: afterFirst, limit: 5 })).events.map(event => event.recorded_at)).toEqual([T(1), T(1), T(0)])
+    recordAt(f, "A", [T(5)]) // at the group's time, larger seq: it sorts right after the position
+    expect(f.witness.timeline("A", { after: afterFirst, limit: 5 })).toEqual({ status: "unavailable", reason: "revised" })
+  } finally { setSystemTime(); f.close() }
+})
+
+test("a row with seq at or below the edge cannot be left out: only rows provably added after the first page and newer than its head are", () => {
+  const f = open()
+  try {
+    // The clock is set back: the last row written is the OLDEST by time, so it sorts below everything and is never a candidate.
+    const rows = recordAt(f, "A", [T(30), T(20), T(10)])
+    const first = available(f.witness.timeline("A", { limit: 2 }))
+    expect(first.next_after).toMatchObject({ upperSeq: f.seqOf(rows[2]!), head: T(30) })
+    const [added] = recordAt(f, "A", [T(30, 500)]) // newer than the head and added after it: left out
+    const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 5 }))
+    expect(second.events.map(event => event.record_id)).toEqual([rows[2]!])
+    expect(second.events.map(event => event.record_id)).not.toContain(added)
+    recordAt(f, "A", [T(15)]) // between the shown rows and the remainder, added after: older than the boundary, appears in its place
+    expect(available(f.witness.timeline("A", { after: first.next_after!, limit: 5 })).events.map(event => event.recorded_at)).toEqual([T(15), T(10)])
+  } finally { setSystemTime(); f.close() }
 })
 
 test("the consumed-range identity cannot be forged or omitted, and covers every page read so far, not just the last", () => {
@@ -611,7 +713,7 @@ test("a row changed, removed or newly classified beyond the first page makes eve
     try {
       const ids = recordAt(f, "A", Array.from({ length: 8 }, (_, i) => T(i)))
       expect(walk(f, "A", 3)[0]!.events).toHaveLength(3)
-      f.db.query(statement).run(ids[7]!) // The newest row, on the last page; the first page holds only the three oldest.
+      f.db.query(statement).run(ids[0]!) // The oldest row, on the last page; the first page holds only the three newest.
       expect(f.witness.timeline("A", { limit: 3 }), name).toEqual({ status: "unavailable", reason })
     } finally { setSystemTime(); f.close() }
   }
