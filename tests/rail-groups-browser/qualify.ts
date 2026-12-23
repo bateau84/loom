@@ -1,6 +1,9 @@
 // Real-browser proof for the roots rail of ARS-025 section 2 (ARD-022 milestone 1) and DS-004 "Directory disclosures", "Root order and refresh" and "First milestone", on the real
-// page and the real listener, in a real Chrome driven by keyboard at 1280 and 320 CSS px (and a 160 px layout for doubled text). Two parts:
+// page and the real listener, in a real Chrome driven by keyboard at 1280 and 320 CSS px (and a 160 px layout for doubled text). Each group is named by its own directory
+// (BR-010 at 450a3c77; ARS-025 section 2 "Labels"; DS-004 draft 88ce2398); part D proves that display apart. Parts:
 //   A. a SYNTHETIC owner: every /catalog answer is a closed body built here (the rail groups, the Timeline), served through the browser's request interception;
+//   D. the directory display on the synthetic owner: shortening, parent context, hover, keyboard, Escape and touch disclosures, the description, text-safety, narrow and doubled
+//      text, in-place resizing, paging continuity and the absence of any path outside the group display (the Timeline route is served the same way);
 //   B. the REAL owners: the real core setup closure and route table (`tests/helpers/route-assembly-world.ts`) behind the real listener, with no interception at all, so the bytes
 //      the page reads are the bytes the production owners send (two Sessions of this instance's directory, one of another directory, scripted at the host's native API
 //      and the placement rows only).
@@ -24,7 +27,11 @@ const check = (name: string, ok: boolean, detail = "") => { checks.push([name, o
 
 const hex = (c: string) => c.repeat(64)
 const TOKENS = [hex("a"), hex("b"), hex("c")]
-const dir = (n: number) => ({ kind: "directory", token: TOKENS[n]! })
+const PATHS = ["/home/ada/src/atlas", "/home/ada/src/beacon", "/home/ada/src/cairn"]
+const dir = (n: number, path: string = PATHS[n]!) => ({ kind: "directory", token: TOKENS[n]!, path })
+/** A heading is its path whole or its last folder (this part's paths are short enough that the full one is a substring), never anything else. */
+const ownLabel = (text: string | null, path: string) => text === path || text === path.slice(path.lastIndexOf("/") + 1)
+const labelsOf = (texts: Array<string | null>, paths: string[]) => texts.length === paths.length + 1 && paths.every((path, i) => ownLabel(texts[i]!, path)) && texts.at(-1) === "Unknown working directory"
 const handle = (n: number) => hex(String(n))
 const row = (n: number, group: unknown, title: string | null) => ({ handle: handle(n), title, group })
 const STATUS = { state: "available", reason: null, element: null, found: null, consecutive_failures: 0, host: { version: "2.6.4", channel: "latest" } }
@@ -78,7 +85,7 @@ try {
     await serveSynthetic(page)
     await page.goto(origin + "/")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 4)
-    check(tag + "sections in first-occurrence order with neutral numbers, the Unknown section last as its first row is", JSON.stringify(await buttonsText(page)) === JSON.stringify(["Working directory 1", "Working directory 2", "Unknown working directory"]), JSON.stringify(await buttonsText(page)))
+    check(tag + "sections in first-occurrence order, each named by its own directory, the Unknown section last as its first row is", labelsOf(await buttonsText(page), [PATHS[0]!, PATHS[1]!]), JSON.stringify(await buttonsText(page)))
     check(tag + "every group starts closed and its links are not shown", JSON.stringify(await expanded(page)) === '["false","false","false"]' && !(await shown(page, "#rail-group-1")))
     const cues = () => page.$$eval("#sessions a .cue", (els: Element[]) => els.map(el => el.textContent))
     const before = JSON.stringify(await cues())
@@ -95,7 +102,7 @@ try {
     await page.keyboard.press("Space")
     check(tag + "Space closes it and focus stays on the button", JSON.stringify(await expanded(page)) === '["false","false","false"]' && (await focused(page))?.button === true)
     await page.keyboard.press("Tab")
-    check(tag + "Tab skips a closed list and lands on the next group button", (await focused(page))?.button === true && /Working directory 2/.test((await focused(page))?.text ?? ""), JSON.stringify(await focused(page)))
+    check(tag + "Tab skips a closed list and lands on the next group button", (await focused(page))?.button === true && /beacon/.test((await focused(page))?.text ?? ""), JSON.stringify(await focused(page)))
     check(tag + "toggling renumbers nothing", JSON.stringify(await cues()) === before)
     // Open a root: it is selected and the heading is focused; closing its group says so on the button, in its accessible name.
     await page.keyboard.press("Enter")                        // open group 2
@@ -106,7 +113,7 @@ try {
     if (width === 320) await page.click("#browse")
     await page.click("#sessions h2:nth-of-type(2) button")
     const aria = await page.locator("#sessions").ariaSnapshot()
-    check(tag + "a closed group holding the current Session says so in its accessible name", /button "Working directory 2 Contains current Session"/.test(aria), aria.slice(0, 300))
+    check(tag + "a closed group holding the current Session says so in its accessible name", /button "(\/home\/ada\/src\/)?beacon Contains current Session"/.test(aria), aria.slice(0, 300))
     check(tag + "only a visible selected link is Current, and none while its group is closed", (await page.$$eval("#sessions a[aria-current]", (els: Element[]) => els.filter(el => (el as HTMLElement).getClientRects().length > 0).length)) === 0)
     await page.click("#sessions h2:nth-of-type(2) button")
     check(tag + "opening it again removes the cue and shows Current on its link", !/Contains current Session/.test(await page.locator("#sessions").ariaSnapshot()) && (await page.$$eval("#sessions a[aria-current]", (els: Element[]) => els.length)) === 1)
@@ -120,14 +127,18 @@ try {
     await page.focus("#rail-refresh")
     await page.keyboard.press("Enter")
     await page.waitForFunction(() => document.getElementById("rail-status")!.textContent === "Sessions refreshed.")
-    check(tag + "Refresh Sessions keeps focus on its button and the same numbers", (await focused(page))?.id === "rail-refresh" && JSON.stringify(await buttonsText(page)) === JSON.stringify(["Working directory 1", "Working directory 2", "Unknown working directory"]))
+    check(tag + "Refresh Sessions keeps focus on its button and the same headings", (await focused(page))?.id === "rail-refresh" && labelsOf(await buttonsText(page), [PATHS[0]!, PATHS[1]!]))
     await page.click("#next")
     await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 2)
-    check(tag + "a page turn: new group C is the next number, A keeps its number, and focus is on the first directory button", JSON.stringify(await buttonsText(page)) === JSON.stringify(["Working directory 3", "Working directory 1"]) && (await focused(page))?.button === true, JSON.stringify(await buttonsText(page)))
+    const turned = await buttonsText(page)
+    check(tag + "a page turn: the new group C and A are each named by their own directory, and focus is on the first directory button", turned.length === 2 && ownLabel(turned[0]!, PATHS[2]!) && ownLabel(turned[1]!, PATHS[0]!) && (await focused(page))?.button === true, JSON.stringify(turned))
     // No token anywhere the page keeps anything.
     const kept = await page.evaluate(async () => JSON.stringify({ html: document.documentElement.outerHTML, href: location.href, state: history.state, title: document.title, local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, caches: await caches.keys(), idb: (await indexedDB.databases()).length }))
     check(tag + "no token in the DOM, address, history.state, title, storage, cookies, caches or IndexedDB", TOKENS.every(token => !kept.includes(token)))
-    check(tag + "no token in any console message or page error, and no Content Security Policy violation", problems.every(text => TOKENS.every(token => !text.includes(token)) && !/content security policy|refused to/i.test(text)), problems.join(" | ").slice(0, 200))
+    const placed = await page.evaluate(async () => JSON.stringify({ href: location.href, state: history.state, title: document.title, local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, caches: await caches.keys(), idb: (await indexedDB.databases()).length,
+      attributes: [...document.querySelectorAll("*")].flatMap(node => [...node.attributes].map(attribute => attribute.name + "=" + attribute.value)) }))
+    check(tag + "no directory in the address, history.state, title, storage, cookies, caches, IndexedDB or any attribute value", !/\/home\/ada|atlas|beacon|cairn/.test(placed), placed.slice(0, 200))
+    check(tag + "no token in any console message or page error, and no Content Security Policy violation", problems.every(text => TOKENS.every(token => !text.includes(token)) && !/content security policy|refused to|\/home\/ada/i.test(text)), problems.join(" | ").slice(0, 200))
     const layout = await noOverflow(page)
     check(tag + "no horizontal scrolling and no clipped link or group button", layout.doc <= layout.win && layout.clipped === 0, JSON.stringify(layout))
     if (width === 320) {
@@ -147,12 +158,258 @@ try {
     await context.close()
   }
 
+  // ---- Part D: the directory display (BR-010 at 450a3c77; ARS-025 section 2 "Labels"; DS-004 draft 88ce2398 "Directory disclosures") ----
+  {
+    const CLIENT = "/home/ada/src/portal/client/main", SERVER = "/home/ada/src/portal/server/main", SHORT = "/srv/api", WORDY = "/home/ada/src/portal"
+    const LONE = "/home/ada/projects/quarterly-reports/long/deep/tree/analysis", LONGNAME = "/home/ada/" + "x".repeat(90)
+    const EVIL = "/work/<b>x</b> & \"q\" 'z'/ spaced  twice/" + String.fromCharCode(0x202e) + "evil" + String.fromCharCode(7) + "x"
+    const EVIL_SHOWN = "\\u202Eevil\\u0007x"
+    const group = (c: string, path: string) => ({ kind: "directory", token: hex(c), path })
+    const DROWS = [row(1, group("a", CLIENT), "Client one"), row(2, group("b", SERVER), "Server one"), row(3, group("c", SHORT), "Short"), row(4, group("d", LONE), "Lone"), row(5, { kind: "unknown" }, "Unknown one"),
+      row(6, group("e", EVIL), "Evil"), row(7, group("f", WORDY), "Portal"), row(9, group("0", LONGNAME), "Unbroken")]
+    const PAGE_TWO = [row(8, group("b", SERVER), "Server two")]
+    const FRAGMENTS = ["/home/ada", "portal", "quarterly", "xxxxxxxx", "/srv/api", "onerror", "<b>", "twice"]
+    const serveDirectories = async (page: any, sentBodies?: string[]) => {
+      await page.route("**/catalog/**", async (route: any) => {
+        const path = new URL(route.request().url()).pathname
+        const request = route.request().postDataJSON() ?? {}
+        sentBodies?.push(route.request().postData() ?? "")
+        const body = path === "/catalog/sessions"
+          ? (request.continuation === undefined ? { status: "ok", rows: DROWS, continuation: hex("e"), coverage: "more-available", empty: false } : { status: "ok", rows: PAGE_TWO, continuation: null, coverage: "end-reached", empty: false })
+          : path === "/catalog/session/timeline" ? timelineOf(request.handle)
+          : path === "/catalog/session/actions" ? { session: { handle: request.handle }, tracking: false, actions: [], continuation: null } : null
+        await route.fulfill(body === null ? { status: 404, contentType: "application/json", body: "{}" } : { status: 200, contentType: "application/json", body: JSON.stringify(body) })
+      })
+      await page.route("**/dashboard/status", (route: any) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(STATUS) }))
+    }
+    const line = (page: any, index: number) => page.evaluate((at: number) => {
+      const head = document.querySelectorAll("#sessions h2")[at]!, node = head.querySelector(".path") as HTMLElement | null, button = head.querySelector("button")!.getBoundingClientRect()
+      if (!node) return null
+      const box = node.getBoundingClientRect(), style = getComputedStyle(node)
+      return { shown: style.display !== "none" && box.width > 0 && box.height > 0, peek: node.classList.contains("peek"), text: node.textContent, left: box.left, right: box.right, top: box.top, bottom: box.bottom, btnTop: button.top, btnBottom: button.bottom, btnLeft: button.left, btnRight: button.right,
+        id: node.id, describedBy: head.querySelector("button")!.getAttribute("aria-describedby"), hiddenFromReading: node.getAttribute("aria-hidden") }
+    }, index)
+    const stateOf = (page: any) => page.evaluate(() => ({ expanded: [...document.querySelectorAll("#sessions h2 button")].map(button => button.getAttribute("aria-expanded")), active: (document.activeElement as HTMLElement | null)?.closest("#sessions h2") ? [...document.querySelectorAll("#sessions h2")].indexOf(document.activeElement!.closest("h2")!) : -1,
+      current: document.querySelectorAll("#sessions a[aria-current]").length, href: location.href, history: history.length }))
+    const railEdges = (page: any) => page.$eval(".rail", (el: Element) => { const box = el.getBoundingClientRect(); return { left: box.left, right: box.right } })
+    const holders = (page: any, fragments: string[]) => page.evaluate((needles: string[]) => {
+      const out: string[] = []
+      for (const node of document.querySelectorAll("*")) {
+        if (node.tagName === "SCRIPT" || node.tagName === "STYLE") continue   // the page's own code and rules are not content
+        for (const child of node.childNodes) if (child.nodeType === 3 && needles.some(needle => (child.textContent ?? "").includes(needle))) out.push(node.tagName.toLowerCase() + "<" + (node.parentElement?.className ?? "") + ">")
+        for (const attribute of node.attributes) if (needles.some(needle => attribute.value.includes(needle))) out.push("attribute " + attribute.name)
+      }
+      return out
+    }, fragments)
+
+    // -- mouse and keyboard at desktop width --
+    {
+      const tag = "[D 1280px] "
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+      const page = await context.newPage()
+      const problems: string[] = [], bodies: string[] = []
+      page.on("console", (message: any) => problems.push("console " + message.text()))
+      page.on("pageerror", (error: any) => problems.push("pageerror " + error.message))
+      await serveDirectories(page, bodies)
+      await page.goto(origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      const texts = await buttonsText(page)
+      check(tag + "a long path shows its last folder, two alike endings take their parent folder, an unbroken name is shown whole and wraps, the Unknown group is fixed words, a hostile name is visible escapes",
+        texts[0] === "client/main" && texts[1] === "server/main" && ownLabel(texts[2], SHORT) && texts[3] === "analysis" && texts[4] === "Unknown working directory" && texts[5] === EVIL_SHOWN && ownLabel(texts[6], WORDY) && texts[7] === "x".repeat(90), JSON.stringify(texts))
+      // The accessible tree: the heading is the button's name; the whole path is its description, apart from name, state and cue. A whole heading and the Unknown group have no description.
+      const cdp = await context.newCDPSession(page)
+      await cdp.send("Accessibility.enable")
+      const tree = (await cdp.send("Accessibility.getFullAXTree")).nodes as any[]
+      const ax = (name: string) => tree.find(node => node.role?.value === "button" && node.name?.value === name)
+      check(tag + "the heading button's accessible description is the whole path, its name is the heading only, and it states it is collapsed", ax("client/main")?.description?.value === CLIENT && ax("server/main")?.description?.value === SERVER && ax("analysis")?.description?.value === LONE
+        && ax("client/main")?.properties?.some((p: any) => p.name === "expanded" && p.value?.value === false), JSON.stringify(["client/main", "server/main", "analysis"].map(name => ax(name)?.description?.value ?? null)))
+      check(tag + "the Unknown group's button has no description; a heading that is whole has none either", !ax("Unknown working directory")?.description?.value && (texts[2] !== SHORT || !ax(SHORT)?.description?.value))
+      const describedAt = await line(page, 0)
+      check(tag + "the description names a page-made ID whose element holds exactly the path, is hidden from reading and is not shown until hover, focus or opening", describedAt?.describedBy === describedAt?.id && /^rail-path-\d+$/.test(describedAt?.id ?? "") && describedAt?.text === CLIENT && describedAt?.hiddenFromReading === "true" && describedAt?.shown === false)
+      // Pointer.
+      const first = await page.locator("#sessions h2 button").first().boundingBox()
+      const before = await stateOf(page)
+      await page.mouse.move(first.x + 20, first.y + first.height / 2)
+      const hovered = await line(page, 0), edges = await railEdges(page), afterHover = await stateOf(page)
+      check(tag + "hover shows the whole path beside the closed heading, below it and inside the rail, without opening the group, moving focus, selecting a Session or changing the address",
+        hovered?.shown === true && hovered.peek && hovered.text === CLIENT && hovered.top >= hovered.btnBottom - 1 && hovered.left >= edges.left - 1 && hovered.right <= edges.right + 1 && afterHover.expanded[0] === "false" && afterHover.active === before.active && afterHover.current === 0 && afterHover.href === before.href && afterHover.history === before.history, JSON.stringify(hovered))
+      await page.mouse.move(hovered!.left + 8, (hovered!.top + hovered!.bottom) / 2)
+      check(tag + "the pointer can move onto the preview and it stays", (await line(page, 0))?.shown === true)
+      await page.mouse.move(900, 600)
+      check(tag + "it goes when the pointer leaves", (await line(page, 0))?.shown === false)
+      // Keyboard.
+      await page.focus("#rail-refresh")
+      await page.keyboard.press("Tab")
+      const focusedFirst = await line(page, 0)
+      check(tag + "keyboard focus shows it too, focus stays on the button and nothing opens or is selected", focusedFirst?.shown === true && focusedFirst.peek && focusedFirst.text === CLIENT && (await stateOf(page)).active === 0 && (await stateOf(page)).expanded[0] === "false" && (await stateOf(page)).current === 0)
+      const ring = await page.$eval("#sessions h2 button", (button: Element) => { const style = getComputedStyle(button); return { outline: style.outlineStyle, width: parseFloat(style.outlineWidth) } })
+      check(tag + "the focus ring is visible and the preview does not cover the focused button", ring.outline !== "none" && ring.width >= 2 && focusedFirst!.top >= focusedFirst!.btnBottom - 1 && !(focusedFirst!.bottom < focusedFirst!.btnBottom && focusedFirst!.top < focusedFirst!.btnBottom), JSON.stringify(ring))
+      await page.keyboard.press("Escape")
+      check(tag + "Escape dismisses it without moving focus", (await line(page, 0))?.shown === false && (await stateOf(page)).active === 0)
+      await page.mouse.move(first.x + 20, first.y + first.height / 2)
+      check(tag + "it stays dismissed while hover and focus are still there", (await line(page, 0))?.shown === false)
+      await page.mouse.move(900, 600)
+      await page.keyboard.press("Tab")
+      const second = await line(page, 1)
+      check(tag + "Tab goes to the next heading (the preview is no Tab stop) and shows that group's own path; the first no longer shows", (await stateOf(page)).active === 1 && second?.shown === true && second.text === SERVER && (await line(page, 0))?.shown === false)
+      await page.keyboard.press("Shift+Tab")
+      check(tag + "after both left, coming back shows it again", (await line(page, 0))?.shown === true)
+      // Opening: the path once, inline, before the links, instead of the preview.
+      await page.keyboard.press("Enter")
+      const opened = await line(page, 0)
+      const firstLink = await page.$eval("#sessions h2:nth-of-type(1) + ul a", (a: Element) => a.getBoundingClientRect().top)
+      const visibleCopies = await page.evaluate((path: string) => [...document.querySelectorAll("#sessions *")].filter(node => node.children.length === 0 && node.textContent === path && getComputedStyle(node).display !== "none" && node.getBoundingClientRect().height > 0).length, CLIENT)
+      check(tag + "opening by Enter shows the path once, inline between the button and the links, no longer a preview; focus stays on the button", opened?.shown === true && !opened.peek && opened.top >= opened.btnBottom - 1 && opened.bottom <= firstLink + 1 && visibleCopies === 1 && (await stateOf(page)).active === 0 && (await stateOf(page)).expanded[0] === "true", JSON.stringify(opened))
+      await page.mouse.move(first.x + 20, first.y + first.height / 2)
+      check(tag + "hover on an open group adds no second copy", (await line(page, 0))?.peek === false)
+      await page.keyboard.press("Space")
+      const closed = await line(page, 0)
+      check(tag + "closing hides the inline line (focus and hover show the preview again)", (await stateOf(page)).expanded[0] === "false" && closed?.peek === true)
+      await page.mouse.move(900, 600)
+      // Text safety.
+      const evilTop = await page.evaluate(() => ({ bold: document.querySelectorAll("#sessions b, #sessions img").length, html: document.querySelector("#sessions")!.innerHTML, raw: [...document.documentElement.outerHTML].some(character => { const code = character.charCodeAt(0); return code < 9 || (code >= 11 && code <= 31) || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) }),
+        isolate: [...document.querySelectorAll("#sessions .gname bdi, #sessions .path bdi")].length }))
+      check(tag + "names and paths are literal text: no element is made from markup characters, they are escaped in the source, no raw control or direction character exists, every text is in an isolate", evilTop.bold === 0 && evilTop.html.includes("&lt;b&gt;x&lt;/b&gt;") && !evilTop.raw && evilTop.isolate === 15, JSON.stringify({ ...evilTop, html: evilTop.html.length }))
+      await page.locator("#sessions h2 button").nth(5).focus()
+      const evilLine = await line(page, 5)
+      check(tag + "the hostile path's preview shows every character, the direction override as a visible escape", evilLine?.shown === true && evilLine.text === EVIL.replace(String.fromCharCode(0x202e), "\\u202E").replace(String.fromCharCode(7), "\\u0007"), JSON.stringify(evilLine?.text))
+      // The path is in no other place.
+      const kept = await page.evaluate(async () => JSON.stringify({ href: location.href, state: history.state, title: document.title, local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, caches: await caches.keys(), idb: (await indexedDB.databases()).length }))
+      const placed = await holders(page, FRAGMENTS)
+      check(tag + "a path is in no address, history.state, title, storage, cookie or attribute value, and appears only as text of a group's own isolate", !FRAGMENTS.some(fragment => kept.includes(fragment)) && placed.every((holder: string) => /^bdi<(gname|path|path peek)>$/.test(holder)) && placed.length > 0, JSON.stringify([...new Set(placed.filter((holder: string) => !/^bdi<(gname|path|path peek)>$/.test(holder)))]).slice(0, 300))
+      check(tag + "the page's requests carry no path, and no console message or page error names one or reports a Content Security Policy violation", bodies.every(text => !FRAGMENTS.some(fragment => text.includes(fragment))) && problems.every(text => !FRAGMENTS.some(fragment => text.includes(fragment)) && !/content security policy|refused to/i.test(text)), problems.join(" | ").slice(0, 200))
+      // Unknown: no path, preview or description, even with hover and focus.
+      await page.locator("#sessions h2 button").nth(4).focus()
+      await page.hover("#sessions h2:nth-of-type(5) button")
+      const unknown = await page.evaluate(() => { const head = document.querySelectorAll("#sessions h2")[4]!; return { extra: head.children.length, described: head.querySelector("button")!.getAttribute("aria-describedby") } })
+      check(tag + "the Unknown working directory group has no path, preview or description with hover and focus", unknown.extra === 1 && unknown.described === null, JSON.stringify(unknown))
+      // Open a Session and read its Timeline: no path.
+      await page.locator("#sessions h2 button").nth(1).click()
+      await page.click("#sessions h2:nth-of-type(2) + ul a")
+      await page.waitForFunction(() => !document.getElementById("view-session")!.hidden)
+      const inSession = await holders(page, FRAGMENTS)
+      check(tag + "the opened Session's view and the address hold no path outside the rail's own group display", inSession.every((holder: string) => /^bdi<(gname|path|path peek)>$/.test(holder)) && !/ada|portal/.test(await page.evaluate(() => location.href + JSON.stringify(history.state) + document.title)))
+      await page.click("#back")
+      await page.waitForFunction(() => !document.getElementById("view-list")!.hidden)
+      // Resizing keeps the same groups, their order, open choice and focus; only the heading text and its description change.
+      await page.evaluate(() => document.querySelectorAll("#sessions h2 button").forEach((button, index) => { (button as any).__mark = index }))
+      await page.locator("#sessions h2 button").nth(6).focus()
+      const openBefore = (await stateOf(page)).expanded
+      const wideLabels = await buttonsText(page)
+      await page.setViewportSize({ width: 160, height: 900 })
+      await page.waitForFunction((wide: string) => document.querySelectorAll("#sessions h2 button")[6]?.textContent !== wide, wideLabels[6])      // the page's own resize handling, not the viewport call, changes a heading
+      const narrowLabels = await buttonsText(page)
+      const kept160 = await page.evaluate(() => ({ marks: [...document.querySelectorAll("#sessions h2 button")].map(button => (button as any).__mark), focus: (document.activeElement as any)?.__mark, expanded: [...document.querySelectorAll("#sessions h2 button")].map(button => button.getAttribute("aria-expanded")) }))
+      check(tag + "narrowing to 160 px shortens headings in place: the very same buttons in the same order, the same open choices, and focus stays", JSON.stringify(kept160.marks) === "[0,1,2,3,4,5,6,7]" && kept160.focus === 6 && JSON.stringify(kept160.expanded) === JSON.stringify(openBefore) && JSON.stringify(wideLabels) !== JSON.stringify(narrowLabels) && ownLabel(narrowLabels[6], WORDY) && narrowLabels.every((label, index) => index === 4 ? label === "Unknown working directory" : label !== null && label.length > 0), JSON.stringify({ wideLabels, narrowLabels }))
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.waitForFunction((wide: string) => document.querySelectorAll("#sessions h2 button")[6]?.textContent === wide, wideLabels[6])
+      const restored = await buttonsText(page)
+      check(tag + "widening again restores the headings, still the same buttons", JSON.stringify(restored) === JSON.stringify(wideLabels) && (await page.evaluate(() => (document.activeElement as any)?.__mark)) === 6, JSON.stringify(restored))
+      // Paging: one `main` remains, and the reader's open choice for its token is kept.
+      if ((await stateOf(page)).expanded[1] !== "true") await page.locator("#sessions h2 button").nth(1).click()
+      await page.click("#next")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 1)
+      const pageTwo = await buttonsText(page), stateTwo = await stateOf(page), serverLine = await line(page, 0)
+      check(tag + "on a page where one `main` remains, its heading is its last folder, its open choice for that group is kept and its path is shown once", JSON.stringify(pageTwo) === JSON.stringify(["main"]) && stateTwo.expanded[0] === "true" && serverLine?.shown === true && serverLine.text === SERVER && !serverLine.peek && stateTwo.active === 0, JSON.stringify({ pageTwo, stateTwo }))
+      await page.click("#prev")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      const backOne = await buttonsText(page), stateOne = await stateOf(page)
+      check(tag + "paging back restores the first page's headings and the reader's choices", JSON.stringify(backOne) === JSON.stringify(wideLabels) && stateOne.expanded[1] === "true", JSON.stringify(backOne))
+      await context.close()
+    }
+
+    // -- a rail that starts to scroll --
+    {
+      const tag = "[D 1280x420px] "
+      const context = await browser.newContext({ viewport: { width: 1280, height: 420 } })
+      const page = await context.newPage()
+      await serveDirectories(page)
+      await page.goto(origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      const closedLabels = await buttonsText(page)
+      await page.evaluate(() => document.querySelectorAll<HTMLElement>("#sessions h2 button").forEach(button => button.click()))
+      const scrolls = await page.$eval(".rail", (el: Element) => el.scrollHeight > el.clientHeight)
+      await page.waitForTimeout(300)
+      const openLabels = await buttonsText(page)
+      check(tag + "opening groups until the rail itself scrolls (a scrollbar appears) changes no heading: the rail keeps its width", scrolls && JSON.stringify(openLabels) === JSON.stringify(closedLabels), JSON.stringify({ scrolls, closedLabels, openLabels }).slice(0, 300))
+      await context.close()
+    }
+
+    // -- touch --
+    {
+      const tag = "[D 320px touch] "
+      const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true })
+      const page = await context.newPage()
+      await serveDirectories(page)
+      await page.goto(origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      const labels = await buttonsText(page)
+      check(tag + "at 320 CSS px a path that fits is whole and one that does not shows its last folder", labels[3] === "analysis" && ownLabel(labels[0], CLIENT) && labels[4] === "Unknown working directory", JSON.stringify(labels))
+      const before = await stateOf(page)
+      await page.tap("#sessions h2:nth-of-type(4) button")
+      const after = await stateOf(page), tapped = await line(page, 3)
+      const copies = await page.evaluate((path: string) => [...document.querySelectorAll("#sessions *")].filter(node => node.children.length === 0 && node.textContent === path && getComputedStyle(node).display !== "none" && node.getBoundingClientRect().height > 0).length, LONE)
+      check(tag + "one tap opens the group and shows its whole path once, inline before the links; nothing is selected and the address is unchanged", after.expanded[3] === "true" && tapped?.shown === true && !tapped.peek && tapped.text === LONE && copies === 1 && after.current === 0 && after.href === before.href && after.history === before.history, JSON.stringify({ after, tapped }))
+      await page.tap("#sessions h2:nth-of-type(4) button")
+      const tappedAgain = await line(page, 3)
+      check(tag + "tapping again closes it and the inline line is gone", (await stateOf(page)).expanded[3] === "false" && (tappedAgain?.shown === false || tappedAgain?.peek === true))
+      await context.close()
+    }
+
+    // -- narrow, doubled, and text doubled by styles at 320 CSS px --
+    for (const mode of ["320px", "160px (320 CSS px at 200% zoom)", "320px with text doubled and WCAG 1.4.12 spacing"]) {
+      const tag = `[D ${mode}] `
+      const width = mode.startsWith("160") ? 160 : 320
+      const context = await browser.newContext({ viewport: { width, height: 800 }, bypassCSP: mode.includes("doubled") })
+      const page = await context.newPage()
+      await serveDirectories(page)
+      await page.goto(origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      if (mode.includes("doubled")) await page.addStyleTag({ content: "#sessions button.group{font-size:28px!important}#sessions .path{font-size:26px!important}#sessions a{font-size:30px!important}#sessions .cue{font-size:26px!important}#sessions *{line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}" })
+      // Every group open: every full path is read; nothing clips, scrolls sideways or passes the viewport; every target is at least 24 px (the page keeps 44) and the ring is visible.
+      await page.evaluate(() => document.querySelectorAll<HTMLElement>("#sessions h2 button").forEach(button => button.click()))
+      const geometry = await page.evaluate(() => {
+        const rail = document.querySelector(".rail")!.getBoundingClientRect()
+        const boxes = [...document.querySelectorAll<HTMLElement>("#sessions button, #sessions a, #sessions .path")].filter(node => getComputedStyle(node).display !== "none")
+        return { doc: document.documentElement.scrollWidth, win: window.innerWidth, clipped: boxes.filter(node => node.scrollWidth > node.clientWidth + 1).length, past: boxes.filter(node => node.getBoundingClientRect().right > Math.min(window.innerWidth, rail.right) + 1 || node.getBoundingClientRect().left < -1).length,
+          small: [...document.querySelectorAll<HTMLElement>("#sessions button")].filter(node => node.getBoundingClientRect().height < 24 || node.getBoundingClientRect().width < 24).length }
+      })
+      check(tag + "with every group open, the wrapped headings, unbroken 90-character name, full paths and links do not clip, scroll sideways or pass the rail, and every heading target is at least 24 px", geometry.doc <= geometry.win && geometry.clipped === 0 && geometry.past === 0 && geometry.small === 0, JSON.stringify(geometry))
+      // Every group closed: a hover preview and a keyboard-focus preview stay inside the rail, wrap their whole path, and never cover the focused heading.
+      await page.evaluate(() => document.querySelectorAll<HTMLElement>("#sessions h2 button").forEach(button => { if (button.getAttribute("aria-expanded") === "true") button.click() }))
+      await page.focus("#rail-refresh")
+      const preview = []
+      for (let index = 0; index < 8; index++) {
+        await page.keyboard.press("Tab")
+        const state = await line(page, index), rail = await railEdges(page)
+        const win = await page.evaluate(() => window.innerWidth)
+        if (state && state.shown) preview.push(state.peek && state.left >= rail.left - 1 && state.right <= Math.min(rail.right, win) + 1 && state.top >= state.btnBottom - 1 && (await page.evaluate((at: number) => { const node = document.querySelectorAll("#sessions h2")[at]!.querySelector(".path") as HTMLElement; return node.scrollWidth <= node.clientWidth + 1 }, index)))
+        else preview.push(state === null ? "none" : "hidden")
+      }
+      check(tag + "keyboard focus in turn: a shortened heading's preview is inside the rail, wraps its whole path unclipped and never covers the focused heading; whole headings and the Unknown group show none", preview.every(value => value === true || value === "none" || value === "hidden") && preview.includes(true), JSON.stringify(preview))
+      await context.close()
+    }
+  }
+
   // ---- Part B: the real owners, no interception ----
   const w = await openRouteAssembly()
+  // What the process says while the real owners and listener run (the listener logs only an error's message; no owner logs a path or a token).
+  const logged: string[] = []
+  const unhook: Array<() => void> = []
+  for (const name of ["log", "info", "warn", "error", "debug"] as const) { const original = (console as any)[name]; (console as any)[name] = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); original(...args) }; unhook.push(() => { (console as any)[name] = original }) }
+  for (const stream of [process.stdout, process.stderr]) { const original = stream.write.bind(stream); stream.write = ((chunk: any, ...rest: any[]) => { logged.push(String(chunk)); return (original as any)(chunk, ...rest) }) as any; unhook.push(() => { stream.write = original as any }) }
   try {
     const at = (id: string, created: number, extra: Record<string, unknown> = {}) => ({ id, created, title: `Title ${id}`, executionDirectory: 0 as const, ...extra })
     w.session(at("ses_a1", 1000)); w.session(at("ses_b1", 2000, { directory: "/work/another-clone" })); w.session(at("ses_a2", 3000))
+    w.session(at("ses_ref", 4000, { directory: "/canary/refused-dir", rowWorkspace: true }))   // placed: placement refuses it, so it contributes no row and no path
     await w.claim("ses_a1", "HERE-CLAIM")
+    const wire = (await w.post("/catalog/sessions", {})).json.rows as Array<{ handle: string; group: { kind: string; token: string; path: string } }>
+    const dirs = [...new Set(wire.map(row => row.group.path))]
+    const HERE_DIR = dirs[0]!
+    check("[B] the real owner sends each admitted directory group its own exact directory, the same string for the same group, and the refused Session's directory is not on the wire", wire.length === 3 && dirs.length === 2 && wire[1]!.group.path === "/work/another-clone" && wire[2]!.group.path === HERE_DIR && !JSON.stringify(wire).includes("/canary"), JSON.stringify(dirs))
+    const sessionBodies = [] as string[]
+    for (const row of wire) for (const route of ["/catalog/session", "/catalog/session/timeline", "/catalog/session/actions", "/catalog/session/statistics"]) sessionBodies.push((await w.post(route, { handle: row.handle })).text)
+    check("[B] no other route of the real owners names a directory: select, Timeline, Actions and statistics bodies hold neither admitted directory nor the refused one", sessionBodies.length === 12 && sessionBodies.every(text => !text.includes("/work/another-clone") && !text.includes(HERE_DIR) && !text.includes("/canary")), String(sessionBodies.length))
     for (const width of [1280, 320]) {
       const tag = `[B ${width}px] `
       const context = await browser.newContext({ viewport: { width, height: 800 } })
@@ -164,8 +421,9 @@ try {
       page.on("pageerror", (error: any) => problems.push("pageerror " + error.message))
       await page.goto(w.origin + "/")
       await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 3)
-      check(tag + "the real owner's rail is two directory groups in first-occurrence order, closed", JSON.stringify(await buttonsText(page)) === JSON.stringify(["Working directory 1", "Working directory 2"]) && JSON.stringify(await expanded(page)) === '["false","false"]', JSON.stringify(await buttonsText(page)))
-      const real = await page.evaluate(async (base: string) => (await (await fetch(base + "/catalog/sessions", { method: "POST", headers: { "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: "{}" })).json()).rows.map((r: any) => r.group.token), w.origin)
+      const heads = await buttonsText(page)
+      check(tag + "the real owner's rail is two directory groups in first-occurrence order, closed, each named by its own directory", heads.length === 2 && ownLabel(heads[0]!, HERE_DIR) && ownLabel(heads[1]!, "/work/another-clone") && JSON.stringify(await expanded(page)) === '["false","false"]', JSON.stringify(heads))
+      const real = wire.map(row => row.group.token)
       // Open a Session this instance serves: its history reads as before.
       await page.click("#sessions h2:nth-of-type(1) button")
       await page.click("#sessions li:nth-child(1) a")
@@ -205,11 +463,17 @@ try {
       const returned = await focused(page)
       check(tag + "Back to Sessions focuses the root's own link in its open group", returned?.inList === true && /Title ses_b1/.test(returned.text), JSON.stringify(returned))
       const kept = await page.evaluate(async () => JSON.stringify({ html: document.documentElement.outerHTML, state: history.state, title: document.title, local: { ...localStorage }, session: { ...sessionStorage } }))
-      check(tag + "none of the real owner's tokens, nor any directory, is in the DOM, history.state, title or storage", real.every((token: string) => !kept.includes(token)) && !/another-clone|\/work/.test(kept))
+      const dirNeedles = ["another-clone", HERE_DIR, "/canary"]
+      const stored = await page.evaluate(() => JSON.stringify({ href: location.href, state: history.state, title: document.title, local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie,
+        attributes: [...document.querySelectorAll("*")].flatMap(node => [...node.attributes].map(attribute => attribute.name + "=" + attribute.value)) }))
+      const textHolders = await page.evaluate((needles: string[]) => [...document.querySelectorAll("*")].flatMap(node => [...node.childNodes].filter(child => child.nodeType === 3 && needles.some(needle => (child.textContent ?? "").includes(needle))).map(() => node.tagName.toLowerCase() + "<" + (node.parentElement?.className ?? "") + ">")), ["another-clone", HERE_DIR.slice(HERE_DIR.lastIndexOf("/") + 1)])
+      check(tag + "none of the real owner's tokens is anywhere, and no directory is in the address, history.state, title, storage, cookie or any attribute value, nor the refused Session's anywhere", real.every((token: string) => !kept.includes(token) && !stored.includes(token)) && dirNeedles.every(needle => !stored.includes(needle)) && !kept.includes("/canary") && textHolders.every((holder: string) => /^bdi<(gname|path|path peek)>$/.test(holder)), JSON.stringify(textHolders))
       check(tag + "no console message, page error or Content Security Policy violation", problems.length === 0, problems.join(" | ").slice(0, 200))
       await context.close()
     }
-  } finally { await w.close() }
+    const said = logged.filter(line => !/^(PASS|FAIL) /.test(line))
+    check("[B] nothing the process logged while the real owners and listener ran names a directory or a token", said.every(line => !line.includes("/work/another-clone") && !line.includes(HERE_DIR) && !line.includes("/canary") && !wire.some(row => line.includes(row.group.token))), said.join(" | ").slice(0, 200))
+  } finally { for (const undo of unhook.reverse()) undo(); await w.close() }
   // ---- Part C: a Session listed from another directory that is REPLACED while the reader is away: Forward is the changed view, never the unchanged finding ----
   const c = await openRouteAssembly()
   try {

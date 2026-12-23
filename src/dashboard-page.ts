@@ -36,7 +36,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;padding:14px
 .descriptor{border-left:1px solid #78919a;padding-left:24px;font-size:14px}
 [hidden]{display:none!important}
 .shell{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1650px;margin:0 auto;min-height:calc(100vh - 66px)}
-.rail{background:#efefe7;border-right:1px solid #d8dcd4;padding:22px 16px 40px;position:sticky;top:0;align-self:start;max-height:var(--rail-room,calc(100vh - 66px));overflow-y:auto}
+.rail{background:#efefe7;border-right:1px solid #d8dcd4;padding:22px 16px 40px;position:sticky;top:0;align-self:start;max-height:var(--rail-room,calc(100vh - 66px));overflow-y:auto;scrollbar-gutter:stable}
 .browse{display:none}
 h1,h2,p,dl,dd,ul{margin:0}
 ul{padding:0;list-style:none}
@@ -47,12 +47,16 @@ ul{padding:0;list-style:none}
 .rail h2{font:bold 14px/1.4 system-ui,sans-serif;margin:20px 0 4px;padding-left:16px}
 .rail .note{padding-left:16px;margin:0 0 10px}
 .rail #sessions[aria-busy=true]{opacity:.55}
-.rail h2.group{margin:10px 0 0;padding:0;font:inherit}
-button.group{display:flex;align-items:center;gap:8px;width:100%;max-width:100%;min-height:44px;padding:8px 12px;border:0;border-bottom:1px solid #d8dcd4;border-radius:0;background:transparent;color:#172e39;font:700 14px/1.4 system-ui,sans-serif;text-align:left;overflow-wrap:anywhere}
+.rail h2.group{margin:10px 0 0;padding:0;font:inherit;position:relative}
+button.group{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;align-content:center;align-items:start;width:100%;max-width:100%;min-height:44px;padding:8px 12px;border:0;border-bottom:1px solid #d8dcd4;border-radius:0;background:transparent;color:#172e39;font:700 14px/1.4 system-ui,sans-serif;text-align:left;overflow-wrap:anywhere}
 button.group:hover{background:#e3e7de}
-button.group::before{content:"\25B8";content:"\25B8" / "";flex:none}
+button.group::before{content:"\25B8";content:"\25B8" / "";grid-column:1;grid-row:1}
 button.group[aria-expanded=true]::before{content:"\25BE";content:"\25BE" / ""}
-button.group .cue{margin-top:0;font-weight:400}
+button.group .gname{grid-column:2;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+button.group .gname.probe{white-space:pre;overflow:hidden;overflow-wrap:normal}
+button.group .cue{grid-column:2;margin-top:0;font-weight:400}
+.rail .path{display:block;margin:0;padding:6px 12px 8px;border-bottom:1px solid #d8dcd4;font:400 13px/1.4 ui-monospace,monospace;color:#172e39;white-space:pre-wrap;overflow-wrap:anywhere}
+.rail .path.peek{position:absolute;left:0;right:0;top:100%;z-index:5;box-sizing:border-box;border:1px solid #142f3c;background:#fffdf4;box-shadow:0 4px 12px rgba(23,46,57,.28)}
 .rail ul.members{margin:0 0 6px 12px}
 .pager{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0 16px}
 button{min-height:44px;min-width:44px;padding:8px 18px;border-radius:4px;border:2px solid #142f3c;background:#142f3c;color:#fffdf4;font-weight:650}
@@ -238,7 +242,7 @@ button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summar
 }
 @media(max-width:760px){.tally .face{width:32px;height:32px}.activity dd .part{text-align:left}}
 @media(max-width:480px){.activity .m{display:block}.activity dd{margin:2px 0 0}}
-@media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.child a,.family a{border:2px solid LinkText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
+@media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.child a,.family a{border:2px solid LinkText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.rail .path.peek{border:2px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
 `
 
 // The fixed coverage passage of DS-004 "Fixed coverage wording" for each tracking presentation; the page chooses between the two by the owner's flag.
@@ -382,12 +386,14 @@ let nav = 0          // bumped by every navigation; answers for an older one are
 let current = null   // history state of the entry on screen
 let model = { rows: [], continuation: null, coverage: "end-reached" }
 // The rail's working-directory groups (ARS-025 section 2, DS-004 "Directory disclosures"), in memory for this visit only: a reload, a new tab or an owner restart
-// starts them empty. A token (the owner's opaque group digest) is the key of its neutral number and of its open or closed state; a token is never shown, spoken,
-// written to the DOM, the address, history.state, storage or any report, and a group is never matched by anything else. The "Unknown working directory" section
-// has no token and so no continuity: each response lays it out closed.
-const groupNumbers = new Map()   // token -> N of "Working directory N", the next number the first time any response of this visit shows it
+// starts them empty. A token (the owner's opaque group digest) is the key of the path it was sent with and of its open or closed state; a token is never shown,
+// spoken, written to the DOM, the address, history.state, storage or any report, and a group is never matched by anything else, a path or a label included. The
+// "Unknown working directory" section has no token and so no continuity: each response lays it out closed. A path is shown only as text of the group's own
+// display (its heading, its preview and inline line, and the description the heading button names by an ID this page makes); it is in no attribute value, address,
+// history.state, storage, request or report.
+const groupPaths = new Map()     // token -> the path it came with: a token keeps one path for as long as the owner lives
 const groupOpen = new Map()      // token -> true while the reader has it open
-let railGroups = []              // the sections on screen: { key, directory, rows, label, open, button, name, list, cue }
+let railGroups = []              // the sections on screen: { key, directory, path, rows, label, open, button, name, labelNode, gap, pathLine, list, cue }
 let links = new Map()
 let selected = ""
 let busy = false
@@ -722,29 +728,39 @@ function parsePage(result) {
   if (!COVERAGE.includes(data.coverage) || typeof data.empty !== "boolean") return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && CONT.test(data.continuation))) return null
   if (data.empty && (data.rows.length !== 0 || data.continuation !== null || data.coverage !== "end-reached")) return null
-  const rows = [], seen = new Map()
+  const rows = [], seen = new Map(), paths = new Map()
   for (const row of data.rows) {
     // ARS-025 section 2 (ARD-022 milestone 1): a rail row is exactly handle, title and group, in that order; its handle and title pass the identity check.
     if (!inOrder(row, ["handle", "title", "group"]) || !isIdentity({ handle: row.handle, title: row.title })) return null
     const group = readGroup(row.group)
     if (!group) return null
+    // A token keeps one path for as long as the owner lives, so a token that arrives with a different path from the one this answer or this visit already holds for it
+    // contradicts itself. Two tokens may carry the same path (one directory under two projects): they stay two groups.
+    if (group.kind === "directory") {
+      const held = paths.has(group.token) ? paths.get(group.token) : groupPaths.get(group.token)
+      if (held !== undefined && held !== group.path) return null
+      paths.set(group.token, group.path)
+    }
     // A handle already shown is the same Session lifetime and is not shown twice, only when it names the same group as its first row: otherwise the answer
     // contradicts itself. Two Sessions that merely look alike have two handles.
     if (seen.has(row.handle)) { if (sameGroup(seen.get(row.handle), group)) continue; return null }
     seen.set(row.handle, group)
     rows.push({ handle: row.handle, title: row.title, group })
   }
+  // Only a whole accepted answer teaches the visit a token's path.
+  for (const [token, path] of paths) groupPaths.set(token, path)
   return { rows, continuation: data.continuation, coverage: data.coverage, empty: data.empty }
 }
 
-// A rail row's working-directory group (ARS-025 section 2): exactly {"kind":"unknown"} or {"kind":"directory","token":<64 lowercase hexadecimal>}. The token is
-// the owner's opaque, per-lifetime digest: the page compares it and keeps it in memory for this visit, and never shows, stores or sends it.
+// A rail row's working-directory group (ARS-025 section 2): exactly {"kind":"unknown"} or {"kind":"directory","token":<64 lowercase hexadecimal>,"path":<non-empty text>}.
+// The token is the owner's opaque, per-lifetime digest and the only identity of the group: the page compares it and keeps it in memory for this visit, and never shows,
+// stores or sends it. The path is the group's directory exactly as the owner sent it, for the group's own display only; nothing is matched by it.
 function readGroup(value) {
   if (inOrder(value, ["kind"]) && value.kind === "unknown") return { kind: "unknown" }
-  if (inOrder(value, ["kind", "token"]) && value.kind === "directory" && typeof value.token === "string" && HANDLE.test(value.token)) return { kind: "directory", token: value.token }
+  if (inOrder(value, ["kind", "token", "path"]) && value.kind === "directory" && typeof value.token === "string" && HANDLE.test(value.token) && typeof value.path === "string" && value.path.length > 0) return { kind: "directory", token: value.token, path: value.path }
   return null
 }
-const sameGroup = (a, b) => a.kind === b.kind && a.token === b.token
+const sameGroup = (a, b) => a.kind === b.kind && a.token === b.token && a.path === b.path
 
 // The body of a Session the serving instance can list but cannot verify the Loom records of (ARS-025 section 2, ARD-022 decision 5): exactly these two keys and values, and
 // no Session, no title and nothing else. It is an unavailable history of its own kind: it needs no status request, offers no Retry, and names no title, so it observes none.
@@ -1233,26 +1249,114 @@ let railCues = new Map()   // handle -> the cue element of its rail link, and th
 
 // One section per group, in order of first appearance in this response's rows, rows in wire order inside it (DS-004 "Root order and refresh": A1, B1, A2 gives A [A1, A2],
 // B [B1]). Every unknown row of the response joins the one Unknown working directory section, at the place of the first of them. Nothing is merged across responses.
+// Groups are told apart by token alone: two tokens with one path are two sections.
 function sectionsOf(rows) {
   const found = new Map(), order = []
   for (const row of rows) {
     const key = row.group.kind === "directory" ? row.group.token : "unknown"
-    if (!found.has(key)) { const section = { key, directory: row.group.kind === "directory", rows: [] }; found.set(key, section); order.push(section) }
+    if (!found.has(key)) { const section = { key, directory: row.group.kind === "directory", path: row.group.kind === "directory" ? row.group.path : null, rows: [] }; found.set(key, section); order.push(section) }
     found.get(key).rows.push(row)
   }
   return order
 }
 
-// A section's button says its neutral name and, only while the group is closed and holds the Session being read, "Contains current Session" (visible text and so
-// spoken). The name is built from fixed words and the number alone; the token never reaches the page.
+// ---- Directory labels (ARS-025 section 2 "Labels"; DS-004 "Directory disclosures") ----
+// A directory group's heading is derived from its own path, and from the other paths of this response only to tell them apart. Nothing is matched by a label.
+const UNKNOWN_LABEL = "Unknown working directory"
+// Control characters and invisible format and direction controls are shown as visible escapes, never acted on: a directional override must not reorder what is around it.
+const invisible = code => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0xad || code === 0x61c || code === 0x180e || (code >= 0x200b && code <= 0x200f)
+  || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f) || code === 0xfeff || (code >= 0xfff9 && code <= 0xfffb)
+const BACKSLASH = String.fromCharCode(92)
+function visibly(text) {
+  let out = ""
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at)
+    out += invisible(code) ? BACKSLASH + "u" + code.toString(16).toUpperCase().padStart(4, "0") : text[at]
+  }
+  return out
+}
+// The separator is "/" and nothing else. q is the path without its trailing "/"s; a path of only "/"s is its own whole label, so a filesystem root stays intact. The suffix of k
+// folders is the text of q after its k-th last "/", or all of q when it has fewer; it is always an exact substring of the path.
+function folders(path) {
+  const q = path.replace(/\/+$/, "")
+  const slashes = []
+  for (let at = q.indexOf("/"); at >= 0; at = q.indexOf("/", at + 1)) slashes.push(at)
+  return { path, q, slashes }
+}
+const suffixOf = (item, k) => item.q === "" ? item.path : k > item.slashes.length ? item.q : item.q.slice(item.slashes[item.slashes.length - k] + 1)
+// The labels of this response's directory groups, in order. A group whose whole path fits on one line shows it; the others show their last folder. Where two different paths would
+// read alike (or one would read as the Unknown group), the shortened ones take just enough parent context to differ, and wrap rather than cut off the difference. Groups with
+// the same path cannot differ and are not extended for each other. Exact UTF-16 comparison: no case folding, normalization or trimming.
+function directoryLabels(entries) {
+  const items = entries.map(entry => ({ ...folders(entry.path), k: entry.fits ? 0 : 1 }))
+  const labelOf = item => item.k === 0 ? item.path : suffixOf(item, item.k)
+  for (;;) {
+    const classes = new Map()
+    for (const item of items) { const label = labelOf(item); if (!classes.has(label)) classes.set(label, []); classes.get(label).push(item) }
+    let extended = false
+    for (const [label, members] of classes) {
+      const alike = label === UNKNOWN_LABEL || members.some(member => member.path !== members[0].path)
+      if (!alike) continue
+      for (const member of members) if (member.k > 0 && labelOf({ ...member, k: member.k + 1 }) !== label) { member.k++; extended = true }
+    }
+    if (!extended) return items.map(labelOf)
+  }
+}
+
+// Whether the whole path fits on one line in a group heading's text space: the heading's name holds it unwrapped and is measured, null when the heading has no
+// layout (the rail is collapsed behind Browse Sessions) and nothing can be known.
+function probe(sections) {
+  for (const section of sections) { section.labelNode.textContent = visibly(section.path); section.name.classList.toggle("probe", true) }
+  const fits = sections.map(section => section.name.clientWidth > 0 ? section.name.scrollWidth <= section.name.clientWidth : null)
+  for (const section of sections) section.name.classList.toggle("probe", false)
+  return fits
+}
+// Gives every directory group its heading, in place: a rail whose width changes keeps its groups, their open state, order and focus; only the text, and the heading
+// button's description of the full path while the heading is shortened, change. Without layout the earlier headings stay, and a heading never shown has its whole path.
+let railWidth = 0
+function relabel() {
+  const sections = railGroups.filter(section => section.directory)
+  if (sections.length === 0) return
+  const fits = probe(sections)
+  if (fits.every(fit => fit === null)) {
+    for (const section of sections) { section.labelNode.textContent = visibly(section.label === undefined ? section.path : section.label) }
+    return
+  }
+  railWidth = el.list.clientWidth
+  const labels = directoryLabels(sections.map((section, at) => ({ path: section.path, fits: fits[at] !== false })))
+  sections.forEach((section, at) => {
+    section.label = labels[at]
+    section.shortened = labels[at] !== section.path
+    section.labelNode.textContent = visibly(labels[at])
+    if (section.shortened) section.button.setAttribute("aria-describedby", section.pathLine.id); else section.button.removeAttribute("aria-describedby")
+    paintGroup(section)
+  })
+}
+// The width of the rail is all that can change a heading: height changes of the list (what relabel itself causes) are not asked again.
+function relabelOnWidth() { if (el.list.clientWidth !== railWidth) relabel() }
+
+// A section's button says its name and, only while the group is closed and holds the Session being read, "Contains current Session" (visible text and so spoken). A
+// shortened heading's full path is the button's description, never part of its name; it is also shown, once, as the group's one path line: beside the closed heading while
+// the pointer or keyboard focus is on it (a preview that has no controls, timeout or Tab stop, which Escape dismisses until both have left), and below the open heading,
+// instead of the preview, before the links. The token never reaches the page's text.
 function paintGroup(section) {
   section.button.setAttribute("aria-expanded", String(section.open))
   section.list.hidden = !section.open
   const holds = !section.open && section.rows.some(row => row.handle === selected)
   section.cue.hidden = !holds
   section.cue.textContent = holds ? "Contains current Session" : ""
-  // The name and the cue are two boxes; the space between them is in the text, so the one accessible name reads "Working directory 1 Contains current Session".
-  section.name.textContent = section.label + (holds ? " " : "")
+  // The name and the cue are two boxes; the space between them is in the text, so the one accessible name reads "<heading> Contains current Session".
+  section.gap.textContent = holds ? " " : ""
+  if (!section.directory) return
+  const peek = !!section.shortened && !section.open && (section.hover || section.focused) && !section.dismissed
+  section.pathLine.hidden = !(peek || (section.shortened && section.open))
+  section.pathLine.className = peek ? "path peek" : "path"
+}
+// Pointer and focus reach a group's preview; Escape dismisses it without moving focus or the pointer, and it stays dismissed until both have left.
+function touch(section, change) {
+  Object.assign(section, change)
+  if (!section.hover && !section.focused) section.dismissed = false
+  paintGroup(section)
 }
 function setGroup(section, open) {
   section.open = open
@@ -1272,28 +1376,49 @@ function renderRows() {
   el.list.replaceChildren()
   let number = 0
   for (const section of sectionsOf(model.rows)) {
-    // The neutral number of a directory: the next one the first time any response of this visit shows its token, the same one after that.
-    if (section.directory && !groupNumbers.has(section.key)) groupNumbers.set(section.key, groupNumbers.size + 1)
     const index = railGroups.length + 1
     const head = make("h2", "group")
     const button = make("button", "group")
     button.setAttribute("type", "button")
-    section.label = section.directory ? "Working directory " + groupNumbers.get(section.key) : "Unknown working directory"
-    const name = make("span", "", section.label)
+    // The heading is its own path's text, kept apart in its own isolate from the cue beside it; the Unknown group is fixed words only.
+    const name = make("span", "gname")
+    const labelNode = make("bdi", "", section.directory ? section.path : UNKNOWN_LABEL)
+    const gap = make("span", "")
+    name.appendChild(labelNode)
+    name.appendChild(gap)
     const cue = make("span", "cue")
     cue.hidden = true
     button.appendChild(name)
     button.appendChild(cue)
     head.appendChild(button)
-    // The list's id is its place among this response's sections, never anything of the group.
+    // The list's id, and the path line's, are the section's place among this response's sections, never anything of the group.
     const list = make("ul", "members")
     list.setAttribute("id", "rail-group-" + index)
     button.setAttribute("aria-controls", "rail-group-" + index)
     section.button = button
     section.name = name
+    section.labelNode = labelNode
+    section.gap = gap
     section.list = list
     section.cue = cue
     section.open = section.directory && groupOpen.get(section.key) === true
+    if (section.directory) {
+      // The group's one path line, hidden from reading because the button's description says the same, and shown only as the preview or the open group's line.
+      const line = make("span", "path")
+      line.setAttribute("id", "rail-path-" + index)
+      line.setAttribute("aria-hidden", "true")
+      line.hidden = true
+      line.appendChild(make("bdi", "", visibly(section.path)))
+      section.pathLine = line
+      head.appendChild(line)
+      section.hover = false
+      section.focused = false
+      section.dismissed = false
+      head.addEventListener("mouseenter", () => touch(section, { hover: true }))
+      head.addEventListener("mouseleave", () => touch(section, { hover: false }))
+      button.addEventListener("focus", () => touch(section, { focused: true }))
+      button.addEventListener("blur", () => touch(section, { focused: false }))
+    }
     button.addEventListener("click", () => setGroup(section, !section.open))
     for (const row of section.rows) {
       const item = document.createElement("li")
@@ -1313,6 +1438,7 @@ function renderRows() {
     el.list.appendChild(list)
     railGroups.push(section)
   }
+  relabel()
   markRail()
 }
 
@@ -3703,6 +3829,14 @@ window.addEventListener("popstate", event => { savePosition(); void restore(even
 window.addEventListener("pageshow", event => { if (event.persisted) void restore(history.state) })
 
 window.addEventListener("resize", fitRail)
+// A heading's shortening depends on the rail's width, which changes with the window, with larger text, and when Browse Sessions opens the rail (it has no width while hidden).
+window.addEventListener("resize", relabelOnWidth)
+if (typeof ResizeObserver === "function") new ResizeObserver(relabelOnWidth).observe(el.list)
+// Escape dismisses the path preview that is showing, without moving focus or the pointer (DS-004 "Check the full path"); it is shown again only after both have left.
+window.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return
+  for (const section of railGroups) if (section.directory && section.pathLine.className === "path peek") touch(section, { dismissed: true })
+})
 window.addEventListener("scroll", fitRail, { passive: true })
 if (typeof ResizeObserver === "function") new ResizeObserver(fitRail).observe($("masthead"), { box: "border-box" })  // its padding counts: it is the masthead's whole height that the rail must clear
 fitRail()

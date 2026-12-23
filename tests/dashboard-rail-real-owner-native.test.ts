@@ -14,7 +14,7 @@ const buttons = (tab: Tab) => tab.dom.groupButtons()
 const sections = (tab: Tab) => {
   const nodes = tab.dom.get("sessions").children
   const out: Array<{ name: string; titles: string[] }> = []
-  for (let i = 0; i + 1 < nodes.length; i += 2) out.push({ name: nodes[i]!.textContent, titles: nodes[i + 1]!.descendants().filter(node => node.tag === "a").map(titleOf) })
+  for (let i = 0; i + 1 < nodes.length; i += 2) out.push({ name: nodes[i]!.descendants().find(node => node.tag === "button")!.textContent, titles: nodes[i + 1]!.descendants().filter(node => node.tag === "a").map(titleOf) })
   return out
 }
 const open = async (specs: NativeSpec[]) => {
@@ -25,19 +25,27 @@ const open = async (specs: NativeSpec[]) => {
   return { w, tab }
 }
 
-test("the real owner groups the rail by directory, in first-occurrence order, and the page shows each group closed with neutral numbers", async () => {
+test("the real owner groups the rail by directory, in first-occurrence order, and the page shows each group closed, named by its own directory", async () => {
   const { w, tab } = await open([here("ses_a1", 1000), away("ses_b1", 2000), here("ses_a2", 3000)])
-  // The bytes the owner sends carry the tokens; the page keeps them in memory only.
-  const wire = (await w.post("/catalog/sessions", {})).json.rows as Array<{ handle: string; group: { kind: string; token: string } }>
+  // The bytes the owner sends carry the tokens and each group's own directory; the page keeps the tokens in memory only.
+  const wire = (await w.post("/catalog/sessions", {})).json.rows as Array<{ handle: string; group: { kind: string; token: string; path: string } }>
   const tokens = [...new Set(wire.map(row => row.group.token))]
   expect(tokens).toHaveLength(2)
-  expect(sections(tab)).toEqual([{ name: "Working directory 1", titles: ["Title ses_a1", "Title ses_a2"] }, { name: "Working directory 2", titles: ["Title ses_b1"] }])
+  expect(wire.map(row => Object.keys(row.group))).toEqual([["kind", "token", "path"], ["kind", "token", "path"], ["kind", "token", "path"]])
+  const [here1, elsewhere, here2] = wire.map(row => row.group.path)
+  expect(elsewhere).toBe("/work/another-clone")
+  expect(here2).toBe(here1)
+  expect(here1).not.toBe(elsewhere)
+  // Each heading is that directory: the whole path when it fits the heading, otherwise its last folder, with the whole path as the description.
+  const shownAs = (path: string) => path.length * 8 <= 224 ? path : path.slice(path.lastIndexOf("/") + 1)
+  expect(sections(tab)).toEqual([{ name: shownAs(here1!), titles: ["Title ses_a1", "Title ses_a2"] }, { name: shownAs(elsewhere!), titles: ["Title ses_b1"] }])
   expect(tab.dom.groupButtons().map(button => button.getAttribute("aria-expanded"))).toEqual(["false", "false"])
   expect(tab.dom.cues()).toEqual(["Sessions · row 1 on this page", "Sessions · row 2 on this page", "Sessions · row 3 on this page"])
-  // Nothing of where a Session runs, or of the owner's token, is on the page.
-  const everything = tab.dom.all().join("\n") + JSON.stringify(tab.history.entries) + tab.sent.map(request => request.body).join("\n")
-  expect(everything).not.toMatch(/another-clone|\/work/)
-  for (const token of tokens) expect(everything).not.toContain(token)
+  // The path is text of the group's own display, and is on no other surface: not in the history state, an attribute, a request or the title; and no token is anywhere.
+  const surfaces = JSON.stringify(tab.history.entries) + tab.sent.map(request => request.body).join("\n") + tab.dom.title + [...tab.dom.byId.keys()].join() + tab.dom.root.descendants().flatMap(node => [...node.attributes.values()]).join("\n")
+  expect(surfaces).not.toMatch(/another-clone|\/work\//)
+  expect(surfaces).not.toContain(here1!)
+  for (const token of tokens) { expect(surfaces).not.toContain(token); expect(tab.dom.all().join("\n")).not.toContain(token) }
 })
 
 test("without execution-directory evidence every row is one Unknown working directory section, named by no number", async () => {

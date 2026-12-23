@@ -65,9 +65,16 @@ export class FakeNode extends Events {
   // Like a browser, focusing brings the element into view unless told not to; geometry is the fake's simple model.
   focus(options?: { preventScroll?: boolean }) {
     if (!this.dom.rendered(this)) return
+    const previous = this.dom.active
     this.dom.active = this
+    // A browser fires `blur` on the element that loses focus and `focus` on the one that gains it (neither bubbles).
+    if (previous && previous !== this) previous.dispatch("blur")
+    if (previous !== this) this.dispatch("focus")
     if (!options?.preventScroll) this.dom.reveal(this)
   }
+  /** The fake's text layout: a rendered box is `textRoom` wide, and a box in measuring mode (class `probe`: unwrapped, clipped) holds its text on one line, `charWidth` per UTF-16 unit. */
+  get clientWidth() { return this.dom.rendered(this) ? this.dom.textRoom : 0 }
+  get scrollWidth() { return this.className.split(/\s+/).includes("probe") ? Math.max(this.clientWidth, this.textContent.length * this.dom.charWidth) : this.clientWidth }
   getBoundingClientRect() { return this.dom.rect(this) }
   /** A browser's `getClientRects`: no boxes for a node that is not rendered. */
   getClientRects() { return this.dom.rendered(this) ? [this.dom.rect(this)] : [] }
@@ -160,6 +167,9 @@ export class FakeDom {
   scrollY = 0
   rowHeight = 80
   readonly viewportHeight = 700
+  /** The width of a group heading's text space and of the rail's list, in CSS px, and the width of one character of its text: the model of "fits on one line". A test narrows `textRoom` and dispatches `resize`. */
+  textRoom = 224
+  charWidth = 8
   // The Plan view's elements stack below the same header at 40 px each, in document order, while it is displayed.
   /** Where the Plan view starts in the document: a test changes it to model layout above the Plan changing (an expanded or collapsed rail). */
   planBase = 300

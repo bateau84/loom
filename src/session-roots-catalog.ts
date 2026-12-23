@@ -46,15 +46,18 @@ import type { Evidence, LookupState, MarksSince, Observation, ReadScope, ScopedR
  * Owner lifetime (I3). One registry, one `AbortSignal`: after it aborts, every page and select answers unavailable, every continuation is
  * dropped, and an answer that was in flight is abandoned before it issues a handle or stores a continuation.
  *
- * Non-disclosure (OC-003). A response is exactly the closed key sets of ARS-025 section 1: no native ID, path, time, cursor, slug,
- * fingerprint, count, reason or limit. A report is one fixed message, whatever failed: no error name, message, cause or stack.
+ * Non-disclosure (OC-003). A response is exactly the closed key sets of ARS-025 section 1: no native ID, time, cursor, slug, fingerprint, count, reason or
+ * limit, and no path except a directory group's own `path` (BR-010 at 450a3c77; ARS-025 section 2), which only the rail's rows carry. A report is one fixed
+ * message, whatever failed: no error name, message, cause or stack, and no path or token.
  */
 
 /**
  * The working-directory group of a shown root (ARD-022 decision 3). `token` is 64 lowercase hex characters and says nothing about the project, the path or how many
- * Sessions share it; it is equal for equal (project, directory) for this owner's lifetime only. `unknown` is for a Session whose Location directory may not be where it runs.
+ * Sessions share it; it is equal for equal (project, directory) for this owner's lifetime only, and it is the only identity of the group. `path` is for display only
+ * (ARD-022 "Path for display", ARS-025 section 2): the exact Location directory of the record that admitted the row, the very string that keyed `token`, unchanged and
+ * never empty. `unknown` is for a Session whose Location directory may not be where it runs, is empty or is not well-formed text; it never carries a path.
  */
-export type RootGroup = Readonly<{ kind: "directory"; token: string }> | Readonly<{ kind: "unknown" }>
+export type RootGroup = Readonly<{ kind: "directory"; token: string; path: string }> | Readonly<{ kind: "unknown" }>
 /** One shown root: its handle and exact title (`SessionIdentity`) and its group. Keys in this order. */
 export type RootRow = SessionIdentity & Readonly<{ group: RootGroup }>
 
@@ -183,15 +186,17 @@ export function createRootsCatalog(deps: Readonly<{
   const prefixed = (text: Buffer): Buffer => { const length = Buffer.alloc(4); length.writeUInt32BE(text.length); return Buffer.concat([length, text]) }
   /**
    * The group of an admitted root, from the very record that admitted it: that record's project and exact Location directory are what the snapshot's row matched. A key
-   * that is not well-formed text cannot be told apart from another in UTF-8, so it is never given a token (`unknown`): two different keys never share one.
+   * that is not well-formed text cannot be told apart from another in UTF-8, so it is never given a token (`unknown`): two different keys never share one. An empty
+   * directory names nothing to show, so it is `unknown` too. The directory string itself rides along as `path`, copied unchanged (no normalization, real path, trimming,
+   * case change or derived name), for the rail's display only; the token is still computed from the same string and stays the only group identity.
    */
   const groupOf = (record: Record<string, unknown>, known: boolean): RootGroup => {
     const location = record.location
     const directory = typeof location === "object" && location !== null ? (location as Record<string, unknown>).directory : undefined
     const project = record.projectID
-    if (!known || typeof project !== "string" || typeof directory !== "string" || LONE_SURROGATE.test(project) || LONE_SURROGATE.test(directory)) return UNKNOWN_GROUP
+    if (!known || typeof project !== "string" || typeof directory !== "string" || directory === "" || LONE_SURROGATE.test(project) || LONE_SURROGATE.test(directory)) return UNKNOWN_GROUP
     const token = createHmac("sha256", groupSecret).update(prefixed(Buffer.from(project, "utf8"))).update(prefixed(Buffer.from(directory, "utf8"))).digest("hex")
-    return Object.freeze({ kind: "directory" as const, token })
+    return Object.freeze({ kind: "directory" as const, token, path: directory })
   }
   const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<ScopedRead, "cur" | "lookup"> => {
     const known = snapshot.lookups.get(id)

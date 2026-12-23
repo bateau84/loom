@@ -274,7 +274,27 @@ suite(`roots of every project of the database, each judged under its own project
     expect([...byGroup.keys()].sort()).toEqual(["*", "A", "B", "C"])
     for (const [group, members] of byGroup) expect(members.size, group).toBe(1)
     expect(tokens(await a.walk())).toEqual(tokens(pagesA))
-    const text = JSON.stringify(pagesA)
-    for (const leaked of ["/src", "prj_", "atlas", "beacon", "cairn", "metadata", "cursor-"]) expect(text).not.toContain(leaked)
+    // The only directory a response names is a group's own `path` (BR-010 at 450a3c77); nothing else of it, and no project, count or cursor.
+    const bare = JSON.stringify(pagesA.map(page => ({ ...page, rows: page.rows.map(row => ({ ...row, group: row.group.kind === "directory" ? { kind: row.group.kind, token: row.group.token } : row.group })) })))
+    for (const leaked of ["/src", "prj_", "atlas", "beacon", "cairn", "metadata", "cursor-"]) expect(bare).not.toContain(leaked)
+    expect(new Set(pagesA.flatMap(page => page.rows).flatMap(row => row.group.kind === "directory" ? [row.group.path] : []))).toEqual(new Set([ATLAS.directory, BEACON.directory, CAIRN.directory]))
+  })
+
+  test("a group's path is the directory of the very record that admitted the row, whichever instance serves; an unknown row has none, and a refused row's directory is nowhere", async () => {
+    const w = await world()
+    const wanted = new Map(WITHOUT_STALE.map(spec => [`Title ${spec.id}`, spec.directory]))
+    for (const owner of [ATLAS, BEACON, { project: "prj_unlisted", directory: "/src/unlisted" }]) {
+      const pages = await w.instance(owner).walk()
+      const rows = pages.flatMap(page => page.rows)
+      expect(rows.map(row => row.group.kind === "directory" ? row.group.path : null)).toEqual(EXPECTED.map(([id, group]) => group === "*" ? null : wanted.get(`Title ${id}`) ?? null))
+      for (const row of rows) expect(Object.keys(row.group)).toEqual(row.group.kind === "directory" ? ["kind", "token", "path"] : ["kind"])
+      // The alias spelling and another project's identical string are their own groups with their own path, never normalized, merged or matched by it.
+      const ofTitle = (title: string) => rows.find(row => row.title === title)!.group
+      expect(ofTitle("Title ses_alias")).toMatchObject({ kind: "directory", path: "/src/atlas/" })
+      expect(ofTitle("Title ses_zed")).toMatchObject({ kind: "directory", path: "/src/atlas" })
+      expect((ofTitle("Title ses_zed") as { token: string }).token).not.toBe((ofTitle("Title ses_a1") as { token: string }).token)
+      // The row that says another directory than the record is refused: its directory is in no body.
+      expect(JSON.stringify(pages)).not.toContain("/src/elsewhere")
+    }
   })
 })

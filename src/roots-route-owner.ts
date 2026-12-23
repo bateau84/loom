@@ -9,7 +9,7 @@ import { createRootsCatalog, type RootGroup, type RootsCatalog } from "./session
  * What it adds to the owner, and nothing else. The owner returns data (`RootsPage`, `{ title }`, `"changed"`, `"unavailable"`); this module turns it into
  * the closed bodies of section 1 and 2.1 and sends them under the final guard of section 12.9:
  *   page(continuation, send)  `{"status":"ok","rows":[{"handle","title","group"}...],"continuation","coverage","empty"}` (`group` is `{"kind":"unknown"}` or
- *                             `{"kind":"directory","token"}`), or the unavailable body;
+ *                             `{"kind":"directory","token","path"}`), or the unavailable body;
  *   select(handle, send)      `{"status":"ok","title"}`, `{"status":"changed"}` (byte for byte the Timeline's and the entry route's, never spread into an `ok`
  *                             body) or the unavailable body.
  * It owns no registry, bridge, inventory or reader: they are handed in ONCE, and the catalog is built here over exactly them (`createRootsCatalog(deps)`),
@@ -56,10 +56,11 @@ export interface RootsRouteOwner {
 }
 
 /**
- * A row's group as the wire names it (ARS-025 section 2): built afresh with exactly `kind`, and `token` for a directory, in that order. Nothing else the
- * catalog row might carry (a project, a directory, a scope, an ordinal or a count) is copied.
+ * A row's group as the wire names it (ARS-025 section 2): built afresh with exactly `kind`, and `token` then `path` for a directory, in that order. `path` is the exact
+ * directory of the record that admitted the row, for the rail's display only, and the only path this route sends; nothing else the catalog row might carry (a project,
+ * a scope, an ordinal or a count) is copied.
  */
-const groupBody = (group: RootGroup) => group.kind === "directory" ? { kind: "directory" as const, token: group.token } : { kind: "unknown" as const }
+const groupBody = (group: RootGroup) => group.kind === "directory" ? { kind: "directory" as const, token: group.token, path: group.path } : { kind: "unknown" as const }
 
 export function createRootsRouteOwner(deps: Parameters<typeof createRootsCatalog>[0]): RootsRouteOwner {
   const { registry } = deps

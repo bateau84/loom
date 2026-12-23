@@ -228,6 +228,8 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
 }
 
 const withoutTitles = (page: RootsPage) => ({ ...page, rows: page.rows.map(row => row.handle) })
+/** The page with each directory group's own `path` removed: the one place a native directory may appear (ARS-025 section 2). Everything else is still scanned. */
+const withoutGroupPaths = (page: RootsPage) => ({ ...page, rows: page.rows.map(row => ({ ...row, group: row.group.kind === "directory" ? { kind: row.group.kind, token: row.group.token } : row.group })) })
 
 describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
   test("every admitted root is a handle and its exact title, in closed key sets with no native value", async () => {
@@ -254,7 +256,7 @@ describe("roots page: wire and admission (ARS-025 sections 1 and 2)", () => {
     for (const row of page.rows) {
       expect(Object.keys(row)).toEqual(["handle", "title", "group"])
       expect(row.handle).toMatch(HEX64)
-      expect(row.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
+      expect(row.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64), path: SECRET_PATH })
     }
     // Two Sessions with one title are two identities.
     expect(new Set(w.idOf(page)).size).toBe(page.rows.length)
@@ -619,7 +621,7 @@ describe("diagnostics are one fixed message (canaries)", () => {
       expect(await w.catalog.select(first.rows[1]!.handle)).toEqual({ title: "Root title 1" })
       expect(w.events).toContain("marks")
       expect(w.reports).toEqual([])
-      noCanary(second)
+      noCanary(withoutGroupPaths(second))
       expect(nameReads).toBe(0)
     })
   }
@@ -925,7 +927,8 @@ describe("working-directory groups (ARD-022 decision 3)", () => {
       at(5, "prj_atlas", "/src/Atlas"),
     ])
     const page = await w.ok()
-    for (let i = 0; i < 6; i++) expect(groupOf(page, i)).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
+    const directories = ["/src/atlas", "/src/beacon", "/src/atlas", "/src/atlas", "/src/atlas/", "/src/Atlas"]
+    for (let i = 0; i < 6; i++) expect(groupOf(page, i)).toEqual({ kind: "directory", token: expect.stringMatching(HEX64), path: directories[i] })
     expect(token(page, 0)).toBe(token(page, 2))
     expect(new Set([0, 1, 3, 4, 5].map(i => token(page, i))).size).toBe(5)
     expect(token(page, 1)).not.toBe(token(page, 0))
@@ -938,7 +941,8 @@ describe("working-directory groups (ARD-022 decision 3)", () => {
   test("the token is a keyed digest: it names no project, path or count and cannot be checked against a guessed key without the owner's secret", async () => {
     const w = world([at(0, "prj_atlas", "/src/atlas"), at(1, "prj_atlas", "/src/atlas"), at(2, "prj_beacon", "/src/beacon")])
     const page = await w.ok()
-    const text = JSON.stringify(page)
+    // The path travels beside the token (see "the path of a directory group" below); the token itself names none of it.
+    const text = JSON.stringify([0, 1, 2].map(i => token(page, i)))
     for (const leaked of ["/src", "prj_atlas", "prj_beacon", "atlas", "beacon"]) expect(text).not.toContain(leaked)
     // Neither an unkeyed digest of the key nor one under a guessed key reproduces it.
     const prefixed = (value: string) => { const bytes = Buffer.from(value); const length = Buffer.alloc(4); length.writeUInt32BE(bytes.length); return Buffer.concat([length, bytes]) }
@@ -1023,7 +1027,61 @@ describe("working-directory groups (ARD-022 decision 3)", () => {
     const first = await w.ok()
     w.abort.abort()
     expect(await w.catalog.page()).toBe("unavailable")
-    expect(first.rows[0]!.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64) })
+    expect(first.rows[0]!.group).toEqual({ kind: "directory", token: expect.stringMatching(HEX64), path: "/src/atlas" })
+  })
+
+  // ARD-022 "Path for display" (seventh revision), ARS-025 section 2: the directory string that keyed the token rides along on the row, for the rail's display only.
+  describe("the path of a directory group (BR-010 at 450a3c77)", () => {
+    const pathOf = (page: RootsPage, index: number) => { const group = groupOf(page, index); return group.kind === "directory" ? group.path : undefined }
+
+    test("a directory group is exactly kind, token, path in that order, and path is the record's directory character for character", async () => {
+      const odd = ["/", "//", "/src/atlas/", "relative/dir", "/src/with space/", " /leading and trailing ", "/src/back\\slash/dir", "/src/caf\u00e9/\u{1F4C1}", "/src/a\u202eb", "/src/tab\tnewline\n", "/SRC/Atlas", "/src/./x/../y", "~/home/short", "C:\\work\\repo"]
+      const w = world(odd.map((directory, n) => at(n, "prj_atlas", directory)))
+      const page = await w.ok()
+      expect(page.rows).toHaveLength(odd.length)
+      odd.forEach((directory, i) => {
+        const group = groupOf(page, i)
+        expect(Object.keys(group)).toEqual(["kind", "token", "path"])
+        expect(pathOf(page, i)).toBe(directory)
+      })
+    })
+
+    test("an empty directory is unknown and carries no path; an unknown group never carries or guesses one", async () => {
+      const w = world([at(0, "prj_atlas", ""), at(1, "prj_atlas", "/src/atlas", { separateExecution: true }), at(2, "prj_atlas", "/src/lone-\ud800"), at(3, "prj_atlas", "/src/atlas")])
+      const page = await w.ok()
+      expect(page.rows.map(row => row.group)).toEqual([{ kind: "unknown" }, { kind: "unknown" }, { kind: "unknown" }, { kind: "directory", token: expect.stringMatching(HEX64), path: "/src/atlas" }])
+      for (const row of page.rows.slice(0, 3)) expect(Object.keys(row.group)).toEqual(["kind"])
+      const blind = world(roots(2))
+      blind.state.noExecutionColumn = true
+      for (const row of (await blind.ok()).rows) expect(row.group).toEqual({ kind: "unknown" })
+    })
+
+    test("one directory string under two projects is two tokens with the same path; the path never identifies the group", async () => {
+      const w = world([at(0, "prj_atlas", "/src/main"), at(1, "prj_zed", "/src/main"), at(2, "prj_atlas", "/src/main")])
+      const page = await w.ok()
+      expect([0, 1, 2].map(i => pathOf(page, i))).toEqual(["/src/main", "/src/main", "/src/main"])
+      expect(token(page, 0)).toBe(token(page, 2))
+      expect(token(page, 0)).not.toBe(token(page, 1))
+    })
+
+    test("a path is on a shown row only: a refused or excluded Session contributes no row and so no path, and nothing else carries the directory", async () => {
+      const w = world([at(0, "prj_atlas", "/src/shown"), at(1, "prj_atlas", "/canary/refused", { eligible: false }), at(2, "prj_atlas", "/canary/archived-elsewhere", { eligible: false })])
+      const page = await w.ok()
+      expect(page.rows).toHaveLength(1)
+      expect(JSON.stringify(page)).not.toContain("canary")
+      // Only the group's own `path` holds a native directory; the row's other fields, the page's and every report hold none.
+      expect(JSON.stringify({ ...page, rows: page.rows.map(row => ({ handle: row.handle, title: row.title, kind: row.group.kind })) })).not.toContain("/src")
+      expect(w.reports).toEqual([])
+      expect(await w.catalog.select(page.rows[0]!.handle)).toEqual({ title: "Root title 0" })
+    })
+
+    test("the path is the very string that keyed the token, from the same record: another spelling is another group, not a normalized one", async () => {
+      const w = world([at(0, "prj_atlas", "/src/atlas"), at(1, "prj_atlas", "/src/atlas/"), at(2, "prj_atlas", "/src/atlas")])
+      const page = await w.ok()
+      expect([0, 1, 2].map(i => pathOf(page, i))).toEqual(["/src/atlas", "/src/atlas/", "/src/atlas"])
+      expect(token(page, 0)).toBe(token(page, 2))
+      expect(token(page, 0)).not.toBe(token(page, 1))
+    })
   })
 })
 

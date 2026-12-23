@@ -205,25 +205,29 @@ describe("rail page: the closed body of ARS-025 section 2", () => {
     expect(w.reported).toEqual([])
   })
 
-  test("a directory group is exactly kind and token, in that order, built afresh: the same directory has one token, another has another, and no project, path or count is sent", async () => {
+  test("a directory group is exactly kind, token and path, in that order, built afresh: the same directory has one token, another has another, the path is the record's own directory, and no project or count is sent", async () => {
     const w = new World()
     w.hooks.knownDirectory = true
     w.add(0, "A first", "/synthetic/atlas"); w.add(1, "B first", "/synthetic/beacon"); w.add(2, "A second", "/synthetic/atlas"); w.add(3, "Same name", "/other/atlas")
     const text = await w.page()
     const body = parse(text)
     expect(Object.keys(body)).toEqual(["status", "rows", "continuation", "coverage", "empty"])
-    const rows = body.rows as Array<{ handle: string; title: string | null; group: { kind: string; token?: string } }>
+    const rows = body.rows as Array<{ handle: string; title: string | null; group: { kind: string; token?: string; path?: string } }>
     expect(rows.map(row => row.title)).toEqual(["A first", "B first", "A second", "Same name"])
     for (const row of rows) {
       expect(Object.keys(row)).toEqual(["handle", "title", "group"])
-      expect(Object.keys(row.group)).toEqual(["kind", "token"])
+      expect(Object.keys(row.group)).toEqual(["kind", "token", "path"])
       expect(row.group.kind).toBe("directory")
       expect(row.group.token).toMatch(HEX64)
     }
+    // BR-010 at 450a3c77: each group names its own directory exactly, for the rail's display only.
+    expect(rows.map(row => row.group.path)).toEqual(["/synthetic/atlas", "/synthetic/beacon", "/synthetic/atlas", "/other/atlas"])
     expect(rows[0]!.group.token).toBe(rows[2]!.group.token)
     expect(new Set(rows.map(row => row.group.token)).size).toBe(3) // two directories ending in the same name stay two groups
-    // Nothing of where a Session ran, nor any ordinal or count of groups, is in the bytes; the token is not a handle.
-    for (const leaked of ["synthetic", "atlas", "beacon", PROJECT, "directory\":\"/", "ordinal", "count"]) expect(text, leaked).not.toContain(leaked)
+    // Nothing of where a Session ran beyond those four paths, and no project, ordinal or count of groups, is in the bytes; the token is not a handle and names no path.
+    for (const leaked of [PROJECT, "ordinal", "count", "project"]) expect(text, leaked).not.toContain(leaked)
+    expect(JSON.stringify(rows.map(row => row.group.token))).not.toMatch(/atlas|beacon|synthetic|other/)
+    expect(text.replaceAll("/synthetic/atlas", "").replaceAll("/synthetic/beacon", "").replaceAll("/other/atlas", "")).not.toMatch(/atlas|beacon|synthetic|other/)
     expect(rows.some(row => row.group.token === row.handle)).toBe(false)
     expect(text).toBe(JSON.stringify(body))
     // A group token is the owner's per-lifetime secret digest: another owner (another lifetime) names the same directory differently.
@@ -231,6 +235,24 @@ describe("rail page: the closed body of ARS-025 section 2", () => {
     other.hooks.knownDirectory = true
     other.add(0, "A first", "/synthetic/atlas")
     expect((parse(await other.page()).rows as typeof rows)[0]!.group.token).not.toBe(rows[0]!.group.token)
+    expect(w.reported).toEqual([])
+  })
+
+  test("an empty directory is the closed unknown group with no path; select and the unavailable bodies carry no path; the page sends each path only on its own group", async () => {
+    const w = new World()
+    w.hooks.knownDirectory = true
+    w.add(0, "Empty directory", ""); w.add(1, "Spaced", "/synthetic/with space/ \\\\ <b>&amp;</b>/"); w.add(2, "Same again", "/synthetic/with space/ \\\\ <b>&amp;</b>/")
+    const text = await w.page()
+    const rows = parse(text).rows as Array<{ handle: string; group: { kind: string; token?: string; path?: string } }>
+    expect(rows[0]!.group).toEqual({ kind: "unknown" })
+    expect(Object.keys(rows[0]!.group)).toEqual(["kind"])
+    // The path is the record's directory character for character, trailing separator and markup characters included; the JSON, not the owner, escapes it.
+    expect(rows[1]!.group.path).toBe("/synthetic/with space/ \\\\ <b>&amp;</b>/")
+    expect(rows[2]!.group.token).toBe(rows[1]!.group.token)
+    // No other body of this route names a path.
+    expect(await w.select(rows[1]!.handle)).toBe('{"status":"ok","title":"Spaced"}')
+    expect(await w.select("not a handle")).toBe(ROOTS_UNAVAILABLE_BODY)
+    expect(await w.page("not a continuation")).toBe(ROOTS_UNAVAILABLE_BODY)
     expect(w.reported).toEqual([])
   })
 
