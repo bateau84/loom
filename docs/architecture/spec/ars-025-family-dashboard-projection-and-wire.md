@@ -24,7 +24,12 @@ and split-tie `group`) is implemented on a local, unpushed branch. The
 browser half for the Timeline (newest-first decoding of both chains, the O3
 time-and-count restore, at most two fresh restarts on `changed`, and focus
 rules 1–5) is implemented on the same branch (`86f06430`, tests
-`c18eee5a`) and qualified in Chrome against the real owners. The directory
+`c18eee5a`) and qualified in Chrome against the real owners. A follow-up
+on that branch (`cd6b4b3a`) reads focus at the render that replaces the
+rows (rules 2 and 3 no longer use the focus held when the page was asked
+for) and lets an interrupted entry link or named return keep its pages,
+its target, the same continuation on Retry and the fresh restarts it had
+already used (section 6). The directory
 half (the admitted `path` on rail groups, with the page's labels and path
 disclosure in section 2) is implemented on a separate local, unreleased
 branch (`016c87e4`, based on `983f817f`). A local integration branch

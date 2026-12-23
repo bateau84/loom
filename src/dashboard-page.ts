@@ -1587,6 +1587,7 @@ async function loadList(state, focus, move) {
 async function openJournal(target, via, key, entry, rk) {
   if (busy || !validState(current)) return
   const base = position(current)
+  const input = inputs   // the press on the link; focus and scroll that follow the answers are the reader's only until they act
   const mine = ++nav
   say(entry ? "Opening linked entry…" : "Opening Session…")
   // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
@@ -1608,7 +1609,7 @@ async function openJournal(target, via, key, entry, rk) {
     say(text)
     return
   }
-  let page = await withAccess(readJournal(result))
+  let page = await withAccess(readJournal(result)), searching = null
   if (mine !== nav) return
   // "interrupted" is only ever the answer to a later page: a first page that says it is not the closed wire.
   if (!page || page.interrupted || (!page.unavailable && !page.superseded && !journalFor(target.handle)(page))) {
@@ -1620,8 +1621,9 @@ async function openJournal(target, via, key, entry, rk) {
     if (page.unavailable || page.superseded || page.scope !== "retained") { changed(page.access); return }
     const reached = await readThrough(target, page, (chain, added) => added.some(occurrence => occurrence.type === "fact" && occurrence.fact.entry === entry), mine)
     if (reached === "gone") return
-    if (reached === "changed" || reached.interrupted === true || reached.fallback || reached.access) { changed(reached.access); return }
-    page = reached
+    if (reached === "changed" || reached.fallback || reached.access) { changed(reached.access); return }
+    // An interrupted search is not a loss (ARS-025 section 6): the pages already validated are shown, Retry asks for the same continuation, and the entry arrives when found.
+    if (reached.interrupted === true) { page = reached.chain; searching = { entry, input, restarts: reached.restarts } } else page = reached
   }
   const at = { handle: target.handle }
   const related = known ? noRelated() : relatedOf(found, at)
@@ -1639,9 +1641,13 @@ async function openJournal(target, via, key, entry, rk) {
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
-    pane: "timeline", seen: [], hops: 0, open: entry ? [entry] : [], arrived: entry || "", through: page.unavailable || page.superseded ? "" : throughOf(page) }
+    pane: "timeline", seen: [], hops: 0, open: entry && !searching ? [entry] : [], arrived: searching ? "" : entry || "", through: page.unavailable || page.superseded ? "" : throughOf(page) }
   history.pushState(current, "")
-  enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry, superseded: known })
+  enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry && !searching ? [[entry, null]] : []), arrive: searching ? undefined : entry, superseded: known, input })
+  if (searching && reading) {
+    reading.seeking = searching
+    timelineNotice("Loading older activity was interrupted. The activity already shown is unchanged.", "Retry", more)
+  }
 }
 
 // The loaded sequence of one Session's Timeline: the pages read so far, as one list. "grow" adds the next page only if it continues this one
@@ -1732,8 +1738,8 @@ const keyOf = occurrence => occurrence.type === "note" ? "n:" + occurrence.child
 // page can be short, because the owner never ends one inside a group of equal recorded times, and every page before the end
 // has at least one occurrence, so this ends. It returns "changed" when the journal ends first (unless "lenient": then the chain as read),
 // holds that many facts without reaching the point, is another Session's or the other scope's, does not continue what was read,
-// repeats an entry or gives an empty page that is not the last; { interrupted, chain } when the owner interrupted it, with every page read so far and the same
-// continuation still to ask (ARS-023 B8: progress is kept, Retry asks again); { fallback } with the answer when the Session now answers in the other scope (a
+// repeats an entry or gives an empty page that is not the last; { interrupted, chain, restarts } when the owner interrupted it, with every page read so far, the same
+// continuation still to ask (ARS-023 B8: progress is kept, Retry asks again) and the fresh restarts already used, so a resumed search keeps what is left of the bound; { fallback } with the answer when the Session now answers in the other scope (a
 // fresh chain of its own, never a continuation of this one); "gone" when the reader has moved on meanwhile.
 // The owner's own "changed" for a continuation (a related row was added to the chain, such as the finish of a call still running at its edge) starts the search again
 // from a fresh first page, which takes a new upper edge, at most SEARCH_RESTARTS more times (ARS-025 section 6); only then is it "changed". Every other end stays as it was:
@@ -1753,7 +1759,7 @@ async function readThrough(target, first, done, mine, lenient) {
       if (mine !== nav) return "gone"
       if (next && next.unavailable && next.access) return { access: next.access }
       if (!next) return "changed"
-      if (next.interrupted) return { interrupted: true, chain }
+      if (next.interrupted) return { interrupted: true, chain, restarts }
       if (next.superseded) { again = true; break }
       if (!next.unavailable && accepts(next) && next.scope !== chain.scope) return { fallback: next }
       if (next.unavailable || !accepts(next) || (next.occurrences.length === 0 && next.continuation !== null) || !grow(chain, next)) return "changed"
@@ -3329,7 +3335,7 @@ async function rereadSession(target, state, mine, noJournal, rk) {
   // A Session whose history is not verified here (the closed history-unavailable body) answers the same way for as long as it is the same lifetime, so a Back or Forward to
   // it is not a change; a replacement is "changed" or superseded, never this. Any other unavailable journal on a restore is still the changed view.
   else if (first.unavailable && !first.notHere && !noJournal && !rk) return { changed: true, access: first.access }
-  let page = first, interrupted = false, fresh = false, fallback = false
+  let page = first, interrupted = false, fresh = false, fallback = false, restarts = 0
   if (!first.unavailable && !first.superseded) {
     if (rk && (rk.control === "witness") !== (first.scope === "this-instance")) {
       // The origin now answers in the other scope: no control of the key's source can be in it, so the search ends here, with this first page as the Session's fresh view
@@ -3345,7 +3351,7 @@ async function rereadSession(target, state, mine, noJournal, rk) {
       if (page.access) return { changed: true, access: page.access }
       // A search that meets a changed lifetime or a page that does not continue the chain ends as "no match", not as a catalog failure (ARS-025 section 6).
       if (page === "changed") { if (!rk) return { changed: true }; page = { superseded: true } }
-      else if (page.interrupted === true && page.chain) { interrupted = true; page = page.chain }
+      else if (page.interrupted === true && page.chain) { interrupted = true; restarts = page.restarts; page = page.chain }
       else if (page.fallback) { if (!rk) return { changed: true }; page = page.fallback; fresh = true; fallback = true }
     }
   }
@@ -3354,7 +3360,7 @@ async function rereadSession(target, state, mine, noJournal, rk) {
   if (mine !== nav) return { gone: true }
   if (!related) return { down: "Loom gave an unexpected answer (status " + found.status + ")." }
   if (related.status === "changed") return { changed: true }
-  return { page, related, interrupted, fresh, fallback }
+  return { page, related, interrupted, fresh, fallback, restarts }
 }
 
 // Where a return's control is in a chain, by the identity the return key holds (ARS-025 section 6), or -1. A call is its entry handle with the
@@ -3595,12 +3601,58 @@ function finishWithFocus(owner) {
   return occurrence && occurrence.type === "fact" && occurrence.fact.kind === "tool-finished" && !(owner.absorbed && owner.absorbed.has(occurrence.fact.entry)) ? occurrence.fact.entry : ""
 }
 
+// What holds focus at the moment a page replaces the rows, which is after the answer arrived and not when the page was asked for (ARS-025 section 3.1 rules 2 and 3):
+// the continuation control, or the finish whose own row it is.
+const focusAtTurnover = owner => ({ more: document.activeElement === el.more, finish: finishWithFocus(owner) })
+
+// A search that was interrupted and resumes (a return to a control, or an entry link): after a page was added, found ends it, a chain that ended without the target is
+// the lost control, and otherwise the next page is read. "restarts" is how many fresh first pages the search has already used.
+function seekStep(owner) {
+  const seeking = owner.seeking
+  const entry = seeking.entry !== undefined
+  if (entry ? owner.entries.has(seeking.entry) : locate(owner, seeking.rk) >= 0) {
+    owner.seeking = undefined
+    if (entry) {
+      // The entry the link names arrives opened, focused and announced, as it does when the first read finds it (the reader's own input since then keeps their place).
+      current = { ...current, open: [seeking.entry], arrived: seeking.entry, through: throughOf(owner) }
+      history.replaceState(current, "")
+      enterSession(owner.target, current.via || null, owner, "", undefined, { pane: "timeline", related: screen.related, opened: new Map([[seeking.entry, null]]), arrive: seeking.entry, input: seeking.input })
+    } else {
+      const link = inputs === seeking.input ? familyLinks.get(returnControl(seeking.rk)) : undefined
+      if (link) link.focus(); else keepSight()
+      say("Found the place you came from.")
+    }
+  } else if (owner.continuation !== null) { void more() }
+  else {
+    owner.seeking = undefined
+    if (entry) { changed(); return }
+    if (inputs === seeking.input) lostReturn(seeking.rk); else keepSight()
+    say("This view changed.")
+  }
+}
+
+// The owner answered a resumed search's continuation "changed" (a related row was added inside what was read): the search starts again from a fresh first page, which takes a
+// new upper edge, with the same target and one restart fewer left. Anything but a valid first page of the same scope ends it as the changed view.
+async function restartSeeking(owner, mine) {
+  const target = owner.target, seeking = owner.seeking
+  const accepts = journalFor(target.handle)
+  const answer = await post("/catalog/session/timeline", { handle: target.handle }, accepts)
+  if (mine !== nav) return
+  const fresh = await withAccess(readJournal(answer))
+  if (mine !== nav) return
+  const usable = fresh && !fresh.interrupted && !fresh.unavailable && !fresh.superseded && accepts(fresh) && fresh.scope === owner.scope
+  if (!usable) { endChain(); timelineNotice("This view changed. Reload the current version.", "Reload", reload); el.noticeAction.focus(); return }
+  current = { ...current, through: throughOf(fresh), open: [], arrived: "" }
+  history.replaceState(current, "")
+  enterSession(target, current.via || null, fresh, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), input: seeking.input })
+  if (!reading) return
+  reading.seeking = { ...seeking, restarts: seeking.restarts + 1 }
+  seekStep(reading)
+}
+
 async function more() {
   if (!reading || reading.loading || reading.continuation === null || !validState(current)) return
   const owner = reading, target = reading.target, requested = reading.continuation
-  const continuationFocused = document.activeElement === el.more
-  // The finish whose own row holds focus now, and the finishes already inside their call: a finish that moves into a call when its start arrives keeps the reader's place (ARS-025 section 3.1).
-  const heldFinish = finishWithFocus(owner), absorbedBefore = new Set(owner.absorbed)
   const input = inputs   // the press that asked for this page; anything after it is the reader going elsewhere
   const mine = ++nav
   owner.loading = true
@@ -3627,6 +3679,8 @@ async function more() {
   if (page.interrupted) { timelineNotice("Loading older activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
   if (page.unavailable) { endChain(); paintNoHistory(page); el.noHistory.hidden = false; say(noHistorySaid(page)); el.timelineHeading.focus(); return }
+  // A resumed search met the owner's "changed": it starts again from a fresh first page while it has restarts left (ARS-025 section 6), keeping its target.
+  if (page.superseded && owner.seeking && owner.seeking.restarts < SEARCH_RESTARTS) { await restartSeeking(owner, mine); return }
   const sameScope = !page.superseded && page.scope === owner.scope
   if (page.superseded || !accepts(page) || (!sameScope && !(owner.scope === "retained" && page.scope === "this-instance")) || (sameScope && (page.occurrences.length === 0 && page.continuation !== null))) {
     if (!page.superseded && !accepts(page)) { changed(); return }
@@ -3656,29 +3710,20 @@ async function more() {
   // Remember how far this destination has been read, so Back or a named return can bring the same range back.
   current = { ...current, through: throughOf(owner) }
   history.replaceState(current, "")
+  // Where focus is now, at the render that replaces the rows, not when the page was asked for: the reader may have moved while it was loading (ARS-025 section 3.1).
+  const held = focusAtTurnover(owner), absorbedBefore = new Set(owner.absorbed)
   const first = renderSequence(start)
   // A return whose search was interrupted goes on with this page: the control it names is focused when found, unless the reader has acted since, and a chain that ends
   // without it is the lost control.
-  const seeking = owner.seeking
-  if (seeking) {
-    if (locate(owner, seeking.rk) >= 0) {
-      owner.seeking = undefined
-      const link = inputs === seeking.input ? familyLinks.get(returnControl(seeking.rk)) : undefined
-      if (link) link.focus(); else keepSight()
-      say("Found the place you came from.")
-    } else if (owner.continuation !== null) { void more() }
-    else { owner.seeking = undefined; if (inputs === seeking.input) lostReturn(seeking.rk); else keepSight(); say("This view changed.") }
-    return
-  }
+  if (owner.seeking) { seekStep(owner); return }
   // Focus after an appended page (ARS-025 section 3.1), the first rule that matches (rule 1, a search, returned above):
   // 2. focus was in a finish's own row and this page moved that finish into its call: its Finish details control, in the call;
   // 3. the continuation control had focus and another page remains: it stays there;
   // 4. the page added a new visible row (a call whose start is on this page counts, even if its finish came earlier): the first one, in display order;
   // 5. no new row, because every occurrence of the page went into calls shown earlier: More while the chain continues, and when it has ended the call that took the page's first finish, else the heading.
-  const keepContinuationFocus = continuationFocused || document.activeElement === el.more
-  const movedFinish = heldFinish && owner.absorbed.has(heldFinish) && !absorbedBefore.has(heldFinish) ? owner.nodes.get(heldFinish) : undefined
+  const movedFinish = held.finish && owner.absorbed.has(held.finish) && !absorbedBefore.has(held.finish) ? owner.nodes.get(held.finish) : undefined
   if (movedFinish) movedFinish.button.focus()
-  else if (keepContinuationFocus && owner.continuation !== null) el.more.focus()
+  else if (held.more && owner.continuation !== null) el.more.focus()
   else if (first) first.focus()
   else if (owner.continuation !== null) el.more.focus()
   else {
@@ -3805,7 +3850,7 @@ async function restore(state) {
   if (read.changed) { changed(read.access); return }
   if (read.down) { problem("down", read.down); return }
   if (read.superseded) { restoreSuperseded(target, state); return }
-  const { page, related, interrupted, fresh, fallback } = read
+  const { page, related, interrupted, fresh, fallback, restarts } = read
   // A Session that answers in another scope starts a fresh chain: nothing of the old reading place or open entries is carried over to it.
   if (fresh) kept = undefined
   // The control is where its identity says, or this view changed: the reader is told and focus goes to the nearest surviving control, never to a substitute.
@@ -3841,7 +3886,7 @@ async function restore(state) {
   enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined, saved, lost, input })
   // An interrupted reread keeps what it read, the Timeline says so, and Retry asks for the same continuation (ARS-023 B8); a return resumes its search with the page that follows.
   if (interrupted && reading) {
-    if (rk) reading.seeking = { rk, input }
+    if (rk) reading.seeking = { rk, input, restarts }
     timelineNotice("Loading older activity was interrupted. The activity already shown is unchanged.", "Retry", more)
     return
   }

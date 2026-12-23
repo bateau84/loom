@@ -1,6 +1,7 @@
 import { test, expect, setSystemTime } from "bun:test"
 import { Observer } from "../src/context.js"
 import type { Actor } from "../src/model.js"
+import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import { entriesOf, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import type { RouteSite } from "./helpers/route-site.js"
@@ -187,3 +188,105 @@ test("start first: a page that holds only finishes of calls already shown adds n
     })
   }
 })
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Focus is read when the page replaces the rows, and an interrupted exact search keeps its progress, its target and what is left of its restarts (ARS-025 sections 3.1 and 6).
+// The real owner answers every request; the only injected answers are the closed `interrupted` body and a held request.
+
+test("a finish the reader moved into while the older page was loading keeps the focus when its start arrives: the exact Finish details control, inside the call", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 47; i++) claim(site, 200 + i, `Fact ${i}`)
+    begin(site, "p1", "subagent", 100); begin(site, "p2", "subagent", 101); finish(site, "p1", "subagent", 102); finish(site, "p2", "subagent", 103); begin(site, "p3", "subagent", 104)
+    for (let i = 0; i < 3; i++) claim(site, i, `Older ${i}`)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let asked = 0
+    const hold: Intercept = (path, body) => {
+      if (path !== "/catalog/session/timeline" || JSON.parse(body).continuation === undefined) return
+      asked++
+      return held.then(() => fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))
+    }
+    const tab = await openTab(origin, hold)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    tab.dom.get("more").focus()
+    tab.click("more")
+    await until("older page asked for", () => asked === 1)
+    phaseOf(entriesOf(tab)[48]!, "Finish details").focus() // the reader moves into the standalone finish while the page is on its way
+    release()
+    await until("older page", () => entriesOf(tab).length === 53)
+    const call = entriesOf(tab)[48]!
+    expect(buttonsOf(call)).toEqual(["Start details", "Finish details"])
+    expect(tab.dom.active).toBe(phaseOf(call, "Finish details"))
+  })
+})
+
+/** The named steps decide how each continuation request is answered, in the order they are asked: it is passed on, answered with the one closed `interrupted` body, or passed on after the finish of a call that is still running was recorded. */
+type Step = "pass" | "interrupt" | { finish: string }
+function scripted(site: RouteSite, steps: Step[]) {
+  const asked: string[] = []
+  let armed = false
+  const intercept: Intercept = (path, body) => {
+    const request = JSON.parse(body) as { continuation?: string }
+    if (!armed || path !== "/catalog/session/timeline" || request.continuation === undefined) return
+    const step = steps[asked.push(request.continuation) - 1] ?? "pass"
+    if (step === "interrupt") return json({ status: "interrupted" })
+    if (typeof step === "object") finish(site, step.finish, "subagent", 400 + asked.length)
+  }
+  return { asked, intercept, arm: () => { armed = true } }
+}
+
+for (const via of ["entry link", "named return"] as const) {
+  for (const spent of [false, true]) {
+    test(`an interrupted ${via} search keeps its pages and its target, resumes on the same continuation, and keeps the restarts it already used when the next answer is changed (${spent ? "the bound is spent" : "within the bound"})`, async () => {
+      const inventory = nativeInventory([{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0", created: Date.UTC(2026, 11, 9) }])
+      await withSite(inventory, async (origin, site) => {
+        const old = begin(site, "old", "bash", 0); const ended = finish(site, "old", "bash", 1)
+        expect(old).toBeTruthy()
+        for (let i = 0; i < 120; i++) claim(site, 10 + i, `Fact ${i}`)
+        at(iso(300), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA cites the old call", verdict: "fail", evidence_ids: [(ended as { id: string }).id] }))
+        for (const id of ["s1", "s2", "s3"]) begin(site, id, "subagent", 310 + Number(id[1]))
+        // The three calls that are still running are in every page of the search that has read the head: each finish is a related addition, so the owner answers changed.
+        const steps: Step[] = spent ? [{ finish: "s1" }, "interrupt", { finish: "s2" }, { finish: "s3" }] : [{ finish: "s1" }, "interrupt", { finish: "s2" }]
+        const script = scripted(site, steps)
+        const tab = await openTab(origin, script.intercept)
+        await until("list", () => tab.dom.labels().length === 1)
+        tab.open("Session 1")
+        await until("first page", () => entriesOf(tab).length === 50)
+        if (via === "entry link") {
+          const qa = kindsOf(tab).indexOf("QA")
+          within(entriesOf(tab)[qa]!, "button")!.click()
+          await until("QA detail", () => tab.dom.get("journal").descendants().some(node => node.tag === "a" && node.textContent.startsWith("Tool finished")))
+          script.arm()
+          tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.startsWith("Tool finished"))!.click()
+        } else {
+          tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+          tab.click("more"); await until("last page", () => !tab.dom.visible("more"))
+          const link = tab.dom.get("journal").descendants().find(node => node.tag === "a" && node.textContent.includes("Open child Session"))!
+          link.focus(); link.click()
+          await until("child", () => tab.dom.visible("return"))
+          script.arm()
+          tab.click("return")
+        }
+        await until("interrupted", () => tab.dom.visible("timeline-notice") && /interrupted/.test(tab.dom.text("timeline-notice-text")))
+        expect(entriesOf(tab).length).toBeGreaterThan(0) // the pages already read stay
+        expect(tab.dom.text("timeline-notice-action")).toBe("Retry")
+        expect(script.asked).toHaveLength(2)
+        tab.dom.get("timeline-notice-action").focus(); tab.click("timeline-notice-action")
+        if (!spent) {
+          if (via === "entry link") await until("found", () => !!tab.dom.active && tab.dom.active.textContent === "Finish details" && tab.dom.active.getAttribute("aria-expanded") === "true")
+          else await until("found", () => !!tab.dom.active && tab.dom.active.tag === "a" && tab.dom.active.textContent.includes("Open child Session"))
+          expect(script.asked[2]).toBe(script.asked[1]) // Retry asked for the same continuation
+          expect(tab.dom.visible("timeline-notice")).toBe(false)
+        } else {
+          await until("changed view", () => tab.dom.visible("timeline-notice") && /This view changed/.test(tab.dom.text("timeline-notice-text")))
+          expect(script.asked[2]).toBe(script.asked[1])
+          expect(script.asked).toHaveLength(4) // two restarts in all, the third changed answer ends it: no further request
+          expect(entriesOf(tab)).toHaveLength(0)
+          expect(tab.dom.text("timeline-notice-action")).toBe("Reload")
+        }
+      })
+    })
+  }
+}

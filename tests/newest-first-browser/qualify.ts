@@ -57,6 +57,26 @@ const clickMore = async (page: any) => { await page.focus("#more"); await press(
 const noticeText = (page: any) => page.evaluate(() => document.getElementById("timeline-notice")!.hidden ? "" : document.getElementById("timeline-notice-text")!.textContent)
 const descending = (times: string[]) => times.every((time, index) => index === 0 || times[index - 1]! >= time)
 
+// A search the page runs (an entry link or a named return) reads continuations. Each continuation request is answered by the real owner, after the step for its place in the
+// sequence: "pass" asks it as it is; "interrupt" answers the one closed wire body the owner sends when it could not decide ({"status":"interrupted"}, the only injected answer);
+// { finish } first records, through the host's own hooks, the finish of a call that is still running inside what the search has read, so the real owner answers "changed".
+type Step = "pass" | "interrupt" | { finish: string }
+async function armSearch(page: any, c: RouteAssembly, session: string, steps: Step[]) {
+  const tokens: string[] = []
+  await page.route("**/catalog/session/timeline", async (route: any) => {
+    const body = route.request().postDataJSON()
+    if (body?.continuation === undefined) return route.continue()
+    const n = tokens.push(body.continuation) - 1
+    const step = steps[n] ?? "pass"
+    if (step === "interrupt") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "interrupted" }) })
+    if (typeof step === "object") await end(c, session, step.finish, T0 + 400000 + n * 1000)
+    return route.continue()
+  })
+  return tokens
+}
+const noticeVisible = (page: any) => page.waitForFunction(() => !document.getElementById("timeline-notice")!.hidden)
+const retry = async (page: any) => { await page.focus("#timeline-notice-action"); await press(page) }
+
 async function scenario(name: string, width: number, body: (tag: string, page: any, problems: string[]) => Promise<void>) {
   const tag = `[${name} ${width}px] `
   const context = await browser.newContext({ viewport: { width, height: 800 } })
@@ -269,6 +289,111 @@ try {
           check(tag + "when the chain ends, focus goes to the call that took the page's first finish (rule 5), and no More remains", (await count(page)) === 50 && !(await moreVisible(page)) && (await active(page))?.isRow === 0, JSON.stringify(await active(page)))
         })
       } finally { await c.close() }
+    }
+
+    // ---- 7. Focus is read when the page replaces the rows, not when it was asked for ----
+    {
+      const c = await openRouteAssembly()
+      try {
+        c.session(root("ses_g", "Pending", T0 - 1e6))
+        for (let i = 0; i < 47; i++) await claimAt(c, "ses_g", T0 + 200000 + i * 1000, `F-${i}`)
+        await begin(c, "ses_g", "p1", T0 + 100000); await begin(c, "ses_g", "p2", T0 + 101000); await end(c, "ses_g", "p1", T0 + 102000); await end(c, "ses_g", "p2", T0 + 103000); await begin(c, "ses_g", "p3", T0 + 104000)
+        for (let i = 0; i < 3; i++) await claimAt(c, "ses_g", T0 + i * 1000, `Older-${i}`)
+        await scenario("7 pending focus", width, async (tag, page) => {
+          await open(page, width, c.origin, "Pending")
+          await waitRows(page, 50)
+          // The older page is held on its way, the reader presses More and then Shift+Tab into the last row, which is a finish that stands alone until its start arrives.
+          let release!: () => void
+          const held = new Promise<void>(resolve => { release = resolve })
+          let heldRequests = 0
+          await page.route("**/catalog/session/timeline", async (route: any) => {
+            if (route.request().postDataJSON()?.continuation === undefined) return route.continue()
+            heldRequests++
+            await held
+            await route.continue()
+          })
+          await page.focus("#more"); await press(page)
+          await page.waitForFunction(() => document.getElementById("more")!.getAttribute("aria-disabled") === "true")
+          await page.keyboard.press("Shift+Tab")
+          const during = await active(page)
+          check(tag + "while the older page is on its way, Shift+Tab from More lands on the last row's own Finish details control", during?.text === "Finish details" && during?.row === 49 && heldRequests === 1, JSON.stringify(during))
+          release()
+          await waitRows(page, 53)
+          const call = (await rowsOf(page))[49]
+          const after = await active(page)
+          check(tag + "the older page regroups that finish into its call and focus is on the call's Finish details control, not More (rule 2 at the render that replaced the rows)",
+            call.kind === "Tool call · Dispatch" && call.buttons.join() === "Start details,Finish details" && after?.text === "Finish details" && after?.row === 49, JSON.stringify(after))
+          // The reader who stays on More keeps it while pages remain (rule 3), as before.
+          await page.unroute("**/catalog/session/timeline")
+        })
+      } finally { await c.close() }
+    }
+
+    // ---- 8. An interrupted exact search keeps its progress and its target, and keeps what is left of its restarts when the next continuation is changed ----
+    // The target sits on the last page; three calls that are still running sit at the head, inside what every page of the search has read, so each of their finishes is a related
+    // addition. A search may start again from a fresh first page twice (ARS-025 section 6), however many times it was interrupted in between.
+    for (const via of ["entry link", "named return"] as const) {
+      for (const variant of ["within the bound", "bound spent"] as const) {
+        const c = await openRouteAssembly()
+        try {
+          c.session(root("ses_x", "Exact", T0 - 5e6))
+          c.session({ id: "ses_kid", created: T0 - 4e6, parentID: "ses_x", title: "Kid" })
+          await claimAt(c, "ses_kid", T0 + 1000, "kid claim")
+          let finishId = ""
+          if (via === "entry link") {
+            await at(T0, () => c.call("ses_x", "author", "old", "shell"))
+            finishId = (c.observationRows("ses_x") as Array<{ id: string; data: string }>).map(row => ({ id: row.id, data: JSON.parse(row.data) })).find(row => row.data.data?.phase === "finished" || row.data.phase === "finished")?.id ?? ""
+          }
+          for (let i = 0; i < 120; i++) await claimAt(c, "ses_x", T0 + 10000 + i * 1000, `X-${i}`)
+          if (via === "entry link") await at(T0 + 300000, () => c.f.invoke("record", { operation: "add", kind: "qa", statement: "QA cites the old call", verdict: "fail", evidence_ids: [finishId] }, "ses_x", "author"))
+          for (const id of ["s1", "s2", "s3"]) await begin(c, "ses_x", id, T0 + 310000 + Number(id[1]) * 1000)
+          await scenario(`8 ${via} ${variant}`, width, async (tag, page) => {
+            await open(page, width, c.origin, "Exact")
+            await waitRows(page, 50)
+            const steps: Step[] = variant === "within the bound"
+              ? [{ finish: "s1" }, "interrupt", { finish: "s2" }]       // changed, then interrupted, then changed on Retry: two restarts in all
+              : [{ finish: "s1" }, "interrupt", { finish: "s2" }, { finish: "s3" }]   // a third changed answer: the bound is spent
+            let tokens: string[]
+            if (via === "entry link") {
+              // The QA is the newest dated row after the three running calls; its detail names the old call's finish, deep in the chain.
+              await page.locator(`${ROWS}:nth-child(1)`).first().waitFor()
+              const qa = (await rowsOf(page)).findIndex((row: any) => row.kind === "QA")
+              await page.evaluate((index: number) => (document.querySelectorAll("#journal .events > li:not(.note)")[index]!.querySelector("button") as HTMLElement).click(), qa)
+              await page.waitForSelector("#journal .detail a")
+              tokens = await armSearch(page, c, "ses_x", steps)
+              await page.focus("#journal .detail a"); await press(page)
+            } else {
+              // Read the whole chain, leave through the child's note and come back: the return reads the chain again to find that very note.
+              await clickMore(page); await waitRows(page, 100)
+              await clickMore(page); await waitRows(page, 123)
+              const link = page.locator("#journal a", { hasText: "Open child Session" }).first()
+              await link.focus(); await press(page)
+              await page.waitForFunction(() => !document.getElementById("return")!.hidden)
+              tokens = await armSearch(page, c, "ses_x", steps)
+              await page.focus("#return"); await press(page)
+            }
+            await noticeVisible(page)
+            const shown = await count(page)
+            check(tag + "an interrupted search keeps the pages already read, says so, offers Retry and has not opened or lost its target", /interrupted/.test(await noticeText(page)) && await page.textContent("#timeline-notice-action") === "Retry" && shown > 0 && tokens.length === 2, `notice=${await noticeText(page)} rows=${shown} tokens=${tokens.length}`)
+            await retry(page)
+            if (variant === "within the bound") {
+              await page.waitForFunction((target: string) => {
+                const a = document.activeElement as HTMLElement | null
+                return target === "entry" ? a?.tagName === "BUTTON" && a.textContent === "Finish details" && a.getAttribute("aria-expanded") === "true" : a?.tagName === "A" && /Open child Session/.test(a.textContent ?? "")
+              }, via === "entry link" ? "entry" : "note")
+              check(tag + "Retry asked for the same continuation, and a changed answer after it started again: the exact target is found, opened and focused", tokens[2] === tokens[1] && (await noticeText(page)) === "" && (await view(page)) === "session", `same=${tokens[2] === tokens[1]} tokens=${tokens.length}`)
+              if (via === "entry link") {
+                const focus = await active(page)
+                check(tag + "the entry that arrived is the old call's finish, inside its call", focus?.text === "Finish details" && (await rowsOf(page))[focus!.row].kind === "Tool call · shell", JSON.stringify(focus))
+              }
+            } else {
+              await page.waitForFunction(() => /This view changed/.test(document.getElementById("timeline-notice-text")!.textContent ?? "") && !document.getElementById("timeline-notice")!.hidden)
+              check(tag + "the restarts used before the interruption still count: a third changed answer ends the search as the changed view, with no further request and no target shown",
+                tokens[2] === tokens[1] && tokens.length === 4 && (await count(page)) === 0 && (await page.textContent("#timeline-notice-action")) === "Reload", `same=${tokens[2] === tokens[1]} tokens=${tokens.length} rows=${await count(page)}`)
+            }
+          })
+        } finally { await c.close() }
+      }
     }
   }
 } finally {
