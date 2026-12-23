@@ -25,8 +25,12 @@ is not compatible with a page that reads oldest first. The browser half for
 the Timeline (newest-first decoding of both chains, the O3 time-and-count
 restore, at most two fresh restarts on `changed`, and focus rules 1–5) is
 implemented on the same local branch (`86f06430`, tests `c18eee5a`) and
-qualified in Chrome against the real owners; it is not integrated with the
-current preview and not independently reviewed. The rail directory path and
+qualified in Chrome against the real owners. A follow-up on that branch
+reads focus at the render that replaces the rows (rule 2 and 3 no longer use
+the focus held when the page was asked for) and lets an interrupted entry link
+or named return keep its pages, its target, the same continuation on Retry
+and the fresh restarts it had already used (section 6). The result is not
+integrated with the current preview and not independently reviewed. The rail directory path and
 every release gate are not implemented.
 
 Proposed contract for parallel page and owner work, revised

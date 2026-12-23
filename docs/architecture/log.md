@@ -8,6 +8,16 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Two defects found by independent review of the browser half of newest-first
+  order are corrected on the same local, unpushed branch.
+  [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) status line
+  updated; the contract text is unchanged. Focus after an appended page is
+  read at the render that replaces the rows, so a reader who moves into a
+  standalone finish while the page loads lands on that finish's own control
+  inside its call. An interrupted entry link keeps the pages it read and offers
+  Retry on the same continuation, and an interrupted entry link or named return
+  keeps the restarts it had used when the next continuation is `changed`.
+  Both are covered by real-owner Chrome checks and by native tests.
 - Browser half of newest-first Timeline order implemented locally and not
   pushed, on top of the server commits. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
   status line updated; the contract text is unchanged. The page accepts only
