@@ -29,7 +29,9 @@ on that branch (`cd6b4b3a`) reads focus at the render that replaces the
 rows (rules 2 and 3 no longer use the focus held when the page was asked
 for) and lets an interrupted entry link or named return keep its pages,
 its target, the same continuation on Retry and the fresh restarts it had
-already used (section 6). The directory
+already used (section 6). A second follow-up (`a643c802`) charges a
+restart when it is issued, makes it the only one in flight and retires the
+changed chain's cursor and rows at once. The directory
 half (the admitted `path` on rail groups, with the page's labels and path
 disclosure in section 2) is implemented on a separate local, unreleased
 branch (`016c87e4`, based on `983f817f`). A local integration branch

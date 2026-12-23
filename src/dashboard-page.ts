@@ -3631,22 +3631,32 @@ function seekStep(owner) {
   }
 }
 
-// The owner answered a resumed search's continuation "changed" (a related row was added inside what was read): the search starts again from a fresh first page, which takes a
-// new upper edge, with the same target and one restart fewer left. Anything but a valid first page of the same scope ends it as the changed view.
+// The owner answered a resumed search's continuation "changed" (a related row was added inside what was read): the cursor and the rows it belongs to are no longer a
+// consistent account, so they leave the page at once and nothing on it can ask for that cursor again. The search then starts again from a fresh first page, which takes a new
+// upper edge, with the same target. This restart is charged to the bound when it is issued, not when it is answered, and it is the only one in flight: while it is pending
+// the page has no continuation control, and an answer that is not a valid first page of the same scope ends the search as the changed view.
 async function restartSeeking(owner, mine) {
-  const target = owner.target, seeking = owner.seeking
+  const target = owner.target, seeking = { ...owner.seeking, restarts: owner.seeking.restarts + 1 }
   const accepts = journalFor(target.handle)
+  const held = el.journal.contains(document.activeElement) || document.activeElement === el.more
+  endChain()
+  if (held) el.timelineHeading.focus()
+  say("This view changed. Looking again from the latest activity…")
   const answer = await post("/catalog/session/timeline", { handle: target.handle }, accepts)
   if (mine !== nav) return
-  const fresh = await withAccess(readJournal(answer))
+  const fresh = answer.status === 0 ? null : await withAccess(readJournal(answer))
   if (mine !== nav) return
   const usable = fresh && !fresh.interrupted && !fresh.unavailable && !fresh.superseded && accepts(fresh) && fresh.scope === owner.scope
-  if (!usable) { endChain(); timelineNotice("This view changed. Reload the current version.", "Reload", reload); el.noticeAction.focus(); return }
+  if (!usable) {
+    timelineNotice(answer.status === 0 ? "Couldn't read the Timeline again. " + noAnswer(answer) : "This view changed. Reload the current version.", "Reload", reload)
+    el.noticeAction.focus()
+    return
+  }
   current = { ...current, through: throughOf(fresh), open: [], arrived: "" }
   history.replaceState(current, "")
   enterSession(target, current.via || null, fresh, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), input: seeking.input })
   if (!reading) return
-  reading.seeking = { ...seeking, restarts: seeking.restarts + 1 }
+  reading.seeking = seeking
   seekStep(reading)
 }
 
