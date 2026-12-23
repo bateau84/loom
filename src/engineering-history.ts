@@ -335,10 +335,13 @@ export type SessionTimelineKind = "tool-started" | "tool-finished" | "skill-load
  * sees it as equal recorded times, which neighbouring facts always show because ties are never separated unless
  * one tie group alone exceeds a page. */
 export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; agent: string; tied: boolean; host_status?: "completed" | "error" }>
-/** A position in recorded order: facts sort by `recorded_at`, then `seq` (a stable place inside a tie, not an order claim).
+/** A position in display order: facts sort by `recorded_at` NEWEST first, then `seq` ascending (a stable place inside a tie, not an order claim).
  * `consumed` identifies the whole range already read, from the first fact through this position, including each
- * fact's tie qualification. A continuation is honoured only while that range is unchanged (see `sessionTimeline`). */
-export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: number; consumed: string }>
+ * fact's tie qualification. A continuation is honoured only while that range is unchanged (see `sessionTimeline`).
+ * `group` is present only when the page ended INSIDE a tie group: the digest of every kept fact at `recorded_at`, served or not.
+ * `upperSeq` and `head` are the chain's fixed upper edge (ARS-025 3.3), set by its first page and copied unchanged: the largest admitted
+ * `seq` of the Session then, and the `recorded_at` of that page's first fact. */
+export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: number; consumed: string; group?: string; upperSeq: number; head: string }>
 /** What a reader may see of one fact: no record ID, ledger sequence or host status. */
 export type SessionFact = Readonly<{ kind: SessionTimelineKind; recorded_at: string; agent: string }>
 export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kind: event.kind, recorded_at: event.recorded_at, agent: event.agent })
@@ -501,9 +504,11 @@ export class EngineeringHistory {
    * row of the Session, whatever page is asked for, still exists with the same
    * `seq`, id and SHA-256, for this Session and not semantically classified. Any
    * mismatch makes the whole Session unavailable; that same check is what makes a
-   * Session eligible to be linked. Facts are ordered by recorded time oldest
-   * first (then `seq`), equal times are flagged `tied`, and a page never ends
-   * inside a tie group unless the group alone exceeds the page. It never reads
+   * Session eligible to be linked. Facts are ordered by recorded time NEWEST
+   * first (equal times keep ascending `seq`, a stable place and no order claim), equal times are flagged `tied`, and a page never ends
+   * inside a tie group unless the group alone exceeds the page, in which case the position binds the whole group (`group`). A chain browses
+   * below a fixed upper edge (`upperSeq`, `head`) set by its first page: later pages leave out only rows that are provably added after it and
+   * strictly newer than it (ARS-025 sections 3.3 and 4.2). It never reads
    * host data and returns no authored text. `shown`, when given, keeps only the facts of the admitted rows it accepts (the owner's
    * classification of witnessed rows under an issued reference): it never narrows what is verified, and ties and the continuation's
    * `consumed` digest are those of the shown facts alone.
@@ -511,7 +516,8 @@ export class EngineeringHistory {
   sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after?: SessionTimelinePosition; limit?: number
     shown?: (row: AdmittedRow) => boolean }): SessionTimeline {
     const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
-    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq) || !digest(after.consumed))) throw new Error("Invalid timeline position")
+    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq) || !digest(after.consumed)
+      || (after.group !== undefined && !digest(after.group)) || !integer(after.upperSeq) || !canonicalTime(after.head))) throw new Error("Invalid timeline position")
     if (!integer(limit) || limit < 1 || limit > SESSION_TIMELINE_LIMITS.page) throw new Error(`Timeline limit must be 1-${SESSION_TIMELINE_LIMITS.page}`)
     try {
       return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit, input.shown))
@@ -570,18 +576,31 @@ export class EngineeringHistory {
           ...(fact.host_status ? { host_status: fact.host_status } : {}) })
       }
     }
-    // Canonical times compare as strings. Equal times keep a stable place by `seq` and are flagged, whatever page they fall on.
-    events.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.seq - b.seq)
-    const ordered = events.map((event, index) => ({ ...event, tied: events[index - 1]?.recorded_at === event.recorded_at || events[index + 1]?.recorded_at === event.recorded_at }))
+    // The fixed upper edge (ARS-025 3.3): a first page sets it; a later page leaves out the shown rows that are provably added after it (`seq` above
+    // `upperSeq`) and strictly newer than it (`recorded_at` after `head`). They were verified above like every other row, and they are left out BEFORE
+    // order, ties, `consumed` and the tie cut. A row that is not provably added (`seq` at or below `upperSeq`) and is now newer than the head is not left
+    // out: it sorts before the consumed prefix and revises the range.
+    const kept = after === undefined ? events : events.filter(event => !(event.seq > after.upperSeq && event.recorded_at > after.head))
+    // Canonical times compare as strings. Newest first; equal times keep a stable place by ascending `seq` and are flagged, whatever page they fall on.
+    kept.sort((a, b) => a.recorded_at > b.recorded_at ? -1 : a.recorded_at < b.recorded_at ? 1 : a.seq - b.seq)
+    const ordered = kept.map((event, index) => ({ ...event, tied: kept[index - 1]?.recorded_at === event.recorded_at || kept[index + 1]?.recorded_at === event.recorded_at }))
     // A continuation resumes after the range it already read. That range, as it is NOW (including any fact committed
     // into it after a clock set-back, and every tie qualification), must be the one that was read; otherwise the read
     // is revised and the reader starts again, instead of a later page that silently skips or mislabels.
-    const consumedBy = (count: number) => hash(JSON.stringify(ordered.slice(0, count).map(event => [event.seq, event.recorded_at, event.tied, event.record_id, event.kind, event.agent])))
+    const rangeOf = (list: readonly typeof ordered[number][]) => hash(JSON.stringify(list.map(event => [event.seq, event.recorded_at, event.tied, event.record_id, event.kind, event.agent])))
+    const consumedBy = (count: number) => rangeOf(ordered.slice(0, count))
+    const groupAt = (recordedAt: string) => rangeOf(ordered.filter(event => event.recorded_at === recordedAt))
     let start = 0
     if (after !== undefined) {
-      const index = ordered.findIndex(event => event.recorded_at > after.recorded_at || (event.recorded_at === after.recorded_at && event.seq > after.seq))
+      // The first kept fact that is older than the position, or at its time with a larger `seq`.
+      const index = ordered.findIndex(event => event.recorded_at < after.recorded_at || (event.recorded_at === after.recorded_at && event.seq > after.seq))
       start = index < 0 ? ordered.length : index
       if (consumedBy(start) !== after.consumed) throw new SessionTimelineGap("revised")
+      // The boundary's tie group is bound whole, as the retained chain's `resumes` does. Inside a split group (the next kept fact has the boundary's
+      // time) the whole group must be exactly the one first bound; at a group's end no kept fact after the consumed prefix may share the boundary's time.
+      // Otherwise a new equal-time member (a larger `seq` sorts just after the position) would be served as part of a group already partly shown.
+      if (after.group !== undefined ? ordered[start]?.recorded_at !== after.recorded_at || groupAt(after.recorded_at) !== after.group
+        : ordered[start]?.recorded_at === after.recorded_at) throw new SessionTimelineGap("revised")
     }
     let end = Math.min(start + limit, ordered.length)
     // Do not end a page inside a tie group; only a group that fills the page from its first entry is split.
@@ -591,8 +610,12 @@ export class EngineeringHistory {
       if (earlier > start) end = earlier
     }
     const last = ordered[end - 1]
+    // A first page fixes the edge: the Session's largest admitted `seq` and its own first fact's time. A later page copies it.
+    const upper = after !== undefined ? { upperSeq: after.upperSeq, head: after.head } : ordered[0] && { upperSeq: admitted.at(-1)?.seq ?? 0, head: ordered[0].recorded_at }
+    const inside = last !== undefined && end < ordered.length && ordered[end]!.recorded_at === last.recorded_at
     return { status: "available", events: ordered.slice(start, end),
-      next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end) } : null }
+      next_after: end < ordered.length && last && upper
+        ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end), ...(inside ? { group: groupAt(last.recorded_at) } : {}), ...upper } : null }
   }
 
   /**

@@ -47,9 +47,9 @@ const claim = (site: RouteSite, session: string, time: number, statement: string
   at(iso(time), () => site.store.record(actor(session, agent), undefined, { kind, statement }))
 const classify = (site: RouteSite, id: string) => site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
 
-/** `fillers` claims, then one tool call and a QA that cites the call's finish, all in `ses_0`. */
+/** One tool call and a QA that cites the call's finish, then `fillers` newer claims, all in `ses_0`: newest first, the call and the QA end the journal, far below its heading. */
 function journey(site: RouteSite, fillers = 45) {
-  for (let i = 0; i < fillers; i++) claim(site, "ses_0", i, `Filler ${i}`)
+  for (let i = 0; i < fillers; i++) claim(site, "ses_0", 200 + i, `Filler ${i}`)
   const pair = call(site, "ses_0", "coder", "c1", "bash", 100, "error")
   const qa = at(iso(110), () => site.store.record(actor("ses_0", "reviewer"), undefined,
     { kind: "qa", statement: "Boundary case at ttl=0 is not handled", verdict: "fail", artifact_refs: ["tests/cache.test.ts"], evidence_ids: [pair.finished.id] }))
@@ -180,10 +180,10 @@ test("the retained journal's list says the tool, host outcome, skill, lens and t
     at(iso(20), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case at ttl=0", verdict: "fail", artifact_refs: ["tests/cache.test.ts", "<b>x</b>"], evidence_ids: [pair.finished.id] }))
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 5)
-    expect(kindsOf(tab)).toEqual(["Tool call · bash", "Skill loaded", "Review lens loaded", "Result", "QA"])
-    const [callText, skill, lens, result, qa] = entriesOf(tab).map(item => within(item, "div", "what")!.textContent)
+    expect(kindsOf(tab)).toEqual(["QA", "Result", "Review lens loaded", "Skill loaded", "Tool call · bash"]) // Newest first.
+    const [qa, result, lens, skill, callText] = entriesOf(tab).map(item => within(item, "div", "what")!.textContent)
     expect([callText, skill, lens]).toEqual(["Tool: bash", "Skill requested: systematic-debugging", "Lens: QA · Skill: software-engineering"])
-    expect(entriesOf(tab)[0]!.textContent).toContain("Host outcome: error.")
+    expect(entriesOf(tab)[4]!.textContent).toContain("Host outcome: error.")
     // A text of more than 200 code points is marked as an excerpt; the QA's verdict is the agent's own.
     expect(result).toContain(long.slice(0, 200))
     expect(result).not.toContain(long.slice(0, 210))
@@ -194,19 +194,19 @@ test("the retained journal's list says the tool, host outcome, skill, lens and t
     expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([true, false, false, false, true])
     // The paired call retains separate start and finish disclosures; every other row has its own entry disclosure.
     const buttons = entriesOf(tab).map((_, index) => buttonOf(tab, index))
-    expect(entriesOf(tab)[0]!.descendants().filter(node => node.tag === "button").map(button => button.textContent))
+    expect(entriesOf(tab)[4]!.descendants().filter(node => node.tag === "button").map(button => button.textContent))
       .toEqual(["Start details", "Finish details"])
-    expect(buttons.slice(1).map(button => button.textContent)).toEqual(Array(4).fill("Entry details"))
-    expect(buttons.slice(1).map(button => button.getAttribute("aria-labelledby")))
-      .toEqual(buttons.slice(1).map(button => `${button.id} ek-${button.id.slice(3)}`))
+    expect(buttons.slice(0, 4).map(button => button.textContent)).toEqual(Array(4).fill("Entry details"))
+    expect(buttons.slice(0, 4).map(button => button.getAttribute("aria-labelledby")))
+      .toEqual(buttons.slice(0, 4).map(button => `${button.id} ek-${button.id.slice(3)}`))
     expect(entriesOf(tab).flatMap(item => item.descendants().filter(node => node.tag === "div" && node.classList.contains("detail")).map(node => node.hidden)))
       .toEqual(Array(6).fill(true))
     const before = tab.history.index
     // Open the QA entry: an inline disclosure, no history entry, focus kept on its own button.
-    await openEntry(tab, 4)
+    await openEntry(tab, 0)
     expect(tab.history.index).toBe(before)
-    expect(tab.dom.active).toBe(buttonOf(tab, 4))
-    const detail = detailOf(tab, 4)
+    expect(tab.dom.active).toBe(buttonOf(tab, 0))
+    const detail = detailOf(tab, 0)
     const text = detail.textContent
     expect(text).toContain("Loom's record of this step (some stored fields are not shown)")
     expect(text).toContain("Text as recorded")
@@ -220,7 +220,7 @@ test("the retained journal's list says the tool, host outcome, skill, lens and t
     expect(state(tab).open).toHaveLength(1)
     expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|Boundary/) // Handles only: no text and no native ID in history.
     // The tool's own entries: the host status, the fixed pairing wording and the fingerprint wording, never a fingerprint or content.
-    const callButtons = entriesOf(tab)[0]!.descendants().filter(node => node.tag === "button")
+    const callButtons = entriesOf(tab)[4]!.descendants().filter(node => node.tag === "button")
     const finishButton = callButtons[1]!
     finishButton.focus()
     finishButton.click()
@@ -245,16 +245,16 @@ test("the retained journal's list says the tool, host outcome, skill, lens and t
     const startDetail = tab.dom.get(startButton.getAttribute("aria-controls")!)!
     expect(startDetail.textContent).toContain("Loom kept a fingerprint of the input, not the input.")
     expect(anchorsIn(startDetail).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
-    await openEntry(tab, 1)
-    expect(detailOf(tab, 1).textContent).toContain("Included the installed skill text when Loom checked.")
-    expect(detailOf(tab, 1).textContent).toContain("Loom kept a fingerprint of the returned content, not the content.")
+    await openEntry(tab, 3)
+    expect(detailOf(tab, 3).textContent).toContain("Included the installed skill text when Loom checked.")
+    expect(detailOf(tab, 3).textContent).toContain("Loom kept a fingerprint of the returned content, not the content.")
     await openEntry(tab, 2)
     expect(detailOf(tab, 2).textContent).toContain("Loom kept a fingerprint of the lens content, not the content.")
     expect(state(tab).open).toHaveLength(5)
     // Closing is the same button, and forgets the entry in history state.
-    buttonOf(tab, 4).click()
-    expect(buttonOf(tab, 4).getAttribute("aria-expanded")).toBe("false")
-    expect(detailOf(tab, 4).hidden).toBe(true)
+    buttonOf(tab, 0).click()
+    expect(buttonOf(tab, 0).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 0).hidden).toBe(true)
     expect(state(tab).open).toHaveLength(4)
     expect(tab.history.index).toBe(before)
     const everything = tab.dom.all().join("\n")
@@ -276,17 +276,18 @@ test("13 hostile and oversized text in every shown field is only ever text: no m
     for (let index = 0; index < 4; index++) await openEntry(tab, index)
     // The list: authored text only as an excerpt of 200 code points; a tool or skill ID verbatim in a bdi.
     const listed = entriesOf(tab).map(item => within(item, "div", "what")!)
-    expect(within(listed[0]!, "p", "text")!.textContent).toBe([...hostileText].slice(0, 200).join(""))
-    expect(within(listed[1]!, "p", "text")!.textContent).toBe("x".repeat(200))
-    expect(within(listed[2]!, "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
-    expect(within(listed[3]!, "bdi")!.textContent).toBe(hostileText)
+    // Newest first: the skill, the tool call, the result, the claim.
+    expect(within(listed[0]!, "bdi")!.textContent).toBe(hostileText)
+    expect(within(listed[1]!, "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
+    expect(within(listed[2]!, "p", "text")!.textContent).toBe("x".repeat(200))
+    expect(within(listed[3]!, "p", "text")!.textContent).toBe([...hostileText].slice(0, 200).join(""))
     // The detail: the whole text, never cut or normalized, in an isolated block.
-    expect(within(detailOf(tab, 0), "p", "text")!.textContent).toBe(hostileText)
-    const whole = within(detailOf(tab, 1), "p", "text")!
+    expect(within(detailOf(tab, 3), "p", "text")!.textContent).toBe(hostileText)
+    const whole = within(detailOf(tab, 2), "p", "text")!
     expect(whole.textContent).toBe(huge)
     expect(whole.getAttribute("dir")).toBe("auto")
-    expect(within(detailOf(tab, 2), "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
-    const finishButton = entriesOf(tab)[2]!.descendants().find(node => node.tag === "button" && node.textContent === "Finish details")!
+    expect(within(detailOf(tab, 1), "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
+    const finishButton = entriesOf(tab)[1]!.descendants().find(node => node.tag === "button" && node.textContent === "Finish details")!
     const finishPanel = tab.dom.get(finishButton.getAttribute("aria-controls")!)
     finishButton.focus()
     finishButton.click()
@@ -315,12 +316,12 @@ for (const width of [1280, 320]) {
       journey(site)
       const tab = await openTab(origin, undefined, width)
       await openSession(tab, "Session 1", 47)
-      expect(kindsOf(tab).slice(-2)).toEqual(["Tool call · bash", "QA"])
+      expect(kindsOf(tab).slice(-2)).toEqual(["QA", "Tool call · bash"]) // Newest first.
       if (width === 320) expect(tab.dom.rendered(tab.dom.links()[0])).toBe(false) // The rail is behind Browse Sessions.
       // The reader is at the end of the journal with the QA entry opened.
       tab.dom.scrollTo(3960)
-      const qaIndex = entriesOf(tab).length - 1
-      const pairedCallIndex = qaIndex - 1
+      const qaIndex = entriesOf(tab).length - 2
+      const pairedCallIndex = qaIndex + 1
       await openEntry(tab, qaIndex)
       expect(state(tab).open).toHaveLength(1)
       const place = tab.dom.scrollY
@@ -467,7 +468,8 @@ test("with tracking on, a link to an entry of another Session follows the answer
 test("19 a task's deciding report opens its exact entry in the reporting Session's journal, reached through its pages, with a named return to the Plan task", async () => {
   await withSite(nativeInventory(sessions(2)), async (origin, site) => {
     // The Plan is Session 1's. Task t1 was reported by Session 2, after 120 other records (three pages); t2 by Session 1 itself.
-    for (let i = 0; i < 120; i++) claim(site, "ses_1", i, `Filler ${i}`)
+    // Newest first, the report ends the journal: the 120 fillers are newer than it.
+    for (let i = 0; i < 120; i++) claim(site, "ses_1", 300 + i, `Filler ${i}`)
     const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
     site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }, { id: "t2", kind: "task", title: "Fix" }, { id: "t3", kind: "task", title: "Unreported" }], actor("ses_0", "planner"))
     const plan = site.store.plan(action.id)
@@ -546,7 +548,7 @@ test("24 the coverage note, with ADR-008's passage verbatim, is the same for eve
     expect(tab.dom.visible("scope-note")).toBe(true)
     expect(new Set(notes).size).toBe(1)
     expect(notes[0]).toContain(DISPATCH_COVERAGE)
-    expect(notes[0]).toBe("Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " + DISPATCH_COVERAGE)
+    expect(notes[0]).toBe("Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, newest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " + DISPATCH_COVERAGE)
     expect(tab.dom.text("view-session")).not.toMatch(/OpenCode instance recorded and could verify/)
   })
 })
@@ -625,19 +627,19 @@ test("14 an entry whose row changed since the list is the changed view on open; 
     await openSession(tab, "Session 1", 2)
     // A failed read: nothing opens, nothing is claimed about the entry, the button keeps focus, and a second try works.
     tab.setNetwork(false)
-    buttonOf(tab, 1).click()
+    buttonOf(tab, 0).click()
     await until("failure", () => tab.dom.visible("open-status"))
     expect(tab.dom.text("open-status")).toMatch(/^Couldn't open this entry\. /)
-    expect(buttonOf(tab, 1).getAttribute("aria-expanded")).toBe("false")
-    expect(detailOf(tab, 1).hidden).toBe(true)
-    expect(tab.dom.active).toBe(buttonOf(tab, 1))
+    expect(buttonOf(tab, 0).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 0).hidden).toBe(true)
+    expect(tab.dom.active).toBe(buttonOf(tab, 0))
     expect(state(tab).open).toEqual([])
     tab.setNetwork(true)
-    await openEntry(tab, 1)
-    expect(detailOf(tab, 1).textContent).toContain("Second")
-    // The row behind the other entry is removed after the list: opening it is the changed view, not a guess.
+    await openEntry(tab, 0)
+    expect(detailOf(tab, 0).textContent).toContain("Second")
+    // Newest first: Second is the first row. The row behind the other entry is removed after the list: opening it is the changed view, not a guess.
     site.db.query("DELETE FROM ledger WHERE id=?").run(first.id)
-    buttonOf(tab, 0).click()
+    buttonOf(tab, 1).click()
     await until("changed", () => tab.dom.views()[0] === "changed")
     expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
@@ -660,7 +662,7 @@ test("opened entries survive appended pages without being read again, and the li
     await until("appended", () => entriesOf(tab).length === 60)
     expect(entryPosts(tab).length).toBe(reads)
     expect(buttonOf(tab, 3).getAttribute("aria-expanded")).toBe("true")
-    expect(detailOf(tab, 3).textContent).toContain("Fact 3")
+    expect(detailOf(tab, 3).textContent).toContain("Fact 56") // Newest first: the page holds Fact 59 down to Fact 10.
     expect(state(tab).open).toHaveLength(1)
     expect(tab.dom.active).toBe(entriesOf(tab)[50])
   })
@@ -668,7 +670,7 @@ test("opened entries survive appended pages without being read again, and the li
 
 test("the page accepts only the exact retained journal and entry wire: every extra, missing, mistyped or contradictory key is one plain failure with nothing rendered", async () => {
   // The retained body is ARS-025 section 3: `session, scope, tracking, family, occurrences, continuation`, each occurrence `occurrence, dated, tied, attribution, fact`
-  // (the earlier `facts` list is gone). The facts are the four of the journal below, at occurrences 0 (tool started), 1 (tool finished), 2 (claim) and 3 (QA).
+  // (the earlier `facts` list is gone). The facts are the four of the journal below, newest first, at occurrences 0 (QA), 1 (claim), 2 (tool finished) and 3 (tool started).
   const fact = (body: any, index: number) => body.occurrences[index].fact
   /** The same journal as the owner's witnessed (O3) body of ARS-025 section 4.2, which carries no entry handle and no title: what this instance itself witnessed, as the fallback sends it. */
   const witnessed = (body: any) => {
@@ -681,22 +683,22 @@ test("the page accepts only the exact retained journal and entry wire: every ext
   const cases: Array<[string, (body: any) => void]> = [
     ["an unknown scope", body => { body.scope = "elsewhere" }],
     ["a missing scope", body => { delete body.scope }],
-    ["a retained fact without its entry handle", body => { delete fact(body, 0).entry }],
-    ["a retained fact with an extra key", body => { fact(body, 0).record_id = "x" }],
-    ["a handle that is not an entry handle", body => { fact(body, 0).entry = "ses_0" }],
-    ["the same entry handle twice", body => { fact(body, 1).entry = fact(body, 0).entry }],
-    ["a tool fact with a status of no kind", body => { fact(body, 1).status = "failed" }],
-    ["a claim with a verdict key", body => { fact(body, 2).verdict = "pass" }],
-    ["a claim without its excerpt", body => { delete fact(body, 2).excerpt }],
-    ["a claim with no excerpt at all", body => { fact(body, 2).excerpt = null }],
-    ["an excerpt of more than 200 code points", body => { fact(body, 2).excerpt = "x".repeat(201) }],
-    ["a truncated flag that is not a flag", body => { fact(body, 2).truncated = "no" }],
-    ["a QA verdict of no kind", body => { fact(body, 3).verdict = "maybe" }],
+    ["a retained fact without its entry handle", body => { delete fact(body, 3).entry }],
+    ["a retained fact with an extra key", body => { fact(body, 3).record_id = "x" }],
+    ["a handle that is not an entry handle", body => { fact(body, 3).entry = "ses_0" }],
+    ["the same entry handle twice", body => { fact(body, 2).entry = fact(body, 3).entry }],
+    ["a tool fact with a status of no kind", body => { fact(body, 2).status = "failed" }],
+    ["a claim with a verdict key", body => { fact(body, 1).verdict = "pass" }],
+    ["a claim without its excerpt", body => { delete fact(body, 1).excerpt }],
+    ["a claim with no excerpt at all", body => { fact(body, 1).excerpt = null }],
+    ["an excerpt of more than 200 code points", body => { fact(body, 1).excerpt = "x".repeat(201) }],
+    ["a truncated flag that is not a flag", body => { fact(body, 1).truncated = "no" }],
+    ["a QA verdict of no kind", body => { fact(body, 0).verdict = "maybe" }],
     ["a retained body that says it is this instance's own record", body => { body.scope = "this-instance" }],
-    ["a fact of this instance's own record that carries an entry", body => { const entry = fact(body, 0).entry; witnessed(body)[0].entry = entry }],
+    ["a fact of this instance's own record that carries an entry", body => { const entry = fact(body, 3).entry; witnessed(body)[0].entry = entry }],
     ["a fact of this instance's own record that carries a tool", body => { witnessed(body)[0].tool = "bash" }],
-    ["a fact of an unknown kind", body => { fact(body, 0).kind = "dispatch" }],
-    ["an agent that is not a configured ID", body => { fact(body, 2).agent = "<b>x</b>" }],
+    ["a fact of an unknown kind", body => { fact(body, 3).kind = "dispatch" }],
+    ["an agent that is not a configured ID", body => { fact(body, 1).agent = "<b>x</b>" }],
     // The keys the ARS-025 wire adds, each contradicted once against the real answer (tracking is off in this composition: every attribution is null).
     ["an occurrence with an extra key", body => { body.occurrences[0].extra = 1 }],
     ["an occurrence that is neither a fact nor a note", body => { body.occurrences[0].occurrence = "child" }],
@@ -765,9 +767,9 @@ test("the page accepts only the exact entry detail: every extra, missing, mistyp
       at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
       const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => { change(body); return body }))
       await openSession(tab, "Session 1", 3)
-      const button = index === 0 ? phaseButtonOf(tab, 0, "Start details")
-        : index === 1 ? phaseButtonOf(tab, 0, "Finish details")
-          : buttonOf(tab, index - 1)
+      const button = index === 0 ? phaseButtonOf(tab, 2, "Start details")
+        : index === 1 ? phaseButtonOf(tab, 2, "Finish details")
+          : buttonOf(tab, 3 - index) // Newest first: the QA, the claim, then the call.
       button.click()
       await until(name, () => tab.dom.views()[0] === "unavailable")
       expect(tab.dom.text("down-text"), name).toBe("Loom gave an unexpected answer (status 200).")
@@ -781,8 +783,8 @@ test("the page accepts only the exact entry detail: every extra, missing, mistyp
     at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
     const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => body))
     await openSession(tab, "Session 1", 2)
-    await openEntry(tab, 1)
-    expect(detailOf(tab, 1).textContent).toContain("QA text")
+    await openEntry(tab, 0)
+    expect(detailOf(tab, 0).textContent).toContain("QA text")
   })
 })
 
@@ -857,7 +859,7 @@ for (const width of [1280, 320]) {
       await openSession(tab, "Session 1", 48)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
       const qaIndex = entriesOf(tab).length - 2
-      const callIndex = qaIndex - 1
+      const callIndex = qaIndex + 1
       const finishDetail = () => controlledDetailOf(tab, phaseButtonOf(tab, callIndex, "Finish details"))
       const finishSettled = () => !finishDetail().hidden && finishDetail().getAttribute("aria-busy") === null
       // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
@@ -894,7 +896,7 @@ for (const width of [1280, 320]) {
       tab.click("go-plan")
       await until("plan", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
       anchorsIn(tab.dom.get("plans"))[0]!.click()
-      const reportIndex = entriesOf(tab).length - 1
+      const reportIndex = entriesOf(tab).length - 3 // Newest first: the report is just above the QA.
       await until("report", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the Plan" && settled(reportIndex))
       expect(tab.dom.active).toBe(entriesOf(tab)[reportIndex])
       const reportPlace = tab.dom.scrollY
@@ -982,14 +984,14 @@ test("Plan to Timeline reads the Session and its opened entries again: an answer
 for (const width of [1280, 320]) {
   test(`every opened entry comes back on the return, the invoking disclosure included, read again a few at a time and never more than once each (${width} px)`, async () => {
     await withSite(nativeInventory(sessions(1)), async (origin, site) => {
-      // 120 facts. The call and the QA that cites it are the oldest; the paired call has two independently opened phase details.
+      // 120 facts. The call and the QA that cites it are the oldest, so newest first they end the journal; the paired call has two independently opened phase details.
       const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
       at(iso(2), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case", verdict: "fail", evidence_ids: [pair.finished.id] }))
       for (let i = 0; i < 117; i++) claim(site, "ses_0", 10 + i, `Filler ${i}`)
       const counted = counting(origin, "/catalog/session/entry")
       const tab = await openTab(origin, counted.intercept, width)
-      await openSession(tab, "Session 1", 49)
-      tab.click("more"); await until("second page", () => entriesOf(tab).length === 99)
+      await openSession(tab, "Session 1", 50)
+      tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
       tab.click("more"); await until("third page", () => entriesOf(tab).length === 119)
       const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
       // Open all 120 raw entries, including both individually addressable phases of the one compact call row.
@@ -997,17 +999,17 @@ for (const width of [1280, 320]) {
       expect(state(tab).open).toHaveLength(120)
       expect(counted.seen.total).toBe(120)
       const opened = counted.seen.total
-      const qaIndex = 1
+      const qaIndex = 117, callIndex = 118
       anchorsIn(detailOf(tab, qaIndex))[0]!.click() // The citation held by the oldest of the QA entry's disclosure.
       await until("destination", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the QA entry")
-      const finishButton = phaseButtonOf(tab, 0, "Finish details")
+      const finishButton = phaseButtonOf(tab, callIndex, "Finish details")
       const finishDetail = controlledDetailOf(tab, finishButton)
       await until("target", () => !finishDetail.hidden && finishDetail.getAttribute("aria-busy") === null)
       expect(tab.dom.active).toBe(finishButton)
       counted.seen.most = 0
       const beforeReturn = counted.seen.total
       tab.click("return")
-      await until("returned", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && entriesOf(tab).length === 119)
+      await until("returned", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !tab.dom.visible("return") && entriesOf(tab).length === 119)
       // The invoking control is there and focused as soon as the Session is shown, whatever has been read of the rest.
       expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, qaIndex))[0])
       expect(settled(qaIndex)).toBe(true)
@@ -1049,12 +1051,12 @@ test("an entry beyond the number that can be remembered is not opened, and says 
   })
 })
 
-/** A journal as the ARS-025 wire allows it (section 3), served by the page's route in pages of one fact: `count` claims a minute apart. */
+/** A journal as the ARS-025 wire allows it (section 3), served by the page's route in pages of one fact: `count` claims a minute apart, newest first. */
 const synthetic = (origin: string, count: number, options: { emptyAt?: number } = {}): Intercept => (path, body) => {
   if (path !== "/catalog/session/timeline") return
   const request = JSON.parse(body) as { handle: string; continuation?: string }
   const at0 = request.continuation === undefined ? 0 : Number.parseInt(request.continuation, 16)
-  const fact = (i: number) => ({ occurrence: "fact", dated: true, tied: false, attribution: null, fact: { kind: "claim", recorded_at: new Date(Date.UTC(2026, 11, 1) + i * 60000).toISOString(), agent: "coder",
+  const fact = (i: number) => ({ occurrence: "fact", dated: true, tied: false, attribution: null, fact: { kind: "claim", recorded_at: new Date(Date.UTC(2026, 11, 1) + (count - 1 - i) * 60000).toISOString(), agent: "coder",
     entry: `Q${String(i).padStart(44, "0")}`, excerpt: `Fact ${i}`, truncated: false } })
   const empty = options.emptyAt === at0
   const next = at0 + 1
@@ -1171,41 +1173,40 @@ test("a retained subagent start reads Tool call · Dispatch started with its pai
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 12)
     const S = DISPATCH_START
-    expect(kindsOf(tab)).toEqual(["Tool call · bash", "Tool call · Dispatch", "Tool call · Dispatch", "Tool call · Dispatch", S, "Tool finished",
-      "Tool call · Subagent", "Tool call · SUBAGENT",
-      "Tool call · subagents", S, S, "Tool finished"])
+    // Newest first: the reverse of the order the calls were made in.
+    expect(kindsOf(tab)).toEqual(["Tool finished", S, S, "Tool call · subagents", "Tool call · SUBAGENT", "Tool call · Subagent", "Tool finished", S,
+      "Tool call · Dispatch", "Tool call · Dispatch", "Tool call · Dispatch", "Tool call · bash"])
     expect(entriesOf(tab).map(item => within(item, "div", "what")!.textContent)).toEqual([
-      "Tool: bash", "Tool: subagent", "Tool: subagent", "Tool: subagent",
-      "Tool: subagentHost outcome: unknown", "Tool: subagent · Host outcome: completed",
-      "Tool: Subagent", "Tool: SUBAGENT", "Tool: subagents",
-      "Tool: subagentHost outcome: unknown", "Tool: subagentHost outcome: unknown", "Tool: subagent · Host outcome: completed"])
+      "Tool: subagent · Host outcome: completed", "Tool: subagentHost outcome: unknown", "Tool: subagentHost outcome: unknown",
+      "Tool: subagents", "Tool: SUBAGENT", "Tool: Subagent",
+      "Tool: subagent · Host outcome: completed", "Tool: subagentHost outcome: unknown",
+      "Tool: subagent", "Tool: subagent", "Tool: subagent", "Tool: bash"])
     // Only the failed finish is set apart, and no row says anything of a recipient, a running call, a refusal, success or a pairing.
-    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 3))
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual(kindsOf(tab).map((_, index) => index === 8))
     for (const item of entriesOf(tab)) {
       expect(item.textContent).not.toMatch(/recipient|running|refus|assign|succe|Dispatch finished|paired/i)
       expect(item.descendants().filter(node => node.tag === "a")).toHaveLength(0)
     }
     expect(entriesOf(tab).map(item => item.descendants().filter(node => node.tag === "button").map(node => node.textContent)))
-      .toEqual([["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details", "Finish details"],
-        ["Start details", "Finish details"], ["Start details"], ["Finish details"], ["Start details", "Finish details"],
-        ["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details"], ["Start details"], ["Finish details"]])
+      .toEqual([["Finish details"], ["Start details"], ["Start details"], ["Start details", "Finish details"], ["Start details", "Finish details"],
+        ["Start details", "Finish details"], ["Finish details"], ["Start details"], ["Start details", "Finish details"], ["Start details", "Finish details"],
+        ["Start details", "Finish details"], ["Start details", "Finish details"]])
     expect(entriesOf(tab).filter(item => [S, "Tool call · Dispatch"].includes(within(item, "span", "kind")!.textContent))
       .map(item => item.descendants().find(node => node.children.length === 0 && node.textContent.startsWith("Host outcome:"))?.textContent))
-      .toEqual(["Host outcome: completed.", "Host outcome: completed.", "Host outcome: error.",
-        "Host outcome: unknown", "Host outcome: unknown", "Host outcome: unknown"])
-    const firstDispatch = phaseButtonOf(tab, 1, "Start details")
+      .toEqual(["Host outcome: unknown", "Host outcome: unknown", "Host outcome: unknown", "Host outcome: error.", "Host outcome: completed.", "Host outcome: completed."])
+    const firstDispatch = phaseButtonOf(tab, 10, "Start details") // The first call made is the one before the last row.
     expect(firstDispatch.getAttribute("aria-label")).toContain("Tool: subagent · Recorded")
     expect(firstDispatch.getAttribute("aria-controls")).toMatch(/^en-/)
-    expect(within(entriesOf(tab)[1]!, "span", "kind")!.getAttribute("id")).toBe("ek-2")
-    expect(within(entriesOf(tab)[1]!, "span", "kind")!.textContent).toBe("Tool call · Dispatch")
+    expect(within(entriesOf(tab)[10]!, "span", "kind")!.getAttribute("id")).toMatch(/^ek-\d+$/)
+    expect(within(entriesOf(tab)[10]!, "span", "kind")!.textContent).toBe("Tool call · Dispatch")
     // Reading is quiet: the one polite status says what it always said, and the outcome line adds no announcement of its own.
     expect(tab.dom.text("announce")).toBe("Session. 19 entries shown.")
     // Entry details are unchanged: their words and their links keep the entry kinds' own names, and say nothing of an outcome.
-    await openEntry(tab, 2)
-    expect(detailOf(tab, 2).textContent).toContain("Tool: subagent")
-    expect(detailOf(tab, 2).textContent).not.toMatch(/Dispatch|Host outcome/)
-    expect(anchorsIn(detailOf(tab, 2)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
-    const failedFinish = phaseButtonOf(tab, 3, "Finish details")
+    await openEntry(tab, 9)
+    expect(detailOf(tab, 9).textContent).toContain("Tool: subagent")
+    expect(detailOf(tab, 9).textContent).not.toMatch(/Dispatch|Host outcome/)
+    expect(anchorsIn(detailOf(tab, 9)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    const failedFinish = phaseButtonOf(tab, 8, "Finish details")
     failedFinish.focus()
     failedFinish.click()
     const failedFinishDetail = controlledDetailOf(tab, failedFinish)
@@ -1219,42 +1220,44 @@ test("a retained subagent start reads Tool call · Dispatch started with its pai
   })
 })
 
-test("dispatch starts keep their label on every appended page, and a finish on a later page keeps its own words", async () => {
+test("dispatch starts keep their label on every appended page, and a finish on a first page keeps its own words until the older page brings its start", async () => {
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
-    for (let i = 0; i < 48; i++) claim(site, "ses_0", i, `Fact ${i}`)
-    begin(site, "ses_0", "general", "p1", "subagent", 100)  // Both starts end the first page (facts 49 and 50);
+    // Newest first: 47 newer claims, then the third start and both finishes end the first page (facts 48 to 50); the two starts they finish are on the second.
+    for (let i = 0; i < 47; i++) claim(site, "ses_0", 200 + i, `Fact ${i}`)
+    begin(site, "ses_0", "general", "p1", "subagent", 100)
     begin(site, "ses_0", "general", "p2", "subagent", 101)
-    finish(site, "ses_0", "general", "p1", "subagent", 102) // their finishes and a third start are on the second.
+    finish(site, "ses_0", "general", "p1", "subagent", 102)
     finish(site, "ses_0", "general", "p2", "subagent", 103, "error")
     begin(site, "ses_0", "general", "p3", "subagent", 104)
+    for (let i = 0; i < 3; i++) claim(site, "ses_0", i, `Older ${i}`)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 50)
-    expect(kindsOf(tab).slice(-2)).toEqual([DISPATCH_START, DISPATCH_START])
+    // Until their starts are read, the two finishes are rows of their own, with their own words.
+    expect(kindsOf(tab).slice(-3)).toEqual([DISPATCH_START, "Tool finished", "Tool finished"])
     tab.click("more")
-    await until("second page", () => entriesOf(tab).length === 51)
-    const tail = entriesOf(tab).slice(-3)
-    expect(kindsOf(tab).slice(-3)).toEqual(["Tool call · Dispatch", "Tool call · Dispatch", DISPATCH_START])
-    expect(tail.map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagent", "Tool: subagent", "Tool: subagentHost outcome: unknown"])
-    expect(tail.slice(0, 2).map(item => within(item, "p", "phase-result")?.textContent))
-      .toEqual(["Host outcome: completed.", "Host outcome: error."])
-    expect(tail.map(item => item.descendants().filter(node => node.tag === "button").map(node => node.textContent)))
-      .toEqual([["Start details", "Finish details"], ["Start details", "Finish details"], ["Start details"]])
-    // The owner still reports all three later facts even though paired finishes are grouped into their starts.
-    expect(tab.dom.text("announce")).toBe("3 later entries added.")
-    expect(tab.dom.active).toBe(tail[2])
+    await until("second page", () => entriesOf(tab).length === 53)
+    // The older page absorbed both finishes into their calls, in place: the row count grew by the three claims only.
+    const calls = entriesOf(tab).slice(47, 50)
+    expect(kindsOf(tab).slice(47, 50)).toEqual([DISPATCH_START, "Tool call · Dispatch", "Tool call · Dispatch"])
+    expect(calls.map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown", "Tool: subagent", "Tool: subagent"])
+    expect(calls.slice(1).map(item => within(item, "p", "phase-result")?.textContent)).toEqual(["Host outcome: error.", "Host outcome: completed."])
+    expect(calls.map(item => item.descendants().filter(node => node.tag === "button").map(node => node.textContent)))
+      .toEqual([["Start details"], ["Start details", "Finish details"], ["Start details", "Finish details"]])
+    // The owner reports five older facts even though the paired starts are grouped into the finishes' rows.
+    expect(tab.dom.text("announce")).toBe("5 older entries added.")
+    expect(tab.dom.active).toBe(entriesOf(tab)[48]) // ARS-025 section 3.1 rule 4: a call whose start is on this page counts as new, so the first new row is the second dispatch's call, not the first claim (row 50).
     expect(tab.dom.text("coverage-text").endsWith(" " + DISPATCH_COVERAGE)).toBe(true)
   })
 })
 
 test("a start already read says unknown until its finish is recorded: the next page is then the changed view, nothing is appended, and a fresh read says the outcome", async () => {
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
-    for (let i = 0; i < 49; i++) claim(site, "ses_0", i, `Fact ${i}`)
-    begin(site, "ses_0", "general", "p1", "subagent", 100) // The 50th fact: the last of page 1.
-    claim(site, "ses_0", 200, "Later 1"); claim(site, "ses_0", 201, "Later 2")
+    for (let i = 0; i < 51; i++) claim(site, "ses_0", i, `Fact ${i}`)
+    begin(site, "ses_0", "general", "p1", "subagent", 100) // The newest fact: the first of page 1.
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 50)
-    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown"])
-    finish(site, "ses_0", "general", "p1", "subagent", 101) // Its finish pairs after the page was shown.
+    expect(entriesOf(tab).slice(0, 1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: unknown"])
+    finish(site, "ses_0", "general", "p1", "subagent", 101) // Its finish pairs after the page was shown: a record related to what was read.
     tab.click("more")
     // The owner answers a continuation whose sequence changed with the `changed` body (ARS-025 4.1 step 7): the page clears the chain, appends nothing and offers the
     // current version. It is not the unavailable body, and no entry of the old chain stays on screen.
@@ -1264,13 +1267,13 @@ test("a start already read says unknown until its finish is recorded: the next p
     expect(tab.dom.visible("more")).toBe(false)
     // Reload reads the Session again from its first page, and that read says the outcome.
     tab.click("timeline-notice-action")
-    await until("reloaded", () => entriesOf(tab).length === 50 && !tab.dom.visible("timeline-notice"))
-    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed"])
+    await until("reloaded", () => entriesOf(tab).length === 49 && !tab.dom.visible("timeline-notice"))
+    expect(entriesOf(tab).slice(0, 1).map(item => [within(item, "div", "what")!.textContent, within(item, "p", "phase-result")?.textContent])).toEqual([["Tool: subagent", "Host outcome: completed."]])
     tab.click("back")
     await until("fresh", () => tab.dom.views()[0] === "list")
     tab.open("Session 1")
-    await until("fresh journal", () => entriesOf(tab).length === 50)
-    expect(entriesOf(tab).slice(-1).map(item => within(item, "div", "what")!.textContent)).toEqual(["Tool: subagentHost outcome: completed"])
+    await until("fresh journal", () => entriesOf(tab).length === 49)
+    expect(entriesOf(tab).slice(0, 1).map(item => [within(item, "div", "what")!.textContent, within(item, "p", "phase-result")?.textContent])).toEqual([["Tool: subagent", "Host outcome: completed."]])
   })
 })
 

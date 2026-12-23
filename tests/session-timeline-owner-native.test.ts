@@ -56,16 +56,16 @@ describe("one normal answer (ARS-025 section 3)", () => {
     const body = (answer as { body: TimelinePage }).body
     expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
     expect(body).toMatchObject({ session: { handle: hx, title: "Fix cache expiry" }, scope: "retained", tracking: true, family: "links", continuation: null })
-    expect(kinds(body)).toEqual(["claim", "tool-started", "tool-finished", "note:Lint", "note:null"])
+    expect(kinds(body)).toEqual(["note:null", "note:Lint", "tool-finished", "tool-started", "claim"]) // newest first
     // The start is bound to child a, with the child's own handle and the title of the row of F that admitted it; a's note is suppressed (B7).
     const recipient = dispatchOf(body).reported_recipient!
     expect(Object.keys(recipient)).toEqual(["handle", "title"])
     expect(recipient.title).toBe("Run tests")
     expect(idOf(w, recipient.handle)).toBe("ses_a")
     expect(dispatchOf(body).outcome).toBe("completed")
-    expect(body.occurrences.map(o => o.attribution)).toEqual(["best-effort", "best-effort", "best-effort", null, null])
+    expect(body.occurrences.map(o => o.attribution)).toEqual([null, null, "best-effort", "best-effort", "best-effort"])
     for (const note of notes(body)) { expect(Object.keys(note)).toEqual(["occurrence", "dated", "tied", "attribution", "created_at", "child"]); expect(HEX64.test(note.child.handle)).toBe(true) }
-    expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_b", "ses_c"])
+    expect(notes(body).map(n => idOf(w, n.child.handle))).toEqual(["ses_c", "ses_b"])
     expect(w.reported).toEqual([])
   })
 
@@ -134,7 +134,8 @@ describe("one normal answer (ARS-025 section 3)", () => {
 function paged(w: World) {
   w.session("ses_a", X, ms(10.5), "Run tests")
   w.call(10, "one", "ses_a")
-  for (let i = 0; i < 55; i++) w.claim(100 + i, `Claim ${i}`)
+  // Newest first: the call and its note are the newest rows, so they open the first page; the 55 claims are older and fill the rest.
+  for (let i = 0; i < 55; i++) w.claim(-200 + i, `Claim ${i}`)
   return w.issue(X)
 }
 /** A new lifetime of `id` under the same ID: the registry supersedes the old handle and issues a new one (T4). */
@@ -517,7 +518,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
   function unmarkedCall(w: World) {
     w.session("ses_a", X, ms(10.5), "Run tests")
     const { finished } = w.call(10, "one", "ses_a", null)
-    for (let i = 0; i < 55; i++) w.claim(100 + i, `Claim ${i}`)
+    for (let i = 0; i < 55; i++) w.claim(-200 + i, `Claim ${i}`) // older than the call, so the call is on the first page
     return { finished, hx: w.issue(X) }
   }
 
@@ -551,7 +552,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
 
   test("a row a second writer commits between the boundary read and the scan, early enough to sort WITHIN the first page, is not in this answer's first page; the next answer's first page has it", async () => {
     const w = open(), { hx } = unmarkedCall(w)
-    w.hooks.l0 = () => { w.hooks.l0 = undefined; w.writeClaimElsewhere(50, "Late row that sorts early") }
+    w.hooks.l0 = () => { w.hooks.l0 = undefined; w.writeClaimElsewhere(-190, "Late row that sorts early") }
     const first = await w.page(hx)
     expect(JSON.stringify(first)).not.toContain("Late row that sorts early")
     // It would sort inside the first page: the next answer, whose own boundary is after it, shows it there.
@@ -767,7 +768,7 @@ describe("more than 50 children, candidates or occurrences, and overflow", () =>
     expect(w.calls.issued.map(reads => reads.length)).toEqual([131, 131, 131])
     expect(w.calls.issued[0]![0]).toBe(X)
     const shown = pages.flatMap(p => p.occurrences).map(o => (o.occurrence === "note" ? idOf(w, o.child.handle) : "fact"))
-    expect(shown).toEqual(Array.from({ length: 130 }, (_, i) => `ses_k${pad(i)}`))
+    expect(shown).toEqual(Array.from({ length: 130 }, (_, i) => `ses_k${pad(129 - i)}`)) // newest first
     // The same handle for the same child on every page: a repeat is T2, not a new lifetime.
     expect(new Set(pages.flatMap(p => p.occurrences).map(o => o.occurrence === "note" ? o.child.handle : "")).size).toBe(130)
     expect(w.registry.size()).toEqual({ ids: 131, generations: 131 })
@@ -805,7 +806,7 @@ describe("the reported recipients: independent host batches over the candidates 
     expect(pages.map(p => p.occurrences.length)).toEqual([50, 50, 2])
     expect(w.calls.batches).toEqual([50, 1, 50, 1, 50, 1])
     const bound = pages.flatMap(p => starts(p)).map(o => idOf(w, (o.fact as unknown as { dispatch: { reported_recipient: { handle: string } } }).dispatch.reported_recipient.handle))
-    expect(bound).toEqual(Array.from({ length: 51 }, (_, i) => `ses_k${pad(i)}`))
+    expect(bound).toEqual(Array.from({ length: 51 }, (_, i) => `ses_k${pad(50 - i)}`)) // newest call first
     // Every child is bound by its call, so no child has a note.
     expect(pages.flatMap(p => notes(p))).toEqual([])
     expect(pages.every(p => p.family === "links")).toBe(true)
@@ -938,7 +939,7 @@ describe("evidence of this answer only: no cached admission, no stale or differe
     w.lookupAs.set("ses_b", "mismatch")
     const body = await w.page(hx)
     expect(body.family).toBe("unavailable")
-    expect(kinds(body)).toEqual(["claim", "tool-started", "tool-finished"])
+    expect(kinds(body)).toEqual(["tool-finished", "tool-started", "claim"]) // newest first
     expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
     expect(w.calls.batches).toEqual([])
   })
@@ -953,7 +954,7 @@ describe("overflow", () => {
     const hx = w.issue(X)
     const body = await w.page(hx)
     expect(body).toMatchObject({ family: "unavailable", continuation: null })
-    expect(kinds(body)).toEqual(["tool-started", "tool-finished", "claim"])
+    expect(kinds(body)).toEqual(["claim", "tool-finished", "tool-started"]) // newest first
     expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
     expect(w.calls.list.at(-1)).toBe(X)
     expect(w.calls.snapshots.at(-1)).toEqual([X])
@@ -1212,7 +1213,7 @@ describe("ADR-016: a second writer at EVERY read point of the Timeline's final r
     },
     {
       name: "a late claim of X", inLf: false,
-      write: w => { w.writeClaimElsewhere(50, "Late row that sorts early") },
+      write: w => { w.writeClaimElsewhere(-190, "Late row that sorts early") },
       rows: db => (db.query("SELECT count(*) AS n FROM ledger WHERE session_id=?1 AND data LIKE ?2").get(X, "%Late row that sorts early%") as { n: number }).n,
     },
   ]
@@ -1464,7 +1465,7 @@ describe("ARS-023 B8: a chain whose recipient lookup cannot run is outcomes-only
   /** `paged` plus enough claims for three pages, so a chain has a first page and two later ones. */
   function long(w: World) {
     const hx = paged(w)
-    for (let i = 0; i < 60; i++) w.claim(300 + i, `More ${i}`)
+    for (let i = 0; i < 60; i++) w.claim(-400 + i, `More ${i}`) // older still: the chain has a first page and two later ones
     return hx
   }
   const chain = async (w: World, hx: string) => {
@@ -1558,13 +1559,13 @@ describe("ARS-023 B8: the recipient capability is independent of tracking and ga
   /** X with a child note but no dispatch call at all: there is nothing to look up, whatever the capability. */
   function bare(w: World) {
     w.session("ses_a", X, ms(10.5), "Run tests")
-    for (let i = 0; i < 120; i++) w.claim(100 + i, `Claim ${i}`)
+    for (let i = 0; i < 120; i++) w.claim(-300 + i, `Claim ${i}`) // older than the note, so the note is on the first page
     return w.issue(X)
   }
   /** X with a bound call and enough claims for three pages. */
   function long(w: World) {
     const hx = paged(w)
-    for (let i = 0; i < 60; i++) w.claim(300 + i, `More ${i}`)
+    for (let i = 0; i < 60; i++) w.claim(-400 + i, `More ${i}`) // older still: the chain has a first page and two later ones
     return hx
   }
   const chain = async (w: World, hx: string) => {

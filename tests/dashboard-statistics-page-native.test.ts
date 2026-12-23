@@ -737,8 +737,8 @@ test("entering another Session starts from nothing: no scope, limit, read time o
 // answer is replaced (the owner's route still answers its earlier wire): by the shared fixture the test names, under the Session identity the owner gave.
 
 const actor = (session: string) => ({ session_id: session, agent: "coder" })
-// Children are dated family notes of the parent's Timeline (ARS-025 section 3), not rail rows: only the root is listed, and the children are created after every fact.
-const FAMILY = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p", created: Date.UTC(2026, 11, 11) }, { id: "ses_b", parentID: "ses_p", created: Date.UTC(2026, 11, 11) }]
+// Children are dated family notes of the parent's Timeline (ARS-025 section 3), not rail rows: only the root is listed, and the children are created before every fact, so newest first the notes end the chain.
+const FAMILY = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p", created: Date.UTC(2026, 11, 9) }, { id: "ses_b", parentID: "ses_p", created: Date.UTC(2026, 11, 9) }]
 /** A parent with two direct children (the first answered with a different fixture, so a figure says whose it is) and one Action with a saved Plan. */
 function inFamily<T>(body: (tab: Tab, origin: string, gate: Array<() => void>) => Promise<T>, options: { hold?: (count: number) => boolean } = {}) {
   return withSite(nativeInventory(FAMILY), async (origin, site) => {

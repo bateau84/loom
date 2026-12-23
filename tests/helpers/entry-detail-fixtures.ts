@@ -38,11 +38,11 @@ export function timelineWith(handle: string, title: string | null, entry: any) {
     occurrences: [occurrence] }
 }
 
-/** `count` provisional claims of one Session, each with its own sealed handle and its own minute (10:00, 10:01, ...): a Timeline whose rows can all stay open at once. */
+/** `count` provisional claims of one Session, each with its own sealed handle and its own minute: a Timeline whose rows can all stay open at once. Newest first, row 0 is the newest (10:59, 10:58, ...). */
 export const rowHandle = (index: number) => `e${index}_` + "A".repeat(37)
 export function rowEntry(index: number) {
   const entry = entryFixture("valid/claim-provisional.json").entry
-  return { ...entry, recorded_at: `2026-12-18T10:${String(index).padStart(2, "0")}:00.000Z`, text: `Row ${index}` }
+  return { ...entry, recorded_at: `2026-12-18T10:${String(59 - index).padStart(2, "0")}:00.000Z`, text: `Row ${index}` }
 }
 export function timelineRows(handle: string, title: string | null, count: number) {
   const base = familyFixture("timeline/valid/retained-family-unavailable-last-page.json")

@@ -8,8 +8,103 @@ timestamp: 2026-12-23T00:00:00Z
 
 ## 2026-12-23
 
+- Local integration of the directory-path rail (`016c87e4`), the newest-first
+  Timeline server and browser halves (`e2fef004`) and the DS-004 design
+  revision (`4772bec3`), with no pin or contract change. Where the branches
+  met, [BR-010](../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+  and [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) are the
+  accepted `450a3c77` and `1836c658` text. Only the ARS-025 status line, the
+  display-escape and preview-placement paragraphs and the directory branch's
+  observed-evidence note are carried from the directory branch. The
+  preview-placement deviation from DS-004's "beside the button" stays open
+  for the design owner. Not pushed and not reviewed independently.
 - [ARS-028](spec/ars-028-resource-reservations.md): added from `main` (`f0219aa`, where it is numbered ARS-020). The number is ARS-028 here because ARS-020 is already the [skill-load statistics specification](spec/ars-020-session-skill-load-statistics.md). The supported global `resources` section and its optional `loom_resource` runtime are carried so a global `.loom.yaml` that already uses them is not rejected by strict validation, which refused every native request while model routing was omitted or off.
 - [ARD-022](design/ard-022-cross-project-session-discovery.md) (seventh revision, directory part only) and [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md) section 2: each admitted rail directory group carries the exact admitting `path` for the group display only, and the page labels, continuity and path disclosure replace the neutral numbers. The directory part is implemented on a local, unreleased branch based on `983f817f` and is not reviewed. ARS-025's Confirmation items 6 and 7 are the conformance evidence. The newest-first Timeline half of the same BR-010 amendment is a separate revision and is not part of this entry. The README's Sessions-list paragraph describes the new headings.
+- Browser half of newest-first Timeline order implemented locally and not
+  pushed, on top of the server commits. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+  status line updated; the contract text is unchanged. The page accepts only
+  descending retained and O3 chains, restores an O3 reading by the time and
+  count of its last row, restarts a `changed` search from a fresh first page
+  at most twice, and applies section 3.1's focus rules. Two wording items
+  the page now shows are for their owners to confirm and are not edited
+  here: [DS-004](../design/design-spec/ds-004-loom-ltd-journal.md) still
+  says "oldest first" and "later activity" in its coverage note, reading
+  note and paging copy, and
+  [ADR-007](decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+  quotes the fixed coverage note with "oldest first". The page says "newest
+  first" and "older activity" as ARS-025 section 3.1 directs. ARS-025
+  section 10's examples are still oldest first.
+- Server half of newest-first Timeline order implemented locally and not
+  pushed. [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+  status line updated; the contract text is unchanged. The retained path
+  computes the fixed upper edge's candidates and binds the whole tie group in
+  its continuation; the O3 position carries `upperSeq`, `head` and `group`.
+  One scope limit: the retained start-binding digest still covers the rows
+  through the boundary key, not a whole split tie group. The legacy
+  `RetainedJournal.page` read, which nothing routes, is still oldest first.
+- Follow-up for the critic's two findings on `dbe4a363`. It supersedes the
+  entries below where they differ. Proposed, not implemented.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3.3: only committed facts can be left out by the fixed edge.
+    A child's creation time is no longer taken as proof that its note was
+    added; a note above the edge gives `changed`. `newestChild` is
+    removed, and no child inventory is tracked.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 4.2: the O3 position binds its boundary tie group as the
+    retained `resumes` does, so a new equal-time row in or just after a
+    split 51+ group gives `changed`. An O3 restore keeps the last time and
+    the count of rows at it, and reads through that many rows at that
+    time. Confirmation item 4 adds the 51+ tie and equal-time append
+    cases.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    match.
+- Revision for critic QA `2f99f0e6` (concern `d864f2cc`) on `8dbe3b9c`. It
+  supersedes the entry below where they differ. Proposed, not
+  implemented, review pending.
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3.3: each retained and O3 chain browses below a fixed upper
+    edge set by its first page: the ledger boundary, the head tie key and
+    the newest raw child creation time.
+    - Later pages leave out only facts and notes that are provably added
+      after it, strictly newer than it and unrelated to every decision for
+      the rest.
+    - Related or unprovable additions, consumed edits and ties at the edge
+      still give `changed`.
+    - Admission, lifetime and association checks stay fresh.
+    - A return or deep-link search restarts at most twice on `changed`
+      (section 6).
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    sections 3, 3.1 and 4.2: `parseWitnessed` joins the order seams; an O3
+    restore uses the last loaded time, kept in memory only; five ordered
+    focus rules cover both pair directions, continuation and terminal
+    pages. Undated occurrences are recorded as defensive, because the
+    composed owner can produce neither undated facts nor undated notes.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 now records the fixed edge as chosen, replacing "not chosen",
+    and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    records the O3 edge.
+- Amendment for [BR-010](../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) at `450a3c77` (proposed, not implemented, review pending):
+  - [ARS-025](spec/ars-025-family-dashboard-projection-and-wire.md)
+    section 3 and 4.2: the retained and O3 Timelines are newest first.
+    Only the time direction of the one shared comparator changes: ties
+    keep their stable internal order and the undated group stays last.
+    Continuations are unchanged in form, and new activity makes the next
+    page `changed`. Section 3.1: `paired_entry` stays on the later raw
+    member, now usually the start, decided by the shared comparator. A
+    finish loaded first moves into its call when the start arrives, and
+    its focus moves with it. Section 2: rail directory groups carry the
+    exact admitted `path` for the group display only. The page splits it
+    on `/`, keeps groups by token, and puts the path only in text nodes of
+    that display. The Confirmation lists the seams and the evidence owed.
+  - [ADR-013](decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+    rule 4 and [ADR-005](decisions/adr-005-live-witnessed-session-timeline.md)
+    "Private projection": the newest-first direction. ADR-013 records why
+    a first-page continuation anchor was not chosen.
+  - [ARD-022](design/ard-022-cross-project-session-discovery.md), seventh
+    revision: decision 3 "Path for display". The constraint, the OC-003
+    row, the grouping invariant, proof obligation 7 and the example are
+    narrowed to that display.
 
 ## 2026-12-22
 

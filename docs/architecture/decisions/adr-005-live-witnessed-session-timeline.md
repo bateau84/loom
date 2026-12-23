@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-005 — Witness host-bound Session events; release a closed, attributed Session timeline
 description: Occurrence binding and an exact committed-writer witness for a private Session timeline projection; occurrence-bound eligibility after a Session moves or changes; the accepted release contract with configured agent IDs and native Parent/Child Session links.
 tags: [architecture, history, dashboard, sessions, disclosure]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 **Status:** Two parts with different standing.
@@ -195,7 +195,19 @@ that **every** admitted row of the Session, for whatever page is asked (the
 first revision stopped at the page end), still exists with
 the same `seq`, `id` and SHA-256 and is not semantically classified; any failure
 gives `unavailable` for the whole Session. It returns closed owner facts in
-recorded-time order, oldest first: record
+recorded-time order, **newest first** since the BR-010 amendment at
+`450a3c77` (ARS-025 section 4.2, "Order, newest first"; previously oldest
+first). Equal times keep ascending `seq` and stay together, and a
+continuation resumes at the first older fact. A chain also stays below the
+fixed upper edge of its first page (ARS-025 sections 3.3 and 4.2): a later
+page leaves out admitted rows with `seq` above the first page's largest
+admitted `seq` and a time newer than its first fact, after verifying them.
+`consumed` and "revised" keep their meaning over the remaining rows. The
+position also binds its boundary's tie group as the retained chain does,
+because O3 splits a group of 51 or more: inside a split group the whole
+group's digest must match, and after a whole group no kept row may share
+its time. A new equal-time row is therefore "revised". The
+facts are: record
 ID, `seq`, a fixed kind (`tool-started`, `tool-finished`, `skill-loaded`,
 `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`,
 `completion-reported`, `reopened`, `question`, `answer`), the recorded time

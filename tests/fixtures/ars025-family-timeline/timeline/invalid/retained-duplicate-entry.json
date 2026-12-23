@@ -10,29 +10,6 @@
     {
       "occurrence": "fact",
       "dated": true,
-      "tied": false,
-      "attribution": "best-effort",
-      "fact": {
-        "kind": "tool-started",
-        "recorded_at": "2026-12-18T10:00:00.000Z",
-        "agent": "coder",
-        "entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "tool": "subagent",
-        "dispatch": {
-          "outcome": "completed",
-          "reported_recipient": {
-            "handle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "title": "Run tests"
-          }
-        }
-      },
-      "paired_entry": null,
-      "recorded_skill": null,
-      "requested_subagent": null
-    },
-    {
-      "occurrence": "fact",
-      "dated": true,
       "tied": true,
       "attribution": "best-effort",
       "fact": {
@@ -71,6 +48,29 @@
         "excerpt": "Cache fixed",
         "truncated": false
       }
+    },
+    {
+      "occurrence": "fact",
+      "dated": true,
+      "tied": false,
+      "attribution": "best-effort",
+      "fact": {
+        "kind": "tool-started",
+        "recorded_at": "2026-12-18T10:00:00.000Z",
+        "agent": "coder",
+        "entry": "e1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "tool": "subagent",
+        "dispatch": {
+          "outcome": "completed",
+          "reported_recipient": {
+            "handle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "title": "Run tests"
+          }
+        }
+      },
+      "paired_entry": null,
+      "recorded_skill": null,
+      "requested_subagent": null
     }
   ],
   "continuation": null

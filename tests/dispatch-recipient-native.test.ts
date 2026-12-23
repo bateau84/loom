@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createHmac } from "node:crypto"
 import {
+  edgeCandidates,
   readDispatchPage,
   selectCandidates,
   type Call,
@@ -22,6 +23,13 @@ import { releaseDispatchPage, type GenerationGuard } from "../src/dispatch-relea
 // identities and the host lookup's released results). No database, native data or clock is involved.
 
 const KEY = "owner-instance-key"
+// The Timeline is NEWEST first (BR-010 at 450a3c77). These fixtures state each row's position in DISPLAY order, so the scenarios below keep their
+// shape (a consumed prefix, then "later" pages): `at(t)` gives the row the recorded time that makes it the t-th from the top. A row with a larger
+// `seq` therefore has an EARLIER time, which is the clock set-back the specification calls out. The edge and its natural recording order, where
+// a newer row has the larger `seq` and the later time, are the tests under "fixed upper edge" at the end of this file.
+const AT = 1_000_000
+const at = (display: number) => AT - display
+const when = (display: number | null) => (display === null ? null : at(display))
 type Over = { key?: number; tool?: string; agent?: string; author?: Classification; time?: number | null; mark?: boolean; gap?: boolean; digest?: string }
 
 const callOf = (phase: "started" | "finished", key: number, o: Over): Call => {
@@ -29,19 +37,19 @@ const callOf = (phase: "started" | "finished", key: number, o: Over): Call => {
   return { phase, tool, status: null, messageId: `msg${key}`, callId: `call${key}`, correlationKey: `ck${key}:${tool}`, observerEpoch: "ep",
     inputDigest: o.digest ?? `in${key}`, startId: null, captureGap: o.gap ?? false, authorMark: o.mark ?? true, reportedChildMark: false }
 }
-/** A tool start `s<seq>` at time seq * 10 unless given. */
+/** A tool start `s<seq>` at display position seq * 10 unless given (see `at`). */
 const start = (seq: number, o: Over = {}): DispatchFact =>
-  ({ seq, id: `s${seq}`, agent: o.agent ?? "build", time: o.time === undefined ? seq * 10 : o.time, meta: `m${seq}`, author: o.author ?? "matched", call: callOf("started", o.key ?? seq, o) })
+  ({ seq, id: `s${seq}`, agent: o.agent ?? "build", time: o.time === undefined ? at(seq * 10) : when(o.time), meta: `m${seq}`, author: o.author ?? "matched", call: callOf("started", o.key ?? seq, o) })
 /** The finish `e<seq>` of start `s<of>`. `startId: null` is Loom's own unpaired finish (no `start_id`). */
 const finish = (seq: number, of: number | null, o: Over & { status?: string; reported?: boolean; startId?: string | null } = {}): DispatchFact => {
   const key = o.key ?? of ?? seq
-  return { seq, id: `e${seq}`, agent: o.agent ?? "build", time: o.time === undefined ? seq * 10 : o.time, meta: `m${seq}`, author: o.author ?? "matched",
+  return { seq, id: `e${seq}`, agent: o.agent ?? "build", time: o.time === undefined ? at(seq * 10) : when(o.time), meta: `m${seq}`, author: o.author ?? "matched",
     call: { ...callOf("finished", key, o), status: o.status ?? "completed", startId: o.startId === undefined ? (of === null ? null : `s${of}`) : o.startId, reportedChildMark: o.reported ?? true } }
 }
 const plain = (seq: number, time: number | null = seq * 10, author: Classification = "matched"): DispatchFact =>
-  ({ seq, id: `p${seq}`, agent: "build", time, meta: `m${seq}`, author, call: null })
+  ({ seq, id: `p${seq}`, agent: "build", time: when(time), meta: `m${seq}`, author, call: null })
 
-const C: FamilyMember = { child: "ses_C", lifetime: "LC", created: 450, handle: "hC" }
+const C: FamilyMember = { child: "ses_C", lifetime: "LC", created: at(450), handle: "hC" }
 const matched = () => "matched" as Classification
 
 const selected = (facts: readonly DispatchFact[], boundary: number) => selectCandidates(facts, boundary)
@@ -410,7 +418,7 @@ describe("B8 chain: modes, digests, decision table V1-V4 and interleavings F1-F8
     expect(one.items.map(label)).toEqual(["#40", "#60", "#70"])
     expect(one.items.map(item => item.dispatch)).toEqual([{ outcome: "completed", handle: "hC" }, null, { outcome: null, handle: null }])
     const held = position()
-    expect(Object.keys(held).sort()).toEqual(["associationTracking", "bind", "lifetime", "modes", "out", "outBase", "sequence"])
+    expect(Object.keys(held).sort()).toEqual(["associationTracking", "bind", "lifetime", "modes", "out", "outBase", "sequence", "upper"])
     expect(Object.keys(held.sequence).sort()).toEqual(["boundary", "consumed", "prefix"])
     for (const secret of ["ses_C", "hC", "s40", "e60", "LC"]) expect(bytes(held)).not.toContain(secret) // no start, recipient, handle or pair
     for (const digest of [held.out, held.outBase, held.bind, held.sequence.prefix]) expect(digest).toMatch(/^[0-9a-f]{64}$/)
@@ -438,9 +446,9 @@ describe("B8 chain: modes, digests, decision table V1-V4 and interleavings F1-F8
     expect(held.bind).toBe(mac("loom.prefix.bind.v1", [[40, "s40", "hC"], [70, "s70", null]]))
     // C_seq is ADR-013's evidence over the merged sequence, without any call control's target: facts and (here no) notes, keys and ties.
     const identity = (seq: number) => JSON.stringify(["fact", `m${seq}`, "matched"])
-    expect(held.sequence.prefix).toBe(mac("loom.prefix.seq.v1", [[identity(40), [0, 400, 0, 40], false], [identity(60), [0, 600, 0, 60], false], [identity(70), [0, 700, 0, 70], false]]))
+    expect(held.sequence.prefix).toBe(mac("loom.prefix.seq.v1", [[identity(40), [0, at(400), 0, 40], false], [identity(60), [0, at(600), 0, 60], false], [identity(70), [0, at(700), 0, 70], false]]))
     expect(held.sequence.consumed).toBe(3)
-    expect(held.sequence.boundary).toEqual([0, 700, 0, 70])
+    expect(held.sequence.boundary).toEqual([0, at(700), 0, 70])
   })
 
   test("C_seq leaves the targets out: two reads that differ only in which calls are bound have equal C_seq and different C_bind", () => {
@@ -667,7 +675,7 @@ describe("release precedence after readDispatchPage (ARS-024 V36a-V36g)", () => 
   const trace = [start(40, { key: 1 }), finish(60, 40, { key: 1 }), start(70, { key: 2 }), plain(80), plain(90)]
   const later = [...trace, finish(110, 70, { key: 2 })]
   const afterBoundary = [...trace, plain(120, 1200)]
-  const D: FamilyMember = { child: "ses_D", lifetime: "LD", created: 5000, handle: "hD" }
+  const D: FamilyMember = { child: "ses_D", lifetime: "LD", created: at(5000), handle: "hD" }
   const page1 = (facts: readonly DispatchFact[] = trace, members: FamilyMember[] = [C]) =>
     page(run({ b: 100, limit: 3, reads: reads(facts, { family: { status: "ok", members }, lookups: lookupFor(facts, 100) }) }))
   const guarded = (o: { caller?: boolean; superseded?: string[]; trap?: boolean } = {}) => {
@@ -734,7 +742,7 @@ describe("release precedence after readDispatchPage (ARS-024 V36a-V36g)", () => 
   })
 
   test("V36e a stop for a generation outside the consumed prefix: interrupted, and the retry releases the page with the current generation", () => {
-    const Cl: FamilyMember = { ...C, created: 5000 }
+    const Cl: FamilyMember = { ...C, created: at(5000) }
     const earlier = [plain(10), start(40, { key: 1 }), finish(60, 40, { key: 1 }), plain(80)]
     const newer = [...earlier, start(300, { key: 3 }), finish(310, 300, { key: 3 })]
     const first = page(run({ b: 100, limit: 3, reads: reads(earlier, { family: { status: "ok", members: [Cl] }, lookups: lookupFor(earlier, 100, null) }) }))
@@ -784,5 +792,238 @@ describe("release precedence after readDispatchPage (ARS-024 V36a-V36g)", () => 
     const g = guarded({ superseded: ["hC"] })
     expect(release({ b: 130, limit: 3, after: first.next!, reads: noFamily }, g.generations).status).toBe("page")
     expect(g.calls).toEqual(["caller"])
+  })
+})
+
+// ARS-025 section 3.3, the fixed upper browsing edge, in NATURAL recording order: a row recorded later has the larger `seq` and the later time, and
+// the Timeline shows it first. The first page fixes the edge (`upperSeq`, `head`); later pages leave out only committed facts that are provably added
+// after it, strictly newer than it, and unrelated to everything in the chain. Everything else still gives `changed`.
+describe("fixed upper edge (ARS-025 section 3.3)", () => {
+  /** A fact recorded at `seq`, time seq * 10 (natural order). */
+  const nat = (fact: DispatchFact, time: number | null = fact.seq * 10): DispatchFact => ({ ...fact, time })
+  const note = (seq: number) => nat(plain(seq))
+  const chain = (to: number, from = 1) => Array.from({ length: to - from + 1 }, (_, i) => note(from + i))
+  const family = (members: FamilyMember[] = []): Partial<DispatchReads> => ({ family: { status: "ok", members } })
+  const first = (facts: readonly DispatchFact[], b: number, limit = 50, members: FamilyMember[] = [], lookups?: LookupRead) =>
+    page(run({ b, limit, reads: reads(facts, { ...family(members), ...(lookups ? { lookups } : {}) }) }))
+  const resume = (after: DispatchPosition, facts: readonly DispatchFact[], b: number, limit = 50, members: FamilyMember[] = [], lookups?: LookupRead) =>
+    run({ b, limit, after, reads: reads(facts, { ...family(members), ...(lookups ? { lookups } : {}) }) })
+  const seqs = (result: DispatchAnswer) => page(result).items.map(item => (item.kind === "fact" ? item.fact.seq : item.child.child))
+
+  test("the first page fixes the edge: its boundary and the tie key of its first occurrence, copied unchanged into every later position", () => {
+    const facts = chain(120)
+    const one = first(facts, 120, 50)
+    expect(seqs(one)).toEqual(Array.from({ length: 50 }, (_, i) => 120 - i))
+    expect(one.next!.upper).toEqual({ upperSeq: 120, head: [0, 1200] })
+    const grown = [...facts, note(121)]
+    const two = page(resume(one.next!, grown, 121, 50))
+    expect(two.next!.upper).toEqual({ upperSeq: 120, head: [0, 1200] }) // not 121: the edge never moves
+    expect(Object.keys(two.next!.upper)).toEqual(["upperSeq", "head"])
+  })
+
+  test("a page with no continuation needs no edge, and an undated first occurrence sets an undated head", () => {
+    expect(first(chain(3), 3, 50).next).toBeNull()
+    const undated = [nat(plain(1), null), nat(plain(2), null), nat(plain(3), null)]
+    const one = first(undated, 3, 2)
+    expect(one.next!.upper).toEqual({ upperSeq: 3, head: [1, 0] })
+    // Any dated fact added after the first page is strictly newer than an undated head, so it is left out.
+    const later = [...undated, note(4)]
+    expect(seqs(resume(one.next!, later, 4, 2))).toEqual([3])
+  })
+
+  test("unrelated appends do not starve: before every More one new committed fact, and the chain still visits every occurrence once", () => {
+    let facts = chain(120)
+    let held = first(facts, 120, 50)
+    const shown = [...seqs(held)]
+    let boundary = 120
+    while (held.next) {
+      facts = [...facts, note(++boundary)] // one new unrelated fact, newer than everything and added after the first page
+      const answer = resume(held.next, facts, boundary, 50)
+      expect(answer.status).toBe("page")
+      held = page(answer)
+      shown.push(...(seqs(held) as number[]))
+    }
+    expect(shown).toEqual(Array.from({ length: 120 }, (_, i) => 120 - i)) // nothing repeated, nothing added after the first page, nothing skipped
+    expect(boundary).toBe(122)
+  })
+
+  test("rows added after the first page that are strictly newer are never shown, however many arrive", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    const grown = [...facts, ...chain(90, 61)]
+    const rest = page(resume(one.next!, grown, 90, 100))
+    expect(seqs(rest)).toEqual(Array.from({ length: 40 }, (_, i) => 40 - i))
+  })
+
+  test("a row that is added after the first page but is NOT strictly newer than the edge stays in the read", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    // Older than the edge's head, below the boundary: it simply appears in its place on the next page.
+    const older = [...facts, nat(plain(61), 405)]
+    expect(seqs(resume(one.next!, older, 61, 100)).slice(0, 4)).toEqual([61, 40, 39, 38])
+    // The edge's own time: a tie with `head` is never a candidate, so it joins the consumed prefix's top tie group and the read changed.
+    expect(resume(one.next!, [...facts, nat(plain(61), 600)], 61, 100)).toEqual({ status: "changed" })
+    // Strictly newer but also inside the consumed range by time is impossible; a row between head and boundary is a candidate only above head.
+    expect(resume(one.next!, [...facts, nat(plain(61), 450)], 61, 100)).toEqual({ status: "changed" })
+  })
+
+  test("a row with seq at or below the edge that is now newer is not provably added: it stays and gives changed", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    const reclassified = facts.map(fact => (fact.seq === 5 ? nat(fact, 9000) : fact))
+    expect(resume(one.next!, reclassified, 60, 100)).toEqual({ status: "changed" })
+    expect(resume(one.next!, [...facts.filter(fact => fact.seq !== 5), nat(plain(5), 9000)], 61, 100)).toEqual({ status: "changed" })
+  })
+
+  test("a consumed row that is edited, removed or newly tied gives changed even with candidates present", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    const unrelated = note(61)
+    expect(resume(one.next!, [...facts, unrelated], 61, 100).status).toBe("page")
+    const edited = facts.map(fact => (fact.seq === 55 ? { ...fact, meta: "edited" } : fact))
+    expect(resume(one.next!, [...edited, unrelated], 61, 100)).toEqual({ status: "changed" })
+    expect(resume(one.next!, [...facts.filter(fact => fact.seq !== 55), unrelated], 61, 100)).toEqual({ status: "changed" })
+    expect(resume(one.next!, [...facts, unrelated, nat(plain(62), 410)], 62, 100)).toEqual({ status: "changed" }) // a late tie member at the boundary's time
+  })
+
+  test("a new family note above the edge is never left out: it gives changed; one below it appears in its place", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20, [])
+    const above: FamilyMember = { child: "ses_new", lifetime: "LN", created: 9000, handle: "hN" }
+    const below: FamilyMember = { child: "ses_old", lifetime: "LO", created: 115, handle: "hO" }
+    expect(resume(one.next!, facts, 60, 100, [above])).toEqual({ status: "changed" })
+    const placed = resume(one.next!, facts, 60, 100, [below])
+    expect(placed.status).toBe("page")
+    expect(seqs(placed).slice(0, 3)).toEqual([40, 39, 38])
+    expect(seqs(placed)).toContain("ses_old")
+  })
+
+  describe("related appends change the chain", () => {
+    // Page one is the newest 50 facts, so the call at the bottom is on a later page, with its pair still unfinished or complete.
+    const lower = (calls: DispatchFact[]) => [...calls.map(fact => nat(fact)), ...chain(60, 3)]
+    const withStart = () => lower([start(1, { key: 1 })])
+    const withPair = () => lower([start(1, { key: 1 }), finish(2, 1, { key: 1 })])
+    const firstOf = (facts: DispatchFact[], lookups?: LookupRead) => first(facts, 60, 50, [], lookups)
+
+    test("the finish of a call in the chain (a call in flight at the edge)", () => {
+      const facts = withStart()
+      const one = firstOf(facts)
+      expect(resume(one.next!, facts, 60, 50).status).toBe("page")
+      const finished = [...facts, nat(finish(61, 1, { key: 1 }))]
+      expect(resume(one.next!, finished, 61, 50)).toEqual({ status: "changed" })
+    })
+
+    test("a competing start or finish defeats the pair that is already in the chain", () => {
+      const facts = withPair()
+      const one = firstOf(facts)
+      expect(resume(one.next!, [...facts, note(61)], 61, 50).status).toBe("page")
+      expect(resume(one.next!, [...facts, nat(start(61, { key: 1 }))], 61, 50)).toEqual({ status: "changed" })
+      expect(resume(one.next!, [...facts, nat(finish(61, 1, { key: 1 }))], 61, 50)).toEqual({ status: "changed" })
+      // A finish that names no start changes no decision here (nothing is bound), so it is left out. The next test binds.
+      expect(resume(one.next!, [...facts, nat(finish(61, null, { key: 1 }))], 61, 50).status).toBe("page")
+    })
+
+    test("a start of another tool with the same message and call decides nothing while nothing is bound, and an unrelated call decides nothing either", () => {
+      const facts = withPair()
+      const one = firstOf(facts)
+      expect(resume(one.next!, [...facts, nat(start(61, { key: 1, tool: "task" }))], 61, 50).status).toBe("page")
+      expect(resume(one.next!, [...facts, nat(start(61, { key: 9 })), nat(finish(62, 61, { key: 9 }))], 62, 50).status).toBe("page")
+    })
+
+    test("a carrier of the same message and call blocks a binding, so a new competing carrier changes a bound chain", () => {
+      const C2: FamilyMember = { ...C, created: 15 }
+      const facts = withPair()
+      const lookups = lookupFor(facts, 60)
+      const bound = page(run({ b: 60, limit: 70, reads: reads(facts, { family: { status: "ok", members: [C2] }, lookups }) }))
+      expect(startItem(bound, 1)).toEqual({ outcome: "completed", handle: "hC" })
+      // The same chain at limit 50: the bound start is on page two, and an unrelated append leaves it alone.
+      const chained = first(facts, 60, 50, [C2], lookups)
+      const unrelated = resume(chained.next!, [...facts, nat(plain(61))], 61, 50, [C2], lookupFor(facts, 61))
+      expect(startItem(unrelated, 1)).toEqual({ outcome: "completed", handle: "hC" })
+      // A new finish carrying the same message and call as the bound pair: the carrier count is no longer exactly one, so the binding would be
+      // gone and C's note would return. That is a decision that depends on the new row.
+      const carrier = nat(finish(61, null, { key: 1 }))
+      expect(resume(chained.next!, [...facts, carrier], 61, 50, [C2], lookupFor([...facts, carrier], 61))).toEqual({ status: "changed" })
+      const sameCall = nat(start(61, { key: 1, tool: "task" }))
+      expect(resume(chained.next!, [...facts, sameCall], 61, 50, [C2], lookupFor([...facts, sameCall], 61))).toEqual({ status: "changed" })
+    })
+
+    test("a new bound call that would suppress a note in the chain changes it; an unbound new call does not", () => {
+      const noteChild: FamilyMember = { ...C, created: 25 } // sits below the first page, so its note is in the chain
+      const facts = chain(60)
+      const lookups: LookupRead = { status: "ok", results: [] }
+      const one = first(facts, 60, 50, [noteChild], lookups)
+      expect(seqs(resume(one.next!, facts, 60, 50, [noteChild], lookups))).toContain("ses_C")
+      const call = [nat(start(61, { key: 7 })), nat(finish(62, 61, { key: 7 }))]
+      const grown = [...facts, ...call]
+      expect(resume(one.next!, grown, 62, 50, [noteChild], lookupFor(grown, 62)).status).toBe("changed") // the new call binds C and would suppress its note
+      expect(resume(one.next!, grown, 62, 50, [noteChild], lookupFor(grown, 62, null)).status).toBe("page") // it names nobody: unrelated
+    })
+
+    test("decisions the caller reports as different with E (`whole`) give changed; equal ones do not", () => {
+      const facts = chain(60)
+      const one = first(facts, 60, 50)
+      const grown = [...facts, note(61)]
+      const withWhole = (change: boolean) => grown.map(fact => fact.seq === 5
+        ? { ...fact, meta: "m5", associationEvidence: "v", whole: { meta: "m5", associationEvidence: change ? "v+E" : "v", associationAttribution: null } } : fact)
+      const base = facts.map(fact => (fact.seq === 5 ? { ...fact, meta: "m5", associationEvidence: "v" } : fact))
+      const held = first(base, 60, 50)
+      expect(resume(held.next!, withWhole(false), 61, 50).status).toBe("page")
+      expect(resume(held.next!, withWhole(true), 61, 50)).toEqual({ status: "changed" })
+      expect(one.next).not.toBeNull()
+    })
+
+    test("with E present an unknown binding is interrupted, never decided by guess, while a known difference is still changed", () => {
+      const facts = withPair()
+      const lookups = lookupFor(facts, 60)
+      const chained = first(facts, 60, 50, [C], lookups)
+      const unrelated = [...facts, note(61)]
+      expect(resume(chained.next!, unrelated, 61, 50, [C], { status: "failed" })).toEqual({ status: "interrupted" })
+      const competing = [...facts, nat(start(61, { key: 1 }))]
+      expect(resume(chained.next!, competing, 61, 50, [C], { status: "failed" })).toEqual({ status: "changed" })
+    })
+  })
+
+  test("fresh checks still apply with candidates present: X's loss, and a different lifetime, outrank the page", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    const grown = [...facts, note(61)]
+    expect(run({ b: 61, limit: 50, after: one.next!, reads: reads(grown, { owner: { status: "lost" } }) })).toEqual({ status: "lost" })
+    expect(run({ b: 61, limit: 50, after: one.next!, reads: reads(grown, { owner: { status: "admitted", lifetime: "LX2" } }) })).toEqual({ status: "lost" })
+    expect(run({ b: 61, limit: 50, after: one.next!, reads: reads(grown, { owner: { status: "failed" } }) })).toEqual({ status: "interrupted" })
+    expect(run({ b: 61, limit: 50, after: one.next!, reads: reads(grown, { final: { status: "failed" } }) })).toEqual({ status: "interrupted" })
+  })
+
+  test("a candidate of another lifetime of X (author different) is outside J(b) and is not left out by this rule", () => {
+    const facts = chain(60)
+    const one = first(facts, 60, 20)
+    const hidden = nat(plain(61, undefined, "different"))
+    expect(bytes(resume(one.next!, [...facts, hidden], 61, 100))).toBe(bytes(resume(one.next!, facts, 60, 100)))
+  })
+
+  test("edgeCandidates: provably added (seq above the edge) AND strictly newer (a tie key shown before the head); a tie is never one", () => {
+    const edge = { upperSeq: 10, head: [0, 100] as const }
+    const probe = (seq: number, time: number | null) => nat(plain(seq), time)
+    const picked = edgeCandidates([probe(11, 101), probe(11 + 1, 100), probe(13, 99), probe(10, 500), probe(14, null), probe(15, 1e9)], edge)
+    expect([...picked].sort((a, b) => a - b)).toEqual([11, 15])
+    // An undated head: every dated fact added after the first page is newer, and an undated one is a tie.
+    const undated = { upperSeq: 10, head: [1, 0] as const }
+    expect([...edgeCandidates([probe(11, 5), probe(12, null), probe(9, 5)], undated)]).toEqual([11])
+  })
+
+  test("the evidence of a split tie group is bound whole: an unserved member's association is part of C_out, a member of a whole group is not", () => {
+    const withEvidence = (version: string) => [1, 2, 3, 4].map(seq => nat({ ...plain(seq), associationEvidence: `v${seq}` }, 10)).map(fact => (fact.seq === 4 ? { ...fact, associationEvidence: version } : fact))
+    const facts = withEvidence("v4")
+    const one = first(facts, 4, 2)
+    expect(seqs(one)).toEqual([1, 2])
+    expect(one.next!.sequence.group).toBeDefined()
+    expect(resume(one.next!, facts, 4, 2).status).toBe("page")
+    // The unserved member 4 is edited: the group digest may not see an association version, but C_out does, because the tie group is split.
+    expect(resume(one.next!, withEvidence("v4-edited"), 4, 2)).toEqual({ status: "changed" })
+    // Not split: the page ended at the group's end, so a later fact's evidence does not belong to the consumed range.
+    const apart = [1, 2, 3, 4].map(seq => nat({ ...plain(seq), associationEvidence: `v${seq}` }, seq < 3 ? 20 : 10))
+    const whole = first(apart, 4, 2)
+    expect(whole.next!.sequence.group).toBeUndefined()
+    expect(resume(whole.next!, apart.map(fact => (fact.seq === 4 ? { ...fact, associationEvidence: "other" } : fact)), 4, 2).status).toBe("page")
   })
 })

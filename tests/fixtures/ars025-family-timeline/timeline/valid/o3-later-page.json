@@ -10,7 +10,7 @@
   "facts": [
     {
       "kind": "claim",
-      "recorded_at": "2026-12-18T10:02:00.000Z",
+      "recorded_at": "2026-12-18T10:00:00.000Z",
       "agent": "coder",
       "attribution": "best-effort"
     }

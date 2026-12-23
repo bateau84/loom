@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
 description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Occurrence identity includes DS-004 outcome terms, tie class and the destination token for facts, and epoch and conflict for notes. Attribution and stateless sealed Session tokens (ARS-022 amendment A1) follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
-timestamp: 2026-12-18T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision. W is the chosen realization under the
@@ -257,6 +257,44 @@ product qualification):
      identity, so it gives a changed read.
    - **Pages.** A page does not end inside a tie group unless the group alone
      is longer than a page.
+   - **Newest-first amendment** (BR-010 at `450a3c77`; ARS-025 section 3,
+     "Order and groups"). Among dated occurrences, the later time now comes
+     first. Everything else in the merged key is unchanged: the tie's
+     internal order (facts before notes, then `seq` or child ID), the
+     undated final group, occurrence identity and rule 5. The direction
+     lives in the one shared comparator, so "boundary", "consumed" and
+     "later" in rule 5 keep their wording and are read in display order.
+     - **Fixed upper edge** (ARS-025 section 3.3). Activity recorded after
+       a first page sorts above it. Comparing the whole recomputed sequence
+       would make one unrelated new fact before each request give a changed
+       read on every page. **More** and the search behind an exact return
+       could then never reach an older occurrence that BR-010 requires
+       (critic QA `2f99f0e6` on `8dbe3b9c`). So each chain stores the edge
+       set by its first page: its ledger boundary and its head tie key.
+       Later pages leave out only committed facts that are strictly newer
+       than the head and provably added after it (ledger `seq` above the
+       boundary), and only when no decision for the rest depends on them.
+       - Family notes are never left out. A child's native creation time
+         does not prove when it joined the chain, so a note above the edge
+         gives a changed read, as before. No child inventory is tracked.
+       - Rule 5 then applies, unchanged in wording, to the remaining
+         window W.
+       - Everything else is still a changed read: consumed edits, ties at
+         the edge, mates, receipts, bindings, and rows that cannot be
+         shown to be new.
+       - Fresh admission, lifetime and association checks run on every
+         page.
+     - **Chosen over** the plain changed read of `8dbe3b9c`, which fails
+       BR-010's exact return, and over a pure ledger cut without the
+       relation check. That cut would hide the finish of a call the chain
+       covers, or name a mate that is not in it.
+     - **Cost.** Two private values per continuation and one linear
+       decision pass.
+       There is no new read, store or wire key. Newer activity is shown
+       only when the Timeline is read again from a first page.
+     - **Revisit if** related additions still keep readers of busy
+       Sessions from finishing a return within ARS-025 section 6's two
+       restarts, including through new children.
 5. **Continuation binds the prefix and its boundary.** The server-side
    position keeps:
    - the number of consumed occurrences;

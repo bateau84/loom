@@ -2,13 +2,17 @@ import { createHmac } from "node:crypto"
 import {
   compareMergedKeys,
   factKey,
+  placedTieKey,
   readOccurrencePage,
+  tieBefore,
+  tieKeyOf,
   type MergedKey,
   type OccurrencePosition,
   type PlacedOccurrence,
   type NoteEvidence,
   type SequenceChild,
   type SequenceFact,
+  type TieKey,
 } from "./occurrence-sequence.js"
 
 // The decisions of ARS-023 Part B for one Timeline answer: which dispatch starts are candidates for a host lookup (B1 at base), which are
@@ -70,6 +74,12 @@ export type DispatchFact = Readonly<{
   associationEvidence?: string | null
   /** Private attribution contribution, separate so an unavailable tracking key is not mistaken for a changed association. */
   associationAttribution?: string | null
+  /**
+   * What `meta`, `associationEvidence` and `associationAttribution` would be if the fixed edge's candidates (ARS-025 section 3.3, E) were part of the
+   * read, for a fact that stays in W. Supplied only when E is not empty. A difference from the fact's own values is a decision that depends on E, so the
+   * chain is `changed`. The caller computes both from the same rows: this module only compares.
+   */
+  whole?: Readonly<{ meta: string; associationEvidence: string | null; associationAttribution: string | null }>
   /** The author class at the final release. A `different` row is outside J(b): it is neither shown nor counted. */
   author: Classification
   call: Call | null
@@ -97,6 +107,12 @@ export type DispatchReads = Readonly<{ owner: OwnerRead; final: FinalRead; famil
 
 export type Modes = Readonly<{ family: "family-links" | "no-family-links"; dispatch: "recipients" | "outcomes-only" }>
 
+/**
+ * The chain's fixed upper browsing edge (ARS-025 section 3.3), set by its first page and copied unchanged into every later position. `upperSeq` is the
+ * first page's ledger boundary; `head` is the tie key of its first occurrence. Private: it is never stored outside the owner's table, logged or sent.
+ */
+export type UpperEdge = Readonly<{ upperSeq: number; head: TieKey }>
+
 /** Owner-side only, never serialized to a client. It binds consumed sequence, compound C_out, recipient bindings and their read mode. */
 export type DispatchPosition = Readonly<{
   /** ADR-013 rule 5 and rule 6: count, boundary and tie keys, and C_seq as `prefix` (and `group`). */
@@ -109,6 +125,7 @@ export type DispatchPosition = Readonly<{
   bind: string
   lifetime: string
   modes: Modes
+  upper: UpperEdge
 }>
 
 export type DispatchItem = PlacedOccurrence & Readonly<{
@@ -210,6 +227,18 @@ export function selectCandidates(facts: readonly DispatchFact[], boundary: numbe
   return out
 }
 
+/**
+ * The fixed edge's candidates E (ARS-025 section 3.3): the committed facts of J(b) that are provably added after the first page (`seq` above the edge's
+ * `upperSeq`, which ledger sequences only grow past) AND strictly newer than the edge (a tie key shown before `head`; a tie with `head` is never one, so a
+ * tie at the edge is never split). A family note is never a candidate and is not a fact here. Pure, and the one definition: the caller that projects
+ * labels over W uses the same function.
+ */
+export function edgeCandidates(facts: readonly DispatchFact[], edge: UpperEdge): ReadonlySet<number> {
+  const out = new Set<number>()
+  for (const fact of facts) if (fact.seq > edge.upperSeq && tieBefore(tieKeyOf(factKey(fact.time, fact.seq)), edge.head)) out.add(fact.seq)
+  return out
+}
+
 const isDispatchStart = (fact: DispatchFact) => fact.call?.phase === "started" && fact.call.tool === "subagent"
 
 /** ADR-007 pairing over J(b): each start's finish when conditions 1 to 7 hold (the two uniqueness counts are over J(b), N2). */
@@ -289,7 +318,10 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
   const final = reads.final
   if (final.status === "failed") return failed
 
-  const joined = population(final.facts, input.boundary).filter(fact => fact.author !== "different")
+  // J(b), then the fixed upper edge (section 3.3): W is J(b) without E. Everything below (pairs, outcomes, digests, bindings, the sequence) is over W.
+  const eligible = population(final.facts, input.boundary).filter(fact => fact.author !== "different")
+  const excluded = after ? edgeCandidates(eligible, after.upper) : undefined
+  const joined = excluded && excluded.size > 0 ? eligible.filter(fact => !excluded.has(fact.seq)) : eligible
   const pairs = pairedFinishes(joined)
   const outcomeOf = (start: DispatchFact) => { const status = pairs.get(start.id)?.call?.status; return status === "completed" || status === "error" ? status : null }
 
@@ -308,27 +340,66 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
   const lookupsKnown = modes.dispatch === "outcomes-only" || lookups?.status === "ok"
 
   // C_out uses the complete final fact read and association evidence. C_bind needs binding reads only in a `recipients` chain. C_seq needs note inputs.
+  // `through(key, group)`: the facts at or before the boundary key in display order and, when the page ended INSIDE a tie group (`group`), every fact of
+  // that whole tie group, served or not (ARS-025 3.1: the evidence covers the entire split tie as well as the consumed rows).
+  const through = (fact: DispatchFact, key: MergedKey, group: boolean) => {
+    const own = factKey(fact.time, fact.seq)
+    return compareMergedKeys(own, key) <= 0 || (group && compareMergedKeys([own[0], own[1], 0, 0], [key[0], key[1], 0, 0]) === 0)
+  }
   const starts = (key: MergedKey) => joined.filter(fact => isDispatchStart(fact) && compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
-  const outBaseDigest = (key: MergedKey) => mac(LABELS.out + ":base", joined
-    .filter(fact => (fact.call !== null || fact.associationEvidence != null) && compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+  const outBaseDigest = (key: MergedKey, group: boolean) => mac(LABELS.out + ":base", joined
+    .filter(fact => (fact.call !== null || fact.associationEvidence != null) && through(fact, key, group))
     .map(fact => [fact.seq, fact.id, fact.meta, fact.associationEvidence ?? null, isDispatchStart(fact) ? outcomeOf(fact) : null]))
   const associationRows = joined.filter(fact => fact.associationAttribution != null)
-  const associationTrackingAt = (key: MergedKey) => !associationRows.some(fact => compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+  const associationTrackingAt = (key: MergedKey, group: boolean) => !associationRows.some(fact => through(fact, key, group))
     || input.associationAttributionsKnown !== false
-  const associationAttributionDigest = (key: MergedKey) => mac(LABELS.out + ":association-attribution", associationRows
-    .filter(fact => compareMergedKeys(factKey(fact.time, fact.seq), key) <= 0)
+  const associationAttributionDigest = (key: MergedKey, group: boolean) => mac(LABELS.out + ":association-attribution", associationRows
+    .filter(fact => through(fact, key, group))
     .map(fact => [fact.seq, fact.id, fact.meta, fact.associationAttribution]))
-  const outDigest = (key: MergedKey) => mac(LABELS.out, JSON.stringify([
-    outBaseDigest(key), associationAttributionDigest(key),
+  const outDigest = (key: MergedKey, group: boolean) => mac(LABELS.out, JSON.stringify([
+    outBaseDigest(key, group), associationAttributionDigest(key, group),
   ]))
   const bindDigest = (key: MergedKey, bound: ReadonlyMap<number, Binding>) =>
     mac(LABELS.bind, starts(key).map(start => [start.seq, start.id, bound.get(start.seq)?.handle ?? null]))
-  const computeBound = () => {
+  const boundOver = (rows: readonly DispatchFact[], rowPairs: ReadonlyMap<string, DispatchFact>) => {
     const members = familyKnown && family?.status === "ok" ? family.members : []
     const memberByChild = new Map(members.map(member => [member.child, member]))
     if (memberByChild.size !== members.length) throw new RangeError("a family member must appear once")
-    const bound = modes.dispatch === "recipients" && lookups?.status === "ok" ? bindings(finalPairs(joined, pairs), lookups.results, memberByChild, input.recipientClass) : new Map<number, Binding>()
+    const bound = modes.dispatch === "recipients" && lookups?.status === "ok" ? bindings(finalPairs(rows, rowPairs), lookups.results, memberByChild, input.recipientClass) : new Map<number, Binding>()
     return { bound, members }
+  }
+  const computeBound = () => boundOver(joined, pairs)
+  const mateIds = (rowPairs: ReadonlyMap<string, DispatchFact>) => {
+    const mates = new Map<string, string>()
+    for (const [start, finish] of rowPairs) { mates.set(start, finish.id); mates.set(finish.id, start) }
+    return mates
+  }
+  /**
+   * ARS-025 3.3 "Unrelated, or the chain changed": E may be left out only when nothing decided for a fact or note of W depends on it. The decisions
+   * are computed over W and over W plus E and must be identical: each fact's association (its pair mate, label, receipt and requested name, as the caller
+   * supplied them in `whole`), a start's outcome, a start's recipient binding, and whether a note is suppressed by a usable link. The binding and note
+   * parts need the family and lookup reads: without them they cannot be judged, and the chain is `interrupted` below, never decided by guess.
+   */
+  const edgeChanged = (known: ReturnType<typeof computeBound> | undefined): boolean => {
+    if (!excluded || excluded.size === 0) return false
+    for (const fact of joined) {
+      const whole = fact.whole
+      if (whole && (whole.meta !== fact.meta || whole.associationEvidence !== (fact.associationEvidence ?? null)
+        || whole.associationAttribution !== (fact.associationAttribution ?? null))) return true
+    }
+    const wholePairs = pairedFinishes(eligible)
+    const mateW = mateIds(pairs), mateAll = mateIds(wholePairs)
+    for (const fact of joined) if (fact.call !== null && (mateW.get(fact.id) ?? null) !== (mateAll.get(fact.id) ?? null)) return true
+    if (!known) return false
+    const all = boundOver(eligible, wholePairs)
+    for (const start of joined) if (isDispatchStart(start) && (known.bound.get(start.seq)?.handle ?? null) !== (all.bound.get(start.seq)?.handle ?? null)) return true
+    const linked = (bound: ReadonlyMap<number, Binding>) => new Set(Array.from(bound.values(), binding => JSON.stringify([binding.child, binding.lifetime])))
+    const linkedW = linked(known.bound), linkedAll = linked(all.bound)
+    for (const member of known.members) {
+      const destination = JSON.stringify([member.child, member.lifetime])
+      if (linkedW.has(destination) !== linkedAll.has(destination)) return true
+    }
+    return false
   }
 
   let seen: ReturnType<typeof computeBound> | undefined
@@ -336,10 +407,11 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
     const boundary = after.sequence.boundary
     const bindKnown = modes.dispatch === "outcomes-only" || (familyKnown && lookupsKnown)
     if (bindKnown) seen = computeBound()
-    const associationTracking = associationTrackingAt(boundary)
+    const group = after.sequence.group !== undefined
+    const associationTracking = associationTrackingAt(boundary, group)
     // A computable component that differs is a completed changed read, whatever else could not be computed (F5).
-    if ((associationTracking === after.associationTracking ? outDigest(boundary) !== after.out : outBaseDigest(boundary) !== after.outBase)
-      || (seen && bindDigest(boundary, seen.bound) !== after.bind)) return { status: "changed" }
+    if ((associationTracking === after.associationTracking ? outDigest(boundary, group) !== after.out : outBaseDigest(boundary, group) !== after.outBase)
+      || (seen && bindDigest(boundary, seen.bound) !== after.bind) || edgeChanged(seen)) return { status: "changed" }
     if (associationTracking !== after.associationTracking) return { status: "interrupted" }
     // Everything equal so far; an unknown component is not a change and is never guessed (F6): no C_seq is formed from an assumed binding.
     if (!familyKnown || !lookupsKnown) return { status: "interrupted" }
@@ -359,10 +431,13 @@ export function readDispatchPage(input: DispatchPageInput): DispatchAnswer {
     const fact = occurrence.kind === "fact" ? byFactSeq.get(occurrence.fact.seq) : undefined
     return { ...occurrence, dispatch: fact && isDispatchStart(fact) ? { outcome: outcomeOf(fact), handle: computed.bound.get(fact.seq)?.handle ?? null } : null }
   })
-  const next: DispatchPosition | null = page.next && {
-    sequence: page.next, out: outDigest(page.next.boundary),
-    outBase: outBaseDigest(page.next.boundary), associationTracking: associationTrackingAt(page.next.boundary),
-    bind: bindDigest(page.next.boundary, computed.bound), lifetime: owner.lifetime, modes,
+  // The first page fixes the edge; every later position copies it unchanged (ARS-025 3.3). A page with no occurrence has no continuation.
+  const upper: UpperEdge | undefined = after ? after.upper : items[0] && { upperSeq: input.boundary, head: placedTieKey(items[0]) }
+  const next: DispatchPosition | null = page.next && upper && {
+    sequence: page.next, out: outDigest(page.next.boundary, page.next.group !== undefined),
+    outBase: outBaseDigest(page.next.boundary, page.next.group !== undefined),
+    associationTracking: associationTrackingAt(page.next.boundary, page.next.group !== undefined),
+    bind: bindDigest(page.next.boundary, computed.bound), lifetime: owner.lifetime, modes, upper,
   }
   return { status: "page", items, next, modes }
 }

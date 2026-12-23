@@ -16,6 +16,10 @@ import { Store, type RetirableSQL } from "../src/store.js"
 import { hookedAdapter, ownerReadScenarios, spyContainment, type Hooked, type OwnerFixture } from "./helpers/owner-read-faults.js"
 import { rawRow } from "./helpers/retained-owner.js"
 
+// The Timeline is NEWEST first (BR-010 at 450a3c77): a row recorded later has the later time and is shown first, ties keep ascending `seq`, and a pair's
+// `paired_entry` sits on the later member in that display order, which is usually the START. Several helpers below read `startOf` OLDEST first (as
+// recorded) so that "the first start" stays the first call a test made.
+//
 // ARS-025 sections 3, 4.1 (from step 5a) and 5, over a REAL Store: real mark capture, real ledger rows, the real retained-journal fact rule, the
 // real window classification and the real registry's generations. Only what the native host would supply is supplied: the family F and its
 // handles, the host lookup's released results and the titles. Eligibility is never an input: every case reads it from the Store and its marks.
@@ -177,7 +181,7 @@ const page = (answer: TimelineAnswer): TimelinePage => {
   return answer.body
 }
 const kinds = (body: TimelinePage) => body.occurrences.map(o => o.occurrence === "note" ? `note:${o.child.title}` : (o.fact as { kind: string }).kind)
-const startOf = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "fact" && (o.fact as { kind: string }).kind === "tool-started" ? [o] : [])
+const startOf = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "fact" && (o.fact as { kind: string }).kind === "tool-started" ? [o] : []).reverse()
 const dispatchOf = (body: TimelinePage, index = 0) => (startOf(body)[index]!.fact as { dispatch: { outcome: unknown; reported_recipient: { handle: string; title: string } | null } }).dispatch
 const notes = (body: TimelinePage) => body.occurrences.flatMap(o => o.occurrence === "note" ? [o] : [])
 function recordedSkillRows(w: World, options: { extraFinish?: boolean; duplicateReceipt?: boolean } = {}) {
@@ -220,8 +224,9 @@ describe("owner-private recorded skill association", () => {
         .map(occurrence => occurrence as { fact: { kind: string; tool?: string; status?: string }; requested_subagent?: string | null })
         .filter(occurrence => occurrence.fact.tool === "subagent")
       expect(subagents).toHaveLength(5)
-      expect(subagents.map(occurrence => occurrence.requested_subagent)).toEqual(["Reviewer", "Reviewer", "Researcher", null, null])
-      expect(subagents[1]!.fact.status).toBe("error")
+      // Newest first: the unmatched finish, the legacy start, the lone request, then the errored call's finish and its start.
+      expect(subagents.map(occurrence => occurrence.requested_subagent)).toEqual([null, null, "Researcher", "Reviewer", "Reviewer"])
+      expect(subagents[3]!.fact.status).toBe("error")
       const ordinaryTool = body.occurrences.find(occurrence => occurrence.occurrence === "fact" && "tool" in occurrence.fact && occurrence.fact.tool === "read")!
       expect(Object.hasOwn(ordinaryTool, "requested_subagent")).toBe(false)
       expect(body.family).toBe("links")
@@ -236,7 +241,7 @@ describe("owner-private recorded skill association", () => {
       try {
         w.admitX()
         const started = at(10, () => w.store.startObservation(actor(X), callData("started", `stale-${replacement}`), undefined, "Reviewer"))
-        rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(11), data: { statement: "later" } })
+        rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(9), data: { statement: "earlier" } })
         const first = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
         expect((first.occurrences[0] as { requested_subagent: string }).requested_subagent).toBe("Reviewer")
         const position = table.at(-1)!
@@ -251,10 +256,10 @@ describe("owner-private recorded skill association", () => {
     const w = open()
     try {
       w.admitX()
-      const started = at(20, () => w.store.startObservation(actor(X), callData("started", "off-page-name"), undefined, "Reviewer"))
-      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
+      const started = at(10, () => w.store.startObservation(actor(X), callData("started", "off-page-name"), undefined, "Reviewer"))
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(20),
         data: callData("finished", "off-page-name", { attribution: "captured-at-start", start_id: started.id }) })
-      rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(30), data: { statement: "after" } })
+      rawRow(w, { session: X, kind: "claim", agent: "fixture-engineer", at: iso(5), data: { statement: "before" } })
       const first = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
       expect((first.occurrences[0] as { fact: { kind: string }; requested_subagent: string }).fact.kind).toBe("tool-finished")
       expect((first.occurrences[0] as { requested_subagent: string }).requested_subagent).toBe("Reviewer")
@@ -277,8 +282,8 @@ describe("owner-private recorded skill association", () => {
       expect(JSON.parse(versionReads[0]!.params[2] as string)).toEqual([w.seq(start), w.seq(finish), w.seq(receiptID)])
       const bodyReads = w.allReads.filter(read => read.mode === "all" && /SELECT seq,id,kind,data,octet_length\(data\) AS bytes FROM ledger/.test(read.sql))
       expect(bodyReads).toHaveLength(1)
-      expect(JSON.parse(bodyReads[0]!.params[2] as string)).toEqual([w.seq(start)])
-      expect((body.occurrences[0] as { fact: { kind: string } }).fact.kind).toBe("tool-started")
+      expect(JSON.parse(bodyReads[0]!.params[2] as string)).toEqual([w.seq(receiptID)]) // newest first: the page is the receipt, the other two are off-page
+      expect((body.occurrences[0] as { fact: { kind: string } }).fact.kind).toBe("skill-loaded")
     } finally { w.close() }
   })
 
@@ -288,18 +293,20 @@ describe("owner-private recorded skill association", () => {
       w.admitX()
       recordedSkillRows(w)
       const entry = (fact: TimelineEntryTarget) => `entry-${w.seq(fact.record_id)}`
-      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
-      expect(body.occurrences).toHaveLength(1)
+      // Newest first the rows are the receipt, the finish and the start. Two per page: the finish ends page one with its start still off-page.
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 2, sealed: entry }))
+      expect(body.occurrences).toHaveLength(2)
       expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
       expect(JSON.stringify(body)).toContain('"recorded_skill":"review-skill"')
-      const firstPhase = body.occurrences[0] as { fact: { entry: string }; paired_entry: string | null; recorded_skill: string | null }
-      expect(firstPhase.paired_entry).toBeNull()
-      expect(firstPhase.recorded_skill).toBe("review-skill")
-      const next = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: table.at(-1), sealed: entry }))
-      const finishPhase = next.occurrences[0] as { fact: { kind: string }; paired_entry: string | null; recorded_skill: string | null }
+      const finishPhase = body.occurrences[1] as { fact: { kind: string; entry: string }; paired_entry: string | null; recorded_skill: string | null }
       expect(finishPhase.fact.kind).toBe("tool-finished")
-      expect(finishPhase.paired_entry).toBe(firstPhase.fact.entry)
+      expect(finishPhase.paired_entry).toBeNull() // the finish is the earlier member in display order
       expect(finishPhase.recorded_skill).toBe("review-skill")
+      const next = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 2, after: table.at(-1), sealed: entry }))
+      const startPhase = next.occurrences[0] as { fact: { kind: string }; paired_entry: string | null; recorded_skill: string | null }
+      expect(startPhase.fact.kind).toBe("tool-started")
+      expect(startPhase.paired_entry).toBe(finishPhase.fact.entry) // the later member, usually the start, points back to its mate on the earlier page
+      expect(startPhase.recorded_skill).toBe("review-skill")
     } finally { w.close() }
   })
 
@@ -309,31 +316,50 @@ describe("owner-private recorded skill association", () => {
       try {
         w.admitX()
         recordedSkillRows(w, options)
-        const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1 }))
-        expect((body.occurrences[0] as { recorded_skill: string | null }).recorded_skill).toBeNull()
+        const body = page(ask(w, { tracking: false, fingerprints: { status: "off" } }))
+        const phases = body.occurrences.filter(o => o.occurrence === "fact" && "recorded_skill" in o) as Array<{ recorded_skill: string | null }>
+        expect(phases.length).toBeGreaterThanOrEqual(2)
+        expect(phases.every(phase => phase.recorded_skill === null)).toBe(true)
       } finally { w.close() }
     }
   })
 
-  test("when finish sorts first, the later raw start points back to its sealed finish entry", () => {
+  test("paired_entry sits on the later member in display order: usually the start, and the finish when a clock set-back puts the start first", () => {
+    for (const [name, startAt, finishAt, later] of [["natural", 10, 20, "tool-started"], ["set-back", 20, 10, "tool-finished"]] as const) {
+      const w = open()
+      try {
+        w.admitX()
+        const key = { tool: "edit", message_id: "reverse-message", call_id: "reverse-call", correlation_key: "reverse-key",
+          observer_epoch: "reverse-epoch", input_digest: "b".repeat(64) }
+        const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(startAt),
+          data: { phase: "started", ...key, capture_gap: false } })
+        rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(finishAt),
+          data: { phase: "finished", ...key, status: "completed", attribution: "captured-at-start", start_id: start } })
+        const entry = (fact: TimelineEntryTarget) => `entry-${w.seq(fact.record_id)}`
+        const upper = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
+        const earlier = upper.occurrences[0] as { fact: { kind: string; entry: string }; paired_entry: string | null }
+        expect([name, earlier.fact.kind === later]).toEqual([name, false])
+        expect(earlier.paired_entry).toBeNull()
+        const lower = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: table.at(-1), sealed: entry }))
+        const after = lower.occurrences[0] as { fact: { kind: string }; paired_entry: string | null }
+        expect([name, after.fact.kind]).toEqual([name, later])
+        expect(after.paired_entry).toBe(earlier.fact.entry)
+      } finally { w.close() }
+    }
+  })
+
+  test("an equal-time pair: the later member in display order is the one with the larger seq", () => {
     const w = open()
     try {
       w.admitX()
-      const key = { tool: "edit", message_id: "reverse-message", call_id: "reverse-call", correlation_key: "reverse-key",
-        observer_epoch: "reverse-epoch", input_digest: "b".repeat(64) }
-      const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(20),
-        data: { phase: "started", ...key, capture_gap: false } })
+      const key = { tool: "edit", message_id: "tie-message", call_id: "tie-call", correlation_key: "tie-key", observer_epoch: "tie-epoch", input_digest: "c".repeat(64) }
+      const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10), data: { phase: "started", ...key, capture_gap: false } })
       rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10),
         data: { phase: "finished", ...key, status: "completed", attribution: "captured-at-start", start_id: start } })
       const entry = (fact: TimelineEntryTarget) => `entry-${w.seq(fact.record_id)}`
-      const finishPage = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, sealed: entry }))
-      const earlier = finishPage.occurrences[0] as { fact: { kind: string; entry: string }; paired_entry: string | null }
-      expect(earlier.fact.kind).toBe("tool-finished")
-      expect(earlier.paired_entry).toBeNull()
-      const startPage = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 1, after: table.at(-1), sealed: entry }))
-      const later = startPage.occurrences[0] as { fact: { kind: string }; paired_entry: string | null }
-      expect(later.fact.kind).toBe("tool-started")
-      expect(later.paired_entry).toBe(earlier.fact.entry)
+      const body = page(ask(w, { tracking: false, fingerprints: { status: "off" }, sealed: entry }))
+      const phases = body.occurrences as Array<{ tied: boolean; fact: { kind: string; entry: string }; paired_entry: string | null }>
+      expect(phases.map(phase => [phase.fact.kind, phase.tied, phase.paired_entry])).toEqual([["tool-started", true, null], ["tool-finished", true, phases[0]!.fact.entry]])
     } finally { w.close() }
   })
 
@@ -413,23 +439,24 @@ describe("the merged page (ARS-025 section 3)", () => {
       w.addChild("ses_d", ms(30))     // dated note
       w.addChild("ses_e", null)       // undated note
       const body = page(ask(w))
-      expect(kinds(body)).toEqual(["claim", "tool-started", "tool-finished", "claim", "claim", "note:Title of d", "note:Title of e"])
+      expect(kinds(body)).toEqual(["note:Title of d", "claim", "claim", "tool-finished", "tool-started", "claim", "note:Title of e"])
       expect(Object.keys(body)).toEqual(["session", "scope", "tracking", "family", "occurrences", "continuation"])
       expect(body).toMatchObject({ scope: "retained", tracking: true, family: "links", continuation: null, session: { handle: w.x.handle, title: "Fix cache expiry" } })
       expect(body.occurrences.map(o => [o.dated, o.tied, o.attribution])).toEqual([
-        [true, false, "best-effort"], [true, false, "best-effort"], [true, false, "best-effort"], [true, true, "best-effort"], [true, true, "best-effort"], [true, false, null], [false, false, null]])
+        [true, false, null], [true, true, "best-effort"], [true, true, "best-effort"], [true, false, "best-effort"], [true, false, "best-effort"], [true, false, "best-effort"], [false, false, null]])
       const recipient = w.children.get("ses_c")!.handle
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: { handle: recipient, title: "Title of c" } })
       expect(Object.keys(dispatchOf(body))).toEqual(["outcome", "reported_recipient"])
-      expect((body.occurrences[2] as { fact: { dispatch: unknown } }).fact.dispatch).toBeNull()
-      expect(Object.keys(body.occurrences[1]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill", "requested_subagent"])
-      expect((body.occurrences[1] as { requested_subagent: string | null }).requested_subagent).toBeNull()
-      expect((body.occurrences[1] as { paired_entry: string | null }).paired_entry).toBeNull()
-      expect((body.occurrences[2] as { paired_entry: string | null }).paired_entry).toBe((body.occurrences[1] as { fact: { entry: string } }).fact.entry)
-      expect((body.occurrences[2] as { recorded_skill: string | null }).recorded_skill).toBeNull()
+      // Newest first: the note, two tied claims, the finish, the start, the first claim and the undated note.
+      expect((body.occurrences[3] as { fact: { dispatch: unknown } }).fact.dispatch).toBeNull()
+      expect(Object.keys(body.occurrences[4]!)).toEqual(["occurrence", "dated", "tied", "attribution", "fact", "paired_entry", "recorded_skill", "requested_subagent"])
+      expect((body.occurrences[4] as { requested_subagent: string | null }).requested_subagent).toBeNull()
+      expect((body.occurrences[3] as { paired_entry: string | null }).paired_entry).toBeNull() // the finish is the earlier member in display order
+      expect((body.occurrences[4] as { paired_entry: string | null }).paired_entry).toBe((body.occurrences[3] as { fact: { entry: string } }).fact.entry) // the start points at its finish
+      expect((body.occurrences[3] as { recorded_skill: string | null }).recorded_skill).toBeNull()
       expect(notes(body).map(n => [n.created_at, n.child.handle])).toEqual([[iso(30), w.children.get("ses_d")!.handle], [null, w.children.get("ses_e")!.handle]])
       expect(Object.keys(notes(body)[0]!)).toEqual(["occurrence", "dated", "tied", "attribution", "created_at", "child"])
-      expect(Object.keys((body.occurrences[1] as { fact: object }).fact)).toEqual(["kind", "recorded_at", "agent", "entry", "tool", "dispatch"])
+      expect(Object.keys((body.occurrences[4] as { fact: object }).fact)).toEqual(["kind", "recorded_at", "agent", "entry", "tool", "dispatch"])
       // OC-003: no native ID, ledger position, record ID, digest, key or fingerprint reaches the wire.
       const wire = JSON.stringify(body)
       expect(wire).not.toMatch(/ses_|"seq"|record_id|sha256|call-a|msg-a|key-a|FPSENT/)
@@ -458,7 +485,7 @@ describe("the merged page (ARS-025 section 3)", () => {
       expect(body.tracking).toBe(false)
       expect(body.occurrences.every(o => o.attribution === null)).toBe(true)
       // No fingerprint can tell an earlier lifetime's row apart, so it is shown (an exclusion needs a comparable mark).
-      expect(kinds(body)).toEqual(["claim", "claim", "tool-started", "note:Title of c", "tool-finished"]) // the note sits at its own creation time
+      expect(kinds(body)).toEqual(["tool-finished", "note:Title of c", "tool-started", "claim", "claim"]) // the note sits at its own creation time
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
     } finally { w.close() }
   })
@@ -469,7 +496,7 @@ describe("the merged page (ARS-025 section 3)", () => {
       w.admitX(); at(0, () => w.store.record(actor(X), undefined, { kind: "claim", statement: "Plan" })); w.addChild("ses_c", ms(5))
       expect(w.hist.sessionTimelineCandidates({ session: X, boundary: w.boundary(), tracking: true })).toEqual({ status: "available", candidates: [] })
       const body = page(ask(w))
-      expect(body.occurrences.map(o => [o.occurrence, o.attribution])).toEqual([["fact", "provisional"], ["note", null]])
+      expect(body.occurrences.map(o => [o.occurrence, o.attribution])).toEqual([["note", null], ["fact", "provisional"]])
     } finally { w.close() }
   })
 })
@@ -540,7 +567,7 @@ describe("exclusion before pairing and key counts (ARS-023 B1, examples Y1 to Y7
       expect(dispatchOf(revoked)).toEqual({ outcome: "completed", reported_recipient: null })
       expect(revoked.occurrences.filter(o => o.occurrence === "fact").every(o => o.attribution === "provisional")).toBe(true)
       expect(notes(revoked).map(n => [n.attribution, n.child.handle])).toEqual([["provisional", w.children.get("ses_c")!.handle]]) // a known replacement of X
-      expect(kinds(revoked)).toEqual(["claim", "tool-started", "note:Title of c", "tool-finished"]) // the rows after b are not here
+      expect(kinds(revoked)).toEqual(["tool-finished", "note:Title of c", "tool-started", "claim"]) // the rows after b are not here
     } finally { w.close() }
   })
 
@@ -595,7 +622,7 @@ describe("exact call control, repeated calls and the lifetime of the reported ch
           lookups: w.lookups(b, identity => identity.callId === "call-b" ? tweak(identity) : identity) } }))
         expect(startOf(wrong).map((_, i) => dispatchOf(wrong, i).reported_recipient?.handle ?? null)).toEqual([w.children.get("ses_c")!.handle, null])
         // The unbound call's child is back in the sequence, in its own place by creation time.
-        expect(notes(wrong).map(n => n.child.handle)).toEqual([w.children.get("ses_d")!.handle, w.children.get("ses_e")!.handle])
+        expect(notes(wrong).map(n => n.child.handle)).toEqual([w.children.get("ses_e")!.handle, w.children.get("ses_d")!.handle])
       }
     } finally { w.close() }
   })
@@ -709,7 +736,7 @@ describe("paging: more than 50 notes and ties (ARS-025 sections 3 and 5)", () =>
       const shown = pages.flatMap(notes)
       expect(shown).toHaveLength(130)
       expect(new Set(shown.map(n => n.child.handle)).size).toBe(130)
-      expect(shown.map(n => n.created_at)).toEqual(shown.map(n => n.created_at).sort())
+      expect(shown.map(n => n.created_at)).toEqual(shown.map(n => n.created_at).sort().reverse()) // newest first
       expect(shown.every(n => n.dated && !n.tied)).toBe(true)
       expect(pages.flatMap(p => p.occurrences).filter(o => o.occurrence === "fact")).toHaveLength(3)
     } finally { w.close() }
@@ -722,31 +749,111 @@ describe("paging: more than 50 notes and ties (ARS-025 sections 3 and 5)", () =>
       for (let i = 0; i < 60; i++) w.addChild(`ses_t${i}`, ms(100))
       table.length = 0
       const pages = walk(w)
-      // The group alone is longer than a page: the page before it ends where it starts, and the group is split on its own pages.
-      expect(pages.map(p => p.occurrences.length)).toEqual([1, 50, 10])
-      expect(pages.flatMap(p => p.occurrences).slice(1).every(o => o.tied && o.dated)).toBe(true)
-      expect(table[0]!.sequence.group).toBeUndefined()
-      expect(table[1]!.sequence.group).toBeDefined() // the second page ends INSIDE the group, so the continuation binds the whole group
-      // A tie member that appears under that continuation is a changed read, never a splice.
+      // Newest first the group of 60 comes before the older claim and alone fills a page from its first row, so it is split from the start.
+      expect(pages.map(p => p.occurrences.length)).toEqual([50, 11])
+      expect(pages.flatMap(p => p.occurrences).slice(0, 60).every(o => o.tied && o.dated)).toBe(true)
+      expect(pages[1]!.occurrences.at(-1)).toMatchObject({ occurrence: "fact", tied: false })
+      expect(table[0]!.sequence.group).toBeDefined() // the first page ends INSIDE the group, so the continuation binds the whole group
+      expect(table[0]!.upper).toEqual({ upperSeq: w.boundary(), head: [0, ms(100)] })
+      // A tie member that appears under that continuation is a changed read, never a splice. It is a note, so the fixed edge never leaves it out.
       w.addChild("ses_t_late", ms(100))
-      const changed = ask(w, { after: table[1]! })
-      expect(changed).toEqual({ status: "changed" })
+      expect(ask(w, { after: table[0]! })).toEqual({ status: "changed" })
     } finally { w.close() }
   })
 
-  test("a fact recorded later than the boundary key continues the chain; one placed before it is a changed read", () => {
+  test("a fact recorded after the first page is left out when it is strictly newer, appears in its place when older than the boundary, and changes the read inside the consumed range", () => {
     const w = open()
     try {
       w.admitX(); for (let i = 0; i < 5; i++) claim(w, i * 10, `Claim ${i}`)
       table.length = 0
       const first = page(ask(w, { limit: 2 }))
-      expect(first.occurrences).toHaveLength(2)
+      expect(first.occurrences.map(o => (o as unknown as { fact: { excerpt: string } }).fact.excerpt)).toEqual(["Claim 4", "Claim 3"])
       const after = table[0]!
-      claim(w, 90, "Much later")
-      expect(page(ask(w, { limit: 2, after })).occurrences).toHaveLength(2) // E4: it sorts after the boundary key
-      claim(w, 5, "Squeezed in before the boundary")
+      claim(w, 90, "Much newer") // added after the first page and strictly newer than its first row: left out, so More still continues
+      const next = page(ask(w, { limit: 2, after }))
+      expect(next.occurrences.map(o => (o as unknown as { fact: { excerpt: string } }).fact.excerpt)).toEqual(["Claim 2", "Claim 1"])
+      claim(w, 5, "Squeezed in below the boundary") // older than the boundary: it appears in its place
+      expect(page(ask(w, { limit: 5, after })).occurrences.map(o => (o as unknown as { fact: { excerpt: string } }).fact.excerpt)).toEqual(["Claim 2", "Claim 1", "Squeezed in below the boundary", "Claim 0"])
+      claim(w, 35, "Squeezed in before the boundary") // newer than the boundary but not newer than the head: inside the consumed range
       expect(ask(w, { limit: 2, after })).toEqual({ status: "changed" })
     } finally { w.close() }
+  })
+
+  test("repeated appends of one unrelated fact before every More still reach the end of a chain of 120 occurrences, nothing repeated and nothing newer shown", () => {
+    const w = open()
+    try {
+      w.admitX(); for (let i = 0; i < 120; i++) claim(w, i, `Claim ${i}`)
+      table.length = 0
+      const seen: string[] = []
+      let after: DispatchPosition | undefined
+      for (let step = 0; step < 10; step++) {
+        const body = page(ask(w, { limit: 50, ...(after ? { after } : {}) }))
+        seen.push(...body.occurrences.map(o => (o as unknown as { fact: { excerpt: string } }).fact.excerpt))
+        if (body.continuation === null) break
+        after = table[Number(body.continuation.slice(2))]
+        claim(w, 1000 + step, `Unrelated ${step}`) // one new committed fact, added after the first page and newer than everything
+      }
+      expect(seen).toEqual(Array.from({ length: 120 }, (_, i) => `Claim ${119 - i}`))
+      expect(table.every(position => position.upper.upperSeq === table[0]!.upper.upperSeq)).toBe(true) // the edge never moves
+    } finally { w.close() }
+  })
+
+  // Related appends over a real Store (ARS-025 section 3.3): a fact the edge would leave out is still never hidden when it changes something already shown.
+  describe("a related append is a changed read, an unrelated one is not", () => {
+    /** Four older claims, then a skill call (start 10, finish 11): the first page of two is [finish, start], with the claims below it. */
+    const scene = () => {
+      const w = open()
+      w.admitX(); for (let i = 0; i < 4; i++) claim(w, i, `Claim ${i}`)
+      const common = { tool: "skill", message_id: "edge-message", call_id: "edge-call", correlation_key: "edge-key", observer_epoch: "edge-epoch", input_digest: "d".repeat(64), capture_gap: false }
+      const start = rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(10), data: { phase: "started", ...common } })
+      rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(11), data: { phase: "finished", ...common, status: "completed", attribution: "captured-at-start", start_id: start } })
+      table.length = 0
+      const first = page(ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 2 }))
+      expect(first.occurrences.map(o => (o as unknown as { fact: { kind: string } }).fact.kind)).toEqual(["tool-finished", "tool-started"])
+      return { w, after: table[0]!, common }
+    }
+    const more = (w: World, after: DispatchPosition) => ask(w, { tracking: false, fingerprints: { status: "off" }, limit: 2, after })
+
+    test("control: an unrelated newer claim is left out and the chain reaches the older claims", () => {
+      const { w, after } = scene()
+      try {
+        claim(w, 50, "Unrelated newer")
+        expect(page(more(w, after)).occurrences.map(o => (o as unknown as { fact: { excerpt: string } }).fact.excerpt)).toEqual(["Claim 3", "Claim 2"])
+      } finally { w.close() }
+    })
+
+    test("the receipt of a shown call, added after the first page and newer than it, is changed (the shown start would gain its recorded skill)", () => {
+      const { w, after } = scene()
+      try {
+        rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(12), data: { phase: "skill-load-result", skill_id: "review-skill", message_id: "edge-message", call_id: "edge-call" } })
+        expect(more(w, after)).toEqual({ status: "changed" })
+      } finally { w.close() }
+    })
+
+    test("a second finish of a shown pair, added after the first page and newer than it, is changed (the pair would be defeated)", () => {
+      const { w, after, common } = scene()
+      try {
+        const start = (w.db.query("SELECT id FROM ledger WHERE json_extract(data,'$.data.phase')='started'").get() as { id: string }).id
+        rawRow(w, { session: X, kind: "observation", agent: "fixture-engineer", at: iso(13), data: { phase: "finished", ...common, status: "completed", attribution: "captured-at-start", start_id: start } })
+        expect(more(w, after)).toEqual({ status: "changed" })
+      } finally { w.close() }
+    })
+
+    test("a row that ties with the first row's time is inside the range already read, never left out: changed", () => {
+      const { w, after } = scene()
+      try {
+        claim(w, 11, "Ties with the head") // same recorded time as the finish, a later seq
+        expect(more(w, after)).toEqual({ status: "changed" })
+      } finally { w.close() }
+    })
+
+    test("an edit of a shown row's stored bytes is not served as the same chain", () => {
+      const { w, after } = scene()
+      try {
+        w.db.query("UPDATE ledger SET data=replace(data,'edge-call','edge-call2') WHERE json_extract(data,'$.data.phase')='finished'").run()
+        expect(more(w, after).status).not.toBe("page")
+      } finally { w.close() }
+    })
   })
 })
 
@@ -757,7 +864,7 @@ describe("late finish and the frozen cutoff (ARS-023 A2 P6, B8)", () => {
       w.admitX()
       const started = at(10, () => w.store.startObservation(actor(X), callData("started", "a"), { author: ev(CURRENT) }))
       w.reports.set("call-a", null)
-      for (let i = 0; i < 3; i++) claim(w, 20 + i, `Claim ${i}`)
+      for (let i = 0; i < 3; i++) claim(w, i, `Claim ${i}`)
       const frozen = w.boundary()
       table.length = 0
       const first = page(ask(w, { boundary: frozen, limit: 2 }))
@@ -767,7 +874,8 @@ describe("late finish and the frozen cutoff (ARS-023 A2 P6, B8)", () => {
       expect(finished.id).not.toBe(started.id)
       // The cutoff is frozen: the finish is beyond it, so the continuation reads the same rows and proceeds.
       expect(page(ask(w, { boundary: frozen, limit: 2, after })).occurrences.length).toBeGreaterThan(0)
-      // A later read sees the finish: the shown start's outcome differs, which is a completed changed read (never a splice).
+      // A later read sees the finish. It is newer than the first page and added after it, so it is a candidate to leave out, but the call it finishes is
+      // shown: the start's outcome would differ with it, which is a completed changed read (never a splice, never a page that hides it).
       expect(ask(w, { limit: 2, after })).toEqual({ status: "changed" })
     } finally { w.close() }
   })
@@ -908,7 +1016,7 @@ describe("a child's recipient lifetime: the veto of ADR-014 section 7 at every f
       expect(w.seq(finished.id)).toBeGreaterThan(next.subject.reference.generations[1]!.openHw!)
       const body = page(ask(w))
       expect(dispatchOf(body)).toEqual({ outcome: "completed", reported_recipient: null })
-      expect(kinds(body)).toEqual(["note:Title of c", "tool-started", "tool-finished"]) // the note sits at the child's creation time
+      expect(kinds(body)).toEqual(["tool-finished", "tool-started", "note:Title of c"]) // the note sits at the child's creation time
       expect(notes(body).map(n => n.child.handle)).toEqual([next.handle])
       // The same snapshot, mark and position: section 4's fresh table says matched; section 7's veto is what withholds it.
       const snapshot = prepareSession(next.subject.reference, ev(21), [])
@@ -990,7 +1098,7 @@ describe("a note's epoch, conflict and qualification are part of the consumed pr
   function firstPage(w: World, history: number[], fp: number) {
     w.admitX()
     for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
-    history.forEach((mark, i) => claim(w, 100 + i, `history ${i}`, mark))
+    history.forEach((mark, i) => claim(w, -100 - i, `history ${i}`, mark)) // older than the notes, so the first page of two is two notes
     const frozen = w.boundary()
     table.length = 0
     const first = page(ask(w, { boundary: frozen, limit: 2, ...as(w, fp) }))
@@ -1034,7 +1142,7 @@ describe("a note's epoch, conflict and qualification are part of the consumed pr
     try {
       w.admitX()
       for (let i = 0; i < 60; i++) w.addChild(`ses_t${i}`, ms(100))
-      claim(w, 200, "history", 2)
+      claim(w, -200, "history", 2) // older than the group, so the group comes first and fills the page
       const frozen = w.boundary()
       table.length = 0
       page(ask(w, { boundary: frozen, limit: 50, ...as(w, 2) }))
@@ -1086,13 +1194,13 @@ describe("the confirmed key decides the history: missing current, stale-only and
       const w = open()
       try {
         w.admitX(); for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
-        claimUnder(w, 100, "old key A", 9, OLD); claimUnder(w, 101, "old key B", 7, OLD) // epoch 1 under the OLD key only
+        claimUnder(w, -100, "old key A", 9, OLD); claimUnder(w, -101, "old key B", 7, OLD) // epoch 1 under the OLD key only
         const as = subject ? { subject: asNull(w) } : {}
         const frozen = w.boundary()
         table.length = 0
         expect(noteLabels(page(ask(w, { boundary: frozen, limit: 2, ...as })))).toEqual([null, null])
         const after = table[0]!
-        claimUnder(w, 102, "old key C", 5, OLD) // a further old-key change is invisible to the confirmed key
+        claimUnder(w, -102, "old key C", 5, OLD) // a further old-key change is invisible to the confirmed key
         expect(page(ask(w, { boundary: frozen, limit: 2, after, ...as })).occurrences.length).toBeGreaterThan(0)
       } finally { w.close() }
     }
@@ -1151,7 +1259,7 @@ describe("the confirmed key decides the history: missing current, stale-only and
     const w = open()
     try {
       w.admitX(); for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
-      claim(w, 100, "one", 9); claim(w, 101, "two", 7)
+      claim(w, -100, "one", 9); claim(w, -101, "two", 7)
       const frozen = w.boundary()
       table.length = 0
       page(ask(w, { boundary: frozen, limit: 2 })) // current 1: history [9, 7] is a replacement with epoch 1, no conflict
