@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-23T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -69,8 +69,14 @@ top-level.
 
 Group these roots in expandable sections in the left menu by each Session's
 own established working directory, not the listener's launch directory,
-project location or parent Session. Use distinguishable neutral labels;
-grouping grants no new path disclosure. Use **Unknown working directory**
+project location or parent Session. In the authorized local site's left
+menu, show each known admitted group's working directory name. The label
+may show the full path when it fits. When shortened, reveal the full path
+in a tooltip on hover and make it equally available by keyboard and touch.
+Keep groups distinct even when names coincide. This exception covers only
+that group display. It grants no wider access or permission to expose paths
+on unrelated routes, in addresses, in storage or in logs.
+Use **Unknown working directory**
 when an admitted root lacks usable directory evidence, never to bypass
 admission. Opening a root selects that Session for the Timeline and
 [recorded statistics](br-012-session-statistics-by-scope.md). Grouping
@@ -165,7 +171,17 @@ did not occur. Beyond the reported-recipient check and OC-003's private
 fingerprint and requested-name exceptions, no new access, capture, retention or disclosure is
 authorized. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
-Order comparable events by established chronology; distinguish uncertain order.
+Show comparable Session Timeline events newest first, starting with the
+latest eligible activity on the first ordinary page, not merely reversing
+each page. Continue toward older activity across the same unchanged
+selection without omissions or repeats. Keep ties together in stable
+display order without implying unsupported precedence. Keep incomparable
+or undated items reachable and clearly apart from established chronology.
+Apply the same rule to dated child creation notes. Reading and keyboard
+order follow the displayed sequence. Exact links and keyboard returns
+still reach the same occurrence or phase across pages and regrouping,
+not the item now occupying its old position, while it remains available.
+This changes neither Plan order, statistics, evidence eligibility nor capture.
 The Timeline has one placement exception for exact tool pairs below.
 Proximity alone establishes neither overlap nor causation. Preserve native
 dispatch and its observation hooks; a child relationship alone proves neither
@@ -176,7 +192,7 @@ the start's position instead of two full entries when both phases are in
 view and permitted evidence uniquely pairs them to the same invocation
 in that Session. Keep both phase times, attribution, finish status and
 individually usable evidence handles and return targets. A finish shown
-with its start did not necessarily precede the next entry. Keep intervening
+with its start can be newer than entries above it. Keep intervening
 events, receipts and family notes in their own positions. Never move a
 start to a known finish time or invent order for unknown times.
 
@@ -295,13 +311,22 @@ response after a detected replacement. A reported link does not
 meet the separate exact assignment proof.
 
 Verify starts A, B followed by B's finish and A's error across a page
-boundary: two start-ordered groups when fully loaded, four accessible
+boundary: A's error then B's finish before loading the starts; B then A
+by descending start time when fully loaded, four accessible
 phase records with original times, two finished calls. Select only A's
 finish and verify its own position and handle. Introduce a competing
 match and verify no ambiguous grouping. Compare uniquely linked and
 ambiguous historical skill receipts, a requested role with no reported
 link and a reported child with no recorded request. Check labels, load
 counts, independent family notes and return to each phase after regrouping.
+Traverse actual continuations in current and retained history with a tie
+across a boundary and an undated note. Compare the initial page and full
+sequence against all eligible times. Follow a repeated child link and
+return by keyboard to that exact occurrence. For two admitted directories
+with the same name, compare full labels where used and shortened labels'
+hover, keyboard and touch disclosures against each group's own path.
+Check that unknowns have no guessed path, excluded groups stay absent
+and no path is newly exposed outside that display.
 Compare a new failed dispatch by General requesting Reviewer before and
 after restart with an older call to the same child lacking a recorded
 request. Only the new call names Reviewer as requested; neither request
@@ -415,6 +440,13 @@ by the site.
   release uses the existing loopback and cross-site access restrictions.
 
 ## Derived from
+
+- Operator's 2026-12-23 preview feedback relayed for `983f817`: latest
+  first in the Session Timeline; show the known admitted working directory
+  name and reveal the full path on hover when shortened. This supersedes
+  neutral group labels and the prior ban on that specific display.
+  Full labels where space permits and equivalent keyboard and touch
+  access implement the same limited disclosure.
 
 - Operator's 2026-12-22 dashboard scope choice A, reported in Loom answer
   `17515586-f513-4155-b7f9-fc8cbeb8cff3`: all projects in one verified

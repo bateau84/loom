@@ -8,7 +8,7 @@ on [one local site](../requirements/learning-retrospectives/br-011-local-history
 
 ## Where do I find child Sessions and what counts toward the parent?
 
-Follow the [parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
+Follow the [newest-first parent Timeline (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#installed-session-timeline-increment).
 Its compact tool calls keep both original entries. On new dispatches,
 [saving the requested name](../obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md#requested-subagent-name-exception)
 can explain “General requested Reviewer” without identifying a recipient.
