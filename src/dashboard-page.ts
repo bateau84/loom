@@ -57,6 +57,7 @@ button.group .gname.probe{white-space:pre;overflow:hidden;overflow-wrap:normal}
 button.group .cue{grid-column:2;margin-top:0;font-weight:400}
 .rail .path{display:block;margin:0;padding:6px 12px 8px;border-bottom:1px solid #d8dcd4;font:400 13px/1.4 ui-monospace,monospace;color:#172e39;white-space:pre-wrap;overflow-wrap:anywhere}
 .rail .path.peek{position:absolute;left:0;right:0;top:100%;z-index:5;box-sizing:border-box;border:1px solid #142f3c;background:#fffdf4;box-shadow:0 4px 12px rgba(23,46,57,.28)}
+.rail .path.peek.up{top:auto;bottom:100%;box-shadow:0 -4px 12px rgba(23,46,57,.28)}
 .rail ul.members{margin:0 0 6px 12px}
 .pager{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0 16px}
 button{min-height:44px;min-width:44px;padding:8px 18px;border-radius:4px;border:2px solid #142f3c;background:#142f3c;color:#fffdf4;font-weight:650}
@@ -1264,6 +1265,7 @@ function sectionsOf(rows) {
 // A directory group's heading is derived from its own path, and from the other paths of this response only to tell them apart. Nothing is matched by a label.
 const UNKNOWN_LABEL = "Unknown working directory"
 // Control characters and invisible format and direction controls are shown as visible escapes, never acted on: a directional override must not reorder what is around it.
+// A path's own backslash is shown doubled, so that "\\u0007" (the path holds a backslash, "u", "0007") never reads as "\u0007" (the path holds the control character U+0007).
 const invisible = code => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0xad || code === 0x61c || code === 0x180e || (code >= 0x200b && code <= 0x200f)
   || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f) || code === 0xfeff || (code >= 0xfff9 && code <= 0xfffb)
 const BACKSLASH = String.fromCharCode(92)
@@ -1271,7 +1273,7 @@ function visibly(text) {
   let out = ""
   for (let at = 0; at < text.length; at++) {
     const code = text.charCodeAt(at)
-    out += invisible(code) ? BACKSLASH + "u" + code.toString(16).toUpperCase().padStart(4, "0") : text[at]
+    out += invisible(code) ? BACKSLASH + "u" + code.toString(16).toUpperCase().padStart(4, "0") : code === 92 ? BACKSLASH + BACKSLASH : text[at]
   }
   return out
 }
@@ -1351,6 +1353,35 @@ function paintGroup(section) {
   const peek = !!section.shortened && !section.open && (section.hover || section.focused) && !section.dismissed
   section.pathLine.hidden = !(peek || (section.shortened && section.open))
   section.pathLine.className = peek ? "path peek" : "path"
+  section.peeking = peek
+  if (peek) {
+    placePreview(section)
+    // A keyboard focus scrolls the heading into view after its focus event, so the place is checked again once that has happened.
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => placePreview(section))
+  }
+}
+// The preview lies below its heading and stays inside what the reader can see of the rail (and of the window). Where the room below is too short it goes above the heading
+// instead. Where neither side holds the whole path (a very short window or a very tall heading), it takes the larger side and scrolls inside itself; the whole path is then
+// still the button's description and, on opening the group, the line under it. It is never over the heading it belongs to and never leaves the visible area.
+function placePreview(section) {
+  if (!section.peeking) return
+  const line = section.pathLine
+  line.classList.remove("up")
+  line.style.maxHeight = ""
+  line.style.overflowY = ""
+  const box = $("rail").getBoundingClientRect()
+  const floor = Math.min(box.bottom, window.innerHeight)
+  const ceiling = Math.max(box.top, 0)
+  const shown = line.getBoundingClientRect()
+  if (shown.bottom <= floor + 0.5) return
+  const button = section.button.getBoundingClientRect()
+  const below = Math.max(0, floor - button.bottom)
+  const above = Math.max(0, button.top - ceiling)
+  const height = shown.bottom - shown.top
+  if (above >= height) { line.classList.add("up"); return }
+  if (above > below) line.classList.add("up")
+  line.style.maxHeight = Math.floor(Math.max(above, below)) + "px"
+  line.style.overflowY = "auto"
 }
 // Pointer and focus reach a group's preview; Escape dismisses it without moving focus or the pointer, and it stays dismissed until both have left.
 function touch(section, change) {
@@ -3835,9 +3866,10 @@ if (typeof ResizeObserver === "function") new ResizeObserver(relabelOnWidth).obs
 // Escape dismisses the path preview that is showing, without moving focus or the pointer (DS-004 "Check the full path"); it is shown again only after both have left.
 window.addEventListener("keydown", event => {
   if (event.key !== "Escape") return
-  for (const section of railGroups) if (section.directory && section.pathLine.className === "path peek") touch(section, { dismissed: true })
+  for (const section of railGroups) if (section.directory && section.peeking) touch(section, { dismissed: true })
 })
 window.addEventListener("scroll", fitRail, { passive: true })
+$("rail").addEventListener("scroll", () => { for (const section of railGroups) if (section.directory) placePreview(section) }, { passive: true })
 if (typeof ResizeObserver === "function") new ResizeObserver(fitRail).observe($("masthead"), { box: "border-box" })  // its padding counts: it is the masthead's whole height that the rail must clear
 fitRail()
 

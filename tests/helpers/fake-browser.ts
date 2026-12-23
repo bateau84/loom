@@ -44,6 +44,7 @@ export class FakeNode extends Events {
         return want
       },
       add(name: string) { const names = node.className.split(/\s+/).filter(Boolean); node.className = [...new Set([...names, name])].join(" ") },
+      remove(name: string) { node.className = node.className.split(/\s+/).filter(value => value && value !== name).join(" ") },
       contains(name: string) { return node.className.split(/\s+/).includes(name) },
     }
   }
@@ -83,6 +84,8 @@ export class FakeNode extends Events {
   get parentElement(): FakeNode | undefined { return this.parent }
   /** How far an independently scrolling container has scrolled. The fake lays nothing out by it; a test that models such a container reads it. */
   scrollTop = 0
+  /** Inline style properties a script sets through the CSSOM; the fake applies none of them. */
+  style: Record<string, string> = {}
   /** Whether the node is still part of the page (attached through its parents to the root), as a browser's `isConnected`. */
   get isConnected(): boolean { return this.tag === "#root" || (!!this.parent && this.parent.isConnected) }
   click() {
@@ -204,7 +207,10 @@ export class FakeDom {
     // A Plan that starts lower than its default (planBase) makes the document that much longer.
     return this.journalBase + this.activityShift() + journal + plan * 40 + (plan > 0 ? Math.max(0, this.planBase - 300) : 0) + 400
   }
-  rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
+  /** Where the rail's visible area ends; by default, the window's end. A test lowers it to model a short rail. */
+  railBottom: number | null = null
+  rect(node: FakeNode) { if (node.id === "rail") return { top: 0, bottom: this.railBottom ?? this.viewportHeight }
+    const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
   /** What a browser does for focus(): scroll only when the element is out of view. */
   reveal(node: FakeNode) { const top = this.docTop(node) - this.scrollY; if (top < 0 || top > this.viewportHeight - 40) this.scrollTo(this.docTop(node)) }
   scrollTo(y: number) { this.scrollY = Math.max(0, Math.min(y, Math.max(0, this.contentHeight() - this.viewportHeight))) }

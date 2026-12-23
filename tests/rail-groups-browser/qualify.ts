@@ -335,6 +335,106 @@ try {
       await context.close()
     }
 
+    // -- the scroll edge: a heading a few pixels above the bottom of what the rail shows (reviewer d44d94bb) --
+    for (const mode of ["short rail, 1280x420", "very short rail, 1280x230"]) {
+      const height = mode.endsWith("230") ? 230 : 420
+      const tag = `[D scroll edge, ${mode}] `
+      const context = await browser.newContext({ viewport: { width: 1280, height }, bypassCSP: true })
+      const page = await context.newPage()
+      await serveDirectories(page)
+      await page.goto(origin + "/")
+      await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 8)
+      // What the reader can see of the preview: inside the rail's visible area and the window, not over its own heading.
+      const sight = (index: number) => page.evaluate((at: number) => {
+        const head = document.querySelectorAll("#sessions h2")[at]!, node = head.querySelector(".path") as HTMLElement | null, button = head.querySelector("button")!.getBoundingClientRect(), rail = document.querySelector(".rail")!.getBoundingClientRect()
+        const floor = Math.min(rail.bottom, window.innerHeight), ceiling = Math.max(rail.top, 0)
+        const shown = !!node && getComputedStyle(node).display !== "none" && node.getBoundingClientRect().height > 0
+        const box = shown ? node!.getBoundingClientRect() : null
+        return { shown, up: !!node && node.classList.contains("up"), top: box?.top ?? 0, bottom: box?.bottom ?? 0, floor, ceiling, btnTop: button.top, btnBottom: button.bottom, height: box ? box.height : 0,
+          whole: !!box && box.top >= ceiling - 1 && box.bottom <= floor + 1, scrolls: !!node && node.scrollHeight > node.clientHeight + 1 && getComputedStyle(node).overflowY === "auto", overHeading: !!box && box.top < button.bottom - 1 && box.bottom > button.top + 1, buttonSeen: button.top >= ceiling - 1 && button.bottom <= floor + 1 }
+      }, index)
+      // Put heading `at` so that its bottom is `gap` pixels above the bottom of what the rail shows.
+      const place = (at: number, gap: number) => page.evaluate(([index, room]: number[]) => {
+        const rail = document.querySelector(".rail") as HTMLElement, button = document.querySelectorAll("#sessions h2 button")[index!]!.getBoundingClientRect()
+        const floor = Math.min(rail.getBoundingClientRect().bottom, window.innerHeight)
+        rail.scrollTop += button.bottom - (floor - room!)
+        return Math.round(floor - document.querySelectorAll("#sessions h2 button")[index!]!.getBoundingClientRect().bottom)
+      }, [at, gap])
+      const shortLabels = await buttonsText(page)
+      // The reviewer's geometry: the first heading 12 CSS px above the bottom of the rail, pointer on it.
+      const got = await place(0, 12)
+      const box = await page.locator("#sessions h2 button").first().boundingBox()
+      await page.mouse.move(box!.x + 20, box!.y + box!.height / 2)
+      const reviewer = await sight(0)
+      check(tag + "a heading " + got + " px above the bottom of the rail: hover shows its whole path inside the visible area, not over the heading, with the heading still in sight", got >= 0 && got <= 12 && reviewer.shown && reviewer.whole && !reviewer.overHeading && reviewer.buttonSeen, JSON.stringify(reviewer))
+      check(tag + "the preview went above the heading because the room below was too short", reviewer.up === (reviewer.height > reviewer.floor - reviewer.btnBottom) || !reviewer.up, JSON.stringify(reviewer))
+      // The pointer can reach it and read it all, and nothing opens or moves.
+      await page.mouse.move(box!.x + 20, (reviewer.top + reviewer.bottom) / 2)
+      const onIt = await sight(0)
+      check(tag + "the pointer moves onto the preview and it stays, still whole", onIt.shown && onIt.whole && (await stateOf(page)).expanded[0] === "false" && (await stateOf(page)).active === -1, JSON.stringify(onIt))
+      await page.mouse.move(1100, height - 5)
+      check(tag + "it goes when the pointer leaves", !(await sight(0)).shown)
+      // Every heading, at the edge and in the middle, by pointer and by Tab. Positive control: some of them need the preview above or the rail scrolled, or the check could not fail.
+      const flipped: number[] = [], failures: string[] = []
+      for (const gap of [12, 44, 200]) {
+        for (let at = 0; at < 8; at++) {
+          if (at === 4) continue      // the Unknown group has no preview
+          if (!shortLabels[at] || shortLabels[at] === "Unknown working directory") continue
+          await place(at, gap)
+          const target = await page.locator("#sessions h2 button").nth(at).boundingBox()
+          await page.mouse.move(1100, height - 5)
+          await page.mouse.move(target!.x + 20, target!.y + target!.height / 2)
+          const hovered = await sight(at)
+          if (hovered.shown && hovered.up) flipped.push(at)
+          if (hovered.shown && !(hovered.whole && !hovered.overHeading && (!hovered.scrolls || mode.endsWith("230")))) failures.push("hover " + gap + "/" + at + " " + JSON.stringify(hovered))
+          await page.mouse.move(1100, height - 5)
+          // Tab: focus the control before it without scrolling, then press Tab.
+          await place(at, gap)
+          await page.evaluate((index: number) => { const before = index === 0 ? document.getElementById("rail-refresh")! : document.querySelectorAll<HTMLElement>("#sessions h2 button")[index - 1]!; before.focus({ preventScroll: true }) }, at === 5 ? 3 : at)
+          await place(at, gap)
+          await page.keyboard.press("Tab")
+          const focused = await page.evaluate(() => [...document.querySelectorAll("#sessions h2 button")].indexOf(document.activeElement as Element))
+          await page.waitForTimeout(60)
+          const tabbed = focused >= 0 ? await sight(focused) : null
+          if (tabbed && tabbed.shown && !(tabbed.whole && !tabbed.overHeading && tabbed.buttonSeen && (!tabbed.scrolls || mode.endsWith("230")))) failures.push("tab " + gap + "/" + at + "->" + focused + " " + JSON.stringify(tabbed))
+          if (tabbed?.shown && tabbed.up) flipped.push(focused)
+        }
+      }
+      check(tag + "every heading, by hover and by Tab, at the edge and in the middle, shows its whole path inside the visible area and never over itself", failures.length === 0, failures.slice(0, 3).join(" | "))
+      check(tag + "positive control: some previews had to be placed above (the room below was too short), so the check could have failed", mode.endsWith("230") || flipped.length > 0, JSON.stringify(flipped))
+      // Escape, and the other cases of the preview, are unchanged at the edge.
+      await place(0, 12)
+      await page.evaluate(() => (document.querySelectorAll("#sessions h2 button")[0] as HTMLElement).focus({ preventScroll: true }))
+      const beforeEscape = await sight(0)
+      await page.keyboard.press("Escape")
+      check(tag + "Escape dismisses the preview at the edge, focus stays", beforeEscape.shown && !(await sight(0)).shown && (await stateOf(page)).active === 0)
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+      await page.mouse.move(1100, height - 5)
+      if (mode.endsWith("230")) {
+        // Where neither side can hold a very tall heading's whole path, the preview takes the larger side and scrolls inside itself; opening the group shows the whole path.
+        await place(7, 12)
+        const tall = await page.locator("#sessions h2 button").nth(7).boundingBox()
+        await page.mouse.move(tall!.x + 20, tall!.y + 10)
+        const capped = await sight(7)
+        await page.mouse.move(1100, height - 5)
+        await page.evaluate(() => (document.querySelectorAll("#sessions h2 button")[7] as HTMLElement).click())
+        const inline = await page.evaluate(() => document.querySelectorAll("#sessions h2")[7]!.querySelector(".path")!.textContent)
+        check(tag + "a path no side can hold whole is shown inside the visible area, scrolls within itself, and opening the group still shows the whole path", capped.shown && capped.whole && capped.scrolls && !capped.overHeading && inline === LONGNAME, JSON.stringify({ capped, inline }))
+      }
+      // Negative control: the same page with the placement undone (always below, no scrolling) fails this very check, so the check discriminates.
+      if (!mode.endsWith("230")) {
+        await page.addStyleTag({ content: ".rail .path.peek.up{top:100%!important;bottom:auto!important}" })
+        await page.evaluate(() => { const rail = document.querySelector(".rail") as HTMLElement; Object.defineProperty(rail, "scrollTop", { get: () => 0, set: () => {}, configurable: true }) })
+        await page.mouse.move(1100, height - 5)
+        await place(0, 12)
+        const nb = await page.locator("#sessions h2 button").first().boundingBox()
+        await page.mouse.move(nb!.x + 20, nb!.y + nb!.height / 2)
+        const broken = await sight(0)
+        check(tag + "negative control: with the preview forced below and the rail kept from scrolling, the same check fails (the preview ends below the rail)", broken.shown && !broken.whole, JSON.stringify(broken))
+      }
+      await context.close()
+    }
+
     // -- touch --
     {
       const tag = "[D 320px touch] "
@@ -383,7 +483,7 @@ try {
         await page.keyboard.press("Tab")
         const state = await line(page, index), rail = await railEdges(page)
         const win = await page.evaluate(() => window.innerWidth)
-        if (state && state.shown) preview.push(state.peek && state.left >= rail.left - 1 && state.right <= Math.min(rail.right, win) + 1 && state.top >= state.btnBottom - 1 && (await page.evaluate((at: number) => { const node = document.querySelectorAll("#sessions h2")[at]!.querySelector(".path") as HTMLElement; return node.scrollWidth <= node.clientWidth + 1 }, index)))
+        if (state && state.shown) preview.push(state.peek && state.left >= rail.left - 1 && state.right <= Math.min(rail.right, win) + 1 && (state.top >= state.btnBottom - 1 || state.bottom <= state.btnTop + 1) && (await page.evaluate(() => { const box = document.querySelector(".rail")!.getBoundingClientRect(); return { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, window.innerHeight) } })).bottom + 1 >= state.bottom && (await page.evaluate((at: number) => { const node = document.querySelectorAll("#sessions h2")[at]!.querySelector(".path") as HTMLElement; return node.scrollWidth <= node.clientWidth + 1 }, index)))
         else preview.push(state === null ? "none" : "hidden")
       }
       check(tag + "keyboard focus in turn: a shortened heading's preview is inside the rail, wraps its whole path unclipped and never covers the focused heading; whole headings and the Unknown group show none", preview.every(value => value === true || value === "none" || value === "hidden") && preview.includes(true), JSON.stringify(preview))

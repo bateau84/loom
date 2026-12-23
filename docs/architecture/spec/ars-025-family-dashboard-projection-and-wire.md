@@ -540,6 +540,22 @@ way, the page splits it like this:
   `path`.
 - Folder names and suffixes are compared by exact UTF-16 code units, with
   no case folding, Unicode normalization or trimming.
+- **Display escapes**, applied to a label or path only when it is shown, so
+  that the wire, the comparison above and the token are unaffected:
+  - A control or invisible format or direction character is shown as
+    `\u` and four uppercase hexadecimal digits (`\u0007`).
+  - The path's own backslash is shown doubled (`\\`). So `\u0007` is
+    always the control character, and a path that holds a backslash,
+    `u`, `0007` is shown as `\\u0007`. The display is exactly reversible.
+- **Preview placement.** The full-path preview opens below its heading and
+  stays inside what the reader can see of the rail and the window. Where the
+  room below is too short it opens above the heading instead. Where neither
+  side holds the whole path, it takes the larger side and scrolls inside
+  itself, and the whole path is still the button's description and, on
+  opening the group, the inline line. It is never over its own heading.
+  DS-004 draft `88ce2398` says "beside" the button. A rail that scrolls
+  has no room beside it at narrow widths, so this placement is a
+  deviation that the design owner must accept or amend.
 - Assumption: Loom's owners run on POSIX hosts. Every CI workflow runs on
   `ubuntu-latest`, and no Windows support is claimed in the documents read
   for this amendment. On a host that uses `\`, a path without `/` has one

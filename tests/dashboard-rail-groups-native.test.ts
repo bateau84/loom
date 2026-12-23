@@ -234,7 +234,7 @@ test("a heading never reads as the Unknown group, a shortened one stays an exact
   // A relative path with no separator at the end of it, and one that holds only a backslash name: the separator is "/" alone.
   await inPage({ rail: () => rail([row(1, dir("a", "/home/ada/a\\b/win\\dows/with-a-very-long-last-folder-name-here"), "W"), row(2, dir("b", "C:\\Users\\ada\\work\\project-with-a-long-name"), "X")]) }, async tab => {
     await ready(tab, 2)
-    expect([0, 1].map(index => labelOf(tab, index))).toEqual(["with-a-very-long-last-folder-name-here", "C:\\Users\\ada\\work\\project-with-a-long-name"])
+    expect([0, 1].map(index => labelOf(tab, index))).toEqual(["with-a-very-long-last-folder-name-here", "C:\\\\Users\\\\ada\\\\work\\\\project-with-a-long-name"])      // each backslash is shown doubled
     expect(buttons(tab)[1]!.getAttribute("aria-describedby")).toBeNull()      // one folder, shown whole, wrapped
   })
 })
@@ -349,6 +349,20 @@ test("opening a shortened group by any input shows its path once, below the butt
     buttons(tab)[1]!.focus(); buttons(tab)[1]!.click()
     expect(tab.dom.active).toBe(buttons(tab)[1])
     expect(shownLine(tab, 1)).toEqual({ rendered: true, peek: false, text: SERVER })
+  })
+})
+
+test("a control character's visible escape differs from the same characters typed in a path: the path's own backslash is shown doubled, and the two groups stay two", async () => {
+  const BEL = String.fromCharCode(7), BS = String.fromCharCode(92)
+  const withBell = "/work/shared/folder" + BEL + "x", typed = "/work/shared/folder" + BS + "u0007x", typedTwice = "/work/shared/folder" + BS + BS + "u0007x"
+  await inPage({ rail: () => rail([row(1, dir("a", withBell), "Bell"), row(2, dir("b", typed), "Typed"), row(3, dir("c", typedTwice), "Twice")]) }, async tab => {
+    await ready(tab, 3)
+    const shown = [0, 1, 2].map(index => PATH_LINE(tab, index).textContent)
+    expect(shown).toEqual(["/work/shared/folder" + BS + "u0007x", "/work/shared/folder" + BS + BS + "u0007x", "/work/shared/folder" + BS + BS + BS + BS + "u0007x"])
+    expect(new Set(shown).size).toBe(3)                          // three different paths never read alike
+    expect(new Set([0, 1, 2].map(index => labelOf(tab, index))).size).toBe(3)
+    // The control character in the path is not what was typed: the escape holds no backslash the path did not have, and the doubling can be undone exactly.
+    expect(shown.map(text => text!.replace(/\\\\|\\u0007/g, token => token === BS + BS ? BS : BEL))).toEqual([withBell, typed, typedTwice])
   })
 })
 
