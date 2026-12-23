@@ -8,7 +8,39 @@ timestamp: 2026-12-22T00:00:00Z
 
 # ARS-020 — Resource reservations
 
-**Draft proposal.** No runtime support is claimed. The first release targets one Linux user on one machine across repositories, worktrees and OpenCode processes.
+**Draft implementation, Linux only.** The opt-in manager shares one pool per OS user across projects and OpenCode processes. The [adapter](../../../src/resources.ts) holds the native tool call while queued. The [coordinator](../../../src/resource_manager.py) serializes admission in SQLite and places approved shell commands in systemd scopes. The requirements below remain the target contract. See the limits of this increment before enabling it.
+
+## Enable and verify
+
+Use an executable checkout or installation containing `src/resource_manager.py`, a Linux user systemd manager, cgroup v2 with delegated CPU and memory controllers, `/usr/bin/python3` (3.11+), `busctl`, `systemctl` and `systemd-run` with `--expand-environment=no`. The installed test targets OpenCode 2.5.1. Repeat it on other hosts before relying on the hook behaviour.
+
+Create `~/.config/loom/resources.json` in the operating system account's home. These figures illustrate a pool, not a hardware recommendation.
+
+```json
+{
+  "enabled": true,
+  "cpu": 6,
+  "memory": "10GiB",
+  "defaults": {"cpu": 2, "memory": "3GiB", "duration": "30m"},
+  "allowExclusive": true,
+  "allowUnlimited": false,
+  "startGrace": "2m"
+}
+```
+
+Restart the participating OpenCode hosts. Ask an agent to call `loom_resource` with `{"operation":"inspect"}`. Check for capacity `[6,10240]` in CPU equivalents and MiB before booking. An absent tool means the feature is unavailable. Inspect startup warnings and check that the helper is executable. Do not assume ordinary commands are capped. Without enabled configuration the adapter registers no hooks or tool.
+
+A session can book with `{"operation":"reserve","capacity":"auto"}`, then use ordinary native shell calls once the result is `granted`. Check `status` when necessary. Finish with `release`. If release reports `draining`, running descendants still own capacity. Repeat release after they exit to clear the local session binding. Use `cancel` to stop owned work. An expired binding prevents accidental unrestricted retries until explicitly released. A waiting call ends with `closed` on timeout or withdrawal. Host cancellation may instead interrupt the pending tool.
+
+The pool uses `/run/user/<uid>/loom-resources` and transient units under `loomresources.slice`. The manager reads policy at startup. To resize or disable, drain bookings and close all participating hosts first. Check `systemctl --user status loomresources.slice`. Stop the empty slice with `systemctl --user stop loomresources.slice` before changing the budget and restarting. Stopping a populated slice terminates its workloads.
+
+### Limits of this increment
+
+- A live adapter associates a session with a random booking generation. The coordinator verifies its host PID and process start time. A lost host is reconciled on subsequent transactions. There is no always-running daemon. If all hosts crash, a surviving unlimited scope may need operator intervention. Idle sessions keep their bookings. Prefer finite durations.
+- Queue changes wake subscribed hosts, with a bounded recheck for lost notifications. Restart does not replay commands, restore a waiting model turn or transfer a grant. Live downsizing, per-booking operator controls and durable synthetic resumption are outstanding.
+- Command placement is cooperative. Shell launch failures are visible and no automatic unrestricted retry occurs. Shell calls without bookings and external workers remain outside the pool. The adapter does not diagnose every termination or establish equivalence for all shells and permission prompts.
+
+Run `python3 -m unittest discover -s tests -p test_resource_manager.py` for accounting checks. After `bun install --frozen-lockfile`, run `python3 tests/resource_manager.py` for the isolated two-host exercise. It uses the production adapter, a private policy and a scripted provider, with no paid inference or changes to your machine configuration.
 
 Coder, Reviewer and Debugger can run verification concurrently without each claiming the laptop's entire budget. The operator sets a ceiling below machine capacity. Agents choose how much of that pool they need and how long they need it. A waiting agent can yield until its turn without spending model turns checking availability.
 
@@ -85,7 +117,7 @@ If a supported hook cannot bind the approved invocation, prevent an unmanaged st
 
 ### Feasibility observations, 22 December 2026
 
-[Installed experiments at 8e19dae](https://github.com/bateau84/loom/actions/runs/51065150860) used OpenCode 2.5.1, the repository SDK and a local scripted provider on Linux. These isolated fixtures do not implement the booking manager.
+[Installed experiments at 8e19dae](https://github.com/bateau84/loom/actions/runs/51065150860) used OpenCode 2.5.1, the repository SDK and a local scripted provider on Linux. These initial probes preceded the two-host manager test.
 
 | Probe | Observation | Consequence |
 | --- | --- | --- |

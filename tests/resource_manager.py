@@ -30,6 +30,39 @@ def competing_host(pool, fixture, granted):
         require(resource(s, session, "release")["state"] == "released", "Second release failed")
 
 
+def timed_run(s, session, root):
+    project = root / "project"
+    for name in (".starts", ".release", ".group-missing"):
+        (project / name).unlink()
+    result = resource(s, session, "reserve", capacity="auto", duration="4s")
+    require(result["state"] == "granted", "Timed grant missing")
+    job = secrets.token_hex(8)
+    s.jobs[job] = {"compatibilityShell": True}
+    (root / "jobs.json").write_text(json.dumps(s.jobs))
+    request(s.host, "POST", f"/api/session/{session}/prompt", {"text": "LOOM_HARNESS_JOB:" + job})
+    for _ in range(60):
+        if (project / ".starts").exists():
+            break
+        time.sleep(.05)
+    group = (project / ".group-missing").read_text().strip()
+    scope = Path("/sys/fs/cgroup" + group.split("::")[1])
+    require(scope.exists() and scope.parent.name.startswith("loomtest"), "Expected a running managed scope")
+    require((scope.parent / "memory.max").read_text().strip() == str(256 << 20), "Default cap missing")
+    # Fixture waits up to 10 s without a release signal. Its 4 s lease must end it first.
+    start = time.monotonic()
+    idle(s.host, [session], timeout=8)
+    require(1 < time.monotonic() - start < 8, "Unexpected lifetime")
+    for _ in range(20):
+        if resource(s, session, "status")["state"] == "closed":
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("Expired booking still charged")
+    require(not scope.exists(), "Expired scope still present")
+    require(resource(s, session, "release")["state"] == "released", "Expired binding not cleared")
+    print("PASS: timed scope stopped and reservation reclaimed")
+
+
 def main(pool, fixture):
     with probe("manager", TESTS / "resource-manager", fixture=fixture, pool=pool) as (s, root):
         session = s.session("asker")
@@ -78,6 +111,8 @@ def main(pool, fixture):
             peer.result()
             require(resource(s, reader, "inspect")["free"] == [2, 512], "Leaked capacity")
             print("PASS: shared pool, busy, FIFO wait, managed shell, release and peer continuation")
+        timed_run(s, session, root)
+        require(resource(s, reader, "inspect")["free"] == [2, 512], "Expired capacity not returned")
 
 
 if __name__ == "__main__":

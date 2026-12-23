@@ -191,14 +191,14 @@ class Pool:
                     waiting.append(row)
                 else:
                     free = [a - b for a, b in zip(free, row["amount"])]
+            if op in ("inspect", "reserve"):
+                require(all(r["limit"] == limit for r in rows), "Pool budget conflict")
             if op == "inspect":
                 self.linux.ensure("", limit)
                 return {"capacity": limit, "free": free, "units": ["CPU", "MiB"],
                         "waiting": len(waiting), "defaults": policy["defaults"],
                         "exclusive": policy.get("allowExclusive") is True,
                         "unlimited": policy.get("allowUnlimited") is True}
-            if op in ("inspect", "reserve"):
-                require(all(r["limit"] == limit for r in rows), "Pool budget conflict")
             if op == "reserve" and not current:
                 amount, duration, timeout = request(policy, args)
                 require(owner and alive(owner), "Missing host")
