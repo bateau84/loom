@@ -2,7 +2,7 @@
 
 ## Keep Loom optional
 
-A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom retains intent/history and manages registered working directories; an optional Linux resource pool coordinates intensive shell workloads. Roles restrict companion loaders.
+A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom retains intent/history and manages registered working directories; it is not a scheduler or general Git interface. Roles restrict companion loaders.
 
 ## Choose the shortest route
 
@@ -17,7 +17,6 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Goals / Session inventory | `loom_action`. |
 | Intended work / selection | `loom_plan` / `loom_context`. |
 | Findings, pending work, OQs | `loom_record`. |
-| Intensive shell work when enabled | `loom_resource reserve` with `capacity: "auto"` or explicit CPU and memory. Wait for `granted`, use ordinary shell calls, then `release`. |
 | Scratch / resumable work | `loom_workspace`. |
 | Protected review mandate | `loom_review`; no execution grant. |
 | Evaluations / blockers | `loom_insights`; deterministic, no genuine reasoning. |
