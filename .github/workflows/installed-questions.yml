@@ -31,6 +31,13 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/loom-question-install" --no-audit --no-fund "$RUNNER_TEMP/loom-question-artifact/$ARTIFACT"
       - name: Install exact isolated unmodified OpenCode 2.5.1
         run: npm install --prefix "$RUNNER_TEMP/loom-question-host" --no-audit --no-fund @opencode/cli@2.5.1
+      - name: Verify installed native skill provenance across restart
+        run: |
+          args=(--opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+                --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+                --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)")
+          python3 tests/installed_skill_loads.py "${args[@]}"
+          python3 tests/installed_skill_loads.py "${args[@]}" --duplicate
       - name: Native review boundaries and explicit unsupported guarantees (scripted provider only)
         run: >-
           python3 tests/installed_native_review.py

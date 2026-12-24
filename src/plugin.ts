@@ -56,6 +56,8 @@ import { EvaluatorInterpretations, INTERPRETATION_READS } from "./evaluator-inte
 import { EVALUATOR_INTERPRETATION_LIMITS } from "./evaluator-publication.js"
 import { renderEvaluatorInterpretationHTML, renderEvaluatorInterpretationMarkdown, type EvaluatorInterpretationPage } from "./evaluator-interpretation-view.js"
 
+import { skillReturnText } from "./skill-return.js"
+
 const ORIGINAL_READ_LIMIT = RETROSPECTIVE_ORIGINAL_LIMITS.reads
 const FREEZE_POPULATION_PAGE_LIMIT = RETROSPECTIVE_ORIGINAL_LIMITS.freezePage
 // Reserve a fresh owner validation for every selected original and every item
@@ -2650,24 +2652,31 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
             // Never store the skill body, original tool output or a claim of final delivery.
             if (record && record.data.attribution === "captured-at-start" && event.tool === "skill" && event.status === "completed") {
               const input = event.input && typeof event.input === "object" && !Array.isArray(event.input) ? event.input as Record<string, unknown> : {}
-              const output = event.result as { content?: unknown }
-              if (typeof input.id === "string" && input.id.length > 0 && input.id.length <= 200 &&
-                  typeof output.content === "string" && Buffer.byteLength(output.content, "utf8") <= 131072) {
-                const registry = unwrapped(await ctx.skill.list())
-                const registered = Array.isArray(registry) ? registry.filter(s =>
-                  !!s && typeof s === "object" && (s as { id?: unknown }).id === input.id) : []
-                const current = registered.length === 1 ? registered[0] as { content?: unknown } : undefined
-                const registeredText = typeof current?.content === "string" ? current.content : undefined
-                store.observe({ session_id: record.session_id, agent: record.agent },
-                  record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined,
-                  { phase: "skill-load-result", skill_id: input.id, call_id: event.id, message_id: event.messageID,
-                    work_scope: record.data.work_scope,
-                    rendered_sha256: createHash("sha256").update(output.content, "utf8").digest("hex"),
-                    ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
-                      registered_content_present: output.content.includes(registeredText.trim()) } : {}),
-                    observation: "completed native skill tool result; registry sampled afterward; not proof of final model exposure or application" },
-                  record.fingerprint)
+              const actor = { session_id: record.session_id, agent: record.agent }
+              const work = record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined
+              const identity = { call_id: event.id, message_id: event.messageID, work_scope: record.data.work_scope }
+              const skill = input.id
+              const rendered = skillReturnText(event.result?.content)
+              if (typeof skill !== "string" || !skill.trim() || skill.length > 200 || "gap" in rendered) {
+                const reason = "gap" in rendered ? rendered.gap : "invalid-skill-id"
+                store.observe(actor, work, { phase: "skill-load-gap", capture_gap: true, ...identity, reason }, record.fingerprint)
+                warn(`Native skill return omitted (${reason}). Inspect the producer Session's skill-load-gap observation.`)
+                return
               }
+              // Sampling a mutable registry is optional corroboration. Failure
+              // cannot erase the completed return or substitute different text.
+              let registeredText: string | undefined
+              try {
+                const registry = unwrapped(await ctx.skill.list())
+                const registered = Array.isArray(registry) ? registry.filter(s => s?.id === skill) : []
+                if (registered.length === 1 && typeof registered[0].content === "string") registeredText = registered[0].content
+              } catch { warn("Native skill registry comparison unavailable") }
+              store.observe(actor, work, { phase: "skill-load-result", skill_id: skill, ...identity,
+                rendered_sha256: createHash("sha256").update(rendered.text, "utf8").digest("hex"),
+                ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
+                  registered_content_present: rendered.text.includes(registeredText.trim()) } : {}),
+                observation: "completed native skill tool result; registry sampled afterward; not proof of final model exposure or application" },
+                record.fingerprint)
             }
           }
         } catch (error) { warn(error) }

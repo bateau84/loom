@@ -4,6 +4,7 @@ Retained evidence manifests preserve filenames and revisions recorded when the
 evidence was captured. Use the report links below for current document locations.
 
 - [Session evaluation and incremental learning rebuild](session-learning-rebuild.md)
+- [Native skill evidence across a review handoff](native-skill-returns.md)
 - [Session learning independent-review remediation](session-learning-review-remediation.md)
 - [Isolated learning and engineering participation — paused checkpoint](isolated-learning-checkpoint.md)
 - [Isolated learning independent architecture assessment](isolated-learning-architecture-review.md)

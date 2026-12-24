@@ -240,6 +240,23 @@ omissions remain explicit. Unsupported metadata cannot become trusted scope.
 Significant captured attribution gaps have their own representative overview
 lane and are discoverable with `has_gaps`.
 
+### Native skill return evidence
+
+A paired, start-attributed, successful native `skill` finish can add one
+`skill-load-result` to its producer Session. Keep its call and message IDs and
+the saved work scope. A subsequent selection cannot move it. Hash the exact
+UTF-8 string or the ordered text blocks joined with one LF between blocks.
+The 128 KiB limit includes separators. Accept at most 128 blocks. Never store
+the body or infer an invocation from the outer Code Mode call. A registry
+comparison is optional and cannot replace returned text.
+
+For an invalid ID, unsupported, empty or excessive return, retain a
+`skill-load-gap` reason on the existing observation stream. Mark this record with
+`capture_gap: true` so the history gap filter and count include it. The paged skill
+lookup remains restricted to successful receipts. Its coverage is observational.
+No new role, mandatory workflow or registry is involved.
+See the [installed qualification](../qualification/native-skill-returns.md).
+
 An unpaired finish deliberately has no Action attribution. It is visible in its
 eligible Session scope, not pulled into an Action merely because that Session
 also contributed Action records. Ambiguous candidates and referenced records
