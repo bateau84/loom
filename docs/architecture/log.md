@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-08T00:00:00Z
 ---
 
+## 2026-12-16
+
+- Proposed [automatic managed workspace recovery](/docs/architecture/design/ard-021-automatic-workspace-recovery.md): automatic Linux ordinary-directory capture, independent retained revisions and deliberate file/workspace recovery. Existing managed lifecycle remains unchanged; retention, admission, fidelity and completed-tool capture are review decisions. Documentation only; no runtime or installed qualification.
+
 ## 2026-12-15
 
 - Explained how [compact continuation](/docs/architecture/design/ard-004-context-relevance.md#compact-output) preserves whole criteria and points back to the selected Task's Plan revision.
