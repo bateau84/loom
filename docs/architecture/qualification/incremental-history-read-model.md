@@ -8,6 +8,66 @@ timestamp: 2026-12-25T00:00:00Z
 
 # Incremental history retrieval
 
+## Follow-up qualification at 438c37c
+
+**Cold-reader target met on indexed fixtures. Family target partially met.**
+Five separate Bun 1.4.2 processes each opened all three previously generated
+SQLite fixtures after the incremental upgrade. The table shows median
+milliseconds across the five runs with no competing qualification job.
+Cold means a new Loom reader with an existing projection. OS caches were
+left intact. Family includes all progress requests up to the first complete
+report. Other entries use the median of the per-run page measurements
+described below. All 15 size runs passed their count and paging checks.
+
+| Operation | Target | 50k | 250k | 1M |
+| --- | ---: | ---: | ---: | ---: |
+| First timeline | 250 | 16.3 | 9.1 | 15.4 |
+| Warm timeline | 100 | 8.9 | 7.1 | 6.2 |
+| Next timeline | 100 | 5.9 | 7.1 | 6.4 |
+| Oldest date | 250 | 1.5 | 1.2 | 1.1 |
+| Revision 1 timeline | 250 | 8.6 | 18.5 | 16.1 |
+| First family report | 500 | 130 | 727 | 1,065 |
+| Dispatch page | 250 | 0.9 | 1.1 | 1.5 |
+| Revision 1 ledger | 100 | 8.1 | 19.7 | 17.7 |
+
+The slowest isolated first timeline took 40.5 ms. Family ranges were
+108–206, 495–948 and 872–1,195 ms. In five additional runs overlapping
+other work, one 250k cold read reached 270 ms and a 1M family report
+reached 2,738 ms. These observations establish no latency guarantee.
+An instrumented 1M run spent about 120 ms on inventory, 227 ms on
+membership and grouped counts and 411 ms on dispatch-bearing members.
+The large synthetic workload exercises 25,000 unconfirmed attempts.
+Native outcomes still require current evidence. The 53-attempt test compares
+the original and indexed totals and outcomes across multiple blocks.
+
+The added prefix and dispatch backfill on the existing Stores took 0.92,
+3.56 and 12.08 seconds in direct 512-row transactions. The longest observed
+transaction was 152 ms. An experimental single index build took 5.1 s
+holding the writer slot at 1M and was discarded. The worker yields between
+batches. Installed worker throughput and live write contention remain
+unqualified. A fresh 50k build passed separately. Before backfill completes,
+after invalidation, with classified history or for older grants, the original
+verification cost can still apply.
+
+Type checking and 444 core tests passed. With the scale flag enabled, the
+focused native run passed 493 tests, skipped 264 runtime-gated cases and
+reported 11 TODOs with zero failures. The three dispatch suites repeated
+on Bun 1.4.4 passed 454 tests with zero skips, 11 TODOs and zero failures.
+The suites overlap. The connected-history fixture took 14.2 seconds overall
+with 10.39 seconds in 68 callbacks. No installed OpenCode profile was used.
+
+For a fresh build, use the scale command below. To repeat the reader-only
+measurement, retain each disposable Store after seeding and create a fresh
+listener in each process, with the same simulated native inventory. Run the
+following additional checks on Bun 1.4.2, then the last command on 1.4.4.
+
+```bash
+LOOM_TEST_HISTORY_SCALE=1 bun test --timeout 300000 tests/{history-prefix,command-center-routes,all-sessions-page,dashboard-listener,initiative-ledger,cross-project-history,engineering-history*,connected-history-owners,review-requests,objective,family-*,dispatch-*,ars023-dispatch-lifecycle}-native.test.ts
+bun test tests/{ars023-dispatch-lifecycle,dispatch-recipient-lookup,dispatch-recipient}-native.test.ts
+```
+
+## Baseline at 6538184
+
 **Partial performance qualification.** The [read model](../design/ard-023-incremental-history-read-model.md)
 was reconstructed on 5f9c1ca and tested through 6538184. These are new
 measurements. The lost local commit is not part of this branch.

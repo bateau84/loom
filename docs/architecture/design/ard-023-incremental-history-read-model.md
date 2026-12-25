@@ -25,11 +25,32 @@ grouped counts and the latest eligible witness per Session, origin and
 Action. A filtered page selects candidate sequences before hydrating
 originals. It verifies each returned record using the existing journal or
 historical work checks. Unfiltered timelines retain their existing sequence
-seek. A report groups up to 128 members by Store for count retrieval.
-Dispatch-bearing Sessions use ascending dispatch windows with a row and
-byte budget. The matcher checks the original invocation and native outcome.
+seek. A report groups up to 512 members by Store for count retrieval.
+The worker packs the matching fields and evidence pins of eligible dispatch
+observations in ascending sequence order. It excludes prompts, results and
+command bodies. The report reads up to eight blocks at a time, looks up
+requested agents in batches and checks native outcomes at report time.
+When blocks are unavailable the reader uses bounded original windows.
 A missing result stays unknown. The index never supplies an execution
 duration on its own.
+
+## Opening an indexed Session
+
+For the verified dashboard path the worker checks every ledger row through
+a committed sequence using the same semantic predicate as the original
+reader. This includes ineligible and unstamped rows. Each batch records
+whether the entire prefix is free of required semantic markers. Schema
+changes and updates, deletes or backdated inserts invalidate this state.
+A newer append remains outside the verified range.
+
+A new connection still verifies ledger shape and classification definitions.
+For a verified ordinary prefix and an empty classification table it scans
+the remaining suffix. A required marker there makes the read unavailable.
+Other cases use the full equality check, including nonempty classifications,
+unexpected schema generations, nonpositive sequences and older Store grants.
+Until the worker catches up, a new reader can therefore incur the original
+scan cost. The first upgrade of an existing projection runs in batches
+without rebuilding the existing count and timeline tables.
 
 ## Maintenance and recovery
 
@@ -66,5 +87,5 @@ disclosure. A missing or unexpected clock schema disables memoization.
 The graph cache is process-local. Fresh graph construction still has the
 existing input limits and cost. The persistent projection adds disk use
 and competes for SQLite write access during backfill. Cold connections
-still perform classification verification. These costs require separate
+still perform classification verification using the available prefix. These costs require separate
 measurement from warm pagination.
