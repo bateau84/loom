@@ -39,7 +39,7 @@ export type EngineeringHistoryWorkScope =
   | { status: "unavailable"; reason: "absent" | "unsupported" }
 export type EngineeringHistoryObservation = {
   tool: string | null; phase: string | null; status: string | null; elapsed_ms: number | null; start_id: string | null;
-  capture_gap: boolean | null; capture_gap_reason: string | null; attribution: string | null; attribution_excerpted: boolean;
+  capture_gap: boolean | null; capture_gap_reason?: "result-processing-limit"; attribution: string | null; attribution_excerpted: boolean;
   finish_pairing: "paired" | "unestablished" | "not-applicable"; work_scope: EngineeringHistoryWorkScope;
   message_id: string | null; call_id: string | null; correlation_key: string | null; observer_epoch: string | null;
   input_digest: string | null; result_digest: string | null; agent_id: string | null; skill_id: string | null; lens: string | null;
@@ -764,7 +764,8 @@ export class EngineeringHistory {
           elapsed_ms: typeof record.data.duration_ms === "number" && Number.isFinite(record.data.duration_ms) && record.data.duration_ms >= 0 ? record.data.duration_ms : null,
           start_id: start?.kind === "observation" && start.phase === "started" ? start.id : null,
           capture_gap: typeof record.data.capture_gap === "boolean" ? record.data.capture_gap : null,
-          capture_gap_reason: small(record.data.capture_gap_reason),
+          ...(record.data.capture_gap === true && record.data.capture_gap_reason === "result-processing-limit"
+            ? { capture_gap_reason: "result-processing-limit" as const } : {}),
           attribution: attribution?.slice(0, 200) ?? null, attribution_excerpted: attribution !== null && attribution.length > 200,
           finish_pairing: phase !== "finished" ? "not-applicable" : attribution === "captured-at-start" ? "paired" : "unestablished",
           work_scope: work_scope!, message_id: small(record.data.message_id), call_id: small(record.data.call_id), correlation_key: small(record.data.correlation_key),

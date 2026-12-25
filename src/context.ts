@@ -385,7 +385,8 @@ export class Observer {
     const group = this.key(e), learningWrapper = ["execute", "codemode"].includes(e.tool) && this.continuity.learningGroups?.has(group)
     const recorded = this.store.finishObservation({ session_id: e.sessionID, agent: e.agent }, {
       phase: "finished", tool: e.tool, message_id: e.messageID, call_id: e.id,
-      correlation_key: group, observer_epoch: this.epoch, input_digest, ...output, status: e.status,
+      correlation_key: group, observer_epoch: this.epoch, input_digest, ...output,
+      status: e.status,
       ...(learningWrapper ? { learning_purpose: "contains-evaluation" } : {}),
     }, !this.continuity.pairingDegraded, captureEnabled)
     if (recorded && learningWrapper) this.continuity.learningGroups?.delete(group)

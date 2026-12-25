@@ -113,9 +113,10 @@ def envelope_probe(s, reader, key):
         require(any(r["observation"]["start_id"] == finish["start_id"] for r in gaps["records"]),
                 "Reader cannot find the terminal gap")
     else:
-        require(not finish["capture_gap"] and finish["result_digest"], "Small-result control failed")
+        require(not finish["capture_gap"] and "capture_gap_reason" not in finish and finish["result_digest"],
+                "Small-result control failed")
     return {"code_mode_chars": size, "hook_chars": chars, "phases": phases,
-            "capture_gap": flagged, "reason": finish["capture_gap_reason"]}
+            "capture_gap": flagged, "reason": finish.get("capture_gap_reason")}
 
 
 def run(args, root):
