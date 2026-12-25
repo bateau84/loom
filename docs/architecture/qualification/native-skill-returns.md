@@ -3,7 +3,7 @@ type: Qualification Report
 title: "Native skill evidence across a review handoff"
 description: "Reproduce a missing observation, then compare an installed native result with the record read by an independent Session after restart."
 tags: [loom, qualification, review, skills, history]
-timestamp: 2026-12-23T00:00:00Z
+timestamp: 2026-12-25T00:00:00Z
 ---
 
 # Native skill evidence across a review handoff
@@ -33,6 +33,83 @@ The installed candidate passed with the global skill on 2.5.1 and the project sk
 ## Registered controls
 
 Run `bun test tests/review-companions-native.test.ts`. Hold a call open across a task switch and require the initial task. Exercise legacy strings, ordered text blocks, UTF-8 boundaries, unsupported or mixed content, failure, missing start, disabled capture, independent paging and current permission refusal. For a mixed return, require one capture gap and retrieve its diagnostic through `has_gaps: true`. These controls use a simulated registration host. No skill receipt grants permission to read a companion.
+
+## Installed observation limits
+
+This separate compatibility probe uses OpenCode 2.6.7, SDK 2.4.2 and a
+packed plugin. The baseline is Loom `66a0738b`. This check leaves the pinned
+qualification host unchanged. The model is local and scripted. The test uses an
+isolated home, temporary project and independent reader. The report
+keeps counts and comparisons only.
+
+```sh
+python3 -B tests/installed_observation_limits.py \
+  --opencode "$CLI" --plugin "$PLUGIN" --artifact "$ARTIFACT"
+```
+
+Use the same CLI, installed plugin directory and package archive as in
+the installed check. To repeat the YuHaul control, add
+`--yuhaul /path/to/trusted/local/repo --okf /path/to/okf-mcp`.
+The probe checks out `d8ec06d9` in a disposable clone.
+Both modes require an attributed finish for each bounded or oversized
+result. A missing finish, missing reason or digest for a partial result
+fails the check.
+
+### A skill can be shortened after capture
+
+The original YuHaul comparison matched all 18 native calls to receipts.
+One deliberate long load had a different stored text digest. The probe
+matches a native skill call to the next context and provider request by
+call ID. One run gave 80,417 bytes at the tool hook, then 51,260 bytes in
+both the context and provider request. Their text was identical and
+included a cut notice. The receipt matched only the hook. Temporary
+paths affect byte counts. The probe checks relationships instead of
+hard-coding a size threshold.
+
+The corrected reader reported `changed` and returned a context source.
+The source digest matched the context text. A short skill returned `same`
+after an independent reader restarted on 2.5.1 (single installation) and
+2.6.7 (duplicate installation). Registered controls also require `unknown`
+for absent, duplicate, mistargeted or suppressed samples, namespaced and
+provider-executed parts on either side, and earlier cutoffs.
+A later plugin or transport can still change the provider input. An
+unmatched call, ambiguous match or missing later request leaves delivery
+unknown. The qualification does not claim final model exposure.
+
+### A completed MCP tool can lose its finish
+
+The native result includes both structured `output` and text `content`.
+`Observer.after` computes a digest of the entire result before recording
+the finish. The canonical serializer caps this representation at 1,048,576
+JavaScript string units. Code Mode sees only the projected value.
+
+| Case | Code Mode characters | Hook characters | History at 66a0738b |
+| --- | ---: | ---: | --- |
+| Synthetic control | 56,626 | 113,305 | Paired |
+| One unit below budget | 524,261 | 1,048,575 | Paired |
+| One unit over budget | 524,262 | 1,048,577 | Start only |
+| Original projected size, synthetic | 550,911 | 1,101,875 | Start only |
+| YuHaul `get_index` | 56,626 | 118,607 | Paired |
+| YuHaul `validate_doc` with `type=all` | 550,819 | 1,133,619 | Start only |
+
+The last two rows reproduced with clean OKF-MCP 1.4.1 and 1.4.2 builds.
+The original run used a modified build and did not record the raw hook
+or warning. This reproduces the mechanism without claiming to recover
+every historical cause. The native after hook and outer call both
+completed. The plugin logged a processing-limit warning, with no durable
+capture gap. A clean gap filter alone cannot establish coverage.
+
+On the candidate all six rows had paired starts and finishes. Each former
+start-only case had `capture_gap: true`, `result-processing-limit` and a
+null history digest. A second reader found the gap with `has_gaps: true`.
+All bounded controls, including a small call after the large return, had
+digests and no gap. The two real builds produced the same outcome.
+The validator ran in the host. Its projected value reached Code Mode intact.
+
+Run `tests/processing-limits.test.mjs` via `bun run test:core` for repeated,
+ambiguous and capture-off completions. Run
+`bun test tests/review-findings-native.test.ts` for the SDK error projection,
+including over-budget messages and failed inserts.
 
 ## References
 

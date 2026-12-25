@@ -248,13 +248,38 @@ the saved work scope. A subsequent selection cannot move it. Hash the exact
 UTF-8 string or the ordered text blocks joined with one LF between blocks.
 The 128 KiB limit includes separators. Accept at most 128 blocks. Never store
 the body or infer an invocation from the outer Code Mode call. A registry
-comparison is optional and cannot replace returned text.
+comparison is optional and cannot replace returned text. The receipt hashes
+the result at `tool.execute.after`. A host can subsequently shorten text
+for context assembly. The digest alone cannot establish what reached
+a provider or whether the agent used the skill.
+
+With automatic capture on, compare each receipt once, at the next context
+hook for that Session. Require the same agent, original assistant message,
+native skill ID and a unique tool call followed by one matching text result.
+Both parts must represent the local native tool. Namespaced or
+provider-executed calls and results have no admissible match.
+A comparison appends a `skill-load-context` observation with the original
+scope, receipt ID and context text digest. Neither body is retained. Reuse
+the indexed observation boundary with the receipt ID as the correlation key.
+The history lookup admits a unique matching sample within its frozen cutoff
+and returns a separate `context_source`. Equal digests give `same`, unequal
+give `changed`. A changed context might reflect shortening or another edit.
+
+This optional comparison uses at most 128 recent receipt records per live
+plugin instance. It examines at most 32,768 messages and parts combined and
+applies the same text budget. Eviction, restart before sampling, disabled
+capture, an unsupported shape, absence, conflict or an exceeded bound leaves
+`context_comparison` unknown. A later turn cannot substitute for the missed
+sample. Receipt and finish capture work independently of this buffer.
 
 For an invalid ID, unsupported, empty or excessive return, retain a
 `skill-load-gap` reason on the existing observation stream. Mark this record with
 `capture_gap: true` so the history gap filter and count include it. The paged skill
 lookup remains restricted to successful receipts. Its coverage is observational.
 No new role, mandatory workflow or registry is involved.
+A finish without a start can be counted as unestablished. A start
+without a finish can also mean that the tool is running or the finish
+could not be captured. Use the native event stream to distinguish them.
 See the [installed qualification](../qualification/native-skill-returns.md).
 
 An unpaired finish deliberately has no Action attribution. It is visible in its

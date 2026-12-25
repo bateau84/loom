@@ -373,12 +373,19 @@ export class Observer {
   after(e: EndEvent, captureEnabled = true) {
     // Avoid hashing disabled calls merely because their key once appeared in history.
     if (!captureEnabled && !this.has(e)) return undefined
-    // Compute first. A digest/insert failure leaves all saved starts intact.
+    // A completed call cannot be reconstructed by retrying the digest with
+    // smaller output. Preserve the terminal status without hashing a prefix.
+    const input_digest = digest(e.input)
+    let output
+    try { output = { result_digest: digest(e.status === "completed" ? e.result : e.error) } }
+    catch (error) {
+      if (!(error instanceof ProcessingLimitError) || error.kind !== "capacity") throw error
+      output = { capture_gap: true, capture_gap_reason: "result-processing-limit" }
+    }
     const group = this.key(e), learningWrapper = ["execute", "codemode"].includes(e.tool) && this.continuity.learningGroups?.has(group)
     const recorded = this.store.finishObservation({ session_id: e.sessionID, agent: e.agent }, {
       phase: "finished", tool: e.tool, message_id: e.messageID, call_id: e.id,
-      correlation_key: this.key(e), observer_epoch: this.epoch,
-      input_digest: digest(e.input), result_digest: digest(e.status === "completed" ? e.result : e.error),
+      correlation_key: group, observer_epoch: this.epoch, input_digest, ...output,
       status: e.status,
       ...(learningWrapper ? { learning_purpose: "contains-evaluation" } : {}),
     }, !this.continuity.pairingDegraded, captureEnabled)

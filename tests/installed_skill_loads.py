@@ -99,6 +99,7 @@ def run(args, root):
         require(row["agent"] == "question-asker" and row["message_id"] == receipt["messageID"] and
                 row["call_id"] == receipt["id"] and row["work_ref"] is None and
                 row["rendered_sha256"] == hashlib.sha256(text.encode()).hexdigest(), "Wrong native attribution")
+        require(row["context_comparison"] == "same", "Expected the complete short skill in the next context")
         source = s.invoke(reader, "record", row["source"]["query"])["items"]
         require(len(source) == 1 and source[0]["data"]["rendered_sha256"] == row["rendered_sha256"]
                 and "_LENS" not in json.dumps(source), "Source missing or body disclosed")
