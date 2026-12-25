@@ -1,0 +1,106 @@
+---
+type: Qualification Report
+title: "Incremental history retrieval at 50k, 250k and 1M records"
+description: "Dashboard route latency, engineering-history callbacks and correctness checks on the reconstructed projection."
+tags: [history, performance, dashboard, sqlite]
+timestamp: 2026-12-25T00:00:00Z
+---
+
+# Incremental history retrieval
+
+**Partial performance qualification.** The [read model](../design/ard-023-incremental-history-read-model.md)
+was reconstructed on 5f9c1ca and tested through 6538184. These are new
+measurements. The lost local commit is not part of this branch.
+
+## Method
+
+Bun 1.4.2 on Linux, file-backed SQLite, actual catalog handlers and simulated
+OpenCode inventory. Each fixture has one root, two additional family members
+without recorded activity and 2,000 or 10,000 descendants with records.
+Each has 24 saved revisions. Synthetic evidence includes claims, skills,
+tool observations and one dispatch attempt per 40 records. The large-scale
+attempts lack native confirmation. A separate 53-attempt test exercises
+new and resumed dispatches, abortion, failure, elapsed time and drill-down.
+
+The scale test builds the projection directly in batches. The final route
+run reused those SQLite files after backfill, opening a new reader for
+each size. A separate fresh 50k run exercised the committed test end to end.
+During an earlier 1M attempt, the builder was still running. The original
+reader returned an empty first window for the sparse date filter. That
+attempt failed the one-page assertion and is excluded from indexed results.
+
+## Dashboard route timings
+
+Milliseconds from invocation to response. Cold and family are single
+observations. Family includes every progress request. Warm and next-page
+figures are the upper middle of ten samples. Filters, ledger and dispatch
+use the middle of five. The oldest date matches one fact. Revision 1
+returns 100 facts. The dispatch and ledger reads use a completed report.
+
+| Operation | Target | 50k | 250k | 1M |
+| --- | ---: | ---: | ---: | ---: |
+| First timeline on a new reader | 250 | 319 | 1,475 | 6,491 |
+| Warm timeline | 100 | 6.3 | 7.1 | 5.0 |
+| Next timeline | 100 | 7.5 | 5.3 | 3.9 |
+| Oldest date | 250 | 1.4 | 1.3 | 1.5 |
+| Revision 1 timeline | 250 | 3.7 | 10.5 | 31.9 |
+| First family report | 500 | 435 | 1,473 | 3,837 |
+| Dispatch page | 250 | 1.0 | 2.7 | 1.4 |
+| Revision 1 ledger | 100 | 6.3 | 13.7 | 12.3 |
+
+The three indexed runs passed 153 assertions. First reads retain the
+whole-ledger semantic classification check. Family reports enumerate
+members, hydrate dispatch evidence and resolve attempts before paging.
+These paths exceed the targets at large scale. The separate fresh 50k
+run measured 188 ms cold and 197 ms for the family, illustrating the
+variability. The single measurements cannot establish a tail guarantee.
+
+Direct initial builds took 6.0 s, 31.8 s and 311.7 s respectively under
+varying concurrent load. Each dataset was generated independently. The
+fixture construction and indexing started before the final change to
+normalize unused aggregate fields. Both representations are read by the
+same grouping code. The fresh 50k run used the final writer and took 3.5 s
+to index. These times exclude fixture generation. The live worker uses
+adaptive batches and yields to other writers. Its installed throughput
+and effect on concurrent writes remain unmeasured.
+
+## Engineering history
+
+The 24k-record connected fixture completed in 12.2 s including setup and
+assertions. Its 68 registered callbacks took 9.27 s in the final suite and
+8.71 s in the earlier focused run. The previous callback baseline was
+approximately 255 s. The 394 s observation was a full test duration.
+
+| Callback | Count | Median ms | Maximum ms |
+| --- | ---: | ---: | ---: |
+| Discovery | 1 | 1,517 | 1,517 |
+| Record pages | 26 | 72 | 957 |
+| Objective | 1 | 83 | 83 |
+| Owner groups | 8 | 66 | 69 |
+| Relationships | 2 | 112 | 153 |
+| Owner details | 29 | 95 | 247 |
+| Fresh boundary | 1 | 1,003 | 1,003 |
+
+The repeated page medians meet 250 ms. Record-page peaks, discovery
+and fresh-boundary construction still exceed it.
+
+## Validation and reproduction
+
+Type checking passed. All 444 core tests passed. The focused native run
+passed 290 tests across 20 files with 7,098 assertions. The only skipped
+case, a 49,135-record walk across 2,400 contributors, passed when enabled
+separately. Tests include both listener start orders, indexed dispatch
+outcomes, worker catch-up, partial coverage, rollback, mutation and rebuild.
+The complete repository native suite and an installed OpenCode profile
+were outside this run. Browser rendering and network latency are excluded.
+
+Run from the repository root with Bun 1.4.2. The scale run needs temporary
+disk space for the SQLite fixtures.
+
+```bash
+bun run typecheck
+bun run test:core
+LOOM_HISTORY_MEASURE_DIR=/tmp/loom-history-evidence bun test --timeout 180000 tests/{command-center-routes,all-sessions-page,dashboard-listener,initiative-ledger,cross-project-history,engineering-history*,connected-history-owners,review-requests,objective,family-*}-native.test.ts
+LOOM_TEST_HISTORY_SCALE=1 bun test --timeout 240000 tests/initiative-ledger-native.test.ts
+LOOM_TEST_HISTORY_MODEL_SCALE=1 bun test tests/history-read-model-scale-native.test.ts
+```

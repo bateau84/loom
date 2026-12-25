@@ -39,3 +39,5 @@ evidence was captured. Use the report links below for current document locations
 - [tool-usability-evidence.json](tool-usability-evidence.json)
 - [tool-usability-responses.json.gz](tool-usability-responses.json.gz)
 - [Public tool usability qualification](tool-usability.md)
+
+- [Incremental history retrieval](incremental-history-read-model.md) — Scale measurements and remaining latency limits.
