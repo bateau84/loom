@@ -96,11 +96,20 @@ export type RequestedSubagentRead =
   | Readonly<{ status: "absent" | "invalid" | "unavailable" }>
 
 /** Owner-scoped exact lookup; callers must run it inside their existing Store snapshot. */
+const schemaByReader=new WeakMap<SQL,{version:number;schema:TimelineRequestSchema}>()
+function requestSchema(db:SQL){
+  const version=(db.prepare("PRAGMA schema_version").get() as {schema_version:number}).schema_version
+  const prior=schemaByReader.get(db)
+  if(prior?.version===version)return prior.schema
+  const schema=inspectTimelineRequestSchema(db)
+  schemaByReader.set(db,{version,schema})
+  return schema
+}
 export function readRequestedSubagent(db: SQL, input: { session: string; boundary: number; startSeq: number; startId: string }): RequestedSubagentRead {
   if (!Number.isSafeInteger(input.boundary) || input.boundary < 0 || !Number.isSafeInteger(input.startSeq) || input.startSeq < 1
     || input.startSeq > input.boundary || !input.session || !input.startId) return { status: "unavailable" }
   try {
-    const schema = inspectTimelineRequestSchema(db)
+    const schema = requestSchema(db)
     if (schema === "absent") return { status: "absent" }
     if (schema === "defective") return { status: "invalid" }
     const row = db.prepare(`SELECT r.requested_subagent FROM timeline_subagent_request AS r

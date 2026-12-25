@@ -14,7 +14,7 @@ export const CATALOG_HEADER = "x-loom-catalog"
 // for the owners to judge, and only a field that is not text is the listener's 400.
 const NOT_TEXT = Symbol("not-text")
 const STATUS_ROUTE = "/dashboard/status"
-const HISTORY = ["/catalog/all", "/catalog/older", "/catalog/history", "/catalog/history/entry",
+const HISTORY = ["/catalog/index", "/catalog/all", "/catalog/older", "/catalog/history", "/catalog/history/entry",
   "/catalog/family", "/catalog/members", "/catalog/dispatches", "/catalog/ledger"]
 const ROUTES = [...HISTORY, "/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics", STATUS_ROUTE]
 

@@ -1,3 +1,5 @@
+import { historyIndexer } from "./history-indexer.js"
+import { historyProgress } from "./history-read-model.js"
 import { createInvestigations, type Member } from "./command-center.js"
 import { Database } from "bun:sqlite"
 import { randomBytes } from "node:crypto"
@@ -92,6 +94,7 @@ export function createCrossProjectHistory(deps: Deps) {
     cache.clear()
   }, { once: true })
 
+  const enqueue=historyIndexer(deps.signal)
   const published = new Set<string>()
   function withOrigin<T>(native: NativeRecord, write: () => T): T {
     let session: Session | undefined
@@ -108,6 +111,11 @@ export function createCrossProjectHistory(deps: Deps) {
         mkdirSync(join(registry(origin), location), { recursive: true, mode: 0o700 })
         if (published.size >= 1024) published.clear()
         published.add(origin)
+      }
+      if(published.has(origin)){
+        const scope=deps.scope,storeID=deps.store.reviews.storeID
+        const path=join(deps.directory,"actions-v1",scope,"ledger.sqlite")
+        enqueue({scope,storeID,path,source:digest({scope,storeID,file:storeIdentity(path)})})
       }
     } catch { /* The ledger write has committed independently. */ }
     return value
@@ -154,7 +162,7 @@ export function createCrossProjectHistory(deps: Deps) {
     return { handle: handles.issue({ id, origin, older }), title, directory, child: parent !== null, archived, created }
   }
 
-  function withSource(session: Session, read: (db: SQL, source: string) => object) {
+  function withSource(session: Session, read: (db: SQL, source: string) => object, status=false) {
     let locations: string[]
     if (session.older) {
       if (!currentGrant(deps.directory, session.older)) return unavailable
@@ -187,6 +195,12 @@ export function createCrossProjectHistory(deps: Deps) {
         const found = connection.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
         check(found?.store_id === storeID)
         assertClassification(connection)
+        if(!session.older){
+          const progress=historyProgress(connection)
+          const available=progress.state==="ready" || enqueue({scope:scope!,storeID:storeID!,path,source})
+          if(status)return {status:"page",index:{state:available?progress.state:"unavailable",
+            percent:progress.target?Math.floor(100*progress.through/progress.target):100}}
+        }
         return read(connection, source)
       })
       check(source === digest({ scope, storeID, file: storeIdentity(path) }))
@@ -205,10 +219,13 @@ export function createCrossProjectHistory(deps: Deps) {
     const page = positions.get(body.continuation)
     if (body.continuation !== undefined && (page?.handle !== handle || Object.keys(body).length !== 2)) return unavailable
     if (detail && (typeof body.entry !== "string" || Object.keys(body).length !== 2)) return unavailable
-    const filter = detail || lookup ? {} : page?.filter ?? filters(body)
+    const index=path==="/catalog/index"
+    if(index&&(session.older||Object.keys(body).length!==1))return unavailable
+    const filter = detail || lookup || index ? {} : page?.filter ?? filters(body)
     const native = await deps.get(session.id)
     deps.signal.throwIfAborted()
     if (native.id !== session.id || snapshot(deps.reader(), [native]).sessions[0]?.origin !== session.origin) return changed
+    if(index)return withSource(session,()=>unavailable,true)
     if (lookup) {
       if (session.older || typeof body.grant !== "string" || !/^[a-f0-9]{64}$/.test(body.grant) || Object.keys(body).length !== 2) return unavailable
       const stores = candidates(deps.directory, body.grant, session.id).map(older => ({
@@ -244,6 +261,12 @@ export function createCrossProjectHistory(deps: Deps) {
       if (native.id !== id) return
       return (await inventory(undefined, native)).sessions[0]
     },
+    location(session) {
+      try {
+        const names=readdirSync(registry(session.origin))
+        if(names.length===1)return names[0]
+      } catch { /* The individual owner handles missing locations. */ }
+    },
     read<T>(session: Session, fn: (db: SQL, source: string) => T) {
       const result = withSource(session, (db, source) => ({ value: fn(db, source) }))
       return "value" in result ? result.value as T : undefined
@@ -253,7 +276,7 @@ export function createCrossProjectHistory(deps: Deps) {
     try {
       deps.signal.throwIfAborted()
       const result = path === "/catalog/all" ? await all(body)
-        : ["/catalog/older", "/catalog/history", "/catalog/history/entry"].includes(path) ? await history(body, path)
+        : ["/catalog/index", "/catalog/older", "/catalog/history", "/catalog/history/entry"].includes(path) ? await history(body, path)
         : await investigations(path, body)
       return deps.signal.aborted ? unavailable : result
     } catch { return unavailable }

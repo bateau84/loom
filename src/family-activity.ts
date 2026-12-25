@@ -25,7 +25,12 @@ export class FamilyStatistics {
   first?: string
   last?: string
 
-  add(row: LedgerRecord,n=1,last=row.created_at) {
+  addGroup(g:{dimension:string;n:number;first:string;last:string}) {
+    const [agent,kind,phase,tool,status,skill_id,lens,verdict]=JSON.parse(g.dimension)
+    this.add({agent,kind,created_at:g.first,data:{phase,tool,status,skill_id,lens,verdict}},g.n,g.last)
+  }
+
+  add(row: Pick<LedgerRecord,"agent"|"kind"|"created_at"|"data">,n=1,last=row.created_at) {
     const { kind, data, created_at } = row
     if (!this.first || created_at < this.first) this.first = created_at
     if (!this.last || last > this.last) this.last = last
@@ -72,22 +77,30 @@ export function scanFamilyWindow(db: SQL, id: string, origin: string | null, thr
         db.prepare("SELECT dimension,n,first,last FROM history_idx_groups WHERE session=? AND origin=?").all(id,origin):
         db.prepare("SELECT dimension,count(*) n,min(stamp) first,max(stamp) last FROM history_idx_facts WHERE session=? AND origin=? AND seq<=? GROUP BY dimension").all(id,origin,through)
       ) as {dimension:string;n:number;first:string;last:string}[]
-      for(const g of groups){
-        const [agent,kind,phase,tool,status,skill_id,lens,verdict]=JSON.parse(g.dimension)
-        stats.add({agent,kind,created_at:g.first,data:{phase,tool,status,skill_id,lens,verdict}} as LedgerRecord,g.n,g.last)
-      }
+      for(const g of groups)stats.addGroup(g)
     }
-    const calls=db.prepare(`SELECT f.seq,l.data,o.sha256 FROM history_idx_facts f INDEXED BY history_idx_dispatch
-      CROSS JOIN ledger l ON l.seq=f.seq AND l.id=f.id CROSS JOIN ledger_origin o ON o.seq=l.seq AND o.record=l.id AND o.origin=f.origin
-      WHERE f.session=? AND f.origin=? AND f.seq>? AND f.seq<=? AND f.tool IN ('subagent','loom.dispatch','loom_dispatch')
-      ORDER BY f.seq LIMIT 257`).all(id,origin,-after,through) as {seq:number;data:string;sha256:string}[]
-    for(const row of calls.slice(0,256)){
+    const keys=db.prepare(`SELECT seq,bytes FROM history_idx_facts INDEXED BY history_idx_dispatch
+      WHERE session=? AND origin=? AND seq>? AND seq<=? AND tool IN ('subagent','loom.dispatch','loom_dispatch')
+      ORDER BY seq LIMIT 257`).all(id,origin,-after,through) as {seq:number;bytes:number}[]
+    if(!keys.length)return null
+    let bytes=0,count=0
+    for(const key of keys){
+      if(count===256 || (count && bytes+key.bytes>2**20))break
+      bytes+=key.bytes
+      count++
+    }
+    const calls=db.prepare(`SELECT l.seq,l.data,o.sha256 FROM json_each(?) k
+      CROSS JOIN ledger l ON l.seq=k.value CROSS JOIN ledger_origin o ON o.seq=l.seq AND o.record=l.id
+      WHERE l.session_id=? AND o.origin=? ORDER BY l.seq`)
+      .all(JSON.stringify(keys.slice(0,count).map(k=>k.seq)),id,origin) as {seq:number;data:string;sha256:string}[]
+    if(calls.length!==count)throw Error("Missing dispatch")
+    for(const row of calls){
       const record=JSON.parse(row.data) as LedgerRecord
       if(createHash("sha256").update(row.data).digest("hex")!==row.sha256)throw Error("Changed dispatch")
       dispatches.pins.set(row.seq,{record_id:record.id,sha256:row.sha256})
       dispatches.history.add(db,id,row.seq,record)
     }
-    return calls.length>256 ? -calls[255]!.seq : null
+    return count<keys.length ? -keys[count-1]!.seq : null
   }
   if(after<0)throw Error("Index changed during report")
   const keys = db.prepare(`SELECT seq,octet_length(data) AS bytes FROM ledger
@@ -118,4 +131,26 @@ export function scanFamilyWindow(db: SQL, id: string, origin: string | null, thr
     }
   }
   return count < keys.length ? last : null
+}
+
+// A family often has thousands of short-lived children in one Store. Fetch
+// their rollups together. Dispatch-bearing members still use ordered windows.
+export function countIndexedMembers(db:SQL,members:readonly {id:string,origin:string}[],through:number,
+  stats:FamilyStatistics,records:Map<string,number>) {
+  if(!covered(db,through)||historyProgress(db).through!==through)return []
+  const keys=JSON.stringify(members.map(m=>[m.id,m.origin]))
+  const join="f.session=json_extract(m.value,'$[0]') AND f.origin=json_extract(m.value,'$[1]')"
+  if(db.prepare(`SELECT 1 FROM json_each(?) m CROSS JOIN history_idx_facts f ON ${join} WHERE f.valid=0 LIMIT 1`).get(keys))
+    throw Error("Changed record")
+  const calls=new Set((db.prepare(`SELECT DISTINCT f.session FROM json_each(?) m CROSS JOIN history_idx_facts f INDEXED BY history_idx_dispatch
+    ON ${join} WHERE f.tool IN ('subagent','loom.dispatch','loom_dispatch')`).all(keys) as {session:string}[]).map(r=>r.session))
+  const groups=db.prepare(`SELECT session,dimension,n,first,last FROM json_each(?) m CROSS JOIN history_idx_groups f ON ${join} LIMIT 4097`)
+    .all(keys) as {session:string;dimension:string;n:number;first:string;last:string}[]
+  if(groups.length>4096)return []
+  for(const g of groups){
+    if(calls.has(g.session))continue
+    stats.addGroup(g)
+    records.set(g.session,(records.get(g.session)??0)+g.n)
+  }
+  return members.filter(m=>!calls.has(m.id))
 }

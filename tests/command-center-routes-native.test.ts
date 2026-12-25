@@ -1,3 +1,5 @@
+import { advanceHistoryModel, historyProgress, covered } from "../src/history-read-model.js"
+import { assertClassification } from "../src/semantic-reader.js"
 import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
@@ -88,6 +90,7 @@ for (const listenerFirst of [true, false]) test(`initiative report and source-bo
   claim(leaf, "Archived contribution", true, "task")
   const outside = claim(peer, "Independent contribution", true, "task")
   claim(peer, "Older contribution", false)
+  expect(advanceHistoryModel(sqliteConnection(writer.db)).state).toBe("ready")
   const selected = await handle(root.id), report = await family(selected)
   expect(report.coverage).toMatchObject({ total: 3, counted: 3 })
   expect(report.totals.records).toBe(3)
@@ -195,6 +198,7 @@ test("family activity, dispatch filters, exact evidence and child navigation use
   claim(child, "Child contribution")
   for (const lens of ["qa", "assessment"]) writer.capture(child, () => writer.store.observe(actor(child.id, "reviewer"),
     undefined, { phase: "companion-load-result", skill_id: "engineering", lens }))
+  expect(advanceHistoryModel(sqliteConnection(writer.db)).state).toBe("ready")
   const selected = await handle(root.id), summary = await family(selected)
   expect(summary.totals).toMatchObject({ records: 109, started: 53, finished: 53, qaLoads: 1, assessmentLoads: 1 })
   expect(summary.coverage).toEqual({ total: 3, counted: 2 })
@@ -217,3 +221,50 @@ test("family activity, dispatch filters, exact evidence and child navigation use
   expect((await post("members", query)).members.map((m: any) => m.records)).toEqual([106, 3, null])
   expect((await post("dispatches", { ...query, handle: await handle(child.id) })).status).not.toBe("page")
 }, 30_000)
+
+test("partial projection, pinned reads, transactional invalidation and bounded recovery",async()=>{
+  const {writer,root,claim,handle,post,family}=setup()
+  const db=sqliteConnection(writer.db)
+  for(let i=0;i<5;i++)claim(root,"fact "+i)
+  expect(advanceHistoryModel(db,2)).toMatchObject({through:2,target:5,state:"indexing"})
+  assertClassification(db)
+  expect(covered(db,5)).toBe(false)
+  const h=await handle(root.id)
+  const original=await post("history",{handle:h,kind:"claim"})
+  expect(original.facts).toHaveLength(5)
+  expect(advanceHistoryModel(db).state).toBe("ready")
+  const indexed=await post("history",{handle:h,kind:"claim"})
+  expect(indexed.facts.map((r:any)=>r.fields)).toEqual(original.facts.map((r:any)=>r.fields))
+  claim(root,"new fact")
+  expect(covered(db,5)).toBe(true)
+  expect(covered(db,6)).toBe(false)
+  expect(advanceHistoryModel(db,1).through).toBe(6)
+  db.exec("BEGIN; DELETE FROM ledger_origin WHERE seq=1")
+  expect(covered(db,6)).toBe(false)
+  db.exec("ROLLBACK")
+  expect(covered(db,6)).toBe(true)
+  db.exec("UPDATE history_idx_groups SET n=999")
+  expect(historyProgress(db).state).toBe("rebuilding")
+  expect((await family(h)).totals.records).toBe(6)
+  for(let n=0;n<10&&historyProgress(db).state!=="ready";n++)advanceHistoryModel(db,2)
+  expect(covered(db,6)).toBe(true)
+  expect((await family(h)).totals.records).toBe(6)
+  db.exec("UPDATE ledger SET data=data WHERE seq=3")
+  expect(covered(db,6)).toBe(false)
+})
+
+test("a background worker advances an existing index across project listeners",async()=>{
+  const {writer,root,claim,handle,post}=setup(true)
+  const h=await handle(root.id)
+  for(let i=1;i<=2;i++){
+    claim(root,"event "+i)
+    for(let attempt=0;attempt<200;attempt++){
+      const reply=await post("index",{handle:h})
+      expect(reply.status).toBe("page")
+      expect(reply.index).not.toHaveProperty("through")
+      if(reply.index.state==="ready")break
+      await Bun.sleep(25)
+    }
+    expect(historyProgress(sqliteConnection(writer.db))).toEqual({through:i,target:i,state:"ready"})
+  }
+},15000)

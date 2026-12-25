@@ -162,6 +162,7 @@ const body = `
           <button type="button" id="history-clear">Clear</button>
         </form>
         <div class="bar pager">
+          <p id="history-index" role="status" hidden></p>
           <p id="history-status" role="status"></p>
           <button type="button" id="history-retry" hidden>Retry</button>
           <button type="button" id="history-stop" hidden>Stop</button>
@@ -451,10 +452,29 @@ function rail(show) {
   get("toggle").textContent = show ? "Hide sessions" : "Show sessions"
   get("toggle").setAttribute("aria-expanded", String(show))
 }
+let indexWatch
+function watchIndex(session) {
+  indexWatch?.abort()
+  const controller = indexWatch = new AbortController()
+  const message = get("history-index")
+  message.hidden = true
+  async function poll() {
+    if (controller.signal.aborted) return
+    const data = await post("/catalog/index", { handle: session.handle }, controller.signal)
+    if (controller.signal.aborted) return
+    if (!data.index || data.index.state === "ready") { message.hidden = true; return }
+    message.hidden = false
+    if (data.index.state === "unavailable") { message.textContent = "Index unavailable · reading originals"; return }
+    message.textContent = data.index.state === "rebuilding" ? "Rebuilding history index" : "Indexing history · " + data.index.percent + "%"
+    setTimeout(poll, 1500)
+  }
+  setTimeout(poll, 500)
+}
 function openSession(session, store = false) {
   if (window.matchMedia("(max-width:760px)").matches) rail(false)
   if (session.handle !== selected?.handle) {
     selected = session
+    watchIndex(session)
     investigations.reset()
     const resume = !store && session.handle === nativeSession?.handle && verifiedPlace
     verifiedPlace = store ? timeline.place() : null

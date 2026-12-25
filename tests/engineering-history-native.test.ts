@@ -665,3 +665,24 @@ test("record and branch paging does not shrink independent representative, relat
     expect(small.coverage.gaps.some(gap => gap.code === "representative-highlights")).toBe(true)
   } finally { db.close() }
 })
+
+test("pinned engineering projections survive appends and invalidate on mutation or rollback",()=>{
+  const {db,store,action}=fixture()
+  try{
+    const first=store.record(actor("primary"),{action_id:action.id},{kind:"claim",statement:"needle"})
+    const query={action_id:action.id,match:"needle"}
+    const original=store.engineeringHistory.read(query)
+    const pinned={...query,through:original.boundary.observed_through}
+    store.record(actor("primary"),{action_id:action.id},{kind:"claim",statement:"needle again"})
+    expect(store.engineeringHistory.read(pinned).records).toHaveLength(1)
+    const change=()=>db.prepare("UPDATE ledger SET data=json_set(data,'$.data.statement','changed') WHERE id=?").run(first.id)
+    db.exec("BEGIN")
+    change()
+    expect(store.engineeringHistory.read(pinned).records).toHaveLength(0)
+    db.exec("ROLLBACK")
+    expect(store.engineeringHistory.read(pinned).records).toHaveLength(1)
+    change()
+    expect(store.engineeringHistory.read(pinned).records).toHaveLength(0)
+    expect(store.engineeringHistory.read(query).records).toHaveLength(1)
+  }finally{db.close()}
+})

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { Session } from "./cross-project-history.js"
 import type { DispatchRow } from "./dispatch-history.js"
-import { FamilyStatistics, scanFamilyWindow, StoreDispatches, type Pin } from "./family-activity.js"
+import { countIndexedMembers, FamilyStatistics, scanFamilyWindow, StoreDispatches, type Pin } from "./family-activity.js"
 import { listInitiatives, readInitiative, type Initiative, type InitiativeFilter } from "./initiative-ledger.js"
 import { currentGrant, indexedCandidates } from "./older-stores.js"
 import type { DispatchReader } from "./dispatch-activity.js"
@@ -19,6 +19,7 @@ type Deps = {
   resolve(handle: unknown): Session | undefined
   issue(member: Member): { handle: string; [k: string]: unknown }
   seal(content: EntryContent): string | undefined
+  location(session:Session):string|undefined
   read<T>(session: Session, fn: (db: SQL, source: string) => T): T | undefined
 }
 type Body = Record<string, unknown>
@@ -137,7 +138,36 @@ export function createInvestigations(deps: Deps) {
     }
     const stores = new Map<string, Source & { dispatches: StoreDispatches; family: Member[] }>()
     let scanned = 0
+    const counted=new Set<string>()
+    if(!subject.older){
+      const all=[...members.values()]
+      for(let i=0;i<all.length;i+=128){
+        const groups=new Map<string,Member[]>()
+        for(const member of all.slice(i,i+128)){
+          const location=deps.location(member)
+          if(!location)continue
+          if(!groups.has(location))groups.set(location,[])
+          groups.get(location)!.push(member)
+        }
+        for(const [location,group] of groups){
+          const owner=group[0]!
+          deps.read(owner,(db,id)=>{
+            requireRead(deps.location(owner)===location)
+            const through=stores.get(id)?.through??(db.prepare("SELECT coalesce(max(seq),0) n FROM ledger").get() as {n:number}).n
+            const done=countIndexedMembers(db,group,through,stats,r.records)
+            if(done.length){
+              if(!stores.has(id))stores.set(id,{key:id,owner,through,dispatches:new StoreDispatches(),family:[]})
+              for(const m of done)counted.add(m.id)
+              stores.get(id)!.family.push(...group.filter(m=>counted.has(m.id)))
+            }
+          })
+          if(performance.now()>=deadline){yield progress("records",counted.size);deadline=performance.now()+100}
+        }
+      }
+    }
+    scanned=counted.size
     for (const native of members.values()) {
+      if(counted.has(native.id))continue
       const m = olderMember(subject, native)
       if (m) {
         members.set(m.id, m)
