@@ -1,3 +1,4 @@
+import { covered, historyProgress } from "./history-read-model.js"
 import { createHash } from "node:crypto"
 import type { SQL } from "./store.js"
 import type { LedgerRecord } from "./model.js"
@@ -24,12 +25,12 @@ export class FamilyStatistics {
   first?: string
   last?: string
 
-  add(row: LedgerRecord) {
+  add(row: LedgerRecord,n=1,last=row.created_at) {
     const { kind, data, created_at } = row
     if (!this.first || created_at < this.first) this.first = created_at
-    if (!this.last || created_at > this.last) this.last = created_at
+    if (!this.last || last > this.last) this.last = last
     const agent = group(this.agents, agentLabel(row.agent), counts)
-    const add = (key: keyof Counts) => { this.totals[key]++; agent[key]++ }
+    const add = (key: keyof Counts) => { this.totals[key]+=n; agent[key]+=n }
     add("records")
     if (kind === "assessment" || kind === "qa") {
       add(kind === "qa" ? "qa" : "assessments")
@@ -39,13 +40,13 @@ export class FamilyStatistics {
     if (data.phase === "started" || data.phase === "finished") {
       const tool = group(this.tools, data.tool as string, () => ({ started: 0, finished: 0, errors: 0 }))
       add(data.phase)
-      tool[data.phase]++
-      if (data.phase === "finished" && data.status === "error") { add("errors"); tool.errors++ }
+      tool[data.phase]+=n
+      if (data.phase === "finished" && data.status === "error") { add("errors"); tool.errors+=n }
     } else if (data.phase === "skill-load-result" || data.phase === "companion-load-result") {
       const skill = group(this.skills, data.skill_id as string, () => ({ skills: 0, assessmentLoads: 0, qaLoads: 0 }))
       const field = data.phase === "skill-load-result" ? "skills" : data.lens === "qa" ? "qaLoads" : "assessmentLoads"
       add(field)
-      skill[field]++
+      skill[field]+=n
     }
   }
 }
@@ -61,6 +62,34 @@ export class StoreDispatches {
 export function scanFamilyWindow(db: SQL, id: string, origin: string | null, through: number, after: number,
   stats: FamilyStatistics, dispatches: StoreDispatches): number | null {
   if (!classificationAdmitted(db)) throw new Error("Unverified store")
+  // A negative continuation represents a member whose rollup has already
+  // been counted. Never restart its original scan partway through a report.
+  if(origin && after<=0 && covered(db,through)){
+    if(!after){
+      if(db.prepare("SELECT 1 FROM history_idx_facts WHERE session=? AND origin=? AND seq<=? AND valid=0 LIMIT 1").get(id,origin,through))
+        throw Error("Changed record")
+      const groups=(historyProgress(db).through===through ?
+        db.prepare("SELECT dimension,n,first,last FROM history_idx_groups WHERE session=? AND origin=?").all(id,origin):
+        db.prepare("SELECT dimension,count(*) n,min(stamp) first,max(stamp) last FROM history_idx_facts WHERE session=? AND origin=? AND seq<=? GROUP BY dimension").all(id,origin,through)
+      ) as {dimension:string;n:number;first:string;last:string}[]
+      for(const g of groups){
+        const [agent,kind,phase,tool,status,skill_id,lens,verdict]=JSON.parse(g.dimension)
+        stats.add({agent,kind,created_at:g.first,data:{phase,tool,status,skill_id,lens,verdict}} as LedgerRecord,g.n,g.last)
+      }
+    }
+    const calls=db.prepare(`SELECT f.seq,l.data,o.sha256 FROM history_idx_facts f INDEXED BY history_idx_dispatch
+      CROSS JOIN ledger l ON l.seq=f.seq AND l.id=f.id CROSS JOIN ledger_origin o ON o.seq=l.seq AND o.record=l.id AND o.origin=f.origin
+      WHERE f.session=? AND f.origin=? AND f.seq>? AND f.seq<=? AND f.tool IN ('subagent','loom.dispatch','loom_dispatch')
+      ORDER BY f.seq LIMIT 257`).all(id,origin,-after,through) as {seq:number;data:string;sha256:string}[]
+    for(const row of calls.slice(0,256)){
+      const record=JSON.parse(row.data) as LedgerRecord
+      if(createHash("sha256").update(row.data).digest("hex")!==row.sha256)throw Error("Changed dispatch")
+      dispatches.pins.set(row.seq,{record_id:record.id,sha256:row.sha256})
+      dispatches.history.add(db,id,row.seq,record)
+    }
+    return calls.length>256 ? -calls[255]!.seq : null
+  }
+  if(after<0)throw Error("Index changed during report")
   const keys = db.prepare(`SELECT seq,octet_length(data) AS bytes FROM ledger
     WHERE session_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 257`).all(id, after, through) as {seq:number;bytes:number}[]
   if (!keys.length) return null

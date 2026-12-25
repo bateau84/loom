@@ -1,3 +1,4 @@
+import { installClock } from "./history-memo.js"
 import { requireLegacyLedger, requireLegacyLedgerIDs, withOwnerSnapshots } from "./semantic-reader.js"
 import { createHash, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, ProcessingLimitError, type Actor } from "./model.js"
@@ -207,6 +208,7 @@ export class ObjectiveIndex {
     CREATE INDEX IF NOT EXISTS learning_objective_related ON learning_objective_links(objective_id, related_sequence, sequence);
     CREATE INDEX IF NOT EXISTS learning_objective_source ON learning_objective_links(source_key, objective_id);
     CREATE INDEX IF NOT EXISTS learning_objective_record_source ON learning_objective_links(source_type,source_id,sequence);`)
+    installClock(db,true)
     // Additive owner-schema evolution. Original associations and notes are never rewritten.
     const columns = db.prepare("PRAGMA table_info(learning_objective_links)").all() as { name: string }[]
     if (!columns.some(column => column.name === "relation")) db.exec("ALTER TABLE learning_objective_links ADD COLUMN relation TEXT")

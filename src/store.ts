@@ -1,3 +1,4 @@
+import { installClock } from "./history-memo.js"
 import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, isLedgerPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority, type ExactLocalCandidate } from "./semantic-reader.js"
 import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
@@ -204,6 +205,7 @@ export class Store {
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
+      installClock(db)
       this.engineeringHistory = new EngineeringHistory(this, db)
       if (version.user_version < 2) db.exec("PRAGMA user_version=2")
       // ADR-014 F3a opt-in: after every existing statement and before the generation is read, in this one transaction.

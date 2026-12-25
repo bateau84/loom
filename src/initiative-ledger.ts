@@ -1,3 +1,4 @@
+import { covered, historyProgress } from "./history-read-model.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { PROCESSING_LIMITS, uid, validatePlan, type Action, type LedgerRecord, type Plan, type PlanNode, type RecordKind } from "./model.js"
@@ -20,9 +21,10 @@ function admit(db: SQL, through: number, before?: number) {
 }
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0
 const stamped = "ledger JOIN ledger_origin o ON o.seq=ledger.seq AND o.record=ledger.id"
-function selectFacts(db: SQL, legacy: boolean) {
+function selectFacts(db: SQL, legacy: boolean, indexed=false) {
+  const source=indexed?"(SELECT value wanted FROM json_each(?)) k CROSS JOIN ledger ON ledger.seq=k.wanted CROSS JOIN ledger_origin o ON o.seq=ledger.seq AND o.record=ledger.id":stamped
   return `SELECT ledger.seq,id,kind,session_id,data,${legacy ? "NULL AS origin,NULL" : "o.origin,o.sha256"} AS proof
-    FROM ${legacy ? "ledger" : stamped}
+    FROM ${legacy ? "ledger" : source}
     WHERE ${legacy ? unstamped(db) : "1"} AND action_id=? AND ${factRule("json_type(data,'$.action_id')='text' AND json_extract(data,'$.action_id')=action_id")}`
 }
 
@@ -63,7 +65,10 @@ export function listInitiatives(db: SQL, family: readonly { id: string; origin: 
   // Legacy grants were indexed per Session. A later write must not discover
   // another Action's title even if its Session was already in the index.
   const keys = JSON.stringify(members.map(m => [m.id, m.origin, m.through ?? through]))
-  const candidates = db.prepare(`SELECT action_id,MAX(ledger.seq) AS last FROM json_each(?) f
+  const candidates = !legacy && covered(db,through) && historyProgress(db).through===through ?
+    db.prepare(`SELECT action action_id,max(last) last FROM json_each(?) m CROSS JOIN history_idx_actions a
+      ON a.session=json_extract(m.value,'$[0]') AND a.origin=json_extract(m.value,'$[1]')
+      GROUP BY action ORDER BY last DESC`).all(keys) as {action_id:string;last:number}[] : db.prepare(`SELECT action_id,MAX(ledger.seq) AS last FROM json_each(?) f
     ${legacy ? "CROSS JOIN ledger ON session_id=json_extract(f.value,'$[0]') AND ledger.seq<=min(?,json_extract(f.value,'$[2]'))" :
       `CROSS JOIN ledger_origin o ON o.origin=json_extract(f.value,'$[1]') AND o.seq<=?
        CROSS JOIN ledger ON ledger.seq=o.seq AND ledger.id=o.record AND session_id=json_extract(f.value,'$[0]')`}
@@ -150,7 +155,9 @@ export function readInitiative(db: SQL, action: string, through: number, filter:
   }
   const selected = filter.node === undefined ? undefined : branch(nodes, filter.node)
   const ceiling = before === undefined ? through : Math.min(through, before - 1)
-  const keys = db.prepare("SELECT seq,octet_length(data) AS bytes FROM ledger WHERE action_id=? AND seq<=? ORDER BY seq DESC LIMIT 513")
+  const indexed=!legacy && positive(filter.revision) && covered(db,through)
+  const keys = indexed ? db.prepare("SELECT seq,bytes FROM history_idx_facts WHERE action=? AND plan=? AND seq<=? ORDER BY seq DESC LIMIT 513")
+    .all(action,filter.revision,ceiling) as {seq:number;bytes:number}[] : db.prepare("SELECT seq,octet_length(data) AS bytes FROM ledger WHERE action_id=? AND seq<=? ORDER BY seq DESC LIMIT 513")
     .all(action, ceiling) as { seq: number; bytes: number }[]
   const facts: InitiativeFact[] = []
   if (!keys.length) return { facts, nodes, before: null }
@@ -161,8 +168,8 @@ export function readInitiative(db: SQL, action: string, through: number, filter:
     bytes += key.bytes
   }
   const floor = keys[count - 1]!.seq
-  const rows = db.prepare(`${selectFacts(db, legacy)} AND ledger.seq BETWEEN ? AND ?
-    ORDER BY ledger.seq DESC LIMIT ${filter.revision === undefined ? 101 : 512}`).all(action, floor, ceiling) as Row[]
+  const rows = db.prepare(`${selectFacts(db, legacy,indexed)} AND ledger.seq BETWEEN ? AND ?
+    ORDER BY ledger.seq DESC LIMIT ${filter.revision === undefined ? 101 : 512}`).all(...(indexed?[JSON.stringify(keys.slice(0,count).map(k=>k.seq))]:[]),action, floor, ceiling) as Row[]
   for (const row of rows) {
     const { record, sha256 } = verified(row, action, legacy)
     const revision = history.recorded(record), node = record.node_id ?? null

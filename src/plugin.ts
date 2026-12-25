@@ -1,3 +1,4 @@
+import { HistoryMemo } from "./history-memo.js"
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
 import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
@@ -437,6 +438,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     let actionSQL: SQL, learningSQL: SQL | undefined
     let store: Store, observer: Observer, witness: SessionWitness, learning: Learning | undefined
     let workspaces: Workspaces | undefined
+    const historyMemo = new HistoryMemo(12)
     const workspaceManager = () => workspaces ??= new Workspaces(actionSQL, store, { projectScope, projectRoot: directory })
     try {
       // The controlled owner must establish actual deployment exclusion before
@@ -1012,9 +1014,11 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 // Root authority admits identity discovery, not contributor
                 // material. Pin the initial identity union before classification.
                 const ownerRead = <T>(run:()=>T):T => withOwnerSnapshots(learningSQL?[actionSQL,learningSQL]:[actionSQL],run)
+                const reuse = <T>(name:string,selection:unknown,build:()=>T) =>
+                  historyMemo.read(actionSQL,learningSQL,[name,actor,selection,actionSQL.prepare("SELECT max(seq) AS n FROM ledger").get()],build)
                 const routing = (requested: EngineeringHistoryQuery, recordIDs?: string[]) => {
                   try {
-                  const objectives=learning?.objectives.historyRouting(objectiveSelection(requested))
+                  const objectives=reuse("routing",objectiveSelection(requested),()=>learning?.objectives.historyRouting(objectiveSelection(requested)))
                   const associations=retrospective && requested.objective_id!==undefined
                     ? requiredLearning().objectives.retrospectiveSources(requested.objective_id,requested.owner_boundary?.objective_links??undefined):undefined
                   const ids=recordIDs??objectives?.ledger_record_ids
@@ -1056,7 +1060,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids,objectives.ledger_through,authorizedSessions):objectives?.ledger_record_ids
                   const extra=requested.objective_id!==undefined?store.engineeringHistory.authorizationSessions(requested,recordIDs):[]
                   if(extra.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history source membership changed; restart the read")
-                  const reviews=store.reviews.historySources(actor,reviewSelection(requested,recordIDs))
+                  const reviews=reuse("sources",reviewSelection(requested,recordIDs),()=>store.reviews.historySources(actor,reviewSelection(requested,recordIDs)))
                   return {...routed,objectives,reviews,recordIDs,
                     contributors:[...new Set([...routed.contributors,...extra,...reviews.contributors])].sort()}
                 })
@@ -1085,10 +1089,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 }
                 const ownerSnapshots = (): EngineeringHistoryOwners => {
                   const routed=verifyRouting(query)
-                  const objectives = learning?.objectives.historySnapshot(objectiveSelection(query))
+                  const objectives = reuse("objectives",objectiveSelection(query),()=>learning?.objectives.historySnapshot(objectiveSelection(query)))
                   const recordIDs = query.objective_id !== undefined && objectives
                     ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through, authorizedSessions) : objectives?.ledger_record_ids
-                  const reviews = store.reviews.historySnapshot(actor, reviewSelection(query, recordIDs))
+                  const reviews = reuse("reviews",reviewSelection(query,recordIDs),()=>store.reviews.historySnapshot(actor, reviewSelection(query, recordIDs)))
                   if ([...(objectives?.contributors ?? []), ...reviews.contributors].some(id => !authorizedSessions.has(id)))
                     throw new Error("Engineering history source membership changed; restart the read")
                   const version = digest({ store: store.reviews.storeID, scope, boundary: query.owner_boundary,

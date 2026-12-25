@@ -1,3 +1,4 @@
+import { timelineKeys } from "./history-read-model.js"
 import { createHash } from "node:crypto"
 import { classificationAdmitted, classifiedLedgerSQL, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { PROCESSING_LIMITS, ProcessingLimitError, uid, type RecordKind } from "./model.js"
@@ -1044,7 +1045,8 @@ export function readHistoryWindow(db: SQL, session: string, through: number, bef
   filter: HistoryFilter = {}, origin?: string | null): { facts: JournalFact[]; before: number | null } {
   if (!classificationAdmitted(db) || !integer(through) || (before !== undefined && !integer(before))) throw new JournalGap("classified")
   const ceiling = before === undefined ? through : Math.min(through, before - 1)
-  const keys = db.prepare("SELECT seq,octet_length(data) AS bytes FROM ledger WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT 513")
+  const indexed = timelineKeys(db,uid(session,"session_id"),origin,through,ceiling,filter)
+  const keys = indexed ?? db.prepare("SELECT seq,octet_length(data) AS bytes FROM ledger WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT 513")
     .all(uid(session, "session_id"), ceiling) as {seq: number; bytes: number}[]
   if (!keys.length) return { facts: [], before: null }
   let count = 0, bytes = 0
@@ -1055,10 +1057,11 @@ export function readHistoryWindow(db: SQL, session: string, through: number, bef
   }
   const floor = keys[count - 1]!.seq
   const facts: JournalFact[] = []
-  const source = origin == null ? "ledger" : "ledger JOIN ledger_origin o ON o.seq=ledger.seq AND o.record=ledger.id AND o.origin=?"
+  const from = indexed ? "(SELECT value wanted FROM json_each(?)) k CROSS JOIN ledger ON ledger.seq=k.wanted" : "ledger"
+  const source = origin == null ? from : from+" CROSS JOIN ledger_origin o ON o.seq=ledger.seq AND o.record=ledger.id AND o.origin=?"
   const rows = db.prepare(`SELECT ledger.seq,id,kind,data,${origin == null ? "NULL" : "o.sha256"} AS proof FROM ${source}
     WHERE session_id=? AND ledger.seq BETWEEN ? AND ? AND ${origin === null ? unstamped(db) : "1"} AND ${factRule()} ORDER BY ledger.seq DESC LIMIT ${Object.values(filter).some(Boolean) ? 512 : 101}`)
-    .all(...(origin == null ? [] : [origin]), session, floor, ceiling) as
+    .all(...(indexed?[JSON.stringify(keys.slice(0,count).map(k=>k.seq))]:[]),...(origin == null ? [] : [origin]), session, floor, ceiling) as
     { seq: number; id: string; kind: RecordKind; data: string; proof: string | null }[]
   for (const row of rows) {
     const record = JSON.parse(row.data), data = record.data
@@ -1078,7 +1081,7 @@ export function readHistoryWindow(db: SQL, session: string, through: number, bef
   return { facts, before: keys.length > count ? floor : null }
 }
 
-function recordedRevision(data: Record<string, unknown>): number | undefined {
+export function recordedRevision(data: Record<string, unknown>): number | undefined {
   const ref = object(data.work_scope) && data.work_scope.status === "established" ? data.work_scope.work_ref : data.work_ref
   const value = object(ref) ? ref.plan_revision : data.plan_revision
   return integer(value) && value > 0 ? value : undefined

@@ -1,3 +1,4 @@
+import { HistoryMemo } from "./history-memo.js"
 import { classificationAdmitted, classifiedLedgerSQL, requireLegacyLedger, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { sameIncarnationFiles, type AdmittedRow, type WitnessIncarnation } from "./session-witness.js"
 import { createHash } from "node:crypto"
@@ -431,6 +432,7 @@ export class HistoryContributorRequired extends Error {
  * authorize scope and all contributing Sessions before calling read, and recheck
  * that same resource union before disclosure. This class is not an authority. */
 export class EngineeringHistory {
+  private readonly projections = new HistoryMemo(2)
   private readonly retained: RetainedJournal
   private readonly retainedTimeline: RetainedTimeline
   constructor(private store: Store, private db: SQL) {
@@ -1257,6 +1259,8 @@ export class EngineeringHistory {
       const through = query.through ?? current.sequence
       if (through > current.sequence) throw new Error("History through boundary exceeds the current scope")
       requireLegacyLedger(this.db, sql.where + " AND seq<=?", [sql.id, through])
+      const selection = selectedFilters(query), filtering = Object.keys(selection).length > 0, filter = discoverySQL(selection)
+      const {rows,tree,graph,available}=this.projections.read(this.db,undefined,[scope,through,owners,selection,definitionBytes],()=>{
       const reserve = this.db.prepare(`SELECT COUNT(*) AS records,COALESCE(SUM(octet_length(data)),0) AS bytes,
         COALESCE(MAX(octet_length(data)),0) AS max_bytes FROM ledger WHERE ${sql.where} AND seq<=?`).get(sql.id, through) as { records: number; bytes: number; max_bytes: number }
       if (reserve.records > ENGINEERING_HISTORY_LIMITS.records || reserve.bytes > ENGINEERING_HISTORY_LIMITS.storedBytes
@@ -1272,7 +1276,6 @@ export class EngineeringHistory {
         OR json_extract(data,'$.id') IS NOT id OR json_extract(data,'$.session_id') IS NOT session_id
         OR json_extract(data,'$.action_id') IS NOT action_id OR json_extract(data,'$.kind') IS NOT kind) LIMIT 1`).get(sql.id, through)
       if (invalid) throw new Error("Stored history source is invalid; projection withheld")
-      const selection = selectedFilters(query), filtering = Object.keys(selection).length > 0, filter = discoverySQL(selection)
       const rows = this.db.prepare(this.prefix(sql.where) + `SELECT seq,id,data_bytes,group_key,action_id,node_id,session_id,kind,fingerprint,
         verdict,phase,status,attribution,capture_gap,scope_status,message_id,landmark_title,CASE WHEN ${filter.where} THEN 1 ELSE 0 END AS matched
         FROM metadata ORDER BY seq`).all(sql.id, through, ...filter.args) as Metadata[]
@@ -1280,6 +1283,8 @@ export class EngineeringHistory {
       const graph = new EngineeringConnections(this.store.reviews.storeID, scope, owners,
         new Map(rows.map(row => [row.id, { id: row.id, seq: row.seq, work_ref: tree.get(row.group_key)?.work_ref ?? null }])))
       this.legacyConnections(graph, scope, sql, through, available)
+      return {rows,tree,graph,available}
+      })
       const exact = query.record_id ? available.get(query.record_id) : undefined
       if (query.record_id && (!exact || !exact.matched)) throw new Error("History record is unavailable in the selected source scope and boundary")
       const connected = trajectory ? graph.reachable(query.record_id, "objective_id" in scope ? scope.objective_id : undefined) : null
@@ -1397,7 +1402,7 @@ export class EngineeringHistory {
       try { encoded = canonical(view, new ProcessingBudget(ENGINEERING_HISTORY_LIMITS.responseBytes)) }
       catch (error) { if (error instanceof ProcessingLimitError) throw oversized(); throw error }
       if (Buffer.byteLength(encoded, "utf8") > ENGINEERING_HISTORY_LIMITS.responseBytes) throw oversized()
-      return view
+      return structuredClone(view)
     })
   }
 
