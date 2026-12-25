@@ -1,3 +1,4 @@
+import { advancePrefix, prefix } from "./history-prefix.js"
 import { createHash } from "node:crypto"
 import type { SQL } from "./store.js"
 import type { LedgerRecord } from "./model.js"
@@ -51,10 +52,11 @@ function state(db: SQL) {
 export function historyProgress(db: SQL) {
   const target = (db.prepare("SELECT coalesce(max(seq),0) AS n FROM ledger").get() as { n: number }).n
   const s = state(db)
+  const verified=prefix(db)?.through??0
   return {
     target,
     through: s?.through ?? 0,
-    state: s?.dirty ? "rebuilding" : s && s.through === target ? "ready" : "indexing",
+    state: s?.dirty ? "rebuilding" : s && s.through === target && verified===target ? "ready" : "indexing",
   }
 }
 export function covered(db: SQL, boundary: number) {
@@ -170,6 +172,8 @@ export function advanceHistoryModel(db: SQL, limit = 512) {
       }
     }
     db.exec("UPDATE history_idx_state SET writing=0")
+    const current=state(db)!
+    if(!current.dirty)advancePrefix(db,current.through,limit)
     const progress = historyProgress(db)
     db.exec("COMMIT")
     return progress

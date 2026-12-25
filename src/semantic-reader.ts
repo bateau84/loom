@@ -1,3 +1,6 @@
+import { requiredSemanticSQL } from "./semantic-predicate.js"
+export { requiredSemanticSQL } from "./semantic-predicate.js"
+import { prefix } from "./history-prefix.js"
 import { createHash } from "node:crypto"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord, type Actor, type Focus } from "./model.js"
 import type { SQL } from "./store.js"
@@ -110,12 +113,17 @@ export function admitClassification(db:SQL, gen:number):void {validated.set(db,g
 /** Called inside the same read/write snapshot as material selection. An
  * independent reader or changed generation must validate definitions AND
  * equality before an absent classification can be trusted. */
-export function assertClassification(db:SQL):void {
+export function assertClassification(db:SQL, indexedHistory=false):void {
   const gen=generation(db)
   if(validated.get(db)===gen)return
   assertLedgerShape(db)
   verifyDefinitions(schemaObjects(db))
-  verifyEquality(db)
+  const proof=indexedHistory?prefix(db):undefined
+  if(proof?.ordinary===1 && !db.prepare("SELECT 1 FROM ledger_semantic_classification LIMIT 1").get()
+      && !db.prepare("SELECT 1 FROM ledger WHERE seq<=0 LIMIT 1").get()){
+    if(db.prepare(`SELECT 1 FROM ledger WHERE seq>? AND (${requiredSemanticSQL("ledger.data")}) LIMIT 1`).get(proof.through))
+      throw new SemanticReaderUnavailable()
+  }else verifyEquality(db)
   validated.set(db,gen)
 }
 /** Whether the classification this connection already validated still matches the
@@ -159,18 +167,6 @@ export function withOwnerWrite<T>(db: SQL, write: () => T): T {
     throw error
   } finally { ownerWrites.delete(db) }
 }
-
-// Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
-// keys). Explicit null, unsupported versions and ambiguous data are not legacy.
-// Invalid legacy JSON retains the existing owner's corruption behavior.
-export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source" | "NEW.data") =>
-  `CASE WHEN json_valid(${column}) THEN
-    (SELECT count(*) FROM json_each(${column}) AS enclosing WHERE enclosing.key='data')>1
-    OR EXISTS (
-      SELECT 1 FROM json_each(${column}) AS enclosing
-      JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
-      WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
-    ) ELSE 0 END`
 
 // Only compiled owner-authored SQL is retained. Every execution binds current
 // identifiers and reads current membership from the connection's snapshot.

@@ -1,3 +1,5 @@
+import { prefix } from "./history-prefix.js"
+import { requestedBatch } from "./timeline-subagent-request.js"
 import { covered, historyProgress } from "./history-read-model.js"
 import { createHash } from "node:crypto"
 import type { SQL } from "./store.js"
@@ -58,6 +60,7 @@ export class FamilyStatistics {
 
 export type Pin = { record_id: string; sha256: string }
 export class StoreDispatches {
+  readonly originals=new Set<string>()
   readonly history = new DispatchHistory()
   readonly pins = new Map<number, Pin>()
 }
@@ -79,6 +82,19 @@ export function scanFamilyWindow(db: SQL, id: string, origin: string | null, thr
       ) as {dimension:string;n:number;first:string;last:string}[]
       for(const g of groups)stats.addGroup(g)
     }
+    if((prefix(db)?.through??0)>=through && !dispatches.originals.has(id)){
+      const blocks=db.prepare(`SELECT first,body FROM history_prefix_calls WHERE session=? AND origin=? AND first>? AND first<=? ORDER BY first LIMIT 9`)
+        .all(id,origin,-after,through) as {first:number;body:string}[]
+      const rows=blocks.slice(0,8).flatMap(b=>JSON.parse(b.body) as [number,string,LedgerRecord][]).filter(([seq])=>seq<=through)
+      const requested=requestedBatch(db,rows.filter(([, ,r])=>r.data.tool==="subagent"&&r.data.phase==="started").map(([seq,,r])=>[seq,r.id]))
+      for(const [seq,sha256,record] of rows){
+        dispatches.pins.set(seq,{record_id:record.id,sha256})
+        dispatches.history.add(db,id,seq,record,requested(seq))
+      }
+      return blocks.length>8?-blocks[7]!.first:null
+    }
+    if(after && !dispatches.originals.has(id))throw Error("Dispatch projection changed")
+    dispatches.originals.add(id)
     const keys=db.prepare(`SELECT seq,bytes FROM history_idx_facts INDEXED BY history_idx_dispatch
       WHERE session=? AND origin=? AND seq>? AND seq<=? AND tool IN ('subagent','loom.dispatch','loom_dispatch')
       ORDER BY seq LIMIT 257`).all(id,origin,-after,through) as {seq:number;bytes:number}[]
@@ -142,8 +158,8 @@ export function countIndexedMembers(db:SQL,members:readonly {id:string,origin:st
   const join="f.session=json_extract(m.value,'$[0]') AND f.origin=json_extract(m.value,'$[1]')"
   if(db.prepare(`SELECT 1 FROM json_each(?) m CROSS JOIN history_idx_facts f ON ${join} WHERE f.valid=0 LIMIT 1`).get(keys))
     throw Error("Changed record")
-  const calls=new Set((db.prepare(`SELECT DISTINCT f.session FROM json_each(?) m CROSS JOIN history_idx_facts f INDEXED BY history_idx_dispatch
-    ON ${join} WHERE f.tool IN ('subagent','loom.dispatch','loom_dispatch')`).all(keys) as {session:string}[]).map(r=>r.session))
+  const calls=new Set((db.prepare(`SELECT json_extract(m.value,'$[0]') session FROM json_each(?) m
+    WHERE EXISTS(SELECT 1 FROM history_idx_facts f INDEXED BY history_idx_dispatch WHERE ${join} AND f.tool IN ('subagent','loom.dispatch','loom_dispatch'))`).all(keys) as {session:string}[]).map(r=>r.session))
   const groups=db.prepare(`SELECT session,dimension,n,first,last FROM json_each(?) m CROSS JOIN history_idx_groups f ON ${join} LIMIT 4097`)
     .all(keys) as {session:string;dimension:string;n:number;first:string;last:string}[]
   if(groups.length>4096)return []

@@ -198,8 +198,16 @@ test("family activity, dispatch filters, exact evidence and child navigation use
   claim(child, "Child contribution")
   for (const lens of ["qa", "assessment"]) writer.capture(child, () => writer.store.observe(actor(child.id, "reviewer"),
     undefined, { phase: "companion-load-result", skill_id: "engineering", lens }))
-  expect(advanceHistoryModel(sqliteConnection(writer.db)).state).toBe("ready")
-  const selected = await handle(root.id), summary = await family(selected)
+  const selected = await handle(root.id)
+  const original = await family(selected)
+  const sql=sqliteConnection(writer.db)
+  while(advanceHistoryModel(sql,3).state!=="ready"){}
+  const packed=writer.db.query("SELECT body FROM history_prefix_calls").all()
+  expect(packed.length).toBeGreaterThan(8)
+  expect(JSON.stringify(packed)).not.toMatch(/private prompt|private output/)
+  const summary = await family(selected)
+  expect(summary.dispatch).toEqual(original.dispatch)
+  expect(summary.totals).toEqual(original.totals)
   expect(summary.totals).toMatchObject({ records: 109, started: 53, finished: 53, qaLoads: 1, assessmentLoads: 1 })
   expect(summary.coverage).toEqual({ total: 3, counted: 2 })
   expect(summary.dispatch).toMatchObject({ total: 53, confirmed: 53, distinctChildren: 1, new: 1, resume: 52, timed: 53, aborted: 1, unsuccessful: 1 })
@@ -268,3 +276,20 @@ test("a background worker advances an existing index across project listeners",a
     expect(historyProgress(sqliteConnection(writer.db))).toEqual({through:i,target:i,state:"ready"})
   }
 },15000)
+
+test("edits to derived dispatch blocks invalidate reuse and restore the original reader",async()=>{
+  const {writer,root,handle,family}=setup()
+  const observer=new Observer(writer.store)
+  const call={tool:"subagent",sessionID:root.id,agent:"general",messageID:"m",id:"d0",
+    input:{agent:"reviewer",prompt:"private prompt",description:"Review"}}
+  at(iso(0),()=>writer.capture(root,()=>observer.before(call)))
+  at(iso(1),()=>writer.capture(root,()=>observer.after({...call,status:"completed",result:{content:"done"}})))
+  const sql=sqliteConnection(writer.db)
+  advanceHistoryModel(sql)
+  const h=await handle(root.id)
+  const report=await family(h)
+  expect(report.dispatch.confirmed).toBe(1)
+  sql.exec("UPDATE history_prefix_calls SET body='[]'")
+  expect(historyProgress(sql).state).toBe("indexing")
+  expect((await family(h)).dispatch).toEqual(report.dispatch)
+})

@@ -1,3 +1,4 @@
+import { prefix } from "./history-prefix.js"
 import { historyIndexer } from "./history-indexer.js"
 import { historyProgress } from "./history-read-model.js"
 import { createInvestigations, type Member } from "./command-center.js"
@@ -194,12 +195,12 @@ export function createCrossProjectHistory(deps: Deps) {
       const result = withOwnerSnapshots([connection], () => {
         const found = connection.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
         check(found?.store_id === storeID)
-        assertClassification(connection)
+        assertClassification(connection,!session.older)
         if(!session.older){
           const progress=historyProgress(connection)
           const available=progress.state==="ready" || enqueue({scope:scope!,storeID:storeID!,path,source})
           if(status)return {status:"page",index:{state:available?progress.state:"unavailable",
-            percent:progress.target?Math.floor(100*progress.through/progress.target):100}}
+            percent:progress.target?Math.floor(100*Math.min(progress.through,prefix(connection)?.through??0)/progress.target):100}}
         }
         return read(connection, source)
       })

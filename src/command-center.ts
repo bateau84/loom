@@ -141,9 +141,9 @@ export function createInvestigations(deps: Deps) {
     const counted=new Set<string>()
     if(!subject.older){
       const all=[...members.values()]
-      for(let i=0;i<all.length;i+=128){
+      for(let i=0;i<all.length;i+=512){
         const groups=new Map<string,Member[]>()
-        for(const member of all.slice(i,i+128)){
+        for(const member of all.slice(i,i+512)){
           const location=deps.location(member)
           if(!location)continue
           if(!groups.has(location))groups.set(location,[])
@@ -186,7 +186,12 @@ export function createInvestigations(deps: Deps) {
             const store = stores.get(id)!
             if (!from) store.family.push(m)
             const through = Math.min(store.through, m.older?.through ?? Infinity)
-            return scanFamilyWindow(db, m.id, m.older ? null : m.origin, through, from, stats, store.dispatches)
+            const until=Math.min(deadline, performance.now()+35)
+            let cursor:number|null=from
+            do {
+              cursor=scanFamilyWindow(db,m.id,m.older?null:m.origin,through,cursor,stats,store.dispatches)
+            } while(cursor!==null && cursor<0 && performance.now()<until)
+            return cursor
           })
           if (result === undefined) { requireRead(!from); break }
           after = result

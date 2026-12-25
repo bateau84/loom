@@ -1,7 +1,7 @@
 import { digest, type LedgerRecord } from "./model.js"
 import type { SQL } from "./store.js"
 import { agentLabel, canonicalTime, releasableAgentIdentifier } from "./record-labels.js"
-import { readRequestedSubagent } from "./timeline-subagent-request.js"
+import { readRequestedSubagent, type RequestedSubagentRead } from "./timeline-subagent-request.js"
 import type { AdmittedFamily, DispatchCall, DispatchEvidence, DispatchReader } from "./dispatch-activity.js"
 
 export type DispatchRow = {
@@ -28,10 +28,10 @@ export class DispatchHistory {
   private starts: Start[] = []
   private keys = new Map<string, Start | null>()
 
-  private requested(db: SQL, seq: number, record: LedgerRecord) {
+  private requested(db: SQL, seq: number, record: LedgerRecord, requested?: RequestedSubagentRead) {
     const data = record.data
     if (data.tool === "subagent") {
-      const request = readRequestedSubagent(db, { session: record.session_id, boundary: seq, startSeq: seq, startId: record.id })
+      const request = requested ?? readRequestedSubagent(db, { session: record.session_id, boundary: seq, startSeq: seq, startId: record.id })
       if (request.status === "value") return request.requested_subagent
       if (request.status !== "absent") return null
     }
@@ -40,7 +40,7 @@ export class DispatchHistory {
     return names.every(value => value === names[0]) && releasableAgentIdentifier(names[0]) ? names[0] : null
   }
 
-  add(db: SQL, session: string, seq: number, record: LedgerRecord) {
+  add(db: SQL, session: string, seq: number, record: LedgerRecord, requested?: RequestedSubagentRead) {
     const { data, created_at, agent, id } = record
     const { tool, message_id: message, call_id: call } = data
     if (!Number.isSafeInteger(seq) || seq < 1 || session !== record.session_id || record.kind !== "observation" || !canonicalTime(created_at)
@@ -49,7 +49,7 @@ export class DispatchHistory {
     const prior = key && this.keys.get(key)
     if (data.phase === "started") {
       const row: DispatchRow = {
-        seq, session, child: null, caller: agentLabel(agent), agent: this.requested(db, seq, record),
+        seq, session, child: null, caller: agentLabel(agent), agent: this.requested(db, seq, record, requested),
         mode: data.dispatch_mode === "new" || data.dispatch_mode === "resume" ? data.dispatch_mode : "unknown",
         outcome: "unknown", started_at: created_at, finished_at: null, elapsed_ms: null, call_ms: null,
         call_status: null, confirmed: false, reason: "unpaired call",

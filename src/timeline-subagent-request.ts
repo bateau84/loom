@@ -135,3 +135,22 @@ export function writeRequestedSubagent(db: SQL, input: { session: string; startS
   db.prepare("INSERT INTO timeline_subagent_request(start_seq,start_id,requested_subagent) VALUES(?,?,?)")
     .run(input.startSeq, input.startId, input.value)
 }
+
+// The caller has already verified the observation type, session and phase
+// before packing the start. Match both source identities in the live snapshot.
+export function requestedBatch(db:SQL, starts:[number,string][]) {
+  const values=new Map<number,RequestedSubagentRead>()
+  let fallback:RequestedSubagentRead={status:"absent"}
+  try {
+    const schema=requestSchema(db)
+    if(schema==="defective")fallback={status:"invalid"}
+    if(schema==="intact" && starts.length && db.prepare("SELECT 1 FROM timeline_subagent_request LIMIT 1").get()){
+      const rows=db.prepare(`SELECT start_seq,requested_subagent FROM json_each(?) k
+        CROSS JOIN timeline_subagent_request ON start_seq=json_extract(k.value,'$[0]') AND start_id=json_extract(k.value,'$[1]')`)
+        .all(JSON.stringify(starts)) as {start_seq:number,requested_subagent:unknown}[]
+      for(const r of rows)values.set(r.start_seq,validRequestedSubagent(r.requested_subagent)?
+        {status:"value",requested_subagent:r.requested_subagent}:{status:"invalid"})
+    }
+  }catch{fallback={status:"unavailable"}}
+  return (seq:number)=>values.get(seq)??fallback
+}
