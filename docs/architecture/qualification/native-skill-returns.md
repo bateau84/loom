@@ -70,7 +70,8 @@ The corrected reader reported `changed` and returned a context source.
 The source digest matched the context text. A short skill returned `same`
 after an independent reader restarted on 2.5.1 (single installation) and
 2.6.7 (duplicate installation). Registered controls also require `unknown`
-for absent, duplicate, mistargeted or suppressed samples and earlier cutoffs.
+for absent, duplicate, mistargeted or suppressed samples, namespaced and
+provider-executed parts on either side, and earlier cutoffs.
 A later plugin or transport can still change the provider input. An
 unmatched call, ambiguous match or missing later request leaves delivery
 unknown. The qualification does not claim final model exposure.

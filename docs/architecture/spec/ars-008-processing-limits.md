@@ -50,11 +50,14 @@ can explicitly save a bounded new revision while retaining the original bytes.
 Supplying a stale expected revision still fails and reports the current revision.
 This is not a migration or backup implementation.
 
-Observation hashing uses these same guards. An over-limit start follows the
-existing capture-gap path; an over-limit completion leaves the saved start
-available. No partial hash or successful observation is substituted. Native
-execution still continues through the existing hook error handling. Independent
-review and real-host exercise of these limit failures remain necessary.
+Observation hashing uses the same guards. Over-budget inputs follow the
+existing start-gap path. If a completed result or a projected error exceeds
+the character, value or depth budget, record a terminal finish under the
+normal ARD-005 pairing rules. Preserve the observed status and set
+`capture_gap: true` and `capture_gap_reason: "result-processing-limit"`.
+Omit `result_digest`. A paired finish consumes the saved start. A failed
+database insert or invalid data such as a cycle still leaves the start
+available for retry. Native execution continues in each case.
 
 When the shared context hashing allowance runs out, the affected record has
 `contract_match: null` and `contract_match_reason: processing-limit`, not `false`.
@@ -149,3 +152,8 @@ reduce page limit for aggregate/serialized-response limits where instructed,
 not to bypass an individually inadmissible record. No recursive evidence expansion,
 raw-body reconstruction, automatic repair or new storage program is introduced.
 See [collaboration](../design/ard-003-collaboration.md) and the manual stopped-writers backup procedure.
+
+## References
+
+- [ARD-005, evidence pairing and capture recovery](../design/ard-005-evidence-reliability.md)
+- [Installed result budget qualification](../qualification/native-skill-returns.md)

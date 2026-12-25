@@ -405,7 +405,9 @@ test("a later lookalike context cannot fill in an earlier missing or suppressed 
   try {
     const producer = { sessionID: "producer", agent: "maker" }
     const capture = (mode: string) => writeFile(join(f.directory, ".loom.yaml"), "ledger: {capture: " + mode + "}\n")
-    for (const id of ["wrong-message", "wrong-agent", "disabled", "absent", "over-budget"]) {
+    const cases = ["wrong-message", "wrong-agent", "disabled", "absent", "over-budget", "call-namespace",
+      "result-namespace", "split-namespace", "call-provider", "result-provider", "both-provider"]
+    for (const id of cases) {
       await capture("automatic")
       const start = { ...producer, messageID: "msg", id, tool: "skill", input: { id: "domain-skill" } }
       await f.hooks.get("execute.before")(start)
@@ -413,16 +415,22 @@ test("a later lookalike context cannot fill in an earlier missing or suppressed 
       const call = { id: "msg", role: "assistant", content: [{ type: "tool-call", name: "skill", id, input: start.input }] }
       const output = { role: "tool", content: [{ type: "tool-result", name: "skill", id, result: { type: "text", value: "original" } }] }
       const context = { ...producer, messages: [call, output] }
+      // A later valid-looking context must never replace the first sample.
+      const first = structuredClone(context.messages)
+      if (id === "call-namespace" || id === "split-namespace") Object.assign(first[0]!.content[0]!, { namespace: "local" })
+      if (id === "result-namespace" || id === "split-namespace") Object.assign(first[1]!.content[0]!, { namespace: "remote" })
+      if (id === "call-provider" || id === "both-provider") Object.assign(first[0]!.content[0]!, { providerExecuted: true })
+      if (id === "result-provider" || id === "both-provider") Object.assign(first[1]!.content[0]!, { providerExecuted: true })
       if (id === "disabled") await capture("off")
       await f.hooks.get("context")({ ...context, system: [], agent: id === "wrong-agent" ? "other" : producer.agent,
         messages: id === "absent" ? [] : id === "wrong-message" ? [{ ...call, id: "prior" }, output]
-          : id === "over-budget" ? [call, output, { role: "user", content: Array(32768).fill({ type: "text" }) }] : context.messages })
+          : id === "over-budget" ? [call, output, { role: "user", content: Array(32768).fill({ type: "text" }) }] : first })
       await capture("automatic")
       await f.hooks.get("context")({ ...context, system: [] })
     }
     const request = { operation: "skill-loads", session_id: producer.sessionID }
     const page = (await f.invoke("history", request, "consumer", "custom")).result
-    expect(page.observations).toHaveLength(5)
+    expect(page.observations).toHaveLength(cases.length)
     for (const row of page.observations) expect(row).toMatchObject({ context_comparison: "unknown", context_source: null })
   } finally { await f.close() }
 })

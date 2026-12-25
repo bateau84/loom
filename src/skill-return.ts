@@ -24,7 +24,10 @@ export function skillReturnText(content: unknown): { text: string } | { gap: str
   return text.trim() ? { text } : { gap: "empty-content" }
 }
 
-type Part = { type?: string; id?: string; name?: string; input?: { id?: unknown }; result?: { type?: string; value?: unknown } }
+type Part = {
+  type?: string; id?: string; name?: string; namespace?: string; providerExecuted?: boolean
+  input?: { id?: unknown }; result?: { type?: string; value?: unknown }
+}
 type Candidate = { receipt: LedgerRecord; called?: boolean; result?: Part["result"] }
 
 // These are hints for one subsequent context sample, never a source of
@@ -61,10 +64,15 @@ export class SkillContexts {
         if (part?.type !== "tool-call" && part?.type !== "tool-result") continue
         const id = part.id, candidate = id && byCall.get(id)
         if (!id || !candidate) continue
+        if (part.name !== "skill" || part.namespace !== undefined
+          || (part.providerExecuted !== undefined && part.providerExecuted !== false)) {
+          byCall.set(id, null)
+          continue
+        }
         const load = candidate.receipt.data
-        if (part.name === "skill" && part.type === "tool-call" && message.role === "assistant" && !candidate.called
+        if (part.type === "tool-call" && message.role === "assistant" && !candidate.called
           && message.id === load.message_id && part.input?.id === load.skill_id) candidate.called = true
-        else if (part.name === "skill" && part.type === "tool-result" && message.role === "tool" && candidate.called
+        else if (part.type === "tool-result" && message.role === "tool" && candidate.called
           && !candidate.result && part.result?.type === "text" && typeof part.result.value === "string") candidate.result = part.result
         else byCall.set(id, null)
       }

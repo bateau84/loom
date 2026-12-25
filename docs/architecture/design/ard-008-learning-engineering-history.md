@@ -256,6 +256,8 @@ a provider or whether the agent used the skill.
 With automatic capture on, compare each receipt once, at the next context
 hook for that Session. Require the same agent, original assistant message,
 native skill ID and a unique tool call followed by one matching text result.
+Both parts must represent the local native tool. Namespaced or
+provider-executed calls and results have no admissible match.
 A comparison appends a `skill-load-context` observation with the original
 scope, receipt ID and context text digest. Neither body is retained. Reuse
 the indexed observation boundary with the receipt ID as the correlation key.
