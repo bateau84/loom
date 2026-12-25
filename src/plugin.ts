@@ -56,7 +56,7 @@ import { EvaluatorInterpretations, INTERPRETATION_READS } from "./evaluator-inte
 import { EVALUATOR_INTERPRETATION_LIMITS } from "./evaluator-publication.js"
 import { renderEvaluatorInterpretationHTML, renderEvaluatorInterpretationMarkdown, type EvaluatorInterpretationPage } from "./evaluator-interpretation-view.js"
 
-import { skillReturnText } from "./skill-return.js"
+import { SkillContexts, skillReturnText } from "./skill-return.js"
 
 const ORIGINAL_READ_LIMIT = RETROSPECTIVE_ORIGINAL_LIMITS.reads
 const FREEZE_POPULATION_PAGE_LIMIT = RETROSPECTIVE_ORIGINAL_LIMITS.freezePage
@@ -464,6 +464,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       return learning
     }
     const database = db, learningDatabase = learningDB
+    const skillContexts = new SkillContexts()
     const lastAgentContent = new Map<string, string>()
     // Scoped to one live plugin instance; never recover a dispatch token from untrusted history.
     const awaitingNativePrompt = new Map<string, { question: string; parent: string; agent: string; bound?: string }>()
@@ -2533,6 +2534,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         })
       }))
       disposers.push(await ctx.session.hook("context", async event => {
+        // Only receipts completed before this request can describe its context.
+        const receipts = skillContexts.take(event.sessionID)
         try {
           const native = await checkedSession(event.sessionID)
           if (lifetime.signal.aborted) return
@@ -2586,6 +2589,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
             if (text) event.system.push({ type: "text", text })
           }
           if (snapshot.errors.length === 0 && snapshot.config.ledger.capture === "automatic") {
+            try { skillContexts.compare(store, receipts, event.agent, event.messages) }
+            catch (error) { warn(error) }
             // Use-time native agent system identity. The SDK does not expose
             // a raw source filename, and later host hooks can still transform it.
             const response = typeof ctx.agent?.list === "function" ? unwrapped(await ctx.agent.list()) : undefined
@@ -2671,12 +2676,13 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 const registered = Array.isArray(registry) ? registry.filter(s => s?.id === skill) : []
                 if (registered.length === 1 && typeof registered[0].content === "string") registeredText = registered[0].content
               } catch { warn("Native skill registry comparison unavailable") }
-              store.observe(actor, work, { phase: "skill-load-result", skill_id: skill, ...identity,
+              const receipt = store.observe(actor, work, { phase: "skill-load-result", skill_id: skill, ...identity,
                 rendered_sha256: createHash("sha256").update(rendered.text, "utf8").digest("hex"),
                 ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
                   registered_content_present: rendered.text.includes(registeredText.trim()) } : {}),
                 observation: "completed native skill tool result; registry sampled afterward; not proof of final model exposure or application" },
                 record.fingerprint)
+              if (captureEnabled) skillContexts.note(receipt)
             }
           }
         } catch (error) { warn(error) }

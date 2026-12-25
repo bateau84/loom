@@ -361,3 +361,68 @@ test("capture off does not turn a completed native skill into an observed load",
     expect(page.coverage).toContain("cannot exclude use")
   } finally { await f.close() }
 })
+
+test("skill receipts compare one exact subsequent context, scoped and frozen at the reader cutoff", async () => {
+  const f = await fixture()
+  try {
+    await writeFile(join(f.directory, ".loom.yaml"), "ledger: {capture: automatic}\n")
+    const producer = { sessionID: "producer", agent: "maker" }
+    const receipt = async (id: string) => {
+      const start = { ...producer, messageID: "msg", id, tool: "skill", input: { id: "domain-skill" } }
+      await f.hooks.get("execute.before")(start)
+      await f.hooks.get("execute.after")({ ...start, status: "completed", result: { content: "PRIVATE_FULL" } })
+    }
+    const call = (id: string) => ({ type: "tool-call", name: "skill", id, input: { id: "domain-skill" } })
+    const output = (id: string, text = "PRIVATE_FULL") => ({ type: "tool-result", name: "skill", id, result: { type: "text", value: text } })
+    const ask = async (through?: number) => (await f.invoke("history", { operation: "skill-loads", session_id: producer.sessionID,
+      ...(through ? { through } : {}) }, "consumer", "custom")).result
+    const ids = ["same", "changed", "duplicate", "missing", "mixed", "wrong-skill", "duplicate-call"]
+    for (const id of ids) await receipt(id)
+    const initial = await ask()
+    const messages = [
+      { id: "msg", role: "assistant", content: [...ids.slice(0, 5).map(call), { ...call("wrong-skill"), input: { id: "elsewhere" } },
+        call("duplicate-call"), call("duplicate-call")] },
+      { role: "tool", content: [output("same"), output("changed", "PRIVATE_SHORT"), output("duplicate"), output("duplicate"),
+        { ...output("mixed"), result: { type: "json", value: "PRIVATE_FULL" } }, output("wrong-skill"), output("duplicate-call")] },
+    ]
+    const run = (sessionID: string) => f.hooks.get("context")({ ...producer, sessionID, system: [], messages })
+    await run("elsewhere")
+    await run("producer")
+    await run("producer")
+    const page = await ask()
+    const outcomes = (p: any) => p.observations.map((r: any) => r.context_comparison)
+    expect(outcomes(page)).toEqual(["same", "changed", "unknown", "unknown", "unknown", "unknown", "unknown"])
+    expect(outcomes(await ask(initial.through))).toEqual(ids.map(() => "unknown"))
+    const source = (await f.invoke("record", page.observations[1].context_source.query, "consumer", "custom")).result.items[0]
+    expect(source.data).toMatchObject({ phase: "skill-load-context", receipt_id: page.observations[1].source.record_id,
+      content_sha256: createHash("sha256").update("PRIVATE_SHORT").digest("hex") })
+    expect(JSON.stringify([source, page])).not.toContain("PRIVATE_")
+  } finally { await f.close() }
+})
+
+test("a later lookalike context cannot fill in an earlier missing or suppressed sample", async () => {
+  const f = await fixture()
+  try {
+    const producer = { sessionID: "producer", agent: "maker" }
+    const capture = (mode: string) => writeFile(join(f.directory, ".loom.yaml"), "ledger: {capture: " + mode + "}\n")
+    for (const id of ["wrong-message", "wrong-agent", "disabled", "absent", "over-budget"]) {
+      await capture("automatic")
+      const start = { ...producer, messageID: "msg", id, tool: "skill", input: { id: "domain-skill" } }
+      await f.hooks.get("execute.before")(start)
+      await f.hooks.get("execute.after")({ ...start, status: "completed", result: { content: "original" } })
+      const call = { id: "msg", role: "assistant", content: [{ type: "tool-call", name: "skill", id, input: start.input }] }
+      const output = { role: "tool", content: [{ type: "tool-result", name: "skill", id, result: { type: "text", value: "original" } }] }
+      const context = { ...producer, messages: [call, output] }
+      if (id === "disabled") await capture("off")
+      await f.hooks.get("context")({ ...context, system: [], agent: id === "wrong-agent" ? "other" : producer.agent,
+        messages: id === "absent" ? [] : id === "wrong-message" ? [{ ...call, id: "prior" }, output]
+          : id === "over-budget" ? [call, output, { role: "user", content: Array(32768).fill({ type: "text" }) }] : context.messages })
+      await capture("automatic")
+      await f.hooks.get("context")({ ...context, system: [] })
+    }
+    const request = { operation: "skill-loads", session_id: producer.sessionID }
+    const page = (await f.invoke("history", request, "consumer", "custom")).result
+    expect(page.observations).toHaveLength(5)
+    for (const row of page.observations) expect(row).toMatchObject({ context_comparison: "unknown", context_source: null })
+  } finally { await f.close() }
+})

@@ -81,10 +81,15 @@ test("error projection neither traverses optional causes/metadata nor truncates 
     const large = new ToolError({ message: "x".repeat(PROCESSING_LIMITS.valueChars + 1), error: new Error("cause"), metadata: circular })
     await f.hooks.get("execute.before")(event)
     await f.hooks.get("execute.after")({ ...event, status: "error", error: large })
-    expect(f.history().filter((r: any) => r.data.phase === "finished")).toHaveLength(0)
+    const gap = f.history().find((r: any) => r.data.phase === "finished")
+    expect(gap.data).toMatchObject({ status: "error", capture_gap: true, capture_gap_reason: "result-processing-limit",
+      attribution: "captured-at-start" })
+    expect(gap.data).not.toHaveProperty("result_digest")
+    const next = call("after-gap")
+    await f.hooks.get("execute.before")(next)
     const small = new ToolError({ message: "Bounded fixture error", error: new Error("cause"), metadata: circular })
-    await f.hooks.get("execute.after")({ ...event, status: "error", error: small })
-    const finish = f.history().find((r: any) => r.data.phase === "finished")
+    await f.hooks.get("execute.after")({ ...next, status: "error", error: small })
+    const finish = f.history().find((r: any) => r.data.phase === "finished" && r.data.call_id === next.id)
     expect(finish.data.status).toBe("error")
     expect(finish.data.result_digest).toBe(digest({ format: "loom-tool-error/v1", message: small.message }))
   } finally { await f.close() }

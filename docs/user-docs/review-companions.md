@@ -56,6 +56,13 @@ assigned work. Each observation includes the producer agent, available message
 and call IDs, rendered content digest and an exact `source.query` for `loom_record`. The work reference reflects the start of
 the call and can be null for older or unbound observations.
 
+Check `context_comparison` before relying on a receipt. The native return
+digest stays in `rendered_sha256`. A `same` sample matches that text at
+Loom's next context hook. A `changed` sample can indicate shortened or
+edited text. Follow `context_source.query` for the matching observation.
+An `unknown` comparison has no usable sample at this cutoff. Even an exact
+match cannot establish what reached the provider or what the producer used.
+
 Select the recorded skills that apply to this review and add any domains the
 requirements and artifacts call for. If there is no known Session, permitted
 history or matching record, use the requirements and artifacts directly.

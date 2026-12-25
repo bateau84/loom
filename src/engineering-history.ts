@@ -39,7 +39,7 @@ export type EngineeringHistoryWorkScope =
   | { status: "unavailable"; reason: "absent" | "unsupported" }
 export type EngineeringHistoryObservation = {
   tool: string | null; phase: string | null; status: string | null; elapsed_ms: number | null; start_id: string | null;
-  capture_gap: boolean | null; attribution: string | null; attribution_excerpted: boolean;
+  capture_gap: boolean | null; capture_gap_reason: string | null; attribution: string | null; attribution_excerpted: boolean;
   finish_pairing: "paired" | "unestablished" | "not-applicable"; work_scope: EngineeringHistoryWorkScope;
   message_id: string | null; call_id: string | null; correlation_key: string | null; observer_epoch: string | null;
   input_digest: string | null; result_digest: string | null; agent_id: string | null; skill_id: string | null; lens: string | null;
@@ -696,6 +696,24 @@ export class EngineeringHistory {
         ORDER BY seq LIMIT ?`).all(session_id, after, through, limit + 1) as
         { seq: number; id: string; action_id: string | null; data_bytes: number }[]
       const selected = rows.slice(0, limit)
+      // Each append-only comparison references one receipt. Limit to two
+      // candidates per receipt so a conflict never wins by insertion order.
+      const findContext = this.db.prepare(`SELECT seq,id,octet_length(data) AS data_bytes
+        FROM ledger INDEXED BY ledger_observation_boundary WHERE kind='observation'
+        AND json_extract(data,'$.data.correlation_key')=? AND json_extract(data,'$.data.phase')='skill-load-context'
+        AND session_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 2`)
+      const matches = selected.flatMap(row => {
+        const candidates = findContext.all(row.id, session_id, row.seq, through) as { seq: number; id: string; data_bytes: number }[]
+        return candidates.length === 1 ? [{ ...candidates[0]!, receipt: row.id }] : []
+      })
+      const contexts = new Map(this.store.hydrateLedger(matches).map((record, i) => {
+        const match = matches[i]!
+        if (record.id !== match.id || record.session_id !== session_id || record.kind !== "observation"
+          || record.data.phase !== "skill-load-context" || record.data.correlation_key !== match.receipt
+          || record.data.receipt_id !== match.receipt || !digest(record.data.content_sha256))
+          throw new Error("Invalid stored skill context observation")
+        return [match.receipt, record]
+      }))
       const observations = this.store.hydrateLedger(selected).map((record, i) => {
         const row = selected[i]!, load = record.data
         if (record.id !== row.id || (record.action_id ?? null) !== row.action_id || record.session_id !== session_id
@@ -703,11 +721,17 @@ export class EngineeringHistory {
           throw new Error("Invalid stored skill-load observation")
         const scope = savedObservationWorkScope(load)
         const work_ref = scope.status === "established" && scope.work_ref.action_id === record.action_id && scope.work_ref.node_id === record.node_id ? scope.work_ref : null
+        const sample = contexts.get(record.id)
+        const context = sample && sample.agent === record.agent && sample.action_id === record.action_id && sample.node_id === record.node_id
+          && sample.data.call_id === load.call_id && sample.data.message_id === load.message_id && sample.data.skill_id === load.skill_id
+          ? sample : undefined
         return { skill_id: load.skill_id as string, agent: record.agent, message_id: small(load.message_id), call_id: small(load.call_id),
+          context_comparison: !context ? "unknown" : context.data.content_sha256 === load.rendered_sha256 ? "same" : "changed",
+          context_source: context ? this.source({ session_id }, context) : null,
           rendered_sha256: load.rendered_sha256 as string, work_ref, source: this.source({ session_id }, record) }
       })
       return { session_id, through, skill_ids: [...new Set(observations.map(load => load.skill_id))], observations,
-        coverage: "Recorded native skill returns in this Session only. Other access paths and application of the guidance are unobserved. Empty results cannot exclude use. Check capture settings and producer Session records for skill-load-gap or unpaired calls.",
+        coverage: "Recorded native skill returns in this Session only. context_comparison compares the return with the next observed context hook. Unknown means no unique comparable sample. Provider delivery, other access paths and application are unobserved. Empty results cannot exclude use. Check capture settings and producer Session records for skill-load-gap or unpaired calls.",
         navigation: { next: rows.length > limit ? { operation: "skill-loads", session_id, through, after: selected[selected.length - 1]!.seq, limit } : null } }
     })
   }
@@ -740,6 +764,7 @@ export class EngineeringHistory {
           elapsed_ms: typeof record.data.duration_ms === "number" && Number.isFinite(record.data.duration_ms) && record.data.duration_ms >= 0 ? record.data.duration_ms : null,
           start_id: start?.kind === "observation" && start.phase === "started" ? start.id : null,
           capture_gap: typeof record.data.capture_gap === "boolean" ? record.data.capture_gap : null,
+          capture_gap_reason: small(record.data.capture_gap_reason),
           attribution: attribution?.slice(0, 200) ?? null, attribution_excerpted: attribution !== null && attribution.length > 200,
           finish_pairing: phase !== "finished" ? "not-applicable" : attribution === "captured-at-start" ? "paired" : "unestablished",
           work_scope: work_scope!, message_id: small(record.data.message_id), call_id: small(record.data.call_id), correlation_key: small(record.data.correlation_key),

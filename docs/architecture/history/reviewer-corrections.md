@@ -18,6 +18,9 @@ exact nine-patch set.
 
 ## P2: failed native calls need a failed finish record
 
+The retry rule below is historical. ARD-005 records the current contract for
+over-budget outputs.
+
 Pinned OpenCode 2.0.18 sends `Tool.Error` class instances to `execute.after`.
 Loom's ordinary canonical serializer intentionally refuses class graphs. The
 native hook now projects an error into plain diagnostic data before passing the
@@ -118,6 +121,8 @@ Pinned source: [SDK failed-finish interface](https://github.com/anomalyco/openco
 and [Tool.Error definition](https://github.com/anomalyco/opencode/blob/v2.0.18/packages/schema/src/tool.ts).
 
 ## Implementation references
+
+- [ARD-005, evidence pairing and capture recovery](../design/ard-005-evidence-reliability.md)
 
 - [Evidence pairing](../design/ard-005-evidence-reliability.md) explains the recorded
   start/finish capture semantics affected by the failed-tool correction.

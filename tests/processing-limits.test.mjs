@@ -99,13 +99,24 @@ test('input-size capture failure degrades pairing and writes neither raw data no
   limited(() => observer.before(e)); assert.equal(observer.status().pairing, 'degraded')
   assert.equal(store.records({ action_id: action.id }).items.length, 0)
 })
-test('output-size capture failure leaves the original start for a valid retry', t => {
+test('oversize output closes the original start with a gap and no digest', t => {
   const { store, action } = fixture(t), observer = new Observer(store)
   const e = { sessionID: actor.session_id, agent: actor.agent, messageID: 'm', id: 'c', tool: 'read', input: {} }
   const start = observer.before(e)
-  limited(() => observer.after({ ...e, status: 'completed', result: 'x'.repeat(1024*1024+1) }))
-  assert.equal(store.records({ action_id: action.id }).items.length, 1)
-  assert.equal(observer.after({ ...e, status: 'completed', result: 'bounded retry' }).data.start_id, start.id)
+  const finish = observer.after({ ...e, status: 'completed', result: 'x'.repeat(1024*1024+1) })
+  assert.equal(finish.data.start_id, start.id)
+  assert.equal(finish.data.status, 'completed')
+  assert.equal(finish.data.capture_gap, true)
+  assert.equal(finish.data.capture_gap_reason, 'result-processing-limit')
+  assert.equal('result_digest' in finish.data, false)
+  assert.equal(observer.has(e), false)
+  assert.equal(observer.after({ ...e, status: 'completed', result: 'bounded retry' }).data.start_id, undefined)
+  assert.equal(observer.status().pairing, 'available')
+  const next = { ...e, id: 'next' }
+  const nextStart = observer.before(next)
+  const recovery = observer.after({ ...next, status: 'completed', result: 'ok' })
+  assert.equal(recovery.data.start_id, nextStart.id)
+  assert.equal(recovery.data.result_digest, digest('ok'))
 })
 test('context hash exhaustion reports unknown rather than a false mismatch', t => {
   const { store, action } = fixture(t)
@@ -170,4 +181,23 @@ test('ordinary seeded nested data retain canonical byte identity', () => {
     assert.equal(canonical(value), expected)
     assert.equal(digest(value), createHash('sha256').update(expected).digest('hex'))
   }
+})
+
+test('over-budget result respects ambiguous and disabled capture', t => {
+  const { store } = fixture(t), observer = new Observer(store)
+  const e = { sessionID: actor.session_id, agent: actor.agent, messageID: 'msg', id: 'id', tool: 'execute', input: {} }
+  const end = { ...e, status: 'completed', result: Array(32768).fill(null) }
+  observer.before(e)
+  observer.before(e)
+  assert.equal(observer.after(end, false), undefined)
+  const unpaired = observer.after(end)
+  assert.equal(unpaired.data.capture_gap, true)
+  assert.equal(unpaired.data.start_id, undefined)
+  assert.equal(unpaired.action_id, undefined)
+  assert.match(unpaired.data.attribution, /ambiguous-host-call/)
+  const next = { ...e, id: 'distinct' }, start = observer.before(next)
+  const terminal = observer.after({ ...end, ...next }, false)
+  assert.equal(terminal.data.start_id, start.id)
+  assert.equal(terminal.data.capture_gap, true)
+  assert.equal(observer.after({ ...end, ...next }, false), undefined)
 })

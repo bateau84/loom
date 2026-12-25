@@ -29,7 +29,7 @@ check, never a way to choose between overlapping invocations.
 A group with multiple starts remains ambiguous, even when calls were sequential
 or all but one finish arrived. FIFO, elapsed time and matching inputs do not
 establish which invocation a late completion belongs to. Ambiguous finishes keep
-their host IDs, input/result digests and status when capture is enabled, but have
+their host IDs, available digests and status when capture is enabled, but have
 no `start_id`, Action,
 Task or contract fingerprint. Their starts retain their known original scopes.
 This deliberately prefers incomplete attribution over fabricated evidence.
@@ -38,11 +38,20 @@ This deliberately prefers incomplete attribution over fabricated evidence.
 
 Correlation reads saved observation rows, using an index and at most two starts
 and one finish per lookup. Start scope/contract capture and finish pairing use
-transactions. A failed finish digest or insert leaves the start available for a
-later retry. A successful finish cannot be linked to the same start a second time.
+transactions. A failed insert or invalid data such as a cycle leaves the start
+available for a later retry. A saved finish cannot consume a start twice.
 
-There is no in-memory pending-call collection, timeout eviction, or 1,024-call
-ceiling. Interrupted starts remain historical records without success status;
+If a completed result or projected error exceeds the serializer's character,
+value or depth budget, retain the terminal status and normal pairing decision.
+Write `capture_gap: true` and `capture_gap_reason: "result-processing-limit"`
+on that finish. Omit `result_digest` entirely. The history projection shows
+a null digest and finds the record with `has_gaps: true`. A prefix hash would
+misidentify the complete result. A later, smaller return cannot replace this
+finish. Other calls still pair normally. Inputs, inserts and skipped starts
+retain their existing failure semantics.
+
+Start/finish pairing requires no in-memory pending-call collection, eviction or
+1,024-call ceiling. Interrupted starts remain historical records without success status;
 1,100 interrupted starts are covered by a regression test. This removes the
 memory-capacity failure, **not** the need for future on-disk retention policy.
 
@@ -148,3 +157,7 @@ review remain open. Dashboards, scheduling and legacy import remain out of scope
 
 Pinned reload source: https://github.com/anomalyco/opencode/blob/v2.0.18/packages/plugin/src/source.bun.ts
 SQLite database identity: https://www.sqlite.org/pragma.html#pragma_database_list
+
+## References
+
+- [Installed boundary cases](../qualification/native-skill-returns.md)
