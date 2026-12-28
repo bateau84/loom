@@ -336,6 +336,9 @@ test("native blocks retain call-start work across a task switch, with no receipt
     const gaps = await invoke("history", { operation: "read", action_id: action.id, has_gaps: true, record_kinds: ["observation"] })
     expect(gaps.totals.capture_gap_records).toBe(1)
     expect(gaps.records.map((r: any) => r.observation.phase)).toEqual(["skill-load-gap"])
+    const large = { ...start, id: "large", input: { id: "oversized-skill" } }
+    await before(large)
+    await after({ ...large, status: "completed", result: { content: "X".repeat(128 * 1024 + 1) } })
     await before({ ...start, id: "failed" })
     await after({ ...start, id: "failed", status: "error", error: new Error("denied") })
     await after({ ...start, id: "unpaired", status: "completed", result })
@@ -344,6 +347,11 @@ test("native blocks retain call-start work across a task switch, with no receipt
     expect(JSON.stringify(records)).not.toContain("PRIVATE_RENDER")
     const page = (await f.invoke("history", { operation: "skill-loads", session_id: "producer" }, "consumer", "custom")).result
     expect(page.observations).toHaveLength(1)
+    expect(page.skill_gaps).toMatchObject({ omitted_returns: 2, failed_calls: 1, unpaired_finishes: 1,
+      examples: [{ reason: "unsupported-content", skill_id: "domain-skill" },
+        { reason: "content-too-large", skill_id: "oversized-skill" }] })
+    expect(JSON.stringify(page)).not.toContain("X".repeat(100))
+    expect(JSON.stringify(page)).not.toContain("PRIVATE_RENDER")
     expect(page.observations[0]).toMatchObject({ call_id: "load", message_id: "msg", agent: "maker",
       rendered_sha256: createHash("sha256").update("PRIVATE_RENDER").digest("hex"),
       work_ref: { action_id: action.id, node_id: "first" } })
@@ -359,6 +367,12 @@ test("capture off does not turn a completed native skill into an observed load",
     const page = (await f.invoke("history", { operation: "skill-loads", session_id: "maker" }, "reader", "custom")).result
     expect(page.observations).toEqual([])
     expect(page.coverage).toContain("cannot exclude use")
+    expect(page.reader_capture.new_skill_receipts).toBe("off")
+    expect(page.through).toBe(0)
+    await writeFile(join(f.directory, ".loom.yaml"), "ledger: {capture: automatic}\n")
+    const resumed = (await f.invoke("history", { operation: "skill-loads", session_id: "maker" }, "reader", "custom")).result
+    expect(resumed.reader_capture.new_skill_receipts).toBe("degraded-until-restart")
+    expect(resumed.through).toBe(0)
   } finally { await f.close() }
 })
 

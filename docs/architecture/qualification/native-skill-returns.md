@@ -3,7 +3,7 @@ type: Qualification Report
 title: "Native skill evidence across a review handoff"
 description: "Reproduce a missing observation, then compare an installed native result with the record read by an independent Session after restart."
 tags: [loom, qualification, review, skills, history]
-timestamp: 2026-12-25T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # Native skill evidence across a review handoff
@@ -28,7 +28,11 @@ real Code Mode calls for history, original source and companion access.
 3. Stop the process. Start a new host on the same isolated state and authorize a new reader. Require exactly the native ID, its producer, call and message, a matching SHA-256 and no invented work reference. Follow the original query and check that the ledger does not contain the skill body.
 4. Check the selected Assessment by path and JSON availability even though it says “unavailable”. QA must be missing, including when only the other installation provides it.
 
-The installed candidate passed with the global skill on 2.5.1 and the project skill under duplicate registration on 2.6.6. These results qualify the exercised hosts and fixture. They do not guarantee a universal precedence order, recover past omissions or prove application by a model.
+The original installed check passed with the global skill on 2.5.1 and the project skill under duplicate registration on 2.6.6. These results qualify the exercised hosts and fixture. They do not guarantee a universal precedence order, recover past omissions or prove application by a model.
+
+The extended check also requires an eligible reader after restart and
+exactly two producer skill boundaries, with no gap or truncation. Re-run
+on the installed candidate to qualify these additional assertions.
 
 ## Registered controls
 
@@ -110,6 +114,24 @@ Run `tests/processing-limits.test.mjs` via `bun run test:core` for repeated,
 ambiguous and capture-off completions. Run
 `bun test tests/review-findings-native.test.ts` for the SDK error projection,
 including over-budget messages and failed inserts.
+
+## Capture visibility after a missed start
+
+Run `bun test tests/engineering-history-tools-native.test.ts tests/review-companions-native.test.ts`.
+These controls use registered hooks and SQLite. They exercise the following
+failure cases independently of a live provider.
+
+| Probe | Required observation |
+| --- | --- |
+| Fail a before hook with a 1,100,000-character input in a sibling Session. Read a second Session, then make a normal skill call there. | `reader_capture` warns of degraded pairing even before the second Session has any records. No receipt or sibling identity leaks. A subsequent start and unpaired finish remain visible. |
+| Complete a skill with automatic capture off. | The reader reports `off`. No synthetic gap or receipt appears. Past off periods can remain unknowable. |
+| Return unsupported or oversized content, fail a call and omit a start. | Distinguish omission reasons, skill IDs, errors and unpaired finishes. No content appears in the response. Only a successful, paired, supported return contributes a receipt. |
+| Hold a start open, freeze the cutoff and then complete it. Leave a nested tool open. | `has_gaps:true` finds the unfinished start. A later paired finish clears it only on a fresh read. Filtering cannot hide the finish from pairing. The stored capture flag stays unchanged. |
+| Insert 2,050 open skill starts with a receipt page size of one. | The independent summary flags truncation after 2,048 boundaries and supplies no receipt cursor. |
+
+Reconcile the host event stream separately when diagnosing a crash. A
+receipt describes the return observed by Loom. It cannot establish that
+the host persisted a completion or that the model received the full text.
 
 ## References
 

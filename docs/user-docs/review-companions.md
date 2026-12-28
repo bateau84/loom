@@ -3,7 +3,7 @@ type: Playbook
 title: "Assessment and QA skill companions"
 description: "Documents optional skill-based Assessment and QA companion loaders."
 tags: [loom, assessment, skills]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # Assessment and QA skill companions
@@ -77,7 +77,26 @@ is optional when its method would help interpret the work.
 
 ### When the list is empty
 
-Confirm the producer Session and work at call start. Check that automatic capture
+Confirm the producer Session and work at call start. Check
+`reader_capture.new_skill_receipts` for the host answering this request.
+
+- `off` means this host is not recording new starts automatically.
+- `degraded-until-restart` means new starts cannot support a paired receipt.
+  One skipped or failed start, even a large input to a different tool in
+  another Session using this database, can trigger this guard. Restart the
+  affected OpenCode host process before a fresh probe. Reloading the plugin
+  or switching Sessions does not reset it.
+- `eligible` means the local guard currently permits new receipts. It says
+  nothing about previous capture settings or a different producer host.
+
+Check `skill_gaps` even when some receipts exist. It counts failed calls,
+unpaired finishes, degraded and unfinished starts, and omitted returns
+across up to 2,048 recent skill boundaries through the page cutoff. Counts
+can overlap. If `truncated` is true, earlier records are outside this summary.
+Its examples identify up to five omitted returns by source record, reason
+and skill ID when known. Use a fresh read to check calls still in flight.
+
+Check that automatic capture
 was enabled and inspect authorized Session records for the native skill start,
 finish, status and attribution. Search for `skill-load-gap` and open its source
 to distinguish oversized, empty or unsupported content. Failed or denied calls,

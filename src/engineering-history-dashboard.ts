@@ -94,7 +94,7 @@ const countLabels: Array<[keyof EngineeringHistoryCounts, string]> = [
   ["concerns", "Authored concerns"], ["reported_completions", "Reported completions"], ["reported_reopens", "Reported reopens"],
   ["reported_passes", "Reported passes"], ["reported_failures", "Reported failures"],
   ["reported_inconclusive", "Reported inconclusive"], ["observed_tool_errors", "Observed tool errors"], ["observation_starts", "Observation starts"],
-  ["paired_finishes", "Paired finishes"], ["verified_outcomes", "Verified outcomes"], ["native_dispatches", "Native dispatches"],
+  ["unfinished_starts", "Starts without a paired finish at cutoff"], ["paired_finishes", "Paired finishes"], ["verified_outcomes", "Verified outcomes"], ["native_dispatches", "Native dispatches"],
   ["capture_gap_records", "Capture gap records"], ["unestablished_finishes", "Unestablished finishes"],
   ["ambiguous_scope_records", "Ambiguous scope records"], ["unavailable_scope_records", "Unavailable scope records"],
 ]
@@ -176,7 +176,7 @@ export function renderEngineeringHistoryHTML(view: EngineeringHistoryView): stri
   const relations = (items: EngineeringHistoryRelationship[]) => items.length ? `<ol class="relationships">${items.map((item, index) => `<li id="relationship-${index + 1}" tabindex="-1">${reference(item.from, true)} <strong>${escape(item.kind)}</strong> ${reference(item.to, true)}<br>${escape(item.meaning)} · ${escape(item.target)} · source ${escape(item.source_record_id)} · <a href="#qualification-${qualifications.get(item.qualification)}">Qualification ${qualifications.get(item.qualification)}</a>${item.provenance ? ` · <a href="#provenance-${provenances.get(json(item.provenance))}">Provenance ${provenances.get(json(item.provenance))}</a>` : ""}</li>`).join("")}</ol><h3>Relationship qualifications</h3><p>Repeated qualifications share a labeled reference. Each relationship above links to its complete qualification below.</p><dl>${[...qualifications].map(([qualification, number]) => `<dt id="qualification-${number}" tabindex="-1">Qualification ${number}</dt><dd>${escape(qualification)}</dd>`).join("")}</dl>${provenances.size ? `<h3>Relationship provenance</h3><dl>${[...provenances].map(([provenance, number]) => `<dt id="provenance-${number}" tabindex="-1">Provenance ${number}</dt><dd><pre><code>${escape(provenance)}</code></pre></dd>`).join("")}</dl>` : ""}` : "<p>No typed relationships are included in this read.</p>"
   const recordRelationships = (ref: string) => {
     const indices = view.relationships.flatMap((item, index) => item.from === ref || item.to === ref ? [index + 1] : [])
-    return indices.length ? `<p>${indices.length} included relationships: ${indices.map(index => `<a href="#relationship-${index}">Relationship ${index}</a>`).join(", ")}. Full identities and qualifications appear once in the relationship list and its qualification key below.</p>`
+    return indices.length ? `<p>${indices.length} included relationships: ${indices.map(index => `<a href="#relationship-${index}">Relationship ${index}</a>`).join(", ")}. Full identities and qualifications appear once below.</p>`
       : "<p>No typed relationships for this record are included in this read.</p>"
   }
 

@@ -8,7 +8,7 @@ import { Store } from "../src/store.js"
 function fixture(): EngineeringHistoryView {
   const counts: EngineeringHistoryCounts = { records: 2, sessions: 1, observations: 0, concerns: 1,
     reported_completions: 0, reported_reopens: 0, reported_passes: 1, reported_failures: 0, reported_inconclusive: 0, observed_tool_errors: 0,
-    observation_starts: 0, paired_finishes: 0, verified_outcomes: null, native_dispatches: null,
+    observation_starts: 0, unfinished_starts: 0, paired_finishes: 0, verified_outcomes: null, native_dispatches: null,
     capture_gap_records: 0, unestablished_finishes: 0, ambiguous_scope_records: 0, unavailable_scope_records: 0,
     by_kind: { concern: 1, assessment: 1 } }
   const records: EngineeringHistoryView["records"] = [

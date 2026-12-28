@@ -92,7 +92,7 @@ test("skill guidance retains current evidence, coordination and recovery boundar
   const { content } = await loomSkill()
   for (const text of [
     "loom_agents", "loom_action", "loom_plan", "loom_context", "loom_record", "loom_channel", "loom_assessment", "loom_qa",
-    "loom_history", "source.query", "Historical WorkRefs", "not a frozen population", "response_format:json",
+    "loom_history", "reader_capture", "skill_gaps", "source.query", "Historical WorkRefs", "not a frozen population", "response_format:json",
     "source_session_id", "Raw fields/matching are caller-only",
     "A conversation needs no Action", "An Action needs no Plan", "not a scheduler",
     "Save all nodes", "Action revisions are separate", "original",

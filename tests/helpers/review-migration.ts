@@ -14,6 +14,7 @@ const columns: Record<string, string[]> = {
   review_issue_outcomes: ["sequence", "attempt_id", "status", "source_ref", "reason", "recorded_at"],
 }
 const indexes: Array<{ name: string; table: string; columns: string[]; unique: number }> = [
+  { name: "ledger_session_skill_boundary", table: "ledger", columns: ["session_id", "seq"], unique: 0 },
   { name: "ledger_session_skill_load", table: "ledger", columns: ["session_id", "seq"], unique: 0 },
   { name: "ledger_semantic_classification_action", table: "ledger_semantic_classification", columns: ["action_id", "seq"], unique: 0 },
   { name: "ledger_semantic_classification_session", table: "ledger_semantic_classification", columns: ["session_id", "seq"], unique: 0 },
@@ -65,6 +66,7 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
   }
   // Exact approved additive schema, independently asserted against fixed SQL.
   const expectedDefinitions:Record<string,string> = {
+  "ledger_session_skill_boundary": "CREATE INDEX ledger_session_skill_boundary ON ledger(session_id, seq) WHERE kind='observation' AND (json_extract(data,'$.data.tool')='skill' OR json_extract(data,'$.data.phase')='skill-load-gap')",
   "ledger_session_skill_load": "CREATE INDEX ledger_session_skill_load ON ledger(session_id, seq) WHERE kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'",
   "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
   "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",

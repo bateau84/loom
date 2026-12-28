@@ -44,7 +44,7 @@ Select Action/node through `loom_context`; retain original `work_ref`. Each chil
 
 Independent first review: fresh Session, `mode:"independent"`; only Loom context history is withheld. No Action means no saved selection.
 
-At review start query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per producer; follow `navigation.next` and match reused Sessions. Choose relevant `skill_ids` and domains; without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer) or `loom_qa` (Critic). Permissions apply; missing companions return `available:false`. Record findings before comparison; loading a lens does not establish acceptance.
+At review query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per producer. Follow `navigation.next`, match reused Sessions and check `reader_capture` and `skill_gaps`. Choose `skill_ids` and domains from the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer) or `loom_qa` (Critic). Permissions apply. Missing lenses return `available:false`. Record findings before comparison. Loading does not establish acceptance.
 
 ## Own scratch and work directories
 

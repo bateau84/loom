@@ -3,7 +3,7 @@ type: Architectural Design
 title: "Layered engineering history: shared navigation and dashboard"
 description: "A shared, authorized read projection over existing history, with explicit boundaries between navigation, originals and frozen retrospective populations."
 tags: [loom, learning, history, dashboard, evidence, authorization]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # Layered engineering history
@@ -174,7 +174,7 @@ The existing `read` operation accepts conjunctive selectors:
 | `verdict` | Captured authored `pass`, `fail` or `inconclusive`; no inferred sentiment or outcome. |
 | `source_session_id`, `node_id` | Exact recorded source/association within the requested scope. These filters grant no source authority. |
 | `plan_revision` | Positive exact Plan revision on established WorkRefs. A matching fingerprint does not make an unversioned report eligible. |
-| `has_gaps` | Select records with or without known captured attribution/scope gaps. Absence of a recorded gap is not complete native coverage. |
+| `has_gaps` | Select records with or without capture and scope gaps, including starts without an attributed finish at the read cutoff. Absence of a recorded gap is not complete native coverage. |
 
 Selectors inspect the eligible history before applying result limits. An older
 matching failure can be discovered even when newer unrelated failures displace
@@ -240,6 +240,13 @@ omissions remain explicit. Unsupported metadata cannot become trusted scope.
 Significant captured attribution gaps have their own representative overview
 lane and are discoverable with `has_gaps`.
 
+Project `observation-without-finish` on an observed start unless an explicit
+`captured-at-start` finish in the same Session references that start ID.
+Match in ledger order over the authorized scope through the read cutoff,
+before discovery filters or paging. A later finish can clear the derived gap
+on a new read. Count `unfinished_starts` separately from stored
+`capture_gap_records`. Never rewrite the observed `capture_gap` or infer a crash.
+
 ### Native skill return evidence
 
 A paired, start-attributed, successful native `skill` finish can add one
@@ -275,7 +282,17 @@ sample. Receipt and finish capture work independently of this buffer.
 For an invalid ID, unsupported, empty or excessive return, retain a
 `skill-load-gap` reason on the existing observation stream. Mark this record with
 `capture_gap: true` so the history gap filter and count include it. The paged skill
-lookup remains restricted to successful receipts. Its coverage is observational.
+lookup remains restricted to successful receipts. A gap stores a valid,
+bounded skill ID when available. Do not substitute a registry entry.
+
+The separate `skill_gaps` summary scans the newest 2,048 skill boundaries
+in that Session through the same cutoff. A partial index on Session and
+sequence keeps unrelated records outside this scan. Read one extra row to
+signal truncation. Count unfinished and degraded starts, unpaired finishes,
+failed calls and omitted returns independently. Include at most five omission
+examples. A start can be both degraded and unfinished. A boundary outside
+the window cannot hide a later finish for a start inside it. These counts
+describe records, not a complete accounting of attempted invocations.
 No new role, mandatory workflow or registry is involved.
 A finish without a start can be counted as unestablished. A start
 without a finish can also mean that the tool is running or the finish
