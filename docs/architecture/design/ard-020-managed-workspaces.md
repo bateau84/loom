@@ -3,7 +3,14 @@ type: Architectural Design
 title: "Managed scratch and work"
 description: "Owned working directories with explicit lifetimes, native permission, durable accountability and non-destructive recovery."
 tags: [loom, architecture, workspaces, lifecycle, storage]
-timestamp: 2026-12-13T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
+external_refs:
+  - relation: implemented_by
+    path: src/workspaces.ts
+  - relation: implemented_by
+    path: src/plugin.ts
+  - relation: implemented_by
+    path: src/tool-help.ts
 ---
 
 # Managed scratch and work
@@ -192,4 +199,7 @@ their original scope.
 ## References
 
 - [Workspace operations and examples](../../user-docs/tools.md), managed scratch/work section.
+
+## Source files
+
 - [Workspace manager](../../../src/workspaces.ts), [plugin integration](../../../src/plugin.ts) and [public help](../../../src/tool-help.ts). The bundled usage guide is `src/skills/loom/SKILL.md`.

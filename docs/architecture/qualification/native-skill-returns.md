@@ -4,6 +4,13 @@ title: "Native skill evidence across a review handoff"
 description: "Reproduce a missing observation, then compare an installed native result with the record read by an independent Session after restart."
 tags: [loom, qualification, review, skills, history]
 timestamp: 2026-12-28T00:00:00Z
+external_refs:
+  - relation: verified_by
+    path: tests/installed_skill_loads.py
+  - relation: verified_by
+    path: tests/engineering-history-tools-native.test.ts
+  - relation: verified_by
+    path: tests/review-companions-native.test.ts
 ---
 
 # Native skill evidence across a review handoff
