@@ -3,7 +3,12 @@ type: Qualification Report
 title: "Native review evidence qualification"
 description: "Reproducible OpenCode 2.2.6 dispatch, admission, evidence and recipient-authority probes with explicit partial and unsupported capabilities."
 tags: [loom, learning, review, qualification, native-host]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
+external_refs:
+  - relation: verified_by
+    path: tests/installed_native_review.py
+  - relation: verified_by
+    path: tests/native_review_oracle.py
 ---
 
 # Native review evidence qualification
@@ -229,4 +234,8 @@ Operator decisions still open: eligible richer content collection, retention/del
 - [Native prompt/admission](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/session/session.ts), [prompt preparation](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/session/prompt.ts), [inbox](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/session/inbox.ts), and [event schemas](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/schema/src/session-event.ts).
 - [Plugin tool hooks](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/plugin/src/promise/tool.ts), [Session hooks](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/plugin/src/promise/session.ts), [native model request](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/session/model-request.ts) and [AI SDK adapter](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/aisdk.ts).
 - [Code Mode inner context](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/codemode/tool.ts), [native file authorization](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/file-access.ts) and [permission selection](https://github.com/anomalyco/opencode/blob/dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06/packages/core/src/permission.ts).
-- [Loom qualification harness](../../../tests/installed_native_review.py), [receipt oracle](../../../tests/native_review_oracle.py), [implementation specification](../spec/ars-001-learning-native-evidence-spec.md), [existing host trust limits](../spec/ars-002-learning-host-trust-contract.md), and [accepted architecture](../design/ard-006-learning-evidence-and-review-scope.md).
+- [Implementation specification](../spec/ars-001-learning-native-evidence-spec.md), [existing host trust limits](../spec/ars-002-learning-host-trust-contract.md), and [accepted architecture](../design/ard-006-learning-evidence-and-review-scope.md).
+
+## Source files
+
+- [Loom qualification harness](../../../tests/installed_native_review.py) and [receipt oracle](../../../tests/native_review_oracle.py).

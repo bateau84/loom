@@ -360,3 +360,67 @@ test("the original single-concern fixture admits an optimized two-call record ba
     if (process.env.LOOM_HISTORY_MEASURE === "1") console.log("ENGINEERING_HISTORY_MEASUREMENT " + JSON.stringify(measurement))
   } finally { await f.close() }
 })
+
+test("unfinished observations are gaps at the cutoff, even after a later finish or a filtered read", async () => {
+  const f = await registeredLoom([], { beforeSetup: directory =>
+    writeFile(join(directory, ".loom.yaml"), "ledger: {capture: automatic}\n") })
+  try {
+    const start = { sessionID: "producer", agent: "maker", messageID: "m", id: "a", tool: "skill", input: { id: "method" } }
+    const read = async (input: object) => (await f.invoke("history", { session_id: "producer", ...input }, "reader")).result
+    await f.hooks.get("execute.before")(start)
+    await f.hooks.get("execute.before")({ ...start, sessionID: "sibling" })
+    const open = await read({ operation: "skill-loads" })
+    expect(open.skill_gaps).toMatchObject({ unfinished_starts: 1, omitted_returns: 0, truncated: false })
+    expect(open.reader_capture.new_skill_receipts).toBe("eligible")
+    const after = { ...start, status: "completed", result: { content: "PRIVATE" } }
+    await f.hooks.get("execute.after")(after)
+    const gaps = { operation: "read", has_gaps: true }
+    const page = await read({ ...gaps, through: open.through })
+    expect(page.records).toHaveLength(1)
+    expect(page.records[0].gaps.map((x: any) => x.code)).toContain("observation-without-finish")
+    expect(page.records[0].observation.capture_gap).toBe(false)
+    expect((await read({ operation: "skill-loads", through: open.through })).skill_gaps).toEqual(open.skill_gaps)
+    expect((await read({ ...gaps, has_gaps: false, through: open.through })).coverage.matching_records).toBe(0)
+    expect((await read({ ...gaps, match: "started" })).coverage.matching_records).toBe(0)
+    expect((await read({ operation: "skill-loads" })).skill_gaps.unfinished_starts).toBe(0)
+    // An interrupted nested tool is discoverable even though it isn't a skill.
+    await f.hooks.get("execute.before")({ ...start, tool: "okf.get_doc", id: "inner" })
+    expect((await read(gaps)).records.map((r: any) => r.observation.tool)).toEqual(["okf.get_doc"])
+  } finally { await f.close() }
+})
+
+test("a failed before hook warns another Session about suppressed receipts without exposing its sibling", async () => {
+  const f = await registeredLoom([], { beforeSetup: directory =>
+    writeFile(join(directory, ".loom.yaml"), "ledger: {capture: automatic}\n") })
+  try {
+    const start = { sessionID: "producer", agent: "maker", messageID: "m", id: "a", tool: "skill", input: { id: "method" } }
+    await f.hooks.get("execute.before")({ ...start, sessionID: "private-sibling", tool: "read", input: "x".repeat(1_100_000) })
+    const read = async () => (await f.invoke("history", { operation: "skill-loads", session_id: "producer" }, "reader")).result
+    const prior = await read()
+    expect(prior.reader_capture).toMatchObject({ pairing: "degraded", new_skill_receipts: "degraded-until-restart" })
+    expect(prior.reader_capture.warning).toContain("Restart this host process")
+    expect(prior.through).toBe(0)
+    await f.hooks.get("execute.before")(start)
+    await f.hooks.get("execute.after")({ ...start, status: "completed", result: { content: "PRIVATE" } })
+    const page = await read()
+    expect(page.observations).toEqual([])
+    expect(page.skill_gaps).toMatchObject({ unpaired_finishes: 1, degraded_starts: 1, unfinished_starts: 1 })
+    expect(JSON.stringify(page)).not.toMatch(/private-sibling|PRIVATE/)
+  } finally { await f.close() }
+})
+
+test("skill gap counts have a bounded independent window and never inflate the receipt page", async () => {
+  const f = await registeredLoom()
+  const { db, store } = openFixtureStore(f)
+  try {
+    const session_id = "interrupted"
+    db.transaction(() => {
+      for (let i = 0; i < 2050; i++) store.observe({ session_id, agent: "author" }, undefined,
+        { phase: "started", tool: "skill", call_id: String(i) })
+    })()
+    const result = store.engineeringHistory.skillLoads(session_id, { limit: 1 })
+    expect(result.skill_gaps).toMatchObject({ truncated: true, unfinished_starts: 2048 })
+    expect(result.observations).toHaveLength(0)
+    expect(result.navigation.next).toBeNull()
+  } finally { db.close(); await f.close() }
+})

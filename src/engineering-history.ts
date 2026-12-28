@@ -20,7 +20,7 @@ export type EngineeringHistoryCounts = {
   records: number; sessions: number; observations: number; concerns: number;
   observed_tool_errors: number;
   reported_completions: number; reported_reopens: number; reported_passes: number; reported_failures: number;
-  reported_inconclusive: number; observation_starts: number; paired_finishes: number;
+  reported_inconclusive: number; observation_starts: number; unfinished_starts: number; paired_finishes: number;
   capture_gap_records: number; unestablished_finishes: number; ambiguous_scope_records: number; unavailable_scope_records: number;
   verified_outcomes: null; native_dispatches: null;
   by_kind: Partial<Record<RecordKind, number>>;
@@ -100,8 +100,10 @@ export const ENGINEERING_HISTORY_LIMITS = Object.freeze({ records: 100000, store
   responseBytes: 262144, branches: 20, highlights: 18, relationships: 20, planNodes: 20, excerptChars: 600 })
 
 type Row = { seq: number; id: string; data_bytes: number; group_key: string }
-type Metadata = Row & { action_id: string | null; node_id: string | null; session_id: string; kind: RecordKind; fingerprint: string | null;
-  verdict: string | null; phase: string | null; status: string | null; attribution: string | null; capture_gap: number | null;
+type Boundary = { id: string; session_id: string; kind: RecordKind; phase: string | null; start_id: string | null;
+  attribution: string | null; without_finish?: boolean }
+type Metadata = Row & Boundary & { action_id: string | null; node_id: string | null; fingerprint: string | null;
+  verdict: string | null; status: string | null; capture_gap: number | null;
   scope_status: string; message_id: string | null; landmark_title: string | null; matched: number }
 type GroupKey = ["work", WorkRef] | ["node", string | null, string] | ["session", string]
   | ["plan", number, number] | ["structure", number, number, string] | ["message", string, string] | ["chronology", string, string | null]
@@ -284,16 +286,29 @@ function discoverySQL(query: EngineeringHistorySelection): { where: string; args
   if (query.source_session_id !== undefined) { parts.push("session_id=?"); args.push(query.source_session_id) }
   if (query.node_id !== undefined) { parts.push("node_id=?"); args.push(query.node_id) }
   if (query.plan_revision !== undefined) { parts.push("json_extract(group_key,'$[0]')='work' AND json_extract(group_key,'$[1].plan_revision')=?"); args.push(query.plan_revision) }
-  if (query.has_gaps !== undefined) { parts.push("has_gaps=?"); args.push(query.has_gaps ? 1 : 0) }
   return { where: parts.length ? parts.map(part => `(${part})`).join(" AND ") : "1", args }
 }
 const materialKinds = new Set<RecordKind>(["concern", "result", "assessment", "qa", "completion", "reopen", "question"])
-const rowHasGap = (row: Metadata) => row.kind === "observation" && (row.capture_gap === 1 || row.phase === "finished" && row.attribution !== "captured-at-start"
+// The supplied rows are ascending originals in the authorized scope through
+// one fixed cutoff. A later filter or page cannot hide a finish. Never guess
+// a pairing from a host call ID, input digest, elapsed time, or row counts.
+function markUnfinished(rows: Boundary[]) {
+  const pending = new Map<string, Boundary>()
+  for (const row of rows) {
+    if (row.kind !== "observation") continue
+    if (row.phase === "started") pending.set(row.id, row)
+    if (row.phase === "finished" && row.attribution === "captured-at-start" && row.start_id
+      && pending.get(row.start_id)?.session_id === row.session_id) pending.delete(row.start_id)
+  }
+  for (const start of pending.values()) start.without_finish = true
+}
+const recordedGap = (row: Metadata) => row.kind === "observation" && (row.capture_gap === 1 || row.phase === "finished" && row.attribution !== "captured-at-start"
   || ["unknown", "ambiguous", "unavailable"].includes(row.scope_status))
+const rowHasGap = (row: Metadata) => row.without_finish === true || recordedGap(row)
 function countRows(rows: Metadata[]): EngineeringHistoryCounts {
   const count: EngineeringHistoryCounts = { records: rows.length, sessions: new Set(rows.map(row => row.session_id)).size, observations: 0, concerns: 0,
     observed_tool_errors: 0, reported_completions: 0, reported_reopens: 0, reported_passes: 0, reported_failures: 0, reported_inconclusive: 0,
-    observation_starts: 0, paired_finishes: 0, capture_gap_records: 0, unestablished_finishes: 0, ambiguous_scope_records: 0, unavailable_scope_records: 0,
+    observation_starts: 0, unfinished_starts: 0, paired_finishes: 0, capture_gap_records: 0, unestablished_finishes: 0, ambiguous_scope_records: 0, unavailable_scope_records: 0,
     verified_outcomes: null, native_dispatches: null, by_kind: {} }
   for (const row of rows) {
     count.by_kind[row.kind] = (count.by_kind[row.kind] ?? 0) + 1
@@ -309,6 +324,7 @@ function countRows(rows: Metadata[]): EngineeringHistoryCounts {
     count.observations++
     if (row.status === "error") count.observed_tool_errors++
     if (row.phase === "started") count.observation_starts++
+    if (row.without_finish) count.unfinished_starts++
     if (row.phase === "finished") {
       if (row.attribution === "captured-at-start") count.paired_finishes++
       else count.unestablished_finishes++
@@ -484,9 +500,6 @@ export class EngineeringHistory {
           AND json_type(data,'$.data.work_scope.candidates')='array' AND json_type(data,'$.data.work_scope.observation_ids')='array' THEN 'ambiguous'
         ELSE 'unavailable' END AS scope_status
       FROM grouped
-    ), metadata AS (
-      SELECT *,CASE WHEN kind='observation' AND (capture_gap=1 OR (phase='finished' AND attribution IS NOT 'captured-at-start')
-        OR scope_status IN ('unknown','ambiguous','unavailable')) THEN 1 ELSE 0 END AS has_gaps FROM qualified
     ) `
   }
 
@@ -681,6 +694,47 @@ export class EngineeringHistory {
       authority: "reference-only; retrieval requires current source permission" }
   }
 
+  // Independent of receipt pagination. Take the newest boundaries so the
+  // window cannot discard a later finish for any included start. No tool
+  // bodies, inputs or unrelated Session summaries enter the result.
+  private skillGaps(session: string, through: number) {
+    const limit = 2048
+    const rows = this.db.prepare(`SELECT id,session_id,kind,
+      CASE WHEN json_extract(data,'$.data.phase') IN ('started','finished','skill-load-gap')
+        THEN json_extract(data,'$.data.phase') END AS phase,
+      CASE WHEN length(json_extract(data,'$.data.start_id')) BETWEEN 1 AND 120
+        THEN json_extract(data,'$.data.start_id') END AS start_id,
+      CASE WHEN json_extract(data,'$.data.attribution')='captured-at-start' THEN 'captured-at-start' END AS attribution,
+      json_extract(data,'$.data.status')='error' AS failed,
+      json_extract(data,'$.data.capture_gap')=1 AS capture_gap,
+      CASE WHEN length(json_extract(data,'$.data.reason')) BETWEEN 1 AND 80
+        THEN json_extract(data,'$.data.reason') END AS reason,
+      CASE WHEN length(json_extract(data,'$.data.skill_id')) BETWEEN 1 AND 200
+        THEN json_extract(data,'$.data.skill_id') END AS skill_id
+      FROM ledger INDEXED BY ledger_session_skill_boundary WHERE session_id=? AND seq<=? AND kind='observation'
+        AND (json_extract(data,'$.data.tool')='skill' OR json_extract(data,'$.data.phase')='skill-load-gap')
+      ORDER BY seq DESC LIMIT ?`).all(session, through, limit + 1) as
+      (Boundary & { failed: number | null; capture_gap: number | null; reason: string | null; skill_id: string | null })[]
+    const truncated = rows.length > limit
+    if (truncated) rows.pop()
+    markUnfinished(rows.reverse())
+    const counts = { unfinished_starts: 0, degraded_starts: 0, unpaired_finishes: 0, failed_calls: 0, omitted_returns: 0 }
+    const examples = []
+    for (const row of rows) {
+      if (row.without_finish) counts.unfinished_starts++
+      if (row.phase === "started" && row.capture_gap === 1) counts.degraded_starts++
+      if (row.phase === "finished") {
+        if (row.attribution !== "captured-at-start") counts.unpaired_finishes++
+        if (row.failed === 1) counts.failed_calls++
+      }
+      if (row.phase === "skill-load-gap") {
+        counts.omitted_returns++
+        if (examples.length < 5) examples.push({ record_id: uid(row.id), skill_id: small(row.skill_id), reason: small(row.reason) })
+      }
+    }
+    return { ...counts, boundaries_examined: rows.length, truncated, examples }
+  }
+
   skillLoads(session_id: string, page: { through?: number; after?: number; limit?: number }) {
     engineeringHistoryScope({ session_id, record_kinds: ["observation"], ...page })
     return withOwnerSnapshots([this.db], () => {
@@ -731,7 +785,8 @@ export class EngineeringHistory {
           rendered_sha256: load.rendered_sha256 as string, work_ref, source: this.source({ session_id }, record) }
       })
       return { session_id, through, skill_ids: [...new Set(observations.map(load => load.skill_id))], observations,
-        coverage: "Recorded native skill returns in this Session only. context_comparison compares the return with the next observed context hook. Unknown means no unique comparable sample. Provider delivery, other access paths and application are unobserved. Empty results cannot exclude use. Check capture settings and producer Session records for skill-load-gap or unpaired calls.",
+        skill_gaps: this.skillGaps(session_id, through),
+        coverage: "Recorded native skill returns in this Session only. reader_capture describes this host now, not past producer settings. skill_gaps counts overlapping signals at the cutoff, limited to 2048 recent boundaries. Unfinished calls may still be running. context_comparison compares the return with the next observed context hook. Unknown means no unique comparable sample. Provider delivery, other access paths and application are unobserved. Empty results cannot exclude use. Check capture settings and producer Session records for skill-load-gap or unpaired calls.",
         navigation: { next: rows.length > limit ? { operation: "skill-loads", session_id, through, after: selected[selected.length - 1]!.seq, limit } : null } }
     })
   }
@@ -752,7 +807,8 @@ export class EngineeringHistory {
       const attribution = typeof record.data.attribution === "string" ? record.data.attribution : null
       const qualification = typeof record.data.observation === "string" ? record.data.observation : null
       const work_scope = observed ? this.observationScope(record.data, metadata, available) : null
-      if (observed && rowHasGap(metadata)) gaps.push(gap("observation-coverage-gap", "The recorded capture continuity, finish attribution or work scope is incomplete or ambiguous. These are record counts, not counts of independent gap incidents."))
+      if (metadata.without_finish) gaps.push(gap("observation-without-finish", "No attributed finish in this scope at the cutoff. The call may still be running."))
+      if (observed && recordedGap(metadata)) gaps.push(gap("observation-coverage-gap", "The recorded capture continuity, finish attribution or work scope is incomplete or ambiguous. These are record counts, not counts of independent gap incidents."))
       if (work_scope?.status === "ambiguous") gaps.push(gap("ambiguous-work-scope", "Only bounded candidate identities supported by observations inside this authorized scope and append boundary are shown. They are possibilities, not established work membership or an exhaustive set."))
       if (work_scope?.status === "unavailable") gaps.push(gap("observation-scope-unavailable", "No supported frozen work scope was recorded. Current selection and current Plan were not substituted."))
       const start = typeof record.data.start_id === "string" ? available.get(record.data.start_id) : undefined
@@ -822,8 +878,14 @@ export class EngineeringHistory {
       if (invalid) throw new Error("Stored history source is invalid; projection withheld")
       const selection = selectedFilters(query), filtering = Object.keys(selection).length > 0, filter = discoverySQL(selection)
       const rows = this.db.prepare(this.prefix(sql.where) + `SELECT seq,id,data_bytes,group_key,action_id,node_id,session_id,kind,fingerprint,
-        verdict,phase,status,attribution,capture_gap,scope_status,message_id,landmark_title,CASE WHEN ${filter.where} THEN 1 ELSE 0 END AS matched
-        FROM metadata ORDER BY seq`).all(sql.id, through, ...filter.args) as Metadata[]
+        verdict,phase,status,attribution,capture_gap,scope_status,message_id,landmark_title,
+        CASE WHEN length(start_id) BETWEEN 1 AND 120 THEN start_id END AS start_id,
+        CASE WHEN ${filter.where} THEN 1 ELSE 0 END AS matched
+        FROM qualified ORDER BY seq`).all(sql.id, through, ...filter.args) as Metadata[]
+      markUnfinished(rows)
+      if (selection.has_gaps !== undefined) {
+        for (const row of rows) if (rowHasGap(row) !== selection.has_gaps) row.matched = 0
+      }
       const tree = this.tree(scope, rows, definitionBytes), available = new Map(rows.map(row => [row.id, row]))
       const graph = new EngineeringConnections(this.store.reviews.storeID, scope, owners,
         new Map(rows.map(row => [row.id, { id: row.id, seq: row.seq, work_ref: tree.get(row.group_key)?.work_ref ?? null }])))

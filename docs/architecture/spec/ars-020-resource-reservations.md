@@ -3,7 +3,7 @@ type: Architectural Specification
 title: "ARS-020 — Resource reservations"
 description: "How agents share a bounded Linux workload pool, wait without polling and run ordinary commands under a booking."
 tags: [loom, resources, opencode, linux, specification]
-timestamp: 2026-12-22T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # ARS-020 — Resource reservations
@@ -12,7 +12,9 @@ timestamp: 2026-12-22T00:00:00Z
 
 ## Enable and verify
 
-Use an executable checkout or installation containing `src/resource_manager.py`, a Linux user systemd manager, cgroup v2 with delegated CPU and memory controllers, `/usr/bin/python3` (3.11+), `busctl`, `systemctl` and `systemd-run` with `--expand-environment=no`. The installed test targets OpenCode 2.5.1. Repeat it on other hosts before relying on the hook behaviour.
+Use an executable checkout or installation containing `src/resource_manager.py`, a Linux user systemd manager, cgroup v2 with delegated CPU and memory controllers and a writable swap limit, `/usr/bin/python3` (3.11+), `busctl`, `systemctl` and `systemd-run` with `--expand-environment=no`. The installed test targets OpenCode 2.5.1. Repeat it on other hosts before relying on the hook behaviour.
+
+Managed commands get no swap allowance. Both the shared pool and every booking must expose `memory.swap.max` set to `0`. A machine with no active swap still needs the control file. Existing slices without the cap block new admissions and launches. For an upgrade, let outstanding bookings drain, stop any remaining **empty** legacy slices and restart the participating hosts. Loom does not retune live slices. Commands outside the managed pool keep their host policy.
 
 Put the following example in the **global** `.loom.yaml`. Loom first uses `$OPENCODE_CONFIG_DIR`, otherwise `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. Choose capacity to leave room for other applications.
 
@@ -156,7 +158,7 @@ python3 tests/resource_systemd.py
 
 ### Enforcement contract
 
-- Create a shared user [systemd slice](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) with operator CPUQuota and MemoryMax. Allow MemoryHigh for earlier pressure. Verify effective cgroup v2 controllers and limits before admission.
+- Create a shared user [systemd slice](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) with operator CPUQuota and MemoryMax. Request `MemorySwapMax=0` at both levels. Verify `cpu.max`, `memory.max` and `memory.swap.max` for newly created and reused slices before granting capacity and launching work. Reject a missing, unreadable, unbounded or nonzero swap limit.
 - Give each booking a subordinate slice with its own aggregate limits. Put each invocation in a fresh [transient scope](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) under that slice before any workload code runs. Two concurrent commands share one allowance. A four-CPU allocation maps to `CPUQuota=400%`.
 - A candidate launcher uses `systemd-run --user --scope --quiet --expand-environment=no` with a coordinator-selected slice and unit, followed by `--` and the host's original shell argv. Preserve quoting, dollar signs, cwd, environment, streams, exit status, signals and native timeout. Verify supported options on the installed version. Never concatenate a second shell command or move an already-running workload after spawn.
 - Serialize launch claims against closure. Track starting units until their outcome is known. Bound each finite [scope lifetime](https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html) by the remaining booking time. At expiry close admission and stop all owned scopes, including descendants. A later launch never resets the deadline.
@@ -167,6 +169,8 @@ python3 tests/resource_systemd.py
 
 | Exercise | Required observation |
 | --- | --- |
+| Exercise pool and booking creation and reuse in `tests/test_resource_manager.py` | Request zero swap at both levels. A missing file, `max` or a positive value blocks use even if CPU and RAM match. |
+| Run `python3 tests/resource_manager.py` on a delegated Linux host | During a live scope, check zero swap on both the 512 MiB booking and its pool, and on the 256 MiB default booking. |
 | Race two independent OpenCode servers in different repositories for the last slot | One grant. Neither dimension exceeds capacity. An impossible request fails immediately. An exclusive request eventually runs when earlier holders drain. |
 | Queue an agent, free capacity just before and just after yield, then duplicate or lose a wake | No model turns while waiting. Other sessions progress. One usable grant, no repeated command. Missed starts release capacity even for unlimited requests. |
 | Cancel a waiter, expire a grant, release twice and restart during launch | No late launch, leaked descendant, duplicate charge or premature reuse. A live unlimited booking survives a plugin reconnect with verified ownership. |

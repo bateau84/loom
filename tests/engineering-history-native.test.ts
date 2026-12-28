@@ -268,7 +268,10 @@ test("historical definition budget includes every source-owner Action and Plan h
     const store = new Store(observed)
     measuring = true
     const nearBoundary = store.engineeringHistory.read({ action_id: action.id, limit: 1 })
-    expect(nearBoundary.highlights).toHaveLength(4)
+    // The four material records and two representatives of the open starts.
+    expect(nearBoundary.highlights).toHaveLength(6)
+    expect(nearBoundary.highlights.filter(row => row.gaps.some(g => g.code === "observation-without-finish"))).toHaveLength(2)
+    expect(nearBoundary.totals).toMatchObject({ capture_gap_records: 0, unfinished_starts: 1375 })
     expect(hydratedBytes).toBeGreaterThan(63 * 1024 * 1024)
     expect(hydratedBytes).toBeLessThanOrEqual(64 * 1024 * 1024)
     measuring = false

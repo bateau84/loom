@@ -95,6 +95,12 @@ def run(args, root):
         page = s.invoke(reader, "history", {"operation": "skill-loads", "session_id": producer})
         require(page["skill_ids"] == [SKILL] and len(page["observations"]) == 1 and
                 page["navigation"]["next"] is None and "reported-only" not in json.dumps(page), "Wrong receipt set")
+        require(page["reader_capture"]["new_skill_receipts"] == "eligible",
+                "The restarted reader should allow new receipts")
+        gaps = page["skill_gaps"]
+        require(gaps["boundaries_examined"] == 2 and not gaps["truncated"] and
+                not any(gaps[key] for key in ("unfinished_starts", "degraded_starts", "unpaired_finishes",
+                                              "failed_calls", "omitted_returns")), "Unexpected producer skill gaps")
         row = page["observations"][0]
         require(row["agent"] == "question-asker" and row["message_id"] == receipt["messageID"] and
                 row["call_id"] == receipt["id"] and row["work_ref"] is None and

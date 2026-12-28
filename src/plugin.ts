@@ -1416,7 +1416,13 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     const current = store.engineeringHistory.skillLoads(session_id, { ...page, through: loads.through })
                     if (JSON.stringify(current) !== JSON.stringify(loads)) throw new Error("Skill-load source changed; restart the read")
                   }
-                  result = loads
+                  // Reader-host status is live. It cannot establish settings in a
+                  // different producer process or at the historical page cutoff.
+                  const health = observer.status(), mode = snapshot.config.ledger.capture
+                  const degraded = health.pairing === "degraded"
+                  result = { ...loads, reader_capture: { mode, ...health,
+                    new_skill_receipts: mode === "off" ? "off" : degraded ? "degraded-until-restart" : "eligible",
+                    ...(degraded ? { warning: "A missed or skipped start prevents new paired receipts across Sessions on this host and database. Restart this host process before a fresh probe." } : {}) } }
                   break
                 }
                 if (input.operation === "subject" || input.operation === "subject-activities") {
@@ -2660,11 +2666,12 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               const actor = { session_id: record.session_id, agent: record.agent }
               const work = record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined
               const identity = { call_id: event.id, message_id: event.messageID, work_scope: record.data.work_scope }
-              const skill = input.id
+              const skill = typeof input.id === "string" && input.id.length <= 200 && input.id.trim() ? input.id : undefined
               const rendered = skillReturnText(event.result?.content)
-              if (typeof skill !== "string" || !skill.trim() || skill.length > 200 || "gap" in rendered) {
+              if (!skill || "gap" in rendered) {
                 const reason = "gap" in rendered ? rendered.gap : "invalid-skill-id"
-                store.observe(actor, work, { phase: "skill-load-gap", capture_gap: true, ...identity, reason }, record.fingerprint)
+                store.observe(actor, work, { phase: "skill-load-gap", capture_gap: true, ...identity, reason,
+                  ...(skill ? { skill_id: skill } : {}) }, record.fingerprint)
                 warn(`Native skill return omitted (${reason}). Inspect the producer Session's skill-load-gap observation.`)
                 return
               }

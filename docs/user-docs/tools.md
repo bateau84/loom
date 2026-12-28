@@ -3,7 +3,7 @@ type: API Reference
 title: "Seventeen tools, optional structure"
 description: "Documents Loom tools, input contracts, scopes and failure semantics."
 tags: [loom, tools, api]
-timestamp: 2026-12-23T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # Seventeen tools, optional structure
@@ -361,7 +361,9 @@ categories. Selectors run over the eligible authorized scope before paging:
 wildcard or semantic search. Optional `verdict`, `source_session_id`, `node_id`,
 `plan_revision` and `has_gaps` selectors combine with AND. `plan_revision` matches
 established WorkRefs only; fingerprints cannot establish a report's exact Plan
-revision. `has_gaps:true` discovers recorded attribution or work-scope gaps.
+revision. `has_gaps:true` includes recorded capture and work-scope gaps and
+starts without a paired finish in the authorized scope at the cutoff.
+A call may still be running. Omit `through` on a fresh read to see a later finish.
 
 After finding a relevant record, submit its complete `trajectory` request unchanged to `loom_history`. It follows explicit objective, review and original
 evidence relationships even when related records use different words. The query
@@ -463,7 +465,9 @@ The [restricted execution consumer](../architecture/design/ard-012-learning-rest
 ## Assessment and QA lenses
 
 At review start, query `loom_history` with `operation:"skill-loads"` for each
-known producer Session. Choose the relevant recorded skills and any additional
+known producer Session. Check `reader_capture` for the current host's ability
+to issue new receipts. Check `skill_gaps` for bounded producer evidence at
+the page cutoff. Choose the relevant recorded skills and any additional
 domains the work calls for. Pass each exact skill ID to the role’s loader,
 for example `{"skill":"software-engineering"}`. The caller needs the corresponding
 role in `.loom.yaml`. Native skill allow/ask/deny still applies.

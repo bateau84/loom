@@ -49,6 +49,7 @@ def timed_run(s, session, root):
     scope = Path("/sys/fs/cgroup" + group.split("::")[1])
     require(scope.exists() and scope.parent.name.startswith("loomtest"), "Expected a running managed scope")
     require((scope.parent / "memory.max").read_text().strip() == str(256 << 20), "Default cap missing")
+    require((scope.parent / "memory.swap.max").read_text().strip() == "0", "Default swap cap missing")
     # Fixture waits up to 10 s without a release signal. Its 4 s lease must end it first.
     start = time.monotonic()
     idle(s.host, [session], timeout=8)
@@ -102,6 +103,8 @@ def main(pool, fixture):
                 require(parent.name.startswith("loomtest") and parent.name.endswith(".slice")
                         and parent.parent.name.endswith(".slice"), "Managed shell outside booking")
                 require((parent / "memory.max").read_text().strip() == str(512 << 20), "Wrong booking limit")
+                for unit in (parent, parent.parent):
+                    require((unit / "memory.swap.max").read_text().strip() == "0", "Expected zero swap at " + unit.name)
                 require(not peer.done(), "Granted while running")
             finally:
                 (project / ".release").touch()

@@ -34,6 +34,34 @@ def race(root, owner, gate, results, key):
     results.put(pool.operate("reserve", key, owner, POLICY, dict(capacity="all", wait=False))["state"])
 
 
+class SliceLimits(unittest.TestCase):
+    def test_zero_swap_requested_and_verified_for_new_and_existing_slices(self):
+        linux = manager.Linux("loomtest")
+        for key in ("", "booking"):
+            name = linux.name(key)
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(manager, "Path", return_value=Path(tmp)), \
+                    patch.object(manager.subprocess, "run") as active, \
+                    patch.object(manager, "command", return_value="/" + name) as command:
+                root = Path(tmp)
+                (root / "cpu.max").write_text("100000 100000")
+                (root / "memory.max").write_text(str(256 << 20))
+                (root / "memory.swap.max").write_text("0")
+                active.return_value.returncode = 1
+                self.assertEqual(linux.ensure(key, [1, 256]), tmp)
+                self.assertEqual(command.call_args_list[0].args[-13:], (
+                    name, "fail", "3", "CPUQuotaPerSecUSec", "t", "1000000",
+                    "MemoryMax", "t", str(256 << 20), "MemorySwapMax", "t", "0", "0"))
+                active.return_value.returncode = 0
+                for value in ("max", "1024", None):
+                    if value is None:
+                        (root / "memory.swap.max").unlink()
+                    else:
+                        (root / "memory.swap.max").write_text(value)
+                    with self.assertRaisesRegex(ValueError, "swap"):
+                        linux.ensure(key, [1, 256])
+
+
 class Reservations(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

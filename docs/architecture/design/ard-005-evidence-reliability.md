@@ -3,7 +3,7 @@ type: Architectural Design
 title: "Evidence pairing and capture recovery"
 description: "Explains evidence capture pairing, failure gaps and recovery limits."
 tags: [loom, evidence, reliability]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-28T00:00:00Z
 ---
 
 # Evidence pairing and capture recovery
@@ -116,6 +116,12 @@ or certified by adding this change.
 
 `loom_agents` exposes `evidence.capture`, `evidence.pairing`, and the explicit
 restart-continuity limitation. The execution hook warns when a finish is unpaired.
+`loom_history` with `operation: "skill-loads"` reports the same pairing health
+in `reader_capture`. A failed start can suppress new receipts across Sessions
+in the host process even after an unrelated tool returns successfully.
+Keep this live state outside the producer evidence snapshot. Another host
+cannot reconstruct which earlier starts were missed or whether capture was off.
+
 Use the existing ledger tool to inspect the current Session, including unassigned
 finishes, without clearing or switching its selected Task:
 

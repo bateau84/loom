@@ -88,9 +88,10 @@ class Linux:
                           env=dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")).returncode:
             command("busctl", "--user", "call", "org.freedesktop.systemd1",
                     "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-                    "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "2",
+                    "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "3",
                     "CPUQuotaPerSecUSec", "t", str(amount[0] * 1000000),
-                    "MemoryMax", "t", str(amount[1] << 20), "0")
+                    "MemoryMax", "t", str(amount[1] << 20),
+                    "MemorySwapMax", "t", "0", "0")
         for _ in range(50):
             group = command("systemctl", "--user", "show", "-p", "ControlGroup", "--value", name)
             if group.endswith("/" + name):
@@ -100,6 +101,11 @@ class Linux:
                     require(quota == str(amount[0] * int(period)) and
                             (path / "memory.max").read_text().strip() == str(amount[1] << 20),
                             "Effective CPU or memory limits differ from policy")
+                    # A pre-existing slice can predate swap enforcement. Never
+                    # change a populated unit or grant under an unverified cap.
+                    swap = path / "memory.swap.max"
+                    require(swap.exists() and swap.read_text().strip() == "0",
+                            "Require memory.swap.max=0 on pool and booking slices. Check delegation and drain old slices.")
                     return str(path)
             time.sleep(.02)
         raise RuntimeError("Missing delegated cgroup v2 CPU or memory controller")

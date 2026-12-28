@@ -110,6 +110,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_session ON ledger(session_id, seq);
       CREATE INDEX IF NOT EXISTS ledger_session_skill_load ON ledger(session_id, seq)
         WHERE kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result';
+      CREATE INDEX IF NOT EXISTS ledger_session_skill_boundary ON ledger(session_id, seq)
+        WHERE kind='observation' AND (json_extract(data,'$.data.tool')='skill' OR json_extract(data,'$.data.phase')='skill-load-gap');
       CREATE INDEX IF NOT EXISTS ledger_observation_boundary ON ledger(
         json_extract(data,'$.data.correlation_key'), json_extract(data,'$.data.phase'), seq
       ) WHERE kind='observation';
